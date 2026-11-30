@@ -171,6 +171,16 @@ def test_series_removed_by_regrouping_leaves_its_episodes_directly_set(series):
         [(OPENING, 60, 150, DIRECT)], [(OPENING, 30, 100, DIRECT)], [(OPENING, 60, 150, DIRECT)]]
 
 
+def test_excluded_episode_keeps_no_segment_when_the_series_segment_is_first_set(series):
+    core, _, _, (first, second, third), _ = series
+    core.exclude_video(third)
+    assert core.series_segment_impact(first, {OPENING: (60, 150)}) == SeriesSegmentImpact(1, False)
+    apply_series(core, first, (60, 150))
+    core.restore_video(third)
+    assert applied(core, third) == [] and origins(core, third)[0] == (OPENING, ABSENT)
+    assert applied(core, second) == [(OPENING, 60, 150, SERIES)]
+
+
 def test_excluded_episode_keeps_the_segment_it_followed_when_the_series_changes(series):
     core, _, _, (first, second, third), _ = series
     apply_series(core, first, (60, 150))

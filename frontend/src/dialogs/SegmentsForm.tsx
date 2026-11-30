@@ -56,7 +56,7 @@ function SegmentActions({ row, entry, inSeries, wholeSeries, edit, follow }: {
     return <Button variant="ghost" size="xs" disabled={empty} onClick={() => edit({ start: '', end: '' })}>{row.label} 비우기</Button>
   }
   return <div className="flex flex-wrap gap-1">
-    <Button variant="ghost" size="xs" disabled={empty && (!entry.follow || !row.series_start)} onClick={() => edit({ start: '', end: '' })}>이 화에는 없음</Button>
+    <Button variant="ghost" size="xs" disabled={empty && !entry.follow} onClick={() => edit({ start: '', end: '' })}>이 화에는 없음</Button>
     <Button variant="ghost" size="xs" disabled={entry.follow} aria-label={`${row.label} 시리즈 따르기로 되돌리기`}
       onClick={follow}>시리즈 따르기로 되돌리기</Button>
   </div>

@@ -289,20 +289,20 @@ class Segments:
         """시리즈 구간을 changes대로 바꾸고, 지금 화의 그 종류 기록을 지워 시리즈를 따르게 한다.
 
         확인 창이 본 범위(expected)와 지금 범위가 다르면 아무것도 바꾸지 않고 SeriesSegmentsChanged를 던진다.
-        시리즈 구간을 따르던 제외 영상은 바뀌기 전 구간을 직접 정함으로 남긴다(제외 영상은 시리즈 변경에서 빠진다)."""
+        시리즈 구간을 따르던 제외 영상은 바뀌기 전 상태를 남긴다(제외 영상은 시리즈 변경에서 빠진다): 그 종류의 시리즈
+        구간이 있었으면 그 구간을 직접 정함으로, 없었으면(처음 정함) 이 화에는 없음으로 남긴다."""
         with self._connect() as db:
             db.execute("BEGIN IMMEDIATE")
             series_id, stored, existing, impact = self._series_plan(db, video_id, changes)
             if expected is not None and impact != expected:
                 raise SeriesSegmentsChanged(impact)
             for kind, change in impact.changes:
-                if kind in existing:
-                    for (excluded,) in db.execute(
-                            "SELECT sv.video_id FROM series_videos sv JOIN videos v ON v.id = sv.video_id "
-                            "WHERE sv.series_id=? AND sv.video_id<>? AND v.excluded=1 AND NOT EXISTS "
-                            "(SELECT 1 FROM episode_segments e WHERE e.video_id=sv.video_id AND e.kind=?)",
-                            (series_id, video_id, kind.value)).fetchall():
-                        self._write_episode(db, excluded, kind, existing[kind])
+                for (excluded,) in db.execute(
+                        "SELECT sv.video_id FROM series_videos sv JOIN videos v ON v.id = sv.video_id "
+                        "WHERE sv.series_id=? AND sv.video_id<>? AND v.excluded=1 AND NOT EXISTS "
+                        "(SELECT 1 FROM episode_segments e WHERE e.video_id=sv.video_id AND e.kind=?)",
+                        (series_id, video_id, kind.value)).fetchall():
+                    self._write_episode(db, excluded, kind, existing.get(kind))
                 if stored[kind] is None:
                     db.execute("DELETE FROM series_segments WHERE series_id=? AND kind=?", (series_id, kind.value))
                 else:
