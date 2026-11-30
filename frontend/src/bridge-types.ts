@@ -706,12 +706,15 @@ export interface SegmentValuesData {
   kind: string
   start: string
   end: string
+  follow: boolean
 }
 
 export interface SegmentRowData {
   kind: string
   label: string
   origin: string
+  series_start: string
+  series_end: string
 }
 
 export interface DialogValues {

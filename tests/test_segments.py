@@ -208,7 +208,7 @@ def test_v13_library_migrates_with_backup_and_starts_without_segments(library):
     replace_with_frozen(core.database, 13)
     upgraded = open_core()
     assert upgraded.inspect_backup(upgraded.automatic_backups()[0]).db_version == 13
-    assert upgraded.create_backup(core.database.parent / "now.zip").metadata.db_version == LIBRARY_DB_VERSION == 14
+    assert upgraded.create_backup(core.database.parent / "now.zip").metadata.db_version == LIBRARY_DB_VERSION
     assert len(upgraded.viewings(video.id)) == 1
     assert upgraded.segments(video.id) == ()
     upgraded.set_segment(video.id, OPENING, 0, 90)

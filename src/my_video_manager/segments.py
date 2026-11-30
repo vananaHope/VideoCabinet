@@ -2,9 +2,13 @@
 
 오프닝은 영상 시작에서의 초(시작·끝)로, 엔딩은 영상 끝에서 거꾸로 센 초(시작까지·끝까지)로 저장한다.
 화마다 영상 길이로 풀어 쓰므로 길이가 몇 초씩 다른 화에도 같은 자리가 맞는다.
+
+시리즈 구간은 복사하지 않고 상속으로 푼다. 화의 구간은 종류마다 그 화의 기록(직접 정함 또는 "이 화에는 없음")이
+있으면 그것을, 없으면 그 화가 속한 시리즈의 시리즈 구간을 쓴다. 화가 시리즈에서 빠지면 그때 받던 시리즈 구간을
+그 화의 직접 정함으로 남긴다(follow_membership).
 """
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import Enum
 from math import isfinite
 
@@ -24,6 +28,12 @@ class SegmentKind(str, Enum):
 class SegmentOrigin(str, Enum):
     """화에 적용된 구간이 어디서 왔는가."""
     DIRECT = "direct"  # 직접 정함
+    SERIES = "series"  # 시리즈에서 옴: 그 화의 기록이 없어 시리즈 구간을 따른다.
+    ABSENT = "absent"  # 이 화에는 없음: 시리즈 구간이 있어도 이 화에서는 쓰지 않는다(구간 목록에는 나오지 않는다).
+
+
+ORIGIN_LABELS = {SegmentOrigin.DIRECT: "직접 정함", SegmentOrigin.SERIES: "시리즈에서 옴",
+                 SegmentOrigin.ABSENT: "이 화에는 없음"}
 
 
 @dataclass(frozen=True)
@@ -94,6 +104,37 @@ def skip_at(segments, position: float, duration: float) -> SegmentSkip | None:
     return None
 
 
+@dataclass(frozen=True)
+class SegmentState:
+    """표시 창이 보이는 한 종류의 상태. applied는 이 화에 적용되는 구간(없으면 None), origin은 그 출처(이 화에는 없음 포함,
+    아무 구간도 없으면 None), series는 이 화가 속한 시리즈의 시리즈 구간을 이 화의 길이로 푼 값(없으면 None)이다."""
+    kind: SegmentKind
+    applied: Segment | None
+    origin: SegmentOrigin | None
+    series: tuple[float, float] | None
+
+
+@dataclass(frozen=True)
+class SeriesSegmentImpact:
+    """시리즈 구간을 바꾸면 달라지는 범위. other_videos는 지금 화를 뺀, 적용되는 구간이 바뀌는 화 수(제외 영상 빼고)다.
+    replaces_existing은 이미 있는 시리즈 구간을 고치거나 지우는지(그래서 확인 창을 거치는지)다.
+    changes는 종류마다 바뀌는 방식(add·update·delete)이며 확인 창 문구가 쓴다."""
+    other_videos: int
+    replaces_existing: bool
+    changes: tuple[tuple[SegmentKind, str], ...] = field(default=(), compare=False)
+
+
+class SeriesSegmentsChanged(ValueError):
+    """확인 창이 보인 뒤 시리즈 구간 변경의 범위가 달라졌다. 아무것도 바꾸지 않았다. impact는 지금 상태다."""
+
+    def __init__(self, impact: SeriesSegmentImpact):
+        self.impact = impact
+        super().__init__("그 사이 시리즈의 오프닝·엔딩 구간이 바뀌었습니다. 바뀐 안내를 다시 확인하세요.")
+
+
+NOT_IN_SERIES = "시리즈에 속한 영상에서만 시리즈 구간을 쓸 수 있습니다."
+
+
 def migrate_segments(db) -> None:
     """화별 오프닝·엔딩 구간(v14). 종류마다 하나이고 first·second는 종류의 기준점에서 센 초다."""
     db.execute("""CREATE TABLE episode_segments (
@@ -101,6 +142,17 @@ def migrate_segments(db) -> None:
         kind TEXT NOT NULL CHECK (kind IN ('opening', 'ending')),
         first REAL NOT NULL, second REAL NOT NULL,
         PRIMARY KEY (video_id, kind))""")
+
+
+def migrate_series_segments(db) -> None:
+    """시리즈 구간과 화의 "이 화에는 없음"(v15). 시리즈 표는 SeriesStore가 이전 단계 밖에서 만든다(외래 키는 쓸 때 검사).
+    시리즈가 지워지면 시리즈 구간도 지워진다. 그 전에 화에 남길 구간은 follow_membership이 남긴다."""
+    db.execute("""CREATE TABLE series_segments (
+        series_id INTEGER NOT NULL REFERENCES series(id) ON DELETE CASCADE,
+        kind TEXT NOT NULL CHECK (kind IN ('opening', 'ending')),
+        first REAL NOT NULL, second REAL NOT NULL,
+        PRIMARY KEY (series_id, kind))""")
+    db.execute("ALTER TABLE episode_segments ADD COLUMN absent INTEGER NOT NULL DEFAULT 0")
 
 
 class Segments:
@@ -117,35 +169,180 @@ class Segments:
             raise ValueError("영상이 없습니다.")
         return row[0]
 
-    def list(self, video_id: int) -> tuple[Segment, ...]:
-        """이 화에 적용되는 구간을 오프닝·엔딩 순으로. 풀어 낸 구간이 비거나 뒤집힌 종류는 빠진다."""
+    @staticmethod
+    def _series_id(db, video_id) -> int | None:
+        row = db.execute("SELECT series_id FROM series_videos WHERE video_id=?", (video_id,)).fetchone()
+        return None if row is None else row[0]
+
+    @staticmethod
+    def _series_values(db, series_id) -> dict:
+        if series_id is None:
+            return {}
+        return {SegmentKind(kind): (first, second) for kind, first, second in db.execute(
+            "SELECT kind, first, second FROM series_segments WHERE series_id=?", (series_id,))}
+
+    @staticmethod
+    def _episode_values(db, video_id) -> dict:
+        """그 화의 기록: 종류 → (first, second) 또는 None(이 화에는 없음)."""
+        return {SegmentKind(kind): None if absent else (first, second) for kind, first, second, absent in db.execute(
+            "SELECT kind, first, second, absent FROM episode_segments WHERE video_id=?", (video_id,))}
+
+    def states(self, video_id: int) -> tuple[SegmentState, ...]:
+        """종류마다 이 화에 적용되는 구간·출처와 시리즈 구간. 오프닝·엔딩 순이다."""
         with self._connect() as db:
             duration = self._duration(db, video_id)
-            rows = db.execute("SELECT kind, first, second FROM episode_segments WHERE video_id=?",
-                              (video_id,)).fetchall()
-        stored = {SegmentKind(kind): (first, second) for kind, first, second in rows}
-        segments = []
+            series_id = self._series_id(db, video_id)
+            series = self._series_values(db, series_id)
+            episode = self._episode_values(db, video_id)
+        states = []
         for kind in SegmentKind:
-            if kind in stored and (resolved := resolve(kind, *stored[kind], duration)) is not None:
-                segments.append(Segment(kind, *resolved))
-        return tuple(segments)
+            from_series = resolve(kind, *series[kind], duration) if kind in series else None
+            if kind in episode and (episode[kind] is not None or series_id is not None):
+                stored, origin = episode[kind], SegmentOrigin.DIRECT if episode[kind] is not None else SegmentOrigin.ABSENT
+                resolved = resolve(kind, *stored, duration) if stored is not None else None
+            else:
+                resolved, origin = from_series, SegmentOrigin.SERIES if from_series is not None else None
+            applied = Segment(kind, *resolved, origin) if resolved is not None else None
+            if applied is None and origin is not SegmentOrigin.ABSENT:
+                origin = None
+            states.append(SegmentState(kind, applied, origin, from_series))
+        return tuple(states)
+
+    def list(self, video_id: int) -> tuple[Segment, ...]:
+        """이 화에 적용되는 구간을 오프닝·엔딩 순으로. 풀어 낸 구간이 비거나 뒤집힌 종류는 빠진다."""
+        return tuple(state.applied for state in self.states(video_id) if state.applied is not None)
 
     def set(self, video_id: int, kind: SegmentKind, start: float, end: float) -> Segment:
+        """이 화에서만 정한다(직접 정함). 시리즈 구간을 바꿔도 그대로다."""
         kind = SegmentKind(kind)
         with self._connect() as db:
             duration = self._duration(db, video_id)
             start, end = validate(start, end, duration)
-            first, second = _anchored(kind, start, end, duration)
-            db.execute("INSERT INTO episode_segments (video_id, kind, first, second) VALUES (?, ?, ?, ?) "
-                       "ON CONFLICT (video_id, kind) DO UPDATE SET first=excluded.first, second=excluded.second",
-                       (video_id, kind.value, first, second))
+            self._write_episode(db, video_id, kind, _anchored(kind, start, end, duration))
         self._cached = None
         return next(segment for segment in self.list(video_id) if segment.kind is kind)
 
+    @staticmethod
+    def _write_episode(db, video_id, kind, values) -> None:
+        """그 화의 기록을 쓴다. values가 None이면 이 화에는 없음이다."""
+        first, second = values if values is not None else (0.0, 0.0)
+        db.execute("INSERT INTO episode_segments (video_id, kind, first, second, absent) VALUES (?, ?, ?, ?, ?) "
+                   "ON CONFLICT (video_id, kind) DO UPDATE SET first=excluded.first, second=excluded.second, "
+                   "absent=excluded.absent", (video_id, kind.value, first, second, int(values is None)))
+
     def clear(self, video_id: int, kind: SegmentKind) -> None:
+        """그 화의 기록을 지운다. 시리즈에 속한 화면 시리즈 따르기로 되돌아가고, 아니면 구간이 없어진다."""
         with self._connect() as db:
             self._duration(db, video_id)
             db.execute("DELETE FROM episode_segments WHERE video_id=? AND kind=?", (video_id, SegmentKind(kind).value))
+        self._cached = None
+
+    def mark_absent(self, video_id: int, kind: SegmentKind) -> None:
+        """이 화에는 없음: 시리즈 구간이 있어도 이 화에서는 그 종류를 건너뛰지 않는다. 시리즈에 속한 화만 쓴다."""
+        kind = SegmentKind(kind)
+        with self._connect() as db:
+            self._duration(db, video_id)
+            if self._series_id(db, video_id) is None:
+                raise ValueError(NOT_IN_SERIES)
+            self._write_episode(db, video_id, kind, None)
+        self._cached = None
+
+    # 시리즈 구간
+
+    def _series_plan(self, db, video_id, changes):
+        """(시리즈 ID, 종류마다 새 저장 값 또는 None, 영향 범위). 영향 범위와 적용이 이 판정 하나를 쓴다.
+
+        changes는 종류 → (시작, 끝) 또는 None(시리즈 구간을 지움)이다. 시각은 지금 화의 시작 기준 초다.
+        바뀌는 화는 그 종류의 기록이 없어 시리즈 구간을 따르는 다른 화(제외 영상 빼고)다."""
+        duration = self._duration(db, video_id)
+        series_id = self._series_id(db, video_id)
+        if series_id is None:
+            raise ValueError(NOT_IN_SERIES)
+        existing = self._series_values(db, series_id)
+        stored, changed = {}, []
+        for kind, times in changes.items():
+            kind = SegmentKind(kind)
+            if times is None:
+                stored[kind] = None
+            else:
+                start, end = validate(*times, duration)
+                stored[kind] = _anchored(kind, start, end, duration)
+            if stored[kind] != existing.get(kind):
+                changed.append((kind, "add" if kind not in existing else "delete" if stored[kind] is None else "update"))
+        others = set()
+        for kind, _ in changed:
+            others.update(row[0] for row in db.execute(
+                "SELECT sv.video_id FROM series_videos sv JOIN videos v ON v.id = sv.video_id "
+                "WHERE sv.series_id=? AND sv.video_id<>? AND v.excluded=0 AND NOT EXISTS "
+                "(SELECT 1 FROM episode_segments e WHERE e.video_id=sv.video_id AND e.kind=?)",
+                (series_id, video_id, kind.value)))
+        replaces = any(change != "add" for _, change in changed)
+        return series_id, stored, existing, SeriesSegmentImpact(len(others), replaces, tuple(changed))
+
+    def series_impact(self, video_id: int, changes) -> SeriesSegmentImpact:
+        """지금 화(video_id)에서 시리즈 구간을 changes대로 바꾸면 달라지는 범위. 잘못된 시각이면 ValueError다."""
+        with self._connect() as db:
+            db.execute("BEGIN")
+            return self._series_plan(db, video_id, changes)[3]
+
+    def apply_series(self, video_id: int, changes, *, expected: SeriesSegmentImpact | None = None) -> None:
+        """시리즈 구간을 changes대로 바꾸고, 지금 화의 그 종류 기록을 지워 시리즈를 따르게 한다.
+
+        확인 창이 본 범위(expected)와 지금 범위가 다르면 아무것도 바꾸지 않고 SeriesSegmentsChanged를 던진다.
+        시리즈 구간을 따르던 제외 영상은 바뀌기 전 구간을 직접 정함으로 남긴다(제외 영상은 시리즈 변경에서 빠진다)."""
+        with self._connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            series_id, stored, existing, impact = self._series_plan(db, video_id, changes)
+            if expected is not None and impact != expected:
+                raise SeriesSegmentsChanged(impact)
+            for kind, change in impact.changes:
+                if kind in existing:
+                    for (excluded,) in db.execute(
+                            "SELECT sv.video_id FROM series_videos sv JOIN videos v ON v.id = sv.video_id "
+                            "WHERE sv.series_id=? AND sv.video_id<>? AND v.excluded=1 AND NOT EXISTS "
+                            "(SELECT 1 FROM episode_segments e WHERE e.video_id=sv.video_id AND e.kind=?)",
+                            (series_id, video_id, kind.value)).fetchall():
+                        self._write_episode(db, excluded, kind, existing[kind])
+                if stored[kind] is None:
+                    db.execute("DELETE FROM series_segments WHERE series_id=? AND kind=?", (series_id, kind.value))
+                else:
+                    db.execute("INSERT INTO series_segments (series_id, kind, first, second) VALUES (?, ?, ?, ?) "
+                               "ON CONFLICT (series_id, kind) DO UPDATE SET first=excluded.first, "
+                               "second=excluded.second", (series_id, kind.value, *stored[kind]))
+            db.executemany("DELETE FROM episode_segments WHERE video_id=? AND kind=?",
+                           ((video_id, kind.value) for kind in stored))
+        self._cached = None
+
+    # 시리즈 소속이 바뀐 뒤
+
+    def memberships(self) -> dict[int, tuple[int, dict]]:
+        """지금 시리즈 소속과 화마다 따르는 시리즈 구간: 영상 ID → (시리즈 ID, 종류 → 저장 값).
+        소속을 바꿀 수 있는 동작 전에 읽어 follow_membership에 넘긴다(시리즈가 지워져도 받던 구간을 남길 수 있게)."""
+        with self._connect() as db:
+            members = {}
+            for video_id, series_id in db.execute("SELECT video_id, series_id FROM series_videos"):
+                members[video_id] = (series_id, {})
+            for video_id, series_id, kind, first, second in db.execute(
+                    "SELECT sv.video_id, sv.series_id, s.kind, s.first, s.second FROM series_videos sv "
+                    "JOIN series_segments s ON s.series_id = sv.series_id WHERE NOT EXISTS "
+                    "(SELECT 1 FROM episode_segments e WHERE e.video_id=sv.video_id AND e.kind=s.kind)"):
+                members[video_id][1][SegmentKind(kind)] = (first, second)
+            return members
+
+    def follow_membership(self, before: dict[int, tuple[int, dict]]) -> None:
+        """시리즈 소속이 바뀐 뒤 구간을 맞춘다. 전에 속한 시리즈와 지금 시리즈가 다른 화는 그때 받던 시리즈 구간을
+        직접 정함으로 남기고, 이전 시리즈에서 정한 "이 화에는 없음"을 지운다. 새로 들어온 화는 상속으로 바로 따른다."""
+        with self._connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            now = dict(db.execute("SELECT video_id, series_id FROM series_videos").fetchall())
+            for video_id, (series_id, inherited) in before.items():
+                if now.get(video_id) == series_id:
+                    continue
+                db.execute("DELETE FROM episode_segments WHERE video_id=? AND absent=1", (video_id,))
+                for kind, values in inherited.items():
+                    db.execute("INSERT OR IGNORE INTO episode_segments (video_id, kind, first, second) "
+                               "SELECT ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM videos WHERE id=?)",
+                               (video_id, kind.value, *values, video_id))
         self._cached = None
 
     def _playing(self):
