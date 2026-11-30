@@ -21,13 +21,15 @@ from .key_display import display_keys
 from .qt_keys import key_name
 from .playback_help import REEL_MEANINGS, PlaybackHelp
 from .translation_kind import translation_task
-from .theme import playback_stylesheet, playback_font, set_tabular_numbers, set_type_role
+from .theme import playback_pixels, playback_stylesheet, playback_font, set_tabular_numbers, set_type_role
 from .video_click import VideoClick, VideoClickJudge
 
 # 속도 단추 목록. ↑/↓ 키는 이 목록과 관계없이 MIN~MAX_PLAYBACK_SPEED를 0.25씩 움직인다.
 SPEED_CHOICES = (0.5, 0.75, 1, 1.25, 1.5, 1.75, 2)
 # 조작 줄 위젯 사이 간격. 글자를 모두 줄여도 넘치면(최소 창의 전체 화면 모아보기 줄) 좁은 간격을 쓴다.
 CONTROL_SPACING, TIGHT_CONTROL_SPACING = 8, 4
+# 간격까지 좁혀도 넘칠 때 단추 안 좌우 여백을 줄여 단추마다 아끼는 폭(theme의 tightPadding 규칙과 같다).
+TIGHT_PADDING_SAVING = 2 * playback_pixels("layout", "spacing")
 # 재생 상태 표시가 영상 위에 머무는 시간(초).
 STATUS_SECONDS = 1.5
 # 화면 번역 자막이 없는 영상에서 켜기/끄기를 누를 때의 안내. 켬·끔은 바뀌지 않아 재생 상태 표시가 아니다.
@@ -476,18 +478,24 @@ class PlaybackPage(QWidget):
         return None
 
     def fit_controls(self):
-        """조작 줄이 넘치면 compact_order 순서대로 단추 글자를 짧게 바꾸고, 그래도 넘치면 간격을 좁힌다.
+        """조작 줄이 넘치면 compact_order 순서대로 단추 글자를 짧게 바꾸고, 그래도 넘치면 간격을 좁히고,
+        그래도 넘치면 단추 안 좌우 여백을 줄인다.
 
-        결과가 같으면 글자·간격을 건드리지 않으므로, 글자·표시가 바뀔 때마다 불러도 레이아웃 요청이 되풀이되지 않는다.
+        결과가 같으면 글자·간격·여백을 건드리지 않으므로, 글자·표시가 바뀔 때마다 불러도 레이아웃 요청이 되풀이되지 않는다.
         """
         row = self.controls.layout()
-        gaps = max(0, sum(1 for index in range(row.count())
-                          if row.itemAt(index).widget() and not row.itemAt(index).widget().isHidden()) - 1)
-        # 지금 줄인 단추와 좁힌 간격을 모두 되돌렸을 때 넘치는 폭에서 시작한다.
+        widgets = [row.itemAt(index).widget() for index in range(row.count())]
+        shown = [widget for widget in widgets if widget and not widget.isHidden()]
+        gaps = max(0, len(shown) - 1)
+        buttons = [widget for widget in widgets if isinstance(widget, ControlButton)]
+        padding_saving = TIGHT_PADDING_SAVING * sum(1 for button in buttons if not button.isHidden())
+        tight_now = bool(buttons) and bool(buttons[0].property("tightPadding"))
+        # 지금 줄인 단추와 좁힌 간격·여백을 모두 되돌렸을 때 넘치는 폭에서 시작한다.
         excess = (row.minimumSize().width() - self.controls.width()
                   + sum(button.compact_saving() for button in self.compact_order
                         if button.compact and not button.isHidden())
-                  + (CONTROL_SPACING - row.spacing()) * gaps)
+                  + (CONTROL_SPACING - row.spacing()) * gaps
+                  + (padding_saving if tight_now else 0))
         for button in self.compact_order:
             saving = 0 if button.isHidden() else button.compact_saving()
             compact = excess > 0 and saving > 0
@@ -495,8 +503,16 @@ class PlaybackPage(QWidget):
                 excess -= saving
             button.set_compact(compact)
         spacing = TIGHT_CONTROL_SPACING if excess > 0 else CONTROL_SPACING
+        if excess > 0:
+            excess -= (CONTROL_SPACING - TIGHT_CONTROL_SPACING) * gaps
         if row.spacing() != spacing:
             row.setSpacing(spacing)
+        tight = excess > 0
+        if tight != tight_now:
+            for button in buttons:
+                button.setProperty("tightPadding", tight)
+                button.style().unpolish(button)
+                button.style().polish(button)
 
     def focus_content(self):
         if self.isVisible() and QApplication.activeModalWidget() is None:

@@ -86,6 +86,8 @@ def playback_stylesheet():
     QPushButton, QToolButton {{ background: {c['secondary']}; color: {c['foreground']};
         border: 1px solid {c['input']}; border-radius: {radius}px;
         padding: {spacing}px {spacing * 2}px; }}
+    /* 1100 폭의 가장 넓은 조작 줄은 글자를 줄이고 간격을 좁혀도 넘치면 단추 안 좌우 여백을 줄인다(fit_controls). */
+    QToolButton[tightPadding="true"] {{ padding: {spacing}px {spacing}px; }}
     QPushButton:hover, QToolButton:hover {{ border-color: {c['muted-foreground']}; }}
     /* 재생 기호(⏮ ⏸ ⏭ 등)가 컬러 이모지로 그려지지 않게 단색 기호 글꼴을 쓴다. */
     QToolButton[playbackRole="symbol"] {{ font-family: "Segoe UI Symbol";
