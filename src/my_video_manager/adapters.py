@@ -14,6 +14,7 @@ import time
 from threading import Event, Lock, Thread
 import unicodedata
 
+from .audio import AudioTrack
 from .core import Command, CommandType, MediaInfo, playback_speed
 from .media import parse_ffprobe_result
 from .onscreen_playback import OnScreenBand
@@ -229,6 +230,28 @@ def _prepare_mpv_runtime():
     return None
 
 
+# 음량 평준화 필터의 이름. 이 이름으로만 더하고 빼서 다른 오디오 필터(배속의 음높이 보정 등)는 그대로 둔다.
+LOUDNESS_FILTER_LABEL = "mvm-loudness"
+# 실시간 동적 정규화. 미리 훑지 않으며, 짧은 창(f)과 작은 가우스 폭(g)으로 앞을 내다보는 지연을 1초 남짓으로 줄인다.
+# mpv는 필터를 거친 소리의 시각으로 맞추므로 영상·자막과 어긋나지 않는다. 값은 실창에서 들어 보고 다듬는다.
+LOUDNESS_FILTER = f"@{LOUDNESS_FILTER_LABEL}:lavfi=[dynaudnorm=f=150:g=15:p=0.9:m=10]"
+
+
+def audio_tracks(track_list) -> tuple[AudioTrack, ...]:
+    """mpv track-list의 오디오 항목을 음성 트랙 값으로 만든다. order는 파일 안 음성 트랙 순서(1부터)다."""
+    tracks = []
+    for entry in track_list or ():
+        if entry.get("type") != "audio" or entry.get("id") is None:
+            continue
+        channels = entry.get("demux-channels") or entry.get("audio-channels")
+        if isinstance(channels, int):
+            channels = f"{channels}ch"
+        tracks.append(AudioTrack(int(entry["id"]), len(tracks) + 1, entry.get("lang") or None,
+                                 entry.get("title") or None, channels or None,
+                                 bool(entry.get("default")), bool(entry.get("selected"))))
+    return tuple(tracks)
+
+
 OSD_FONT = "Malgun Gothic"
 # 화면 번역 자막을 그리는 osd-overlay의 id. 영역 목록 전체를 이 오버레이 하나에 그린다.
 ONSCREEN_OVERLAY_ID = 1
@@ -301,12 +324,24 @@ class MpvPlayer:
                 if self._bands:
                     self._draw_onscreen_translation()
 
+        # 파일을 연 뒤 기억한 음성 트랙을 고르는 함수(트랙 목록 → 트랙 또는 None). 화면이 play 전에 넘긴다.
+        self._audio_chooser = None
+
         @self._player.event_callback("file-loaded")
         def select_app_subtitle(_event):
             with self._callback_lock:
                 if not self._closing:
                     for track in self._app_subtitle_tracks():
                         self._player.sid = track["id"]
+                    chooser = self._audio_chooser
+                    if chooser is not None:
+                        # 맞는 트랙이 없거나 고르기가 실패하면 파일 기본 트랙으로 둔다.
+                        try:
+                            track = chooser(audio_tracks(self._player.track_list))
+                            if track is not None:
+                                self._player.aid = track.id
+                        except Exception:
+                            pass
 
         self._positions = SimpleQueue()
         self._eof = SimpleQueue()
@@ -398,6 +433,44 @@ class MpvPlayer:
             self._player.speed = playback_speed(self._player.speed, command.amount)
         elif command.kind == CommandType.TOGGLE_SUBTITLES:
             self._player.cycle("sub-visibility")
+
+    def _set(self, name: str, value) -> None:
+        """종료가 시작된 뒤에는 해제된 핸들에 닿지 않도록 속성 쓰기를 건너뛴다."""
+        with self._callback_lock:
+            if not self._closing:
+                setattr(self._player, name, value)
+
+    def set_volume(self, volume: int) -> None:
+        """0~100%. mpv의 100% 넘는 증폭은 쓰지 않는다."""
+        self._set("volume", max(0, min(100, volume)))
+
+    def set_muted(self, muted: bool) -> None:
+        self._set("mute", bool(muted))
+
+    def set_loudness_normalization(self, enabled: bool) -> None:
+        """이름 붙인 필터 하나만 더하거나 뺀다. 재생 중이면 영상을 다시 열지 않고 바로 적용된다."""
+        with self._callback_lock:
+            if self._closing:
+                return
+            present = any(entry.get("label") == LOUDNESS_FILTER_LABEL for entry in self._player.af or ())
+            if enabled and not present:
+                self._player.command("af", "add", LOUDNESS_FILTER)
+            elif not enabled and present:
+                self._player.command("af", "remove", f"@{LOUDNESS_FILTER_LABEL}")
+
+    def prefer_audio_track(self, chooser) -> None:
+        """다음에 여는 파일의 음성 트랙 고르기. play 전에 부른다."""
+        self._audio_chooser = chooser
+
+    def audio_tracks(self) -> tuple[AudioTrack, ...]:
+        with self._callback_lock:
+            if self._closing:
+                return ()
+            return audio_tracks(self._player.track_list)
+
+    def select_audio_track(self, track_id: int) -> None:
+        """재생 위치를 그대로 둔 채 음성 트랙을 바꾼다."""
+        self._set("aid", track_id)
 
     def show_status(self, text: str, duration: float) -> None:
         """재생 상태 표시. 영상 위에 글자를 duration초 보이고 저절로 지운다.

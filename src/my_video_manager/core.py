@@ -13,6 +13,7 @@ from typing import Callable, Iterable, Mapping
 from .library import (Library, Location, MediaInfo, MediaReader, ScanIssue, ScanIssueKind, ScanResult, Video,
                       WatchedFolder)
 from .settings import Settings
+from .audio import AudioTrack, AudioTrackChoice, AudioTrackMemory, PlaybackAudio, match_audio_track
 from .highlights import Highlight, Highlights
 from .key_bindings import KeyBinding, KeyBindings
 from .recommendation import (
@@ -68,6 +69,12 @@ class CommandType(str, Enum):
     TOGGLE_RANDOM_CONTINUOUS = "toggle_random_continuous"
     # 재생 화면 '화면 번역' 단추와 같은 명령. 받아쓰기 쪽 자막 켜기/끄기와 따로 켜고 끈다.
     TOGGLE_ONSCREEN_TRANSLATION = "toggle_onscreen_translation"
+    # 음량은 앱이 가지고 새 엔진마다 넣는다. 양은 음량 %p 차이다.
+    CHANGE_VOLUME = "change_volume"
+    TOGGLE_MUTE = "toggle_mute"
+    CYCLE_AUDIO_TRACK = "cycle_audio_track"
+    # 기본 키는 없고 키 배치에서 지정할 수 있다.
+    TOGGLE_LOUDNESS_NORMALIZATION = "toggle_loudness_normalization"
 
 
 @dataclass(frozen=True)
@@ -95,6 +102,10 @@ DEFAULT_KEY_BINDINGS = {
     "\\": Command(CommandType.TOGGLE_REEL_REPEAT),
     ";": Command(CommandType.TOGGLE_HIGHLIGHT_LIST),
     "'": Command(CommandType.TOGGLE_FULLSCREEN),
+    "9": Command(CommandType.CHANGE_VOLUME, -5),
+    "0": Command(CommandType.CHANGE_VOLUME, 5),
+    "M": Command(CommandType.TOGGLE_MUTE),
+    "A": Command(CommandType.CYCLE_AUDIO_TRACK),
     "Ctrl+Shift+H": Command(CommandType.EMERGENCY_HIDE),
     "Ctrl+Shift+R": Command(CommandType.RANDOM_PLAY),
 }
@@ -177,6 +188,9 @@ class AppCore:
 
         self.playback = PlaybackHub()
         self._series = SeriesStore(self._connect)
+        # 음량·음소거·음량 평준화. 음소거는 이 코어(앱 실행) 동안만 이어진다.
+        self.audio = PlaybackAudio(self.settings)
+        self._audio_tracks = AudioTrackMemory(self._connect)
         self._highlights = Highlights(self._connect, on_created=lambda db, hid:
                                       self._recommendations.record_highlight_created(db, hid))
         self._recommendations = RecommendationStore(self._connect, clock, self.settings)
@@ -1149,6 +1163,20 @@ class AppCore:
         visible = {video.id for video in self.videos()}
         return tuple(replace(series, video_ids=tuple(vid for vid in series.video_ids if vid in visible))
                      for series in self._series.list())
+
+    def audio_track_chooser(self, video_id: int) -> Callable[[tuple[AudioTrack, ...]], AudioTrack | None]:
+        """파일을 연 뒤 엔진이 부를 음성 트랙 고르기. 직접 고른 기록, 없으면 시리즈 마지막 선택을 맞춘다.
+
+        DB는 지금 읽어 두므로 돌려준 함수는 재생 엔진 스레드에서 불러도 된다.
+        """
+        series = self.series_for_video(video_id)
+        choice, same_file = self._audio_tracks.preference(video_id, series.id if series else None)
+        return lambda tracks: match_audio_track(tracks, choice, same_file=same_file)
+
+    def remember_audio_track(self, video_id: int, track: AudioTrack) -> None:
+        """고른 음성 트랙을 영상에 기억한다. 시리즈의 화이면 시리즈 마지막 선택도 함께 바꾼다."""
+        series = self.series_for_video(video_id)
+        self._audio_tracks.remember(video_id, AudioTrackChoice.of(track), series.id if series else None)
 
     def series_for_video(self, video_id: int) -> Series | None:
         return next((series for series in self.series() if video_id in series.video_ids), None)

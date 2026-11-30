@@ -473,25 +473,27 @@ def press_emergency_on(popup):
     QApplication.processEvents()
 
 
-@pytest.mark.parametrize("menu", ["settings", "playback", "speed"])
+@pytest.mark.parametrize("menu", ["settings", "playback", "speed", "volume"])
 def test_playback_popup_menu_hides_with_window_and_reopens_as_it_was(window, menu):
     _, player = play_to_twenty_seconds(window)
     key(window, Qt.Key.Key_Apostrophe)
     assert window.isFullScreen()
-    if menu == "speed":
-        # 속도 목록은 조작 줄 단추로만 연다. 전체 화면에서 열고 그대로 긴급 탈출한다.
-        page = window.playback_page
+    page = window.playback_page
+    button = {"speed": page.speed_button, "volume": page.volume_button}.get(menu)
+    if button is not None:
+        # 속도 목록·음량 팝업은 조작 줄 단추로만 연다. 전체 화면에서 열고 그대로 긴급 탈출한다.
         page.reveal_bar()
-        popup, seen = page.speed_menu, {}
+        popup, seen = button.menu(), {}
 
         def hide_while_open(opened):
             seen["popup"] = QApplication.activePopupWidget()
             seen["fullscreen_pos"] = opened.pos()
-            QTest.keyClick(opened, Qt.Key.Key_Down)
+            if menu == "speed":
+                QTest.keyClick(opened, Qt.Key.Key_Down)
             seen["highlighted"] = opened.activeAction()
             press_emergency_on(opened)
 
-        while_button_menu_open(page.speed_button, popup, hide_while_open)
+        while_button_menu_open(button, popup, hide_while_open)
         assert seen["popup"] is popup
         highlighted = seen["highlighted"]
     else:
@@ -500,7 +502,8 @@ def test_playback_popup_menu_hides_with_window_and_reopens_as_it_was(window, men
         QTest.keyClick(popup, Qt.Key.Key_Down)
         highlighted = popup.activeAction()
         press_emergency_on(popup)
-    assert highlighted is not None
+    # 음량 팝업은 항목 목록이 아니라 막대·체크가 든 창이라 고르던 항목이 없다.
+    assert (highlighted is None) == (menu == "volume")
     assert not window.isVisible() and not window.isFullScreen()
     assert QApplication.activePopupWidget() is None and not popup.isVisible()
     assert player.paused and window.balloons == []
@@ -519,10 +522,10 @@ def test_playback_popup_menu_hides_with_window_and_reopens_as_it_was(window, men
     QTest.keyClick(popup, Qt.Key.Key_Escape)
     QApplication.processEvents()
     assert not popup.isVisible() and window.focusWidget() is window.surface
-    if menu == "speed":
+    if button is not None:
         # 전체 화면 당시 좌표가 아니라, 창 모드에서 단추로 새로 열 때와 같은 자리다.
         fresh = {}
-        while_button_menu_open(page.speed_button, popup, lambda opened: fresh.update(pos=opened.pos()))
+        while_button_menu_open(button, popup, lambda opened: fresh.update(pos=opened.pos()))
         assert reopened == fresh["pos"] != seen["fullscreen_pos"]
 
 

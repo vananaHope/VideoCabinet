@@ -11,6 +11,8 @@ from PySide6.QtWidgets import (
     QApplication, QHBoxLayout, QLabel, QMenu, QMessageBox,
     QPushButton, QSizePolicy, QToolButton, QVBoxLayout, QWidget,
 )
+from .audio import next_audio_track
+from .audio_controls import AudioPanel, audio_menu, volume_labels
 from .core import Command, CommandType
 from .highlight_ui import HighlightProgress, PlaybackHighlights
 from .onscreen_playback import OnScreenTranslationDisplay
@@ -30,6 +32,10 @@ CONTROL_SPACING, TIGHT_CONTROL_SPACING = 8, 4
 STATUS_SECONDS = 1.5
 # 화면 번역 자막이 없는 영상에서 켜기/끄기를 누를 때의 안내. 켬·끔은 바뀌지 않아 재생 상태 표시가 아니다.
 NO_ONSCREEN_TRANSLATION = "이 영상에는 화면 번역 자막이 없습니다"
+# 음성 트랙 바꾸기로 바뀔 트랙이 없을 때의 안내. 상태는 바뀌지 않지만 이유를 재생 상태 표시로 보인다.
+ONE_AUDIO_TRACK, NO_AUDIO_TRACK = "음성 트랙이 하나뿐입니다", "이 영상에는 음성이 없습니다"
+# 음량 키가 하나도 없을 때 음량 단추 휠의 한 칸.
+DEFAULT_VOLUME_STEP = 5
 
 
 def tool_button_menu_point(button, menu):
@@ -93,6 +99,22 @@ class CompactLabel(CompactText, QLabel):
     pass
 
 
+class VolumeButton(ControlButton):
+    """음량 단추. 휠 한 칸(120)마다 wheel_steps(위로 +1, 아래로 -1)를 부른다. 터치패드의 작은 굴림은 모은다."""
+
+    def __init__(self, text, name, wheel_steps):
+        super().__init__(text, name)
+        self._wheel, self._wheel_steps = 0, wheel_steps
+
+    def wheelEvent(self, event):
+        self._wheel += event.angleDelta().y()
+        steps = int(self._wheel / 120)
+        if steps:
+            self._wheel -= steps * 120
+            self._wheel_steps(steps)
+        event.accept()
+
+
 class PlaybackPage(QWidget):
     def __init__(self, window):
         super().__init__(window)
@@ -106,6 +128,8 @@ class PlaybackPage(QWidget):
         self._error = ""
         self._details = None
         self._reel = False
+        # 음성 트랙 바꾸기가 바꾼 트랙의 재생 상태 표시 문구.
+        self._track_status = None
         # 화면 자막 영역을 끄는 덮개. 정하는 동안만 있다.
         self.region_selector = None
         # 화면 번역 자막의 켬·끔과 지금 엔진에 그린 띠. 재생 화면을 떠나면(end_playback) 처음 상태로 돌아간다.
@@ -212,6 +236,19 @@ class PlaybackPage(QWidget):
         self.speed_menu.aboutToShow.connect(self.check_current_speed)
         self.speed_menu.aboutToHide.connect(lambda: QTimer.singleShot(0, self.focus_content))
         self.speed_button.setMenu(self.speed_menu)
+        # 지금 음량(음소거면 음소거 모양)을 보이고, 누르면 음량 팝업을 연다. 휠로도 음량 키와 같은 폭으로 바꾼다.
+        self.volume_button = VolumeButton("", "음량", self.wheel_volume)
+        self.volume_button.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        set_tabular_numbers(self.volume_button)  # 음량 숫자가 바뀌어도 단추 폭이 흔들리지 않는다.
+        self.audio_panel = AudioPanel()
+        self.audio_panel.volume_changed.connect(lambda volume: self.change_audio(self.core.audio.set_volume, volume))
+        self.audio_panel.mute_toggled.connect(lambda muted: self.change_audio(self.core.audio.set_muted, muted))
+        self.audio_panel.normalization_toggled.connect(self.set_loudness_normalization)
+        self.audio_panel.track_chosen.connect(self.choose_audio_track)
+        self.volume_menu = audio_menu(self.volume_button, self.audio_panel)
+        self.volume_menu.aboutToShow.connect(self.show_audio_panel)
+        self.volume_menu.aboutToHide.connect(lambda: QTimer.singleShot(0, self.focus_content))
+        self.volume_button.setMenu(self.volume_menu)
         self.subtitles_button = self._command_button("자막 켜짐", "자막 표시", CommandType.TOGGLE_SUBTITLES)
         self.subtitles_button.setCheckable(True)
         self.subtitles_button.setChecked(True)
@@ -238,8 +275,8 @@ class PlaybackPage(QWidget):
             button.setProperty('playbackRole', 'symbol')
         for widget in (self.list_button, self.previous_button, self.pause_button, self.next_button,
                        self.position_label, self.random_button, self.random_scope_button, *self.reel_buttons, self.point_button, self.range_button,
-                       self.open_range_label, self.speed_button, self.subtitles_button, self.onscreen_button,
-                       self.subtitle_language_button):
+                       self.open_range_label, self.speed_button, self.volume_button, self.subtitles_button,
+                       self.onscreen_button, self.subtitle_language_button):
             row.addWidget(widget)
         row.addWidget(self.subtitle_work_label, 1)
         row.addWidget(self.key_guide_button)
@@ -247,13 +284,14 @@ class PlaybackPage(QWidget):
         # 단추·Tab 순서와 같다. 이 단추에 초점이 있어도 재생 키는 그대로 동작한다.
         self.control_buttons = (self.list_button, self.previous_button, self.pause_button, self.next_button,
                                 self.random_button, self.random_scope_button, *self.reel_buttons, self.point_button, self.range_button, self.speed_button,
-                                self.subtitles_button, self.onscreen_button, self.subtitle_language_button,
+                                self.volume_button, self.subtitles_button, self.onscreen_button, self.subtitle_language_button,
                                 self.key_guide_button, self.fullscreen_button)
         # 창이 좁을 때 이 순서대로 짧은 글자로 바꾼다. 하이라이트·속도 단추가 먼저 아이콘·값만 남기고, 다음에 범위 이름을 줄인다.
         # 모아보기 단추가 더해진 가장 넓은 줄은 열린 구간 표시·메뉴 단추와 전체 화면의 목록 단추까지 줄여야 들어간다.
         self.menu_button = ControlButton("메뉴 ⋯", "재생 작업 메뉴")
         self.menu_button.set_label("메뉴 ⋯", "⋯")
-        self.compact_order = [self.point_button, self.range_button, self.speed_button, self.random_scope_button,
+        self.compact_order = [self.point_button, self.range_button, self.speed_button, self.volume_button,
+                              self.random_scope_button,
                               self.reel_repeat_button,
                               self.fullscreen_button, self.subtitle_language_button, self.subtitles_button,
                               self.onscreen_button, self.open_range_label, self.menu_button, self.list_button]
@@ -432,6 +470,8 @@ class PlaybackPage(QWidget):
             return self.menu_button.mapToGlobal(self.menu_button.rect().topRight())
         if menu is self.speed_menu:
             return tool_button_menu_point(self.speed_button, menu)
+        if menu is self.volume_menu:
+            return tool_button_menu_point(self.volume_button, menu)
         return None
 
     def fit_controls(self):
@@ -506,6 +546,11 @@ class PlaybackPage(QWidget):
                       if row.command.kind == CommandType.CHANGE_SPEED}
         self.speed_button.setToolTip(f'재생 속도 · 올리기 {speed_keys.get(True, "키 미할당")}'
                                      f' / 내리기 {speed_keys.get(False, "키 미할당")}')
+        volume_keys = {row.command.amount > 0: display_keys(row.keys) for row in self.core.key_bindings()
+                       if row.command.kind == CommandType.CHANGE_VOLUME}
+        self.volume_button.setToolTip(f'음량 · 올리기 {volume_keys.get(True, "키 미할당")}'
+                                      f' / 내리기 {volume_keys.get(False, "키 미할당")}'
+                                      f' · 음소거 {bindings[CommandType.TOGGLE_MUTE]} · 휠로 조절')
         # Esc는 바꿀 수 없는 목록 복귀 키다. 이름은 모아보기 중 표시('모아보기 목록')를 따른다.
         self.list_button.setToolTip(f'{self.list_button.label} · Esc')
         self.update_subtitle_language_tooltip()
@@ -614,6 +659,7 @@ class PlaybackPage(QWidget):
     def hide_temporary_bar(self):
         if self.fullscreen:
             if (self.progress.dragging or self.menu.isVisible() or self.speed_menu.isVisible()
+                    or self.volume_menu.isVisible()
                     or self.bottom_bar.isAncestorOf(QApplication.focusWidget())):
                 self.bar_timer.start()
             elif not self._error:
@@ -842,6 +888,7 @@ class PlaybackPage(QWidget):
         self.update_random_buttons()
         # 명령이 실행되지 않은 단추 누름이 눌림 상태만 바꿔 두지 않게 코어 상태로 되돌린다.
         self.show_reel_repeat(self._reel and self.core.reel_repeat)
+        self.update_volume_button()
         player = self.shell.player
         # stop_player는 엔진을 닫은 뒤 마지막 위치 보고를 저장한다.
         # 그 보고로 화면을 갱신할 때는 종료된 mpv 속성을 다시 읽지 않는다.
@@ -878,6 +925,78 @@ class PlaybackPage(QWidget):
             labels.append(f"{task.label} {work[details.translation_state]}")
         self.subtitle_work_label.setText(" · ".join(labels))
         self.subtitle_work_label.setToolTip(self.subtitle_work_label.text())
+
+    def update_volume_button(self):
+        audio = self.core.audio
+        wide, compact, name = volume_labels(audio.volume, audio.muted)
+        self.volume_button.set_label(wide, compact)
+        self.volume_button.setAccessibleName(name)
+
+    def audio_tracks(self):
+        tracks = getattr(self.shell.player, "audio_tracks", None)
+        return tracks() if tracks and self.shell.position_timer.isActive() else ()
+
+    def show_audio_panel(self):
+        """팝업을 열 때 지금 음량·음소거·평준화와 지금 영상의 음성 트랙을 그린다."""
+        audio = self.core.audio
+        self.audio_panel.show_state(audio.volume, audio.muted, audio.loudness_normalization, self.audio_tracks())
+
+    def flash(self, status):
+        show_status = getattr(self.shell.player, "show_status", None)
+        if status and show_status:
+            show_status(status, STATUS_SECONDS)
+
+    def change_audio(self, change, value):
+        """팝업의 음량 막대·음소거 체크. 키 명령과 같은 규칙과 재생 상태 표시를 따른다."""
+        if change(value):
+            self.shell.apply_audio()
+            self.flash(self.core.audio.status())
+            self.audio_panel.show_muted(self.core.audio.muted)  # 음량을 바꿔 풀린 음소거를 체크에 보인다.
+        self.update_controls()
+
+    def set_loudness_normalization(self, enabled):
+        if self.core.audio.set_loudness_normalization(enabled):
+            self.shell.apply_audio()
+            self.flash(self.loudness_status())
+
+    def loudness_status(self):
+        return f"음량 평준화 {'켜짐' if self.core.audio.loudness_normalization else '꺼짐'}"
+
+    def wheel_volume(self, steps):
+        """음량 단추 위 휠. 음량 올리기 키와 같은 폭으로 바꾼다."""
+        step = next((abs(row.command.amount) for row in self.core.key_bindings()
+                     if row.command.kind == CommandType.CHANGE_VOLUME and row.command.amount), DEFAULT_VOLUME_STEP)
+        self.press(Command(CommandType.CHANGE_VOLUME, step * steps))
+
+    def choose_audio_track(self, track):
+        """음량 팝업의 트랙 목록. 재생 위치는 그대로 두고 바꾸며, 고른 트랙을 영상에 기억한다."""
+        if self.select_audio_track(track):
+            self.flash(self.audio_track_status(track, len(self.audio_tracks())))
+
+    def select_audio_track(self, track) -> bool:
+        player, session = self.shell.player, self.core.playback.session
+        select = getattr(player, "select_audio_track", None)
+        if select is None or session is None:
+            return False
+        select(track.id)
+        self.core.remember_audio_track(session.video_id, track)
+        return True
+
+    @staticmethod
+    def audio_track_status(track, count):
+        return f"음성 트랙 {track.order}/{max(count, track.order)} · {track.name}"
+
+    def cycle_audio_track(self) -> bool:
+        """음성 트랙 바꾸기 명령. 다음 트랙으로, 끝이면 처음으로 넘긴다. 바꿀 트랙이 없으면 안내만 한다."""
+        tracks = self.audio_tracks()
+        track = next_audio_track(tracks)
+        if track is None:
+            self.flash(ONE_AUDIO_TRACK if tracks else NO_AUDIO_TRACK)
+            return False
+        if not self.select_audio_track(track):
+            return False
+        self._track_status = self.audio_track_status(track, len(tracks))
+        return True
 
     def show_position(self, position, duration, open_start, range_keys):
         session = self.core.playback.session
@@ -1027,11 +1146,25 @@ class PlaybackPage(QWidget):
                 if not repeated and window.core.reel_playback is None:
                     window.core.set_random_continuous_enabled(not window.core.random_continuous_enabled)
                     changed = True
+            elif command.kind == CommandType.CHANGE_VOLUME:
+                # 누르고 있으면 계속 바뀐다. 0·100%에서 더 바뀌지 않으면 표시하지 않는다.
+                changed = window.core.audio.change_volume(command.amount)
+            elif command.kind == CommandType.TOGGLE_MUTE:
+                changed = not repeated and window.core.audio.toggle_mute()
+            elif command.kind == CommandType.TOGGLE_LOUDNESS_NORMALIZATION:
+                changed = not repeated and window.core.audio.set_loudness_normalization(
+                    not window.core.audio.loudness_normalization)
+            elif command.kind == CommandType.CYCLE_AUDIO_TRACK:
+                changed = not repeated and self.cycle_audio_track()
             elif command.kind == CommandType.SEEK:
                 self.seek(command=command)
             else:
                 window.player.execute(command)
                 changed = True
+            if changed and command.kind in (CommandType.CHANGE_VOLUME, CommandType.TOGGLE_MUTE,
+                                            CommandType.TOGGLE_LOUDNESS_NORMALIZATION):
+                window.apply_audio()
+                self.update_volume_button()
             # 바꾸지 못했거나 실패한 조작은 재생 상태 표시 없이 지금처럼 안내·경고로만 알린다.
             status = self.playback_status(command) if changed else None
             show_status = getattr(window.player, "show_status", None)
@@ -1066,4 +1199,10 @@ class PlaybackPage(QWidget):
             return "화면 번역 자막 " + ("켜짐" if self._onscreen.enabled else "꺼짐")
         if command.kind == CommandType.TOGGLE_RANDOM_CONTINUOUS:
             return f"🔀 무작위 이어 재생 {'켜짐' if core.random_continuous_enabled else '꺼짐'}"
+        if command.kind in (CommandType.CHANGE_VOLUME, CommandType.TOGGLE_MUTE):
+            return core.audio.status()
+        if command.kind == CommandType.TOGGLE_LOUDNESS_NORMALIZATION:
+            return self.loudness_status()
+        if command.kind == CommandType.CYCLE_AUDIO_TRACK:
+            return self._track_status
         return None

@@ -3,7 +3,7 @@
 python scripts/check_playback_controls.py --offscreen
 python ~/.agent-orchestra/bin/desktop_lock.py run --owner <이름> -- .venv/Scripts/python.exe scripts/check_playback_controls.py --real
 
---offscreen은 가짜 플레이어로 1100×720(가장 넓은 상태 포함)과 더 좁은 창의 조작 줄이 넘치지 않는지,
+--offscreen은 가짜 플레이어로 1100×720(가장 넓은 상태 포함)과 더 좁은 창의 조작 줄이 넘치지 않는지, 음성 트랙 셋이 든 음량 팝업,
 하이라이트·속도 단추부터 짧게 줄이는지 보고 위젯 grab 이미지를 남긴다. 모아보기 단추가 더해진 가장 넓은 줄과
 그 전체 화면 구성(1280 폭), 늘 보이는 화면 번역 단추, 무작위 이어 재생을 켜고 가장 긴 범위 이름을 보인 줄(창 모드·전체 화면)도 재고, 상태별 남은 폭(slack)과 더 줄여 확보할 수 있는 폭(reducible)을 결과 JSON에 남긴다.
 --real은 데스크톱 잠금 안에서 합성 영상과 실제 mpv, Windows 마우스·키 입력으로 단추 클릭, Tab 이동,
@@ -37,10 +37,11 @@ args = parser.parse_args()
 os.environ['QT_QPA_PLATFORM'] = 'offscreen' if args.offscreen else 'windows'
 
 from PySide6.QtCore import QEventLoop, QPoint, QTimer
-from PySide6.QtGui import QCursor, QFontDatabase, QGuiApplication
+from PySide6.QtGui import QCursor, QFontDatabase, QGuiApplication, QPainter
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 
+from my_video_manager.audio import AudioTrack
 from my_video_manager.core import AppCore, Command, CommandType, MediaInfo
 from my_video_manager.random_continuous_play import RandomPlayScope
 from my_video_manager.subtitles import TranscriberResult, TranscriptSegment
@@ -71,6 +72,12 @@ class Player:
 
     def __init__(self, surface):
         self.options, self.paused = (1, True), False
+        # 음량 팝업의 음성 트랙 목록(언어·제목·채널이 다 있는 트랙, 언어만, 이름 없는 트랙).
+        self.tracks = (AudioTrack(1, 1, 'jpn', '원어', '5.1', default=True, selected=True),
+                       AudioTrack(2, 2, 'kor', '한국어 더빙', '2ch'), AudioTrack(3, 3))
+
+    def audio_tracks(self):
+        return self.tracks
 
     def play(self, path, start, *, subtitle):
         pass
@@ -181,6 +188,7 @@ def offscreen(app, directory, result):
     assert core.playback_subtitle_language == 'original'
     # 화면 번역 단추가 더해진 1100 폭 일반 줄은 하이라이트 단추가 아이콘만 남아야 들어간다.
     check('plain', '원어 자막', compact=(page.point_button, page.range_button))
+    volume_popup(window, page, result)
     # 열린 구간('구간 끝내기')·목록 밖 긴 속도·자막 꺼짐·일시정지와 다듬은 자막이 함께 보이는 가장 넓은 창 모드 줄.
     # 1100 폭에서는 하이라이트 단추가 아이콘만 남아야 들어간다.
     window.core.toggle_subtitle_language()
@@ -215,6 +223,30 @@ def offscreen(app, directory, result):
     result['passed'].append('key-guide-close-button')
     reel(window, page, check)
     window.tray.quit()
+
+
+def volume_popup(window, page, result):
+    """음량 팝업(음량 막대·음소거·음량 평준화·음성 트랙 셋)을 단추 자리에 열어 찍는다. 화면 안에 들어가야 한다."""
+    page.reveal_bar()
+    menu = page.volume_menu
+    menu.popup(page.menu_anchor_point(menu))
+    settle()
+    panel = page.audio_panel
+    assert [button.text() for button in panel.track_buttons] == ['일본어 · 원어 · 5.1', '한국어 · 한국어 더빙 · 2ch',
+                                                                 '트랙 3'], [b.text() for b in panel.track_buttons]
+    assert panel.track_buttons[0].isChecked() and not panel.no_audio_label.isVisible()
+    assert window.screen().availableGeometry().contains(menu.geometry()), menu.geometry()
+    # 팝업은 따로 뜬 창이라 창 이미지 위에 팝업 자리대로 겹쳐 그린다.
+    shot = window.grab()
+    painter = QPainter(shot)
+    painter.drawPixmap(window.mapFromGlobal(menu.pos()), menu.grab())
+    painter.end()
+    image = args.output / 'playback-volume-popup.png'
+    assert shot.save(str(image))
+    menu.close()
+    settle()
+    result['passed'].append('volume-popup')
+    result['images'].append(str(image))
 
 
 def random_scope(window, page, check):

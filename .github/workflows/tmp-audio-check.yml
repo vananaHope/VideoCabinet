@@ -1,0 +1,56 @@
+# 임시: 음량·음성 트랙 작업 브랜치 확인용. 병합 전에 지운다.
+name: tmp audio check
+on:
+  push:
+    branches: [claude/project-thread-fdq4kb]
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    env:
+      PYTHONUTF8: '1'
+      PYTHONIOENCODING: utf-8
+    steps:
+      - shell: pwsh
+        run: Set-MpPreference -DisableRealtimeMonitoring $true
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.10'
+      - uses: astral-sh/setup-uv@v6
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: 준비
+        shell: pwsh
+        run: |
+          uv venv --python (python -c "import sys; print(sys.executable)") .venv
+          uv pip install --python .venv/Scripts/python.exe -e '.[dev]' pytest-timeout==2.4.0
+          cd frontend; npm ci --no-audit --no-fund; npm run build; cd ..
+          .venv/Scripts/python.exe scripts/install_libmpv.py
+          choco install ffmpeg -y --no-progress
+          New-Item -ItemType Directory -Force .local | Out-Null
+      - name: 해상도 1920x1080
+        shell: pwsh
+        run: |
+          .venv/Scripts/python.exe -c "import ctypes; from ctypes import wintypes; exec(open('.github/tmp/resolution.py').read())"
+      - name: 오프스크린 조작 줄
+        if: always()
+        shell: pwsh
+        run: .venv/Scripts/python.exe scripts/check_playback_controls.py --offscreen --output .local/playback-controls
+      - name: 실제 mpv 소리 왕복
+        if: always()
+        shell: pwsh
+        run: .venv/Scripts/python.exe .github/tmp/real_audio_probe.py
+      - name: 바뀐 테스트
+        if: always()
+        shell: pwsh
+        run: |
+          .venv/Scripts/python.exe -m pytest -n 2 -q -rfEs --timeout=300 --timeout-method=thread tests/test_playback_audio_ui.py tests/test_mpv_audio.py tests/test_key_bindings.py tests/test_playback_page_ui.py tests/test_emergency_hide_dialogs_ui.py tests/test_emergency_hide_ui.py tests/test_web_key_guide.py tests/test_playback_status_ui.py
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: shots
+          path: .local/playback-controls
