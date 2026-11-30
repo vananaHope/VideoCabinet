@@ -53,6 +53,13 @@ def set_type_role(widget, role):
     widget.setFont(font)
 
 
+def set_tabular_numbers(widget):
+    """숫자를 모두 같은 폭으로 그린다(웹 tabular-nums). 계속 바뀌는 시각 표시가 숫자마다 폭이 달라 흔들리지 않게 한다."""
+    font = widget.font()
+    font.setFeature(QFont.Tag("tnum"), 1)
+    widget.setFont(font)
+
+
 def _type_role_rules():
     return "".join(f"""
     *[typeRole="{role}"] {{ font-size: {role_pixels(role, 'size')}px; font-weight: {values['weight']}; }}"""

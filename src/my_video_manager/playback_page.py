@@ -19,7 +19,7 @@ from .key_display import display_keys
 from .qt_keys import key_name
 from .playback_help import REEL_MEANINGS, PlaybackHelp
 from .translation_kind import translation_task
-from .theme import playback_stylesheet, playback_font, set_type_role
+from .theme import playback_stylesheet, playback_font, set_tabular_numbers, set_type_role
 from .video_click import VideoClick, VideoClickJudge
 
 # 속도 단추 목록. ↑/↓ 키는 이 목록과 관계없이 MIN~MAX_PLAYBACK_SPEED를 0.25씩 움직인다.
@@ -172,6 +172,8 @@ class PlaybackPage(QWidget):
         self.pause_button = self._command_button("⏸", "일시정지", CommandType.TOGGLE_PAUSE)
         self.next_button = self._command_button("⏭", "다음 영상", CommandType.NEXT_VIDEO)
         self.position_label = QLabel("00:00:00.000 / 00:00:00.000")
+        # 재생 중 계속 바뀌는 숫자의 폭이 달라지면 오른쪽 단추가 좌우로 흔들리고, 좁은 창에서는 단추 글자가 줄었다 늘었다 한다.
+        set_tabular_numbers(self.position_label)
         # 무작위 이어 재생 켜기/끄기와, 켜져 있을 때 옆에 보이는 범위 이름 단추. 모아보기 중에는 숨긴다.
         # 🔀 뒤 VS15(︎)는 색 그림 문자 대신 글자 모양으로 그리게 해, 다른 기호 단추처럼 켜짐 색이 보이게 한다.
         self.random_button = self._command_button("🔀︎", "무작위 이어 재생", CommandType.TOGGLE_RANDOM_CONTINUOUS)
