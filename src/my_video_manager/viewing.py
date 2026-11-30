@@ -1,4 +1,8 @@
-"""시청 구간의 순수 계산과 저장. 재생 엔진/화면에 의존하지 않는다."""
+"""시청 구간의 순수 계산과 저장. 재생 엔진/화면에 의존하지 않는다.
+
+시청은 재생된 구간(intervals)과 오프닝·엔딩 건너뛰기 명령으로 넘긴 건너뛴 구간(skipped)을 따로 기록한다.
+다 봄·보다 만·틀어보기 판정의 비율은 둘의 합집합(counted_seconds)으로 계산하고, 시청 시간과 통계는 재생된 구간만 센다.
+"""
 
 from contextlib import nullcontext
 from dataclasses import dataclass, replace
@@ -36,9 +40,9 @@ class ViewingKind(str, Enum):
     GLANCE = "glance"
 
 
-def classify_viewing(played_seconds: float, duration: float, settings: ViewingSettings) -> ViewingKind:
-    """구간을 이미 센 호출자는 비율과 분류를 한 번만 계산한다."""
-    ratio = played_seconds / duration
+def classify_viewing(counted_seconds: float, duration: float, settings: ViewingSettings) -> ViewingKind:
+    """구간을 이미 센 호출자는 비율과 분류를 한 번만 계산한다. counted_seconds는 재생된 구간과 건너뛴 구간의 합집합 길이다."""
+    ratio = counted_seconds / duration
     if ratio >= settings.finished_ratio:
         return ViewingKind.FINISHED
     if ratio >= settings.abandoned_ratio:
@@ -76,17 +80,38 @@ class Viewing:
     ended_at: datetime | None = None
     intervals: tuple[tuple[float, float], ...] = ()
     last_position: float | None = None
+    # 오프닝·엔딩 건너뛰기 명령으로 넘긴 구간. 판정 비율에만 들어가고 시청 시간에는 들어가지 않는다.
+    skipped: tuple[tuple[float, float], ...] = ()
 
     @property
     def played_seconds(self) -> float:
         return sum(end - start for start, end in self.intervals)
 
     @property
+    def counted_seconds(self) -> float:
+        """판정에 쓰는 길이: 재생된 구간과 건너뛴 구간의 합집합. 겹쳐도 영상 길이를 넘지 않는다."""
+        return counted_seconds(self.intervals, self.skipped, self.duration)
+
+    @property
     def played_ratio(self) -> float:
-        return self.played_seconds / self.duration
+        return self.counted_seconds / self.duration
 
     def classify(self, settings: ViewingSettings) -> ViewingKind:
-        return classify_viewing(self.played_seconds, self.duration, settings)
+        return classify_viewing(self.counted_seconds, self.duration, settings)
+
+
+def counted_seconds(intervals, skipped, duration: float) -> float:
+    """재생된 구간과 건너뛴 구간의 합집합 길이."""
+    if not skipped:
+        return sum(end - start for start, end in intervals)
+    return sum(end - start for start, end in merge_intervals((*intervals, *skipped), duration))
+
+
+def skip_interval(viewing: Viewing, start: float, end: float) -> Viewing:
+    """건너뛰기 명령으로 넘긴 구간(start부터 end까지)을 더한다. 일반 탐색은 부르지 않는다."""
+    if viewing.ended_at is not None:
+        raise ValueError("이미 닫힌 시청입니다.")
+    return replace(viewing, skipped=merge_intervals((*viewing.skipped, (start, end)), viewing.duration))
 
 
 def report_position(viewing: Viewing, position: float, *, seeked: bool = False) -> Viewing:
@@ -144,6 +169,12 @@ class ViewingRecord(NamedTuple):
     started_at: str | datetime
     updated_at: str | datetime
     last_position: float | None
+    # 판정에 쓰는 재생된 구간 ∪ 건너뛴 구간의 길이. 없으면 played_seconds와 같다.
+    covered_seconds: float | None = None
+
+    @property
+    def counted_seconds(self) -> float:
+        return self.played_seconds if self.covered_seconds is None else self.covered_seconds
 
 
 @dataclass(frozen=True)
@@ -165,7 +196,7 @@ class _ViewingState:
     last_duration: float = 1.0
 
     def add(self, viewing: Viewing | ViewingRecord, settings: ViewingSettings) -> ViewingKind:
-        kind = classify_viewing(viewing.played_seconds, viewing.duration, settings)
+        kind = classify_viewing(viewing.counted_seconds, viewing.duration, settings)
         self.finished_count += kind == ViewingKind.FINISHED
         self.viewing_count += kind != ViewingKind.GLANCE
         self.has_abandoned = self.has_abandoned or kind == ViewingKind.ABANDONED
@@ -229,19 +260,27 @@ class ViewingRows:
             active = self.active.get(row["id"])
             if active is not None:
                 yield ViewingRecord(active.id, active.video_id, active.duration, active.played_seconds,
-                                    active.started_at, active.updated_at, active.last_position)
+                                    active.started_at, active.updated_at, active.last_position,
+                                    active.counted_seconds)
             else:
-                seconds = sum(end - start for start, end in json.loads(row["intervals"]))
+                intervals, skipped = json.loads(row["intervals"]), json.loads(row["skipped"])
+                seconds = sum(end - start for start, end in intervals)
+                covered = counted_seconds(intervals, skipped, row["duration"]) if skipped else seconds
                 yield ViewingRecord(row["id"], row["video_id"], row["duration"], seconds,
-                                    row["started_at"], row["updated_at"], row["last_position"])
+                                    row["started_at"], row["updated_at"], row["last_position"], covered)
 
 
 class ViewingRecorder:
     """공용 재생 수명주기와 시청 저장을 연결한다."""
 
-    def __init__(self, start, report, end):
-        self._start, self._report, self._end = start, report, end
+    def __init__(self, start, report, end, skip=None):
+        self._start, self._report, self._end, self._skip = start, report, end, skip
         self._viewing_id = None
+
+    def skipped(self, start: float, end: float) -> None:
+        """지금 시청에 건너뛴 구간을 남긴다. 기록하지 않는 재생이면 아무것도 하지 않는다."""
+        if self._viewing_id is not None and self._skip is not None:
+            self._skip(self._viewing_id, start, end)
 
     def playback_started(self, session, position):
         if session.record_viewing:
@@ -274,7 +313,8 @@ class ViewingStore:
                     updated_at TEXT NOT NULL,
                     ended_at TEXT,
                     intervals TEXT NOT NULL,
-                    last_position REAL
+                    last_position REAL,
+                    skipped TEXT NOT NULL DEFAULT '[]'
                 );
                 CREATE INDEX IF NOT EXISTS viewings_video ON viewings(video_id);
                 UPDATE viewings SET ended_at = updated_at WHERE ended_at IS NULL;
@@ -300,6 +340,10 @@ class ViewingStore:
         self._active[viewing_id] = replace(viewing, updated_at=self._clock())
         self.save_due()
 
+    def skip(self, viewing_id: int, start: float, end: float) -> None:
+        """진행 중인 시청에 건너뛴 구간을 더한다. 다음 저장 때 함께 저장한다."""
+        self._active[viewing_id] = skip_interval(self._require_active(viewing_id), start, end)
+
     def _require_active(self, viewing_id):
         if viewing_id not in self._active:
             raise ValueError("진행 중인 시청이 아닙니다.")
@@ -322,9 +366,11 @@ class ViewingStore:
 
     def _save(self, viewing):
         with self._connect() as db:
-            db.execute("UPDATE viewings SET updated_at=?, ended_at=?, intervals=?, last_position=? WHERE id=?",
+            db.execute("UPDATE viewings SET updated_at=?, ended_at=?, intervals=?, last_position=?, skipped=? "
+                       "WHERE id=?",
                        (viewing.updated_at.isoformat(), viewing.ended_at.isoformat() if viewing.ended_at else None,
-                        json.dumps(viewing.intervals), viewing.last_position, viewing.id))
+                        json.dumps(viewing.intervals), viewing.last_position, json.dumps(viewing.skipped),
+                        viewing.id))
 
     def list(self, video_id: int) -> tuple[Viewing, ...]:
         with self._connect() as db:
@@ -348,7 +394,7 @@ class ViewingStore:
             if not db.in_transaction:
                 db.execute("BEGIN")
             rows = db.execute(
-                "SELECT id, video_id, duration, intervals, started_at, updated_at, last_position "
+                "SELECT id, video_id, duration, intervals, started_at, updated_at, last_position, skipped "
                 "FROM viewings ORDER BY id").fetchall()
             active = dict(self._active)
         return ViewingRows(rows, active)
@@ -375,4 +421,5 @@ class ViewingStore:
             datetime.fromisoformat(row["updated_at"]),
             datetime.fromisoformat(row["ended_at"]) if row["ended_at"] else None,
             tuple(tuple(pair) for pair in json.loads(row["intervals"])), row["last_position"],
+            tuple(tuple(pair) for pair in json.loads(row["skipped"])),
         )

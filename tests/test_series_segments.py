@@ -207,7 +207,7 @@ def test_v14_library_migrates_keeping_episode_segments_as_direct(series):
     replace_with_frozen(core.database, 14)
     upgraded = open_core()
     assert upgraded.inspect_backup(upgraded.automatic_backups()[0]).db_version == 14
-    assert upgraded.create_backup(core.database.parent / "now.zip").metadata.db_version == LIBRARY_DB_VERSION == 15
+    assert upgraded.create_backup(core.database.parent / "now.zip").metadata.db_version == LIBRARY_DB_VERSION
     assert applied(upgraded, first) == [(OPENING, 60, 150, DIRECT)]
     apply_series(upgraded, second, (10, 20))
     assert applied(upgraded, first) == [(OPENING, 60, 150, DIRECT)]

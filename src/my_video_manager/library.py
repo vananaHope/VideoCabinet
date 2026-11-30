@@ -144,7 +144,7 @@ def _signature(path: Path) -> tuple[int, int]:
     return info.st_size, info.st_mtime_ns
 
 
-LIBRARY_DB_VERSION = 15
+LIBRARY_DB_VERSION = 16
 
 
 def migrate_library(db, *, before_upgrade=None) -> None:
@@ -273,6 +273,12 @@ def migrate_library(db, *, before_upgrade=None) -> None:
             from .segments import migrate_series_segments
             migrate_series_segments(db)
             db.execute("PRAGMA user_version = 15")
+        if version < 16:
+            # 시청의 건너뛴 구간(오프닝·엔딩 건너뛰기). 기존 시청은 건너뛴 구간이 없다. 시청 표는 ViewingStore가
+            # 이전 단계 밖에서 만들므로(처음 만들 때 이 열을 넣는다) 이미 있는 표에만 열을 더한다.
+            if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='viewings'").fetchone():
+                db.execute("ALTER TABLE viewings ADD COLUMN skipped TEXT NOT NULL DEFAULT '[]'")
+            db.execute("PRAGMA user_version = 16")
         db.commit()
     except BaseException:
         db.rollback()

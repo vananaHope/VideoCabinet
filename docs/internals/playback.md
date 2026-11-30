@@ -13,6 +13,8 @@
 `SegmentSkip.end`가 넘어갈 시각이고, `reaches_end`면 화면이 영상 끝으로 탐색한 뒤 영상 끝(EOF)과 같은 무작위 이어 재생 흐름을
 태웁니다(`MainWindow.skip_segment`). 모아보기와 `record_viewing=False` 재생에서는 둘 다 `None`입니다. 화면은 위치 보고마다
 `show_position`에서 단추를 갱신하고, 키·단추는 같은 명령 `CommandType.SKIP_SEGMENT`(기본 키 S)를 씁니다.
+`skip_segment()`는 지금 위치부터 넘어갈 자리까지를 지금 시청의 건너뛴 구간(`Viewing.skipped`)으로 남깁니다(`ViewingRecorder.skipped`).
+다 봄 판정은 재생된 구간과 이 구간의 합집합을 쓰고, 시청 시간은 재생된 구간만 셉니다. 일반 탐색은 건너뛴 구간을 남기지 않습니다.
 
 시리즈 구간은 복사하지 않고 상속으로 풉니다. 화의 구간은 종류마다 그 화의 기록(`episode_segments`: 직접 정함 또는 `absent = 1`인
 이 화에는 없음)이 있으면 그것을, 없으면 시리즈의 `series_segments`를 씁니다(`segment_states(video_id)`가 출처와 시리즈 구간을 함께
