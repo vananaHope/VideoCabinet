@@ -51,3 +51,19 @@ python $HOME/.agent-orchestra/bin/desktop_lock.py run --owner issue-235 -- .venv
 
 offscreen은 1100×720 위젯 이미지만 `.local/issue-235/`에 저장합니다. 실창 검사는 지정 라이브러리를 읽어
 짧은 서로 다른 영상 두 편의 실제 mpv 끝 → 다음, PgUp/PgDn, Esc 복귀와 마지막 영상 선택을 검사하며 화면을 캡처하지 않습니다.
+
+## 소리(음량·음소거·음량 평준화·음성 트랙)
+
+영상마다 mpv 엔진을 새로 만들므로 소리 상태는 엔진이 아니라 `AppCore.audio`(`audio.py`의 `PlaybackAudio`)가 가집니다.
+음량(`playback.volume`, 0~100)과 음량 평준화(`playback.loudness_normalization`)는 `Settings`에 저장하고, 음소거는 코어 메모리에만 둡니다.
+`MainWindow.create_player`가 새 엔진마다 `apply_audio`로 세 값을 넣으므로 다음 영상·모아보기 항목·긴급 탈출 뒤에도 이어집니다.
+플레이어 어댑터 계약은 `set_volume`·`set_muted`·`set_loudness_normalization`·`audio_tracks`·`select_audio_track`·`prefer_audio_track`이며,
+화면은 `getattr`로 불러 이 메서드가 없는 가짜 플레이어도 그대로 동작합니다.
+
+음량 평준화는 이름 붙인 mpv 오디오 필터(`@mvm-loudness:lavfi=[dynaudnorm=...]`)를 `af add`/`af remove`로 더하고 빼서
+배속의 음높이 보정 같은 다른 필터를 건드리지 않습니다. 앞을 내다보는 창이 짧은 값을 쓰며, 지연이 큰 단일 통과 `loudnorm`은 쓰지 않습니다.
+
+음성 트랙 선택은 `audio_track_choices`(영상별)와 `series_audio_track_choices`(시리즈 마지막 선택) 테이블에 순서·언어·제목으로 저장합니다.
+테이블은 `AudioTrackMemory`가 만들 때 `CREATE TABLE IF NOT EXISTS`로 더하므로 라이브러리 버전은 그대로이고, 예전 백업을 복원하면 기록이 없을 뿐입니다.
+재생 전에 `core.audio_track_chooser(video_id)`가 DB를 읽어 고르기 함수를 만들고, 엔진은 `file-loaded`에서 트랙 목록으로 그 함수를 불러 `aid`를 정합니다.
+같은 영상의 기록은 순서로, 시리즈 마지막 선택은 언어+제목, 언어, 순서 차례로 맞추며(`match_audio_track`), 맞는 트랙이 없으면 파일 기본 트랙을 둡니다.
