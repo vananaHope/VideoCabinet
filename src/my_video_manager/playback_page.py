@@ -240,6 +240,9 @@ class PlaybackPage(QWidget):
         self.volume_button = VolumeButton("", "음량", self.wheel_volume)
         self.volume_button.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
         set_tabular_numbers(self.volume_button)  # 음량 숫자가 바뀌어도 단추 폭이 흔들리지 않는다.
+        # 속도 단추와 달리 메뉴 화살표를 그리지 않는다. 가장 넓은 줄(1100 폭 무작위 범위)에 들어갈 폭을 아낀다.
+        self.volume_button.setObjectName("volumeButton")
+        self.volume_button.setStyleSheet("QToolButton#volumeButton::menu-indicator { image: none; width: 0px; }")
         self.audio_panel = AudioPanel()
         self.audio_panel.volume_changed.connect(lambda volume: self.change_audio(self.core.audio.set_volume, volume))
         self.audio_panel.mute_toggled.connect(lambda muted: self.change_audio(self.core.audio.set_muted, muted))
