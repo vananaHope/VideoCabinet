@@ -134,6 +134,8 @@ class PlaybackPage(QWidget):
         # 음성 트랙 바꾸기가 바꾼 트랙의 재생 상태 표시 문구.
         self._track_status = None
         self._volume_keys = ""
+        # 음량 팝업의 트랙 목록을 그린 엔진과 재생 항목. 그 사이 영상이 바뀌었으면 목록의 트랙을 쓰지 않는다.
+        self._audio_panel_source = None
         # 화면 자막 영역을 끄는 덮개. 정하는 동안만 있다.
         self.region_selector = None
         # 화면 번역 자막의 켬·끔과 지금 엔진에 그린 띠. 재생 화면을 떠나면(end_playback) 처음 상태로 돌아간다.
@@ -983,6 +985,7 @@ class PlaybackPage(QWidget):
     def show_audio_panel(self):
         """팝업을 열 때 지금 음량·음소거·평준화와 지금 영상의 음성 트랙을 그린다."""
         audio = self.core.audio
+        self._audio_panel_source = (self.shell.player, self.core.playback.session)
         self.audio_panel.show_state(audio.volume, audio.muted, audio.loudness_normalization, self.audio_tracks())
 
     def flash(self, status):
@@ -1013,7 +1016,13 @@ class PlaybackPage(QWidget):
         self.press(Command(CommandType.CHANGE_VOLUME, step * steps))
 
     def choose_audio_track(self, track):
-        """음량 팝업의 트랙 목록. 재생 위치는 그대로 두고 바꾸며, 고른 트랙을 영상에 기억한다."""
+        """음량 팝업의 트랙 목록. 재생 위치는 그대로 두고 바꾸며, 고른 트랙을 영상에 기억한다.
+
+        팝업이 열린 사이 자동 전환(무작위 이어 재생·모아보기)으로 영상이 바뀌었으면 이전 영상의 트랙이므로 버린다.
+        """
+        if self._audio_panel_source != (self.shell.player, self.core.playback.session):
+            self.volume_menu.close()
+            return
         if self.select_audio_track(track):
             self.flash(self.audio_track_status(track, len(self.audio_tracks())))
 

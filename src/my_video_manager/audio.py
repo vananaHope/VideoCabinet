@@ -158,6 +158,7 @@ class AudioTrackMemory:
 
     영상 id는 파일 내용으로 정해지므로 이름을 바꾸거나 옮겨도 기록이 따라간다.
     시리즈 값은 화마다 복사하지 않고, 직접 고른 기록이 없는 화를 틀 때 맞춰 쓴다.
+    시리즈가 지워지면 그 선택도 지워진다(지운 시리즈 id를 새 시리즈가 다시 써도 옛 선택이 따라가지 않는다).
     """
 
     def __init__(self, connect: Callable):
@@ -168,7 +169,7 @@ class AudioTrackMemory:
                     video_id INTEGER PRIMARY KEY REFERENCES videos(id),
                     track_order INTEGER NOT NULL, language TEXT, title TEXT);
                 CREATE TABLE IF NOT EXISTS series_audio_track_choices (
-                    series_id INTEGER PRIMARY KEY,
+                    series_id INTEGER PRIMARY KEY REFERENCES series(id) ON DELETE CASCADE,
                     track_order INTEGER NOT NULL, language TEXT, title TEXT);
             """)
 

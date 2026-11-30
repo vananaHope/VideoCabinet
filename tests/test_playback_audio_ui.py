@@ -562,3 +562,36 @@ def test_episode_removed_from_series_keeps_only_its_own_choice(make_window):
     key(window, Qt.Key.Key_A)
     assert play(window, 1).selected_title() == "더빙"
     assert play(window, 3).selected_title() == "원어"
+
+
+def test_track_from_popup_opened_on_previous_video_is_ignored(make_window):
+    Player.tracks = {"강의 01강.mkv": (JPN, KOR), "강의 02강.mkv": (KOR, JPN)}
+    window = make_window()
+    play(window)
+    page = window.playback_page
+    page.show_audio_panel()
+    stale = page.audio_panel.track_buttons[1]
+    # 팝업이 열린 채로 다음 영상으로 자동 전환된 것과 같다.
+    second = play(window, 1)
+    stale.click()
+    assert second.selected_title() == "더빙"
+    window.end_playback()
+    assert play(window, 1).selected_title() == "더빙"
+    assert play(window, 0).selected_title() == "원어"
+
+
+def test_deleted_series_choice_does_not_follow_a_reused_series_id(make_window):
+    Player.tracks = {name: (JPN, KOR) for name in SERIES}
+    window = series_window(make_window)
+    core = window.core
+    play(window, 0)
+    key(window, Qt.Key.Key_A)
+    window.end_playback()
+    old = core.series_for_video(sorted(core.videos(), key=lambda video: video.title)[0].id)
+    # 자동 묶기(regroup)가 더는 맞지 않는 시리즈를 지우는 것과 같다.
+    with core._connect() as db:
+        db.execute("DELETE FROM series WHERE id=?", (old.id,))
+    ordered = sorted(core.videos(), key=lambda video: video.title)
+    created = core.create_series("새 시리즈", (ordered[2].id, ordered[3].id))
+    assert created.id == old.id
+    assert play(window, 2).selected_title() == "원어"
