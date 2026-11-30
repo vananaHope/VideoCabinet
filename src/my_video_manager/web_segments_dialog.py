@@ -9,6 +9,7 @@ from .time_display import timestamp
 
 SERIES_NOTE = '채운 종류는 시리즈 구간이 되고, 비운 종류의 시리즈 구간은 지웁니다. 직접 정한 화는 그대로입니다.'
 VIDEO_NOTE = "이 화에서 고친 종류는 직접 정함이 되어 시리즈 구간을 바꿔도 그대로입니다."
+AUTO_SKIP_NOTE = '구간에 들어서면 단추를 누르지 않아도 넘어갑니다. 넘어간 직후 몇 초 동안 건너뛰기 키나 단추로 되돌릴 수 있습니다.'
 CHANGE_WORDS = {'add': '정하면', 'update': '바꾸면', 'delete': '지우면'}
 
 
@@ -46,6 +47,9 @@ def snapshot(core, video_id):
     return dict(segments=rows, position=position, maximum=video.duration,
                 series_label=f'시리즈 전체 · {series.name}' if series is not None else '',
                 series_note=SERIES_NOTE if series is not None else '',
+                auto_skip_label='자동으로 건너뛰기 · ' + (f"'{series.name}' 시리즈의 모든 화" if series is not None
+                                                        else '이 영상'),
+                auto_skip_note=AUTO_SKIP_NOTE,
                 description=f"'{video.title}' · 지금 위치 {timestamp(position)}. 시작과 끝을 '지금' 단추로 찍거나 "
                             '초로 입력하세요. 엔딩은 영상 끝에서 센 시간으로 저장합니다. 비운 종류는 건너뛰지 않습니다.')
 

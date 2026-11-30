@@ -194,7 +194,7 @@ class AppCore:
         }
         self._viewings = ViewingStore(self._connect, clock, viewing_settings or ViewingSettings())
         self._viewing_recorder = ViewingRecorder(self._start_viewing, self._viewings.report, self._viewings.end,
-                                                 self._viewings.skip)
+                                                 self._viewings.skip, self._viewings.unskip)
         self.playback.subscribe(self._viewing_recorder)
         self._translation_sources = TranslationSources()
         self._queue_order = QueueOrder(self._connect, sources=self._translation_sources)
@@ -616,8 +616,26 @@ class AppCore:
         self._segments.apply_series(video_id, changes, expected=expected_impact)
 
     def segment_skip(self) -> SegmentSkip | None:
-        """지금 재생 위치에서 보일 건너뛰기 단추. 구간 밖, 모아보기, 기록하지 않는 재생이면 None이다."""
+        """지금 재생 위치에서 보일 단추. 자동 건너뛰기 직후 몇 초는 되돌리기(action="undo"), 구간 안이면 건너뛰기다.
+        구간 밖, 모아보기, 기록하지 않는 재생이면 None이다."""
         return self._segments.current()
+
+    def segment_auto_skip(self, video_id: int) -> bool:
+        """이 화에 오프닝·엔딩 자동 건너뛰기가 켜져 있는지(시리즈에 속한 화는 시리즈 설정, 밖이면 영상 설정). 기본은 꺼짐."""
+        return self._segments.auto_skip(video_id)
+
+    def set_segment_auto_skip(self, video_id: int, enabled: bool) -> None:
+        """이 화가 따르는 자동 건너뛰기 설정을 켜거나 끈다. 시리즈에 속한 화면 그 시리즈의 모든 화에 적용된다."""
+        self._segments.set_auto_skip(video_id, enabled)
+
+    def auto_skip_due(self) -> SegmentSkip | None:
+        """위치 보고 뒤에 부른다. 자동으로 넘길 구간이면 넘어갈 자리(action="auto")를 돌려주고 건너뛴 구간을 남긴다.
+        탐색은 화면이 한다. 자동 건너뛰기가 꺼졌거나, 탐색으로 들어온 구간이거나, 이번 재생에서 이미 넘기거나 되돌린 구간이면
+        None이다. 재생 시작 위치가 오프닝 안이면 오프닝 끝으로 넘긴다. 긴급 탈출로 보류된 동안 화면은 부르지 않는다."""
+        skip = self._segments.auto_due()
+        if skip is not None:
+            self._viewing_recorder.skipped(self.playback.position, skip.end)
+        return skip
 
     def skip_segment(self) -> SegmentSkip | None:
         """오프닝·엔딩 건너뛰기 명령. 넘어갈 자리를 돌려주고 탐색은 화면이 한다. 구간 밖이면 None이다.
@@ -625,9 +643,15 @@ class AppCore:
         reaches_end면 영상 끝에 닿은 것과 같은 흐름(무작위 이어 재생이면 다음 영상, 아니면 마지막 장면에서 멈춤)을 탄다.
         지금 위치부터 넘어갈 자리까지를 지금 시청의 건너뛴 구간으로 남긴다(다 봄 판정에만 들어가고 시청 시간에는 들어가지
         않는다). 일반 탐색은 건너뛴 구간을 남기지 않는다.
+        자동 건너뛰기 직후의 되돌리기(action="undo")면 구간 시작을 돌려주고 남긴 건너뛴 구간을 지운다. 그 구간은 이번 재생에서
+        다시 자동으로 넘기지 않는다.
         """
         skip = self._segments.skip()
-        if skip is not None:
+        if skip is None:
+            return None
+        if skip.action == "undo":
+            self._viewing_recorder.unskipped(skip.start, self.playback.position)
+        else:
             self._viewing_recorder.skipped(self.playback.position, skip.end)
         return skip
 

@@ -16,6 +16,14 @@
 `skip_segment()`는 지금 위치부터 넘어갈 자리까지를 지금 시청의 건너뛴 구간(`Viewing.skipped`)으로 남깁니다(`ViewingRecorder.skipped`).
 다 봄 판정은 재생된 구간과 이 구간의 합집합을 쓰고, 시청 시간은 재생된 구간만 셉니다. 일반 탐색은 건너뛴 구간을 남기지 않습니다.
 
+자동 건너뛰기 설정은 `segment_auto_skip`·`set_segment_auto_skip(video_id, enabled)`(시리즈에 속한 화는 시리즈, 밖이면 영상)입니다.
+`Segments`는 리스너로 위치 보고마다 구간 출입을 따라가며, 재생으로 들어선 구간(시작 위치가 오프닝 안인 경우 포함)을 자동 대상으로
+기억합니다. 탐색으로 들어온 구간은 나갈 때까지 대상이 아니고, 이번 재생에서 넘기거나 되돌린 종류는 다시 대상이 되지 않습니다.
+화면은 위치 동기화(`MainWindow.sync_position`)마다 보고를 반영한 뒤 `auto_skip_due()`를 부르고, 받은 `SegmentSkip(action="auto")`을
+`skip_segment`와 같은 탐색·EOF 흐름으로 처리합니다(모아보기 자동 전환과 같은 자리). 긴급 탈출 보류(`TransitionHold`) 동안에는 부르지
+않으며 탐색은 재생을 재개하지 않습니다. 넘어간 자리부터 `UNDO_SECONDS`(5초) 재생하기 전까지 `segment_skip()`은 `action="undo"`
+(구간 시작으로)이고, `skip_segment()`는 그때 남긴 건너뛴 구간을 지웁니다(`ViewingRecorder.unskipped`).
+
 시리즈 구간은 복사하지 않고 상속으로 풉니다. 화의 구간은 종류마다 그 화의 기록(`episode_segments`: 직접 정함 또는 `absent = 1`인
 이 화에는 없음)이 있으면 그것을, 없으면 시리즈의 `series_segments`를 씁니다(`segment_states(video_id)`가 출처와 시리즈 구간을 함께
 돌려줍니다). `mark_segment_absent`는 시리즈에 속한 화만 받고, `clear_segment`는 그 화의 기록을 지워 시리즈 따르기로 되돌립니다.

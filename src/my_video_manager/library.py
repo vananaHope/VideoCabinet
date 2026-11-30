@@ -144,7 +144,7 @@ def _signature(path: Path) -> tuple[int, int]:
     return info.st_size, info.st_mtime_ns
 
 
-LIBRARY_DB_VERSION = 16
+LIBRARY_DB_VERSION = 17
 
 
 def migrate_library(db, *, before_upgrade=None) -> None:
@@ -279,6 +279,11 @@ def migrate_library(db, *, before_upgrade=None) -> None:
             if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='viewings'").fetchone():
                 db.execute("ALTER TABLE viewings ADD COLUMN skipped TEXT NOT NULL DEFAULT '[]'")
             db.execute("PRAGMA user_version = 16")
+        if version < 17:
+            # 오프닝·엔딩 자동 건너뛰기 설정(시리즈마다, 시리즈 밖 영상은 영상마다). 기존 라이브러리는 모두 꺼짐이다.
+            from .segments import migrate_segment_auto_skip
+            migrate_segment_auto_skip(db)
+            db.execute("PRAGMA user_version = 17")
         db.commit()
     except BaseException:
         db.rollback()

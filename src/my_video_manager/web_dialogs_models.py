@@ -165,6 +165,7 @@ class DialogModel:
             from .web_segments_dialog import initial_values
             self.values['segments'] = initial_values(self.core, context['video_id'])
             self.values['series'] = False
+            self.values['auto_skip'] = self.core.segment_auto_skip(context['video_id'])
         elif kind == 'video-exclude':
             video = self.core.video(context['video_id'])
             def exclude():
@@ -408,7 +409,8 @@ class DialogModel:
                     choices=[], values=self.values.copy(), maximum=0.0, locked=False, warning='',
                     confirmation=self.confirmation, confirm_title=self.confirm_title, confirm_destructive=self.confirm_destructive, translation=None, network_busy=False, information=self.information,
                     series_label='', series_note='', series_information='', series_move_information='',
-                    move_language='', move_information='', segments=[], position=0.0)
+                    move_language='', move_information='', segments=[], position=0.0, auto_skip_label='',
+                    auto_skip_note='')
         if kind == 'tags':
             highlight = ctx.get('highlight_id')
             tags = c.highlight_tags(highlight) if highlight is not None else c.video_tags(ctx['video_id'])
@@ -569,6 +571,8 @@ class DialogModel:
         c, video_id = self.core, self.context['video_id']
 
         def done():
+            if isinstance(data.get('auto_skip'), bool):
+                c.set_segment_auto_skip(video_id, data['auto_skip'])
             self.owner.window.statusBar().showMessage('오프닝·엔딩 구간을 저장했습니다.')
             self.owner.pop(accepted=True)
         if not (data.get('series') is True and c.series_for_video(video_id) is not None):

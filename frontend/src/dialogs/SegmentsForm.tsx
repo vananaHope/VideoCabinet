@@ -1,13 +1,15 @@
 import type { DialogData, DialogValues, SegmentRowData, SegmentValuesData } from '@/bridge-types'
 import { Button } from '@/components/ui/button'
+import { Checkbox } from '@/components/ui/checkbox'
 import { Input } from '@/components/ui/input'
 import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group'
 
-type SegmentValues = Pick<DialogValues, 'segments' | 'series'>
+type SegmentValues = Pick<DialogValues, 'segments' | 'series' | 'auto_skip'>
 
 /** 오프닝·엔딩 구간 표시 창: 종류마다 시작·끝(초)을 입력하거나 '지금' 단추로 지금 재생 위치를 찍는다. 둘 다 비우면 건너뛰지 않는다.
  *  시리즈에 속한 화(data.series_label)는 적용 범위(이 화만 / 시리즈 전체)를 고르고, 이 화만일 때 종류마다
- *  "이 화에는 없음"과 "시리즈 따르기로 되돌리기"를 쓴다. 칸을 고치면 그 종류는 시리즈를 따르지 않는다. */
+ *  "이 화에는 없음"과 "시리즈 따르기로 되돌리기"를 쓴다. 칸을 고치면 그 종류는 시리즈를 따르지 않는다.
+ *  맨 아래 자동 건너뛰기는 시리즈에 속한 화면 시리즈 설정, 밖이면 영상 설정이다(이름에 범위가 들어 있다). */
 export function SegmentsForm({ data, values, update }: {
   data: DialogData; values: SegmentValues; update: (patch: Partial<SegmentValues>) => void
 }) {
@@ -44,6 +46,12 @@ export function SegmentsForm({ data, values, update }: {
         </div>
       </div>
     })}
+    {data.auto_skip_label && <div className="space-y-1">
+      <label className="flex min-w-0 items-start gap-2 text-body"><Checkbox className="mt-0.5" checked={values.auto_skip}
+        onCheckedChange={checked => update({ auto_skip: checked === true })} />
+        <span className="min-w-0 break-words">{data.auto_skip_label}</span></label>
+      {data.auto_skip_note && <p className="break-words pl-6 text-label text-muted-foreground">{data.auto_skip_note}</p>}
+    </div>}
   </div>
 }
 

@@ -89,6 +89,19 @@ def test_skipped_ranges_survive_restart_and_backup_restore(marked, tmp_path):
     assert restored.viewing_status(first).finished and restored.viewings(second) == ()
 
 
+def test_backup_during_playback_keeps_the_unsaved_skipped_range(marked, tmp_path):
+    core, open_core, (first, _, _) = marked
+    core.switch_to(first, start=0)
+    core.playback.report(10)
+    core.skip_segment()  # 저장 주기 전이라 건너뛴 구간은 아직 메모리에만 있다.
+    archive = core.create_backup(tmp_path / "playing.zip")
+    core.end_playback()
+    reopened = open_core()
+    reopened.request_backup_restore(archive.path)
+    assert apply(reopened.database).status == "applied"
+    assert open_core().viewings(first)[0].skipped == ((10, 90),)
+
+
 def test_v15_library_migrates_existing_viewings_without_skipped_ranges(marked):
     core, open_core, (first, second, _) = marked
     play(core, first, skip=False)
@@ -97,7 +110,7 @@ def test_v15_library_migrates_existing_viewings_without_skipped_ranges(marked):
         assert "skipped" not in [row[1] for row in db.execute("PRAGMA table_info(viewings)")]
     upgraded = open_core()
     assert upgraded.inspect_backup(upgraded.automatic_backups()[0]).db_version == 15
-    assert upgraded.create_backup(core.database.parent / "now.zip").metadata.db_version == LIBRARY_DB_VERSION == 16
+    assert upgraded.create_backup(core.database.parent / "now.zip").metadata.db_version == LIBRARY_DB_VERSION
     viewing, = upgraded.viewings(first)
     assert (viewing.played_seconds, viewing.skipped) == (1240, ())
     assert upgraded.viewing_status(first).abandoned

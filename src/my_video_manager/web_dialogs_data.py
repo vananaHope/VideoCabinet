@@ -46,8 +46,9 @@ class DialogValues(TypedDict):
     key: str
     # 화면 자막 영역의 "시리즈 전체에 적용" 선택지. 오프닝·엔딩 구간 표시 창에서는 적용 범위(켜면 시리즈 전체)다.
     series: bool
-    # 오프닝·엔딩 구간 표시 창의 종류별 시작·끝.
+    # 오프닝·엔딩 구간 표시 창의 종류별 시작·끝과 자동 건너뛰기(시리즈에 속한 화는 시리즈 설정, 밖이면 영상 설정).
     segments: list[SegmentValuesData]
+    auto_skip: bool
 
 
 class DialogData(TypedDict):
@@ -95,6 +96,9 @@ class DialogData(TypedDict):
     # 오프닝·엔딩 구간 표시 창: 종류별 행과 "지금 위치" 단추가 쓸 지금 재생 위치(초). maximum은 영상 길이다.
     segments: list[SegmentRowData]
     position: float
+    # 오프닝·엔딩 구간 표시 창의 자동 건너뛰기 선택지 이름(적용 범위 포함)과 그 아래 안내.
+    auto_skip_label: str
+    auto_skip_note: str
 
 
 class DialogSnapshot(TypedDict):
@@ -107,4 +111,4 @@ def row(identifier, title, detail='', status='', start=0, end=None):
 
 def values(**updates):
     return {**dict(name='', text='', start=0.0, end=0.0, range=False, choice='', members=[], selections=[], fallback=False, key_action="keep", key="", series=False,
-                 segments=[]), **updates}
+                 segments=[], auto_skip=False), **updates}
