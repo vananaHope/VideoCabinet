@@ -242,10 +242,12 @@ class Segments:
 
     def _reset_run(self) -> None:
         """한 번의 재생 동안의 자동 건너뛰기 상태."""
-        self._done: set[SegmentKind] = set()  # 이번 재생에서 자동으로 넘겼거나 되돌린 종류(다시 자동으로 넘기지 않는다)
+        self._done: set[SegmentKind] = set()  # 이번 재생에서 넘겼거나 되돌린 종류(다시 자동으로 넘기지 않는다)
         self._due: SegmentKind | None = None  # 재생으로 들어서 자동으로 넘길 구간
         self._seeked_into: SegmentKind | None = None  # 사용자가 탐색으로 들어온 구간(나갈 때까지 넘기지 않는다)
         self._undo: tuple[Segment, float] | None = None  # 자동으로 넘긴 구간과 넘어간 자리(되돌리기를 받는 동안)
+        # 재생 시작 위치. 엔진이 처음 불러올 때 시작 위치를 탐색 보고로 한 번 더 보내므로 그 보고는 탐색으로 치지 않는다.
+        self._start: float | None = None
 
     def _duration(self, db, video_id) -> float:
         row = db.execute("SELECT duration FROM videos WHERE id=?", (video_id,)).fetchone()
@@ -507,11 +509,15 @@ class Segments:
         skip = self.current()
         if skip is not None and skip.action == "undo":
             self._undo, self._due = None, None
+        elif skip is not None:
+            # 손으로 넘긴 구간도 이번 재생에서는 다시 자동으로 넘기지 않는다.
+            self._done.add(skip.kind)
+            self._due = None
         return skip
 
     def auto_due(self) -> SegmentSkip | None:
         """자동으로 넘길 구간. 자동 건너뛰기가 켜진 화에서 재생으로 구간에 들어섰고(시작 위치가 오프닝 안인 경우 포함) 이번
-        재생에서 아직 넘기거나 되돌리지 않은 구간이면 돌려주고 넘긴 것으로 친다. 탐색은 화면이 한다."""
+        재생에서 아직 (자동이든 손으로든) 넘기거나 되돌리지 않은 구간이면 돌려주고 넘긴 것으로 친다. 탐색은 화면이 한다."""
         playing = self._playing()
         due, self._due = self._due, None
         if playing is None or due is None or not playing[3] or due in self._done:
@@ -541,8 +547,12 @@ class Segments:
         self._cached = None
         self._reset_run()
         self._follow(position, seeked=False, started=True)
+        self._start = position
 
     def playback_position(self, session, position, seeked):
+        start, self._start = self._start, None
+        if seeked and start is not None and abs(position - start) <= END_TOLERANCE:
+            return  # 처음 불러온 자리의 기준 보고다(사용자 탐색이 아니다).
         self._follow(position, seeked=seeked)
 
     def playback_ended(self, session, position):

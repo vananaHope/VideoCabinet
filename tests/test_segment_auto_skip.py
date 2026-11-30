@@ -76,6 +76,29 @@ def test_starting_inside_the_opening_jumps_to_the_main_part(auto):
     assert core.auto_skip_due() is None and report(core, 1330) is None
 
 
+def test_the_engine_reporting_the_start_position_as_a_seek_keeps_the_opening_due(auto):
+    core, _, (first, _, _), _ = auto
+    # 엔진은 처음 불러온 자리를 탐색 보고로 한 번 더 보낸다. 그것은 사용자 탐색이 아니다.
+    core.switch_to(first, start=90)
+    skip = report(core, 90, seeked=True) or report(core, 91)
+    assert (skip.kind, skip.end, skip.action) == (OPENING, 150, "auto")
+    core.end_playback()
+    core.switch_to(first, start=0)
+    assert report(core, 0, seeked=True) is None and report(core, 30) is None
+    assert report(core, 61).action == "auto"
+
+
+def test_a_segment_skipped_by_hand_is_not_auto_skipped_again_in_the_same_playback(auto):
+    core, _, (first, _, _), _ = auto
+    core.switch_to(first, start=0)
+    report(core, 30)
+    report(core, 100, seeked=True)
+    assert core.skip_segment().end == 150
+    report(core, 150, seeked=True)
+    assert report(core, 30, seeked=True) is None
+    assert report(core, 50, 61, 70) is None and core.segment_skip().action == "skip"
+
+
 def test_undo_right_after_an_auto_skip_returns_to_the_segment_start_and_keeps_it(auto):
     core, _, (first, _, _), _ = auto
     core.switch_to(first, start=0)
