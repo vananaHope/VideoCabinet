@@ -144,3 +144,17 @@ def test_absent_kind_stays_absent_when_saved_unchanged_without_a_series_segment(
     assert [(s.kind, s.origin) for s in core.segment_states(first)][1] == (ENDING, SegmentOrigin.ABSENT)
     core.apply_series_segments(second, {OPENING: (10, 40), ENDING: (100, 120)})
     assert [s.kind for s in core.segments(first)] == [OPENING]
+
+
+def test_auto_skip_choice_names_its_scope_and_is_saved(window):
+    core, dialogs, seen = window.core, window.web_host.dialogs, []
+    first, second = (video.id for video in core.videos())
+    series = core.series_for_video(first)
+
+    def turn_on():
+        data = state(dialogs)
+        seen.append((data['auto_skip_label'], data['values']['auto_skip']))
+        act(dialogs, 'save', series=False, auto_skip=True, segments=data['values']['segments'])
+    open_dialog(window, turn_on)
+    assert seen == [(f"자동으로 건너뛰기 · '{series.name}' 시리즈의 모든 화", False)]
+    assert core.segment_auto_skip(first) and core.segment_auto_skip(second)

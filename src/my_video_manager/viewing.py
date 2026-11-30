@@ -107,6 +107,16 @@ def counted_seconds(intervals, skipped, duration: float) -> float:
     return sum(end - start for start, end in merge_intervals((*intervals, *skipped), duration))
 
 
+def unskip_interval(viewing: Viewing, start: float, end: float) -> Viewing:
+    """건너뛴 구간에서 start부터 end까지를 뺀다(자동 건너뛰기를 되돌렸다)."""
+    if viewing.ended_at is not None:
+        raise ValueError("이미 닫힌 시청입니다.")
+    kept = []
+    for first, second in viewing.skipped:
+        kept.extend(part for part in ((first, min(second, start)), (max(first, end), second)) if part[0] < part[1])
+    return replace(viewing, skipped=tuple(kept))
+
+
 def skip_interval(viewing: Viewing, start: float, end: float) -> Viewing:
     """건너뛰기 명령으로 넘긴 구간(start부터 end까지)을 더한다. 일반 탐색은 부르지 않는다."""
     if viewing.ended_at is not None:
@@ -273,9 +283,14 @@ class ViewingRows:
 class ViewingRecorder:
     """공용 재생 수명주기와 시청 저장을 연결한다."""
 
-    def __init__(self, start, report, end, skip=None):
-        self._start, self._report, self._end, self._skip = start, report, end, skip
+    def __init__(self, start, report, end, skip=None, unskip=None):
+        self._start, self._report, self._end, self._skip, self._unskip = start, report, end, skip, unskip
         self._viewing_id = None
+
+    def unskipped(self, start: float, end: float) -> None:
+        """지금 시청의 건너뛴 구간에서 start부터 end까지를 뺀다."""
+        if self._viewing_id is not None and self._unskip is not None:
+            self._unskip(self._viewing_id, start, end)
 
     def skipped(self, start: float, end: float) -> None:
         """지금 시청에 건너뛴 구간을 남긴다. 기록하지 않는 재생이면 아무것도 하지 않는다."""
@@ -343,6 +358,9 @@ class ViewingStore:
     def skip(self, viewing_id: int, start: float, end: float) -> None:
         """진행 중인 시청에 건너뛴 구간을 더한다. 다음 저장 때 함께 저장한다."""
         self._active[viewing_id] = skip_interval(self._require_active(viewing_id), start, end)
+
+    def unskip(self, viewing_id: int, start: float, end: float) -> None:
+        self._active[viewing_id] = unskip_interval(self._require_active(viewing_id), start, end)
 
     def _require_active(self, viewing_id):
         if viewing_id not in self._active:

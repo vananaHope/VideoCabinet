@@ -137,3 +137,39 @@ def test_reel_has_no_button_and_the_key_does_nothing(window):
 def test_playback_menu_opens_the_segment_dialog(window):
     page = window.playback_page
     assert "오프닝·엔딩 구간 정하기" in [action.text() for action in page.menu.actions()]
+
+
+def test_auto_skip_seeks_shows_status_and_turns_the_button_into_undo(window):
+    core, page, player = window.core, window.playback_page, window.player
+    mark(window, OPENING, 10, 40)
+    core.set_segment_auto_skip(core.playback.session.video_id, True)
+    play_to(window, 5)
+    play_to(window, 12)
+    assert player.seeks == [(40, False)]
+    assert player.statuses == [("오프닝 자동으로 건너뜀", 1.5)]
+    play_to(window, 40, seeked=True)
+    play_to(window, 41)
+    assert page.segment_button.isVisible() and page.segment_button.accessibleName() == "오프닝 되돌리기"
+    key(window, Qt.Key.Key_S)
+    assert player.seeks[-1] == (10, False)
+    assert player.statuses[-1] == ("오프닝 되돌림", 1.5)
+    play_to(window, 10, seeked=True)
+    play_to(window, 12)
+    assert player.seeks[-1] == (10, False)  # 되돌린 구간은 다시 자동으로 넘기지 않는다.
+    assert page.segment_button.accessibleName() == "오프닝 건너뛰기"
+
+
+def test_auto_skip_waits_while_the_emergency_hold_is_on_and_never_resumes_playback(window):
+    from my_video_manager.ui import TransitionHold
+    core, player = window.core, window.player
+    mark(window, OPENING, 10, 40)
+    core.set_segment_auto_skip(core.playback.session.video_id, True)
+    play_to(window, 5)
+    player.paused = True
+    window._hold = TransitionHold(player, core.playback.session)
+    play_to(window, 12)
+    assert player.seeks == [] and player.commands == [] and player.paused
+    player.paused = False  # 사용자가 재개했다.
+    play_to(window, 13)
+    play_to(window, 14)
+    assert player.seeks == [(40, False)] and player.commands == []

@@ -492,6 +492,13 @@ class MainWindow(QMainWindow):
                 self.core.advance_reel_if_due()
                 if self.core.playback.session is not session:
                     break  # 자동 전환 뒤 이전 엔진의 나머지 보고는 버린다.
+            # 오프닝·엔딩 자동 건너뛰기. 긴급 탈출로 보류된 동안에는 판단을 미루고(재개 뒤 다음 동기화에서 판단한다),
+            # 탐색은 재생을 저절로 재개하지 않는다.
+            if (hold is None and not self._stopping_player and self.core.playback.session is session
+                    and (skip := self.core.auto_skip_due()) is not None):
+                self.skip_segment(skip)
+                if (show_status := getattr(player, "show_status", None)) is not None:
+                    show_status(skip.status, 1.5)
             eof = player.take_eof()
             if self._stopping_player:
                 pass  # 마감 보고만 반영한다. 종료 중 EOF로 다음 영상을 열지 않는다.

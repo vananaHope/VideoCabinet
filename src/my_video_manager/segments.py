@@ -14,6 +14,8 @@ from math import isfinite
 
 # 엔딩 끝이 영상 끝에서 이만큼 안이면 영상 끝까지 가는 건너뛰기로 본다(초를 셋째 자리까지 다룬다).
 END_TOLERANCE = 0.001
+# 자동 건너뛰기 뒤 되돌리기를 받는 재생 시간(초). 넘어간 자리에서 이만큼 재생하기 전까지 단추가 되돌리기다.
+UNDO_SECONDS = 5.0
 
 
 class SegmentKind(str, Enum):
@@ -47,20 +49,25 @@ class Segment:
 
 @dataclass(frozen=True)
 class SegmentSkip:
-    """지금 위치에서 건너뛸 수 있는 구간. end가 건너뛴 뒤 갈 시각이다."""
+    """지금 위치에서 건너뛸 수 있는 구간. end가 갈 시각이다.
+
+    action은 skip(단추·키로 건너뛰기), auto(자동 건너뛰기), undo(자동 건너뛰기 직후 되돌리기: end가 구간 시작)다."""
     kind: SegmentKind
     start: float
     end: float
     # 엔딩 끝이 영상 끝이라 건너뛰면 영상 끝에 닿는다(영상 끝에 닿은 것과 같은 흐름을 탄다).
     reaches_end: bool = False
+    action: str = "skip"
 
     @property
     def button_label(self) -> str:
-        return f"{self.kind.label} 건너뛰기"
+        return f"{self.kind.label} {'되돌리기' if self.action == 'undo' else '건너뛰기'}"
 
     @property
     def status(self) -> str:
-        return f"{self.kind.label} 건너뜀"
+        if self.action == "auto":
+            return f"{self.kind.label} 자동으로 건너뜀"
+        return f"{self.kind.label} {'되돌림' if self.action == 'undo' else '건너뜀'}"
 
 
 def _anchored(kind: SegmentKind, start: float, end: float, duration: float) -> tuple[float, float]:
@@ -135,6 +142,14 @@ class SeriesSegmentsChanged(ValueError):
 NOT_IN_SERIES = "시리즈에 속한 영상에서만 시리즈 구간을 쓸 수 있습니다."
 
 
+def migrate_segment_auto_skip(db) -> None:
+    """자동 건너뛰기 설정(v17). 시리즈마다, 시리즈 밖 영상은 영상마다 켠 것만 행으로 둔다(기본 꺼짐)."""
+    db.execute("""CREATE TABLE series_segment_auto_skip (
+        series_id INTEGER PRIMARY KEY REFERENCES series(id) ON DELETE CASCADE)""")
+    db.execute("""CREATE TABLE video_segment_auto_skip (
+        video_id INTEGER PRIMARY KEY REFERENCES videos(id) ON DELETE CASCADE)""")
+
+
 def migrate_segments(db) -> None:
     """화별 오프닝·엔딩 구간(v14). 종류마다 하나이고 first·second는 종류의 기준점에서 센 초다."""
     db.execute("""CREATE TABLE episode_segments (
@@ -160,8 +175,16 @@ class Segments:
 
     def __init__(self, connect, playback):
         self._connect, self._playback = connect, playback
-        # 지금 재생 중인 화의 (영상 ID, 영상 길이, 구간). 위치 보고마다 DB를 읽지 않는다.
-        self._cached: tuple[int, float, tuple[Segment, ...]] | None = None
+        # 지금 재생 중인 화의 (영상 ID, 영상 길이, 구간, 자동 건너뛰기). 위치 보고마다 DB를 읽지 않는다.
+        self._cached: tuple[int, float, tuple[Segment, ...], bool] | None = None
+        self._reset_run()
+
+    def _reset_run(self) -> None:
+        """한 번의 재생 동안의 자동 건너뛰기 상태."""
+        self._done: set[SegmentKind] = set()  # 이번 재생에서 자동으로 넘겼거나 되돌린 종류(다시 자동으로 넘기지 않는다)
+        self._due: SegmentKind | None = None  # 재생으로 들어서 자동으로 넘길 구간
+        self._seeked_into: SegmentKind | None = None  # 사용자가 탐색으로 들어온 구간(나갈 때까지 넘기지 않는다)
+        self._undo: tuple[Segment, float] | None = None  # 자동으로 넘긴 구간과 넘어간 자리(되돌리기를 받는 동안)
 
     def _duration(self, db, video_id) -> float:
         row = db.execute("SELECT duration FROM videos WHERE id=?", (video_id,)).fetchone()
@@ -345,34 +368,111 @@ class Segments:
                                (video_id, kind.value, *values, video_id))
         self._cached = None
 
+    # 자동 건너뛰기 설정
+
+    def auto_skip(self, video_id: int) -> bool:
+        """이 화에 자동 건너뛰기가 켜져 있는지. 시리즈에 속한 화는 시리즈 설정, 시리즈 밖 영상은 영상 설정을 따른다."""
+        with self._connect() as db:
+            return self._auto_skip(db, video_id)
+
+    def _auto_skip(self, db, video_id) -> bool:
+        series_id = self._series_id(db, video_id)
+        if series_id is not None:
+            return db.execute("SELECT 1 FROM series_segment_auto_skip WHERE series_id=?", (series_id,)).fetchone() is not None
+        return db.execute("SELECT 1 FROM video_segment_auto_skip WHERE video_id=?", (video_id,)).fetchone() is not None
+
+    def set_auto_skip(self, video_id: int, enabled: bool) -> None:
+        """이 화가 따르는 자동 건너뛰기 설정(시리즈 또는 영상)을 켜거나 끈다."""
+        with self._connect() as db:
+            self._duration(db, video_id)
+            series_id = self._series_id(db, video_id)
+            table, column, key = (("series_segment_auto_skip", "series_id", series_id) if series_id is not None
+                                  else ("video_segment_auto_skip", "video_id", video_id))
+            if enabled:
+                db.execute(f"INSERT OR IGNORE INTO {table} ({column}) VALUES (?)", (key,))
+            else:
+                db.execute(f"DELETE FROM {table} WHERE {column}=?", (key,))
+        self._cached = None
+
+    # 재생 중 판단
+
     def _playing(self):
-        """지금 재생 중이고 건너뛰기를 쓸 수 있는 화의 (영상 ID, 영상 길이, 구간). 모아보기·기록하지 않는 재생은 None이다."""
+        """지금 재생 중이고 건너뛰기를 쓸 수 있는 화의 (영상 ID, 영상 길이, 구간, 자동 건너뛰기).
+        모아보기·기록하지 않는 재생은 None이다."""
         session = self._playback.session
         if session is None or not session.record_viewing:
             return None
         if self._cached is None or self._cached[0] != session.video_id:
             with self._connect() as db:
                 duration = self._duration(db, session.video_id)
-            self._cached = (session.video_id, duration, self.list(session.video_id))
+                auto = self._auto_skip(db, session.video_id)
+            self._cached = (session.video_id, duration, self.list(session.video_id), auto)
         return self._cached
 
+    def _undo_skip(self, position) -> SegmentSkip | None:
+        if self._undo is None:
+            return None
+        segment, landed = self._undo
+        if segment.start <= position < landed - END_TOLERANCE:
+            return None  # 아직 넘어간 자리의 보고가 오지 않았다.
+        if position >= landed + UNDO_SECONDS or position < segment.start:
+            self._undo = None
+            return None
+        return SegmentSkip(segment.kind, segment.start, segment.start, action="undo")
+
     def current(self) -> SegmentSkip | None:
-        """지금 위치에서 보일 건너뛰기 단추. 구간 밖이거나 건너뛰기를 쓰지 않는 재생이면 None이다."""
+        """지금 위치에서 보일 단추. 자동 건너뛰기 직후면 되돌리기, 구간 안이면 건너뛰기다. 구간 밖이거나 건너뛰기를 쓰지
+        않는 재생이면 None이다."""
         playing = self._playing()
         if playing is None:
             return None
-        _, duration, segments = playing
-        return skip_at(segments, self._playback.position, duration)
+        _, duration, segments, _ = playing
+        position = self._playback.position
+        return self._undo_skip(position) or skip_at(segments, position, duration)
 
     def skip(self) -> SegmentSkip | None:
-        """건너뛰기 명령. 구간 안이면 넘어갈 자리를, 밖이면 None을 돌려준다. 탐색은 화면이 한다."""
-        return self.current()
+        """건너뛰기 명령. 구간 안이면 넘어갈 자리를, 되돌리기 동안이면 구간 시작을, 밖이면 None을 돌려준다. 탐색은 화면이 한다."""
+        skip = self.current()
+        if skip is not None and skip.action == "undo":
+            self._undo, self._due = None, None
+        return skip
+
+    def auto_due(self) -> SegmentSkip | None:
+        """자동으로 넘길 구간. 자동 건너뛰기가 켜진 화에서 재생으로 구간에 들어섰고(시작 위치가 오프닝 안인 경우 포함) 이번
+        재생에서 아직 넘기거나 되돌리지 않은 구간이면 돌려주고 넘긴 것으로 친다. 탐색은 화면이 한다."""
+        playing = self._playing()
+        due, self._due = self._due, None
+        if playing is None or due is None or not playing[3] or due in self._done:
+            return None
+        skip = skip_at(playing[2], self._playback.position, playing[1])
+        if skip is None or skip.kind is not due:
+            return None
+        self._done.add(due)
+        segment = next(segment for segment in playing[2] if segment.kind is due)
+        self._undo = (segment, skip.end)
+        return SegmentSkip(skip.kind, skip.start, skip.end, skip.reaches_end, action="auto")
+
+    def _follow(self, position, *, seeked, started=False) -> None:
+        playing = self._playing()
+        if playing is None:
+            return
+        skip = skip_at(playing[2], position, playing[1])
+        kind = skip.kind if skip is not None else None
+        if kind is None:
+            self._seeked_into = self._due = None
+        elif seeked or (started and kind is not SegmentKind.OPENING):
+            self._seeked_into, self._due = kind, None
+        elif kind is not self._seeked_into and kind not in self._done:
+            self._due = kind
 
     def playback_started(self, session, position):
         self._cached = None
+        self._reset_run()
+        self._follow(position, seeked=False, started=True)
 
     def playback_position(self, session, position, seeked):
-        pass
+        self._follow(position, seeked=seeked)
 
     def playback_ended(self, session, position):
         self._cached = None
+        self._reset_run()

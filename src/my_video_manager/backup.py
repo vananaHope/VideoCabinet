@@ -225,10 +225,11 @@ def create_backup(database: Path, destination: Path, *, include_thumbnails=False
             if active_viewings:
                 with closing(sqlite3.connect(snapshot)) as db, db:
                     for viewing in active_viewings:
-                        db.execute("UPDATE viewings SET updated_at=?, intervals=?, last_position=? "
+                        db.execute("UPDATE viewings SET updated_at=?, intervals=?, last_position=?, skipped=? "
                                    "WHERE id=? AND ended_at IS NULL AND updated_at<=?",
                                    (viewing.updated_at.isoformat(), json.dumps(viewing.intervals),
-                                    viewing.last_position, viewing.id, viewing.updated_at.isoformat()))
+                                    viewing.last_position, json.dumps(viewing.skipped), viewing.id,
+                                    viewing.updated_at.isoformat()))
             db_version, count = _database_metadata(snapshot)
             metadata = BackupMetadata(version(APPLICATION), db_version,
                                       datetime.now(timezone.utc).isoformat(), count, include_thumbnails)

@@ -731,6 +731,7 @@ export interface DialogValues {
   key: string
   series: boolean
   segments: Array<SegmentValuesData>
+  auto_skip: boolean
 }
 
 export interface DialogData {
@@ -767,6 +768,8 @@ export interface DialogData {
   move_information: string
   segments: Array<SegmentRowData>
   position: number
+  auto_skip_label: string
+  auto_skip_note: string
 }
 
 export interface DialogSnapshot {
