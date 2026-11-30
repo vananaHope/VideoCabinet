@@ -476,8 +476,8 @@ class PlaybackPage(QWidget):
             return None
         # 복귀 직후에는 창 상태가 바뀐 조작 줄(글자 줄이기·여백)이 아직 다시 맞춰지지 않았을 수 있다. 맞춘 뒤의 자리에 연다.
         self.fit_controls()
-        self.bottom_bar.layout().activate()
-        self.controls.layout().activate()
+        for layout in (self.controls.layout(), self.bottom_bar.layout(), self._layout):
+            layout.activate()
         return tool_button_menu_point(button, menu)
 
     def fit_controls(self):
