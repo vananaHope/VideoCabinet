@@ -294,6 +294,20 @@ def test_open_range_start_is_visible_until_range_is_finished(window):
     assert not page.open_range_label.isVisible()
 
 
+def test_position_text_does_not_shift_controls_while_time_advances(window):
+    # 숫자마다 폭이 다르면 재생 시간이 바뀔 때마다 오른쪽 단추가 좌우로 흔들리고, 좁은 창에서는 단추 글자가 줄었다 늘었다 한다.
+    window.resize(1100, 720)
+    page = window.playback_page
+    layouts = set()
+    for seconds in (0, 1.111, 8.888, 10.0, 11.111, 44.444, 59.999, 100.47):
+        window.core.playback.report(seconds)
+        window.sync_position()
+        QApplication.processEvents()
+        layouts.add((page.position_label.width(), page.random_button.x(),
+                     tuple(button.text() for button in page.compact_order)))
+    assert len(layouts) == 1
+
+
 def test_general_notice_expires_and_does_not_change_fullscreen_bar(window):
     page = window.playback_page
     window.statusBar().showMessage("자막 대기열에 추가했습니다")
