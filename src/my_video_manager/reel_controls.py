@@ -40,8 +40,7 @@ class ReelControls:
             self.window.player = self.window.create_player()
             if options is not None:
                 self.window.player.apply_playback_options(options)
-            self.window.player.play(location.path, current.start,
-                                    subtitle=self.core.playback_subtitle(current.video_id))
+            self.window.open_in_player(current.video_id, location.path, current.start)
             self.window.progress.duration = current.entry.duration
             self.window.refresh_highlights()
             self.window.position_timer.start()

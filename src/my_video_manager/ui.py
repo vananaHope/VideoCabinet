@@ -359,13 +359,28 @@ class MainWindow(QMainWindow):
         self.pages.setCurrentIndex(1)
         if self.player is None:
             self.player = self.create_player()
-        self.player.play(location.path, start, subtitle=self.core.playback_subtitle(video_id))
+        self.open_in_player(video_id, location.path, start)
         self.progress.duration = next(v.duration for v in self.core.videos() if v.id == video_id)
         self.refresh_highlights()
         self.position_timer.start()
         # 새 엔진의 mpv 자식 창이 건너뛰기 단추를 덮지 않게 한다.
         self.playback_page.segment_button.raise_()
         self.surface.setFocus()
+
+    def open_in_player(self, video_id, path, start):
+        """지금 엔진으로 영상 파일을 연다. 파일을 연 뒤 엔진이 그 영상의 기억한 음성 트랙을 고른다."""
+        if prefer := getattr(self.player, "prefer_audio_track", None):
+            prefer(self.core.audio_track_chooser(video_id))
+        self.player.play(path, start, subtitle=self.core.playback_subtitle(video_id))
+
+    def apply_audio(self, player=None):
+        """앱이 가진 음량·음소거·음량 평준화를 엔진에 넣는다. 새 엔진과 값이 바뀔 때 부른다."""
+        player = player or self.player
+        audio = self.core.audio
+        for name, value in (("set_volume", audio.volume), ("set_muted", audio.muted),
+                            ("set_loudness_normalization", audio.loudness_normalization)):
+            if setter := getattr(player, name, None):
+                setter(value)
 
     def end_playback(self):
         session = self.core.playback.session
@@ -400,6 +415,8 @@ class MainWindow(QMainWindow):
         except Exception:
             surface.deleteLater()
             raise
+        # 영상마다 새 엔진이라 소리 상태는 앱이 들고 있다가 넣어 준다(다음 영상·모아보기 항목·긴급 탈출 뒤).
+        self.apply_audio(player)
         self._player_surface = surface
         self.player_shutdown.release()
         return player

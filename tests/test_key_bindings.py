@@ -183,10 +183,10 @@ def test_key_aliases_conflict_and_modifiers_are_distinct(tmp_path):
     bindings[Command(CommandType.POINT_HIGHLIGHT)] = ("Ctrl+A",)
     with pytest.raises(ValueError, match="Ctrl\\+A"):
         core.save_key_bindings(bindings)
-    bindings[Command(CommandType.POINT_HIGHLIGHT)] = ("A",)
+    bindings[Command(CommandType.POINT_HIGHLIGHT)] = ("Q",)
     core.save_key_bindings(bindings)
     assert core.command_for_key("CTRL+a") == Command(CommandType.TOGGLE_PAUSE)
-    assert core.command_for_key("a") == Command(CommandType.POINT_HIGHLIGHT)
+    assert core.command_for_key("q") == Command(CommandType.POINT_HIGHLIGHT)
 
 
 def test_new_default_command_appears_without_losing_customization(tmp_path, monkeypatch):
@@ -346,10 +346,11 @@ def test_display_multiple_or_unassigned_keys(keys, expected):
 def test_fullscreen_default_label_rebinding_and_reset(tmp_path):
     core = open_core(tmp_path)
     assert core.key_bindings()[0].command.kind == CommandType.TOGGLE_PAUSE
-    # 재생 명령(기본 키 없는 무작위 이어 재생 켜기/끄기 포함) 뒤에 재생 밖에서도 동작하는 긴급 탈출이 온다.
-    assert [row.command.kind for row in core.key_bindings()][-5:] == [
-        CommandType.TOGGLE_FULLSCREEN, CommandType.SKIP_SEGMENT, CommandType.TOGGLE_RANDOM_CONTINUOUS,
-        CommandType.EMERGENCY_HIDE, CommandType.RANDOM_PLAY]
+    # 재생 명령(기본 키 없는 무작위 이어 재생·음량 평준화 켜기/끄기 포함) 뒤에 재생 밖에서도 동작하는 긴급 탈출이 온다.
+    kinds = [row.command.kind for row in core.key_bindings()]
+    assert kinds.index(CommandType.TOGGLE_FULLSCREEN) < kinds.index(CommandType.SKIP_SEGMENT)
+    assert kinds[-4:] == [CommandType.TOGGLE_RANDOM_CONTINUOUS, CommandType.TOGGLE_LOUDNESS_NORMALIZATION,
+                          CommandType.EMERGENCY_HIDE, CommandType.RANDOM_PLAY]
     command = Command(CommandType.TOGGLE_FULLSCREEN)
     row = next(row for row in core.key_bindings() if row.command == command)
     assert row.label == "전체 화면 켜기 / 끄기"
@@ -603,3 +604,36 @@ def test_onscreen_translation_default_collision_keeps_existing_user_key(tmp_path
     with pytest.raises(ValueError, match="화면 번역 자막"):
         reopened.reset_key_bindings(command)
     assert draft(open_core(tmp_path))[command] == ()
+
+
+def test_audio_commands_have_labels_defaults_and_rebinding(tmp_path):
+    core = open_core(tmp_path)
+    rows = {row.command: row for row in core.key_bindings()}
+    expected = {
+        Command(CommandType.CHANGE_VOLUME, -5): ("음량 5 내리기", ("9",)),
+        Command(CommandType.CHANGE_VOLUME, 5): ("음량 5 올리기", ("0",)),
+        Command(CommandType.TOGGLE_MUTE): ("음소거 켜기 / 끄기", ("M",)),
+        Command(CommandType.CYCLE_AUDIO_TRACK): ("음성 트랙 바꾸기", ("A",)),
+        Command(CommandType.TOGGLE_LOUDNESS_NORMALIZATION): ("음량 평준화 켜기 / 끄기", ()),
+    }
+    for command, (label, keys) in expected.items():
+        assert (rows[command].label, rows[command].keys, rows[command].default_keys) == (label, keys, keys)
+    # 속도는 계속 ↑/↓다.
+    assert core.command_for_key("Up") == Command(CommandType.CHANGE_SPEED, 0.25)
+    normalization = Command(CommandType.TOGGLE_LOUDNESS_NORMALIZATION)
+    bindings = draft(core)
+    bindings[normalization] = ("N",)
+    bindings[Command(CommandType.TOGGLE_MUTE)] = ("Ctrl+M",)
+    core.save_key_bindings(bindings)
+    reopened = open_core(tmp_path)
+    assert reopened.command_for_key("n") == normalization
+    assert reopened.command_for_key("Ctrl+M") == Command(CommandType.TOGGLE_MUTE)
+    assert reopened.command_for_key("m") is None
+
+
+def test_audio_default_keys_yield_to_existing_user_keys(tmp_path):
+    core = open_core(tmp_path)
+    core.settings.set("keys.bindings", {"point_highlight:0": ["A"]})
+    reopened = open_core(tmp_path)
+    assert reopened.command_for_key("A") == Command(CommandType.POINT_HIGHLIGHT)
+    assert draft(reopened)[Command(CommandType.CYCLE_AUDIO_TRACK)] == ()
