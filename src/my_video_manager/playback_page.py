@@ -471,11 +471,14 @@ class PlaybackPage(QWidget):
         if menu is self.menu:
             # 키보드로 여는 재생 메뉴(handle_key)와 같은 기준이다.
             return self.menu_button.mapToGlobal(self.menu_button.rect().topRight())
-        if menu is self.speed_menu:
-            return tool_button_menu_point(self.speed_button, menu)
-        if menu is self.volume_menu:
-            return tool_button_menu_point(self.volume_button, menu)
-        return None
+        button = {self.speed_menu: self.speed_button, self.volume_menu: self.volume_button}.get(menu)
+        if button is None:
+            return None
+        # 복귀 직후에는 창 상태가 바뀐 조작 줄(글자 줄이기·여백)이 아직 다시 맞춰지지 않았을 수 있다. 맞춘 뒤의 자리에 연다.
+        self.fit_controls()
+        self.bottom_bar.layout().activate()
+        self.controls.layout().activate()
+        return tool_button_menu_point(button, menu)
 
     def fit_controls(self):
         """조작 줄이 넘치면 compact_order 순서대로 단추 글자를 짧게 바꾸고, 그래도 넘치면 간격을 좁히고,
