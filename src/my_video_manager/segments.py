@@ -30,11 +30,12 @@ class SegmentKind(str, Enum):
 class SegmentOrigin(str, Enum):
     """화에 적용된 구간이 어디서 왔는가."""
     DIRECT = "direct"  # 직접 정함
-    SERIES = "series"  # 시리즈에서 옴: 그 화의 기록이 없어 시리즈 구간을 따른다.
+    CHAPTER = "chapter"  # 챕터에서 옴: 그 화의 기록이 없고 파일의 장에서 알아본 구간이 있다(시리즈 구간보다 앞선다).
+    SERIES = "series"  # 시리즈에서 옴: 그 화의 기록도 장도 없어 시리즈 구간을 따른다.
     ABSENT = "absent"  # 이 화에는 없음: 시리즈 구간이 있어도 이 화에서는 쓰지 않는다(구간 목록에는 나오지 않는다).
 
 
-ORIGIN_LABELS = {SegmentOrigin.DIRECT: "직접 정함", SegmentOrigin.SERIES: "시리즈에서 옴",
+ORIGIN_LABELS = {SegmentOrigin.DIRECT: "직접 정함", SegmentOrigin.CHAPTER: "챕터에서 옴", SegmentOrigin.SERIES: "시리즈에서 옴",
                  SegmentOrigin.ABSENT: "이 화에는 없음"}
 
 
@@ -77,6 +78,11 @@ def _anchored(kind: SegmentKind, start: float, end: float, duration: float) -> t
     return round(duration - start, 3), round(max(0.0, duration - end), 3)
 
 
+def _clip(start: float, end: float, duration: float) -> tuple[float, float] | None:
+    start, end = max(0.0, start), min(duration, end)
+    return (start, end) if start < end else None
+
+
 def resolve(kind: SegmentKind, first: float, second: float, duration: float) -> tuple[float, float] | None:
     """저장 값을 이 화의 실제 시각으로 푼다. 영상 길이로 자르고, 비거나 뒤집히면 적용하지 않는다(None)."""
     if kind is SegmentKind.OPENING:
@@ -114,11 +120,19 @@ def skip_at(segments, position: float, duration: float) -> SegmentSkip | None:
 @dataclass(frozen=True)
 class SegmentState:
     """표시 창이 보이는 한 종류의 상태. applied는 이 화에 적용되는 구간(없으면 None), origin은 그 출처(이 화에는 없음 포함,
-    아무 구간도 없으면 None), series는 이 화가 속한 시리즈의 시리즈 구간을 이 화의 길이로 푼 값(없으면 None)이다."""
+    아무 구간도 없으면 None), series는 이 화가 속한 시리즈의 시리즈 구간을 이 화의 길이로 푼 값(없으면 None)이다.
+    출처 우선순위는 그 화의 기록(직접 정함·이 화에는 없음) → 챕터에서 옴 → 시리즈에서 옴이다."""
     kind: SegmentKind
     applied: Segment | None
     origin: SegmentOrigin | None
     series: tuple[float, float] | None
+    # 파일의 장에서 알아본 구간(없으면 None). 그 화의 기록이 없으면 시리즈 구간보다 앞선다.
+    chapter: tuple[float, float] | None = None
+
+    @property
+    def inherited(self) -> tuple[float, float] | None:
+        """그 화의 기록이 없을 때 쓰는 구간: 챕터 구간, 없으면 시리즈 구간."""
+        return self.chapter if self.chapter is not None else self.series
 
 
 @dataclass(frozen=True)
@@ -140,6 +154,53 @@ class SeriesSegmentsChanged(ValueError):
 
 
 NOT_IN_SERIES = "시리즈에 속한 영상에서만 시리즈 구간을 쓸 수 있습니다."
+
+
+# 오프닝·엔딩으로 알아보는 장 이름. 대소문자·공백·구두점(-_.:)을 무시하고 통째로 같아야 한다.
+CHAPTER_NAMES = {
+    SegmentKind.OPENING: ("opening", "op", "intro", "openingtheme", "オープニング", "오프닝"),
+    SegmentKind.ENDING: ("ending", "ed", "credits", "endcredits", "endingtheme", "outro", "エンディング", "엔딩"),
+}
+
+
+def _chapter_key(title: str) -> str:
+    return "".join(ch for ch in title.casefold() if not ch.isspace() and ch not in "-_.:·")
+
+
+def chapter_segments(chapters) -> dict[SegmentKind, tuple[float, float]]:
+    """장 목록((제목, 시작, 끝))에서 알아본 오프닝·엔딩. 종류마다 알아본 장이 정확히 하나일 때만 쓴다."""
+    names = {name: kind for kind, values in CHAPTER_NAMES.items() for name in values}
+    found: dict[SegmentKind, list[tuple[float, float]]] = {}
+    for title, start, end in chapters:
+        kind = names.get(_chapter_key(title))
+        if kind is not None and start < end:
+            found.setdefault(kind, []).append((round(start, 3), round(end, 3)))
+    return {kind: times[0] for kind, times in found.items() if len(times) == 1}
+
+
+def store_chapters(db, video_id: int, chapters) -> None:
+    """미디어 정보의 장을 그 화의 챕터 구간으로 저장하고 읽음으로 표시한다. chapters가 None이면(장을 읽지 않음) 그대로 둔다."""
+    if chapters is None:
+        return
+    db.execute("DELETE FROM chapter_segments WHERE video_id=?", (video_id,))
+    db.executemany("INSERT INTO chapter_segments (video_id, kind, start, end) VALUES (?, ?, ?, ?)",
+                   ((video_id, kind.value, *times) for kind, times in chapter_segments(chapters).items()))
+    db.execute("INSERT OR IGNORE INTO chapter_checks (video_id) VALUES (?)", (video_id,))
+
+
+def migrate_chapter_segments(db) -> None:
+    """챕터에서 알아본 구간과 장을 읽은 영상(v18). 시각은 영상 시작 기준 초다. 기존 영상은 다음 검사 때 읽는다."""
+    db.execute("""CREATE TABLE chapter_segments (
+        video_id INTEGER NOT NULL REFERENCES videos(id) ON DELETE CASCADE,
+        kind TEXT NOT NULL CHECK (kind IN ('opening', 'ending')),
+        start REAL NOT NULL, end REAL NOT NULL,
+        PRIMARY KEY (video_id, kind))""")
+    db.execute("CREATE TABLE chapter_checks (video_id INTEGER PRIMARY KEY REFERENCES videos(id) ON DELETE CASCADE)")
+
+
+# 그 종류를 시리즈 구간에서 받는 화: 그 화의 기록도 챕터 구간도 없다. sv는 series_videos, ?는 종류다.
+_FOLLOWS_SERIES = ("NOT EXISTS (SELECT 1 FROM episode_segments e WHERE e.video_id=sv.video_id AND e.kind=?) AND NOT EXISTS "
+                   "(SELECT 1 FROM chapter_segments c WHERE c.video_id=sv.video_id AND c.kind=?)")
 
 
 def migrate_segment_auto_skip(db) -> None:
@@ -181,10 +242,12 @@ class Segments:
 
     def _reset_run(self) -> None:
         """한 번의 재생 동안의 자동 건너뛰기 상태."""
-        self._done: set[SegmentKind] = set()  # 이번 재생에서 자동으로 넘겼거나 되돌린 종류(다시 자동으로 넘기지 않는다)
+        self._done: set[SegmentKind] = set()  # 이번 재생에서 넘겼거나 되돌린 종류(다시 자동으로 넘기지 않는다)
         self._due: SegmentKind | None = None  # 재생으로 들어서 자동으로 넘길 구간
         self._seeked_into: SegmentKind | None = None  # 사용자가 탐색으로 들어온 구간(나갈 때까지 넘기지 않는다)
         self._undo: tuple[Segment, float] | None = None  # 자동으로 넘긴 구간과 넘어간 자리(되돌리기를 받는 동안)
+        # 재생 시작 위치. 엔진이 처음 불러올 때 시작 위치를 탐색 보고로 한 번 더 보내므로 그 보고는 탐색으로 치지 않는다.
+        self._start: float | None = None
 
     def _duration(self, db, video_id) -> float:
         row = db.execute("SELECT duration FROM videos WHERE id=?", (video_id,)).fetchone()
@@ -205,6 +268,11 @@ class Segments:
             "SELECT kind, first, second FROM series_segments WHERE series_id=?", (series_id,))}
 
     @staticmethod
+    def _chapter_values(db, video_id) -> dict:
+        return {SegmentKind(kind): (start, end) for kind, start, end in db.execute(
+            "SELECT kind, start, end FROM chapter_segments WHERE video_id=?", (video_id,))}
+
+    @staticmethod
     def _episode_values(db, video_id) -> dict:
         """그 화의 기록: 종류 → (first, second) 또는 None(이 화에는 없음)."""
         return {SegmentKind(kind): None if absent else (first, second) for kind, first, second, absent in db.execute(
@@ -217,18 +285,22 @@ class Segments:
             series_id = self._series_id(db, video_id)
             series = self._series_values(db, series_id)
             episode = self._episode_values(db, video_id)
+            chapters = self._chapter_values(db, video_id)
         states = []
         for kind in SegmentKind:
             from_series = resolve(kind, *series[kind], duration) if kind in series else None
-            if kind in episode and (episode[kind] is not None or series_id is not None):
+            from_chapter = _clip(*chapters[kind], duration) if kind in chapters else None
+            if kind in episode and (episode[kind] is not None or series_id is not None or kind in chapters):
                 stored, origin = episode[kind], SegmentOrigin.DIRECT if episode[kind] is not None else SegmentOrigin.ABSENT
                 resolved = resolve(kind, *stored, duration) if stored is not None else None
+            elif from_chapter is not None:
+                resolved, origin = from_chapter, SegmentOrigin.CHAPTER
             else:
                 resolved, origin = from_series, SegmentOrigin.SERIES if from_series is not None else None
             applied = Segment(kind, *resolved, origin) if resolved is not None else None
             if applied is None and origin is not SegmentOrigin.ABSENT:
                 origin = None
-            states.append(SegmentState(kind, applied, origin, from_series))
+            states.append(SegmentState(kind, applied, origin, from_series, from_chapter))
         return tuple(states)
 
     def list(self, video_id: int) -> tuple[Segment, ...]:
@@ -261,11 +333,12 @@ class Segments:
         self._cached = None
 
     def mark_absent(self, video_id: int, kind: SegmentKind) -> None:
-        """이 화에는 없음: 시리즈 구간이 있어도 이 화에서는 그 종류를 건너뛰지 않는다. 시리즈에 속한 화만 쓴다."""
+        """이 화에는 없음: 시리즈 구간이나 챕터 구간이 있어도 이 화에서는 그 종류를 건너뛰지 않는다. 시리즈에 속한 화나
+        그 종류의 챕터 구간이 있는 화만 쓴다."""
         kind = SegmentKind(kind)
         with self._connect() as db:
             self._duration(db, video_id)
-            if self._series_id(db, video_id) is None:
+            if self._series_id(db, video_id) is None and kind not in self._chapter_values(db, video_id):
                 raise ValueError(NOT_IN_SERIES)
             self._write_episode(db, video_id, kind, None)
         self._cached = None
@@ -296,9 +369,8 @@ class Segments:
         for kind, _ in changed:
             others.update(row[0] for row in db.execute(
                 "SELECT sv.video_id FROM series_videos sv JOIN videos v ON v.id = sv.video_id "
-                "WHERE sv.series_id=? AND sv.video_id<>? AND v.excluded=0 AND NOT EXISTS "
-                "(SELECT 1 FROM episode_segments e WHERE e.video_id=sv.video_id AND e.kind=?)",
-                (series_id, video_id, kind.value)))
+                "WHERE sv.series_id=? AND sv.video_id<>? AND v.excluded=0 AND " + _FOLLOWS_SERIES,
+                (series_id, video_id, kind.value, kind.value)))
         replaces = any(change != "add" for _, change in changed)
         return series_id, stored, existing, SeriesSegmentImpact(len(others), replaces, tuple(changed))
 
@@ -322,9 +394,8 @@ class Segments:
             for kind, change in impact.changes:
                 for (excluded,) in db.execute(
                         "SELECT sv.video_id FROM series_videos sv JOIN videos v ON v.id = sv.video_id "
-                        "WHERE sv.series_id=? AND sv.video_id<>? AND v.excluded=1 AND NOT EXISTS "
-                        "(SELECT 1 FROM episode_segments e WHERE e.video_id=sv.video_id AND e.kind=?)",
-                        (series_id, video_id, kind.value)).fetchall():
+                        "WHERE sv.series_id=? AND sv.video_id<>? AND v.excluded=1 AND " + _FOLLOWS_SERIES,
+                        (series_id, video_id, kind.value, kind.value)).fetchall():
                     self._write_episode(db, excluded, kind, existing.get(kind))
                 if stored[kind] is None:
                     db.execute("DELETE FROM series_segments WHERE series_id=? AND kind=?", (series_id, kind.value))
@@ -348,7 +419,8 @@ class Segments:
             for video_id, series_id, kind, first, second in db.execute(
                     "SELECT sv.video_id, sv.series_id, s.kind, s.first, s.second FROM series_videos sv "
                     "JOIN series_segments s ON s.series_id = sv.series_id WHERE NOT EXISTS "
-                    "(SELECT 1 FROM episode_segments e WHERE e.video_id=sv.video_id AND e.kind=s.kind)"):
+                    "(SELECT 1 FROM episode_segments e WHERE e.video_id=sv.video_id AND e.kind=s.kind) AND NOT EXISTS "
+                    "(SELECT 1 FROM chapter_segments c WHERE c.video_id=sv.video_id AND c.kind=s.kind)"):
                 members[video_id][1][SegmentKind(kind)] = (first, second)
             return members
 
@@ -361,7 +433,9 @@ class Segments:
             for video_id, (series_id, inherited) in before.items():
                 if now.get(video_id) == series_id:
                     continue
-                db.execute("DELETE FROM episode_segments WHERE video_id=? AND absent=1", (video_id,))
+                # 챕터 구간을 막던 이 화에는 없음은 시리즈와 상관없으므로 남긴다.
+                db.execute("DELETE FROM episode_segments WHERE video_id=? AND absent=1 AND kind NOT IN "
+                           "(SELECT kind FROM chapter_segments WHERE video_id=?)", (video_id, video_id))
                 for kind, values in inherited.items():
                     db.execute("INSERT OR IGNORE INTO episode_segments (video_id, kind, first, second) "
                                "SELECT ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM videos WHERE id=?)",
@@ -435,11 +509,15 @@ class Segments:
         skip = self.current()
         if skip is not None and skip.action == "undo":
             self._undo, self._due = None, None
+        elif skip is not None:
+            # 손으로 넘긴 구간도 이번 재생에서는 다시 자동으로 넘기지 않는다.
+            self._done.add(skip.kind)
+            self._due = None
         return skip
 
     def auto_due(self) -> SegmentSkip | None:
         """자동으로 넘길 구간. 자동 건너뛰기가 켜진 화에서 재생으로 구간에 들어섰고(시작 위치가 오프닝 안인 경우 포함) 이번
-        재생에서 아직 넘기거나 되돌리지 않은 구간이면 돌려주고 넘긴 것으로 친다. 탐색은 화면이 한다."""
+        재생에서 아직 (자동이든 손으로든) 넘기거나 되돌리지 않은 구간이면 돌려주고 넘긴 것으로 친다. 탐색은 화면이 한다."""
         playing = self._playing()
         due, self._due = self._due, None
         if playing is None or due is None or not playing[3] or due in self._done:
@@ -469,8 +547,12 @@ class Segments:
         self._cached = None
         self._reset_run()
         self._follow(position, seeked=False, started=True)
+        self._start = position
 
     def playback_position(self, session, position, seeked):
+        start, self._start = self._start, None
+        if seeked and start is not None and abs(position - start) <= END_TOLERANCE:
+            return  # 처음 불러온 자리의 기준 보고다(사용자 탐색이 아니다).
         self._follow(position, seeked=seeked)
 
     def playback_ended(self, session, position):

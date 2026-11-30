@@ -69,14 +69,16 @@ class FFmpegMediaReader:
             raise RuntimeError("미디어 처리 제한 시간(120초)을 초과했습니다.") from error
 
     def read(self, path: Path) -> MediaInfo | None:
-        result = self._run([self.ffprobe, "-v", "error", "-show_format", "-show_streams", "-of", "json", str(path)])
+        result = self._run([self.ffprobe, "-v", "error", "-show_format", "-show_streams", "-show_chapters",
+                            "-of", "json", str(path)])
         return parse_ffprobe_result(result.stdout, suffix=path.suffix,
                                     returncode=result.returncode, error=result.stderr)
 
     def read_resolution(self, path: Path, *, cancellation, timeout: float = 15) -> MediaInfo | None:
         """낮은 우선순위로 읽고 취소(종료·전경 작업·대기열 빼기)에 즉시 양보한다. 해상도 채우기와 화면 자막이 쓴다."""
         flags = (subprocess.CREATE_NO_WINDOW | subprocess.BELOW_NORMAL_PRIORITY_CLASS) if sys.platform == 'win32' else 0
-        process = subprocess.Popen([self.ffprobe, '-v', 'error', '-show_format', '-show_streams', '-of', 'json', str(path)],
+        process = subprocess.Popen([self.ffprobe, '-v', 'error', '-show_format', '-show_streams', '-show_chapters',
+                                    '-of', 'json', str(path)],
                                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
                                    encoding='utf-8', errors='replace', creationflags=flags)
         deadline = time.monotonic() + timeout

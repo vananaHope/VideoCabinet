@@ -24,12 +24,15 @@ class SegmentValuesData(TypedDict):
 
 class SegmentRowData(TypedDict):
     """구간 표시 창이 종류마다 보이는 이름과 지금 적용된 구간의 출처(없으면 빈 문자열).
-    series_start·series_end는 시리즈 구간을 이 화의 시각으로 푼 값이다("시리즈 따르기로 되돌리기"가 채운다. 없으면 빈 문자열)."""
+    series_start·series_end는 기록이 없을 때 쓰는 구간(챕터 구간, 없으면 시리즈 구간)을 이 화의 시각으로 푼 값이다(되돌리기가
+    채운다. 없으면 빈 문자열)."""
     kind: str
     label: str
     origin: str
     series_start: str
     series_end: str
+    # 기록을 지우고 따를 구간이 있을 때(시리즈에 속하거나 챕터 구간이 있음) 되돌리기 단추 이름. 없으면 빈 문자열이다.
+    follow_label: str
 
 
 class DialogValues(TypedDict):

@@ -61,5 +61,22 @@ def parse_ffprobe_result(output: str, *, suffix: str, returncode: int = 0, error
         except (TypeError, ValueError):
             continue
         if math.isfinite(duration) and duration > 0:
-            return MediaInfo(duration, format_name, *_display_dimensions(streams[0]))
+            return MediaInfo(duration, format_name, *_display_dimensions(streams[0]),
+                             chapters=_chapters(data["chapters"]) if "chapters" in data else None)
     return None
+
+
+def _chapters(items) -> tuple[tuple[str, float, float], ...]:
+    """ffprobe -show_chapters의 장을 (제목, 시작, 끝) 초로. 시각을 읽을 수 없거나 끝이 시작보다 앞선 장은 뺀다."""
+    chapters = []
+    for item in items if isinstance(items, list) else ():
+        if not isinstance(item, dict):
+            continue
+        try:
+            start, end = float(item.get("start_time")), float(item.get("end_time"))
+        except (TypeError, ValueError):
+            continue
+        if math.isfinite(start) and math.isfinite(end) and 0 <= start < end:
+            title = (item.get("tags") or {}).get("title", "")
+            chapters.append((str(title), start, end))
+    return tuple(chapters)

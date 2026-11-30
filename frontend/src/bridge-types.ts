@@ -715,6 +715,7 @@ export interface SegmentRowData {
   origin: string
   series_start: string
   series_end: string
+  follow_label: string
 }
 
 export interface DialogValues {

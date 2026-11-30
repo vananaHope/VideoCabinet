@@ -158,3 +158,22 @@ def test_auto_skip_choice_names_its_scope_and_is_saved(window):
     open_dialog(window, turn_on)
     assert seen == [(f"자동으로 건너뛰기 · '{series.name}' 시리즈의 모든 화", False)]
     assert core.segment_auto_skip(first) and core.segment_auto_skip(second)
+
+
+def test_chapter_origin_is_shown_and_editing_makes_it_direct(window):
+    import sqlite3
+    from contextlib import closing
+    from my_video_manager.segments import store_chapters
+    core, dialogs, seen = window.core, window.web_host.dialogs, []
+    first = core.playback.session.video_id
+    with closing(sqlite3.connect(core.database)) as db, db:
+        store_chapters(db, first, (("Opening", 0, 20), ("Main", 20, 120)))
+
+    def edit():
+        data = state(dialogs)
+        seen.append(([(row['origin'], row['follow_label'], row['series_start']) for row in data['segments']],
+                     data['values']['segments'][0]['follow']))
+        act(dialogs, 'save', series=False, segments=entries(('2', '20'), follow=(False, True)))
+    open_dialog(window, edit)
+    assert seen == [([('챕터에서 옴', '챕터 구간으로 되돌리기', '0'), ('', '시리즈 따르기로 되돌리기', '')], True)]
+    assert applied(core, first)[0] == (OPENING, 2, 20, SegmentOrigin.DIRECT)

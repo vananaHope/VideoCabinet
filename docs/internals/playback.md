@@ -16,6 +16,11 @@
 `skip_segment()`는 지금 위치부터 넘어갈 자리까지를 지금 시청의 건너뛴 구간(`Viewing.skipped`)으로 남깁니다(`ViewingRecorder.skipped`).
 다 봄 판정은 재생된 구간과 이 구간의 합집합을 쓰고, 시청 시간은 재생된 구간만 셉니다. 일반 탐색은 건너뛴 구간을 남기지 않습니다.
 
+챕터: 미디어 읽기(`ffprobe -show_chapters`)의 장을 `MediaInfo.chapters`로 받아 등록 때 `store_chapters`가 `chapter_segments`에
+알아본 구간(`chapter_segments()`, 이름 목록 `CHAPTER_NAMES`, 종류마다 하나일 때만)을 저장하고 `chapter_checks`에 읽음을 남깁니다.
+장 읽기 전에 등록된 영상은 해상도 백그라운드 채우기(`ResolutionBackfill`, `ffprobe -show_chapters`)가 한 번 읽어 `chapter_checks`에 남깁니다. 출처 우선순위는 그 화의 기록 → 챕터 → 시리즈이며,
+챕터를 쓰는 화는 시리즈 구간 변경의 영향 범위와 소속 변경 맞추기에서 빠집니다. 이 화에는 없음은 시리즈 밖에서도 챕터 구간을 막습니다.
+
 자동 건너뛰기 설정은 `segment_auto_skip`·`set_segment_auto_skip(video_id, enabled)`(시리즈에 속한 화는 시리즈, 밖이면 영상)입니다.
 `Segments`는 리스너로 위치 보고마다 구간 출입을 따라가며, 재생으로 들어선 구간(시작 위치가 오프닝 안인 경우 포함)을 자동 대상으로
 기억합니다. 탐색으로 들어온 구간은 나갈 때까지 대상이 아니고, 이번 재생에서 넘기거나 되돌린 종류는 다시 대상이 되지 않습니다.
