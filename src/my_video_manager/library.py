@@ -144,7 +144,7 @@ def _signature(path: Path) -> tuple[int, int]:
     return info.st_size, info.st_mtime_ns
 
 
-LIBRARY_DB_VERSION = 14
+LIBRARY_DB_VERSION = 15
 
 
 def migrate_library(db, *, before_upgrade=None) -> None:
@@ -268,6 +268,11 @@ def migrate_library(db, *, before_upgrade=None) -> None:
             from .segments import migrate_segments
             migrate_segments(db)
             db.execute("PRAGMA user_version = 14")
+        if version < 15:
+            # 시리즈 구간과 화의 "이 화에는 없음". 기존 화의 구간은 모두 직접 정함이다.
+            from .segments import migrate_series_segments
+            migrate_series_segments(db)
+            db.execute("PRAGMA user_version = 15")
         db.commit()
     except BaseException:
         db.rollback()

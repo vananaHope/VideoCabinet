@@ -1,34 +1,64 @@
-import type { DialogData, DialogValues, SegmentValuesData } from '@/bridge-types'
+import type { DialogData, DialogValues, SegmentRowData, SegmentValuesData } from '@/bridge-types'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
+import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group'
 
-type SegmentValues = Pick<DialogValues, 'segments'>
+type SegmentValues = Pick<DialogValues, 'segments' | 'series'>
 
-/** 오프닝·엔딩 구간 표시 창: 종류마다 시작·끝(초)을 입력하거나 '지금' 단추로 지금 재생 위치를 찍는다. 둘 다 비우면 건너뛰지 않는다. */
+/** 오프닝·엔딩 구간 표시 창: 종류마다 시작·끝(초)을 입력하거나 '지금' 단추로 지금 재생 위치를 찍는다. 둘 다 비우면 건너뛰지 않는다.
+ *  시리즈에 속한 화(data.series_label)는 적용 범위(이 화만 / 시리즈 전체)를 고르고, 이 화만일 때 종류마다
+ *  "이 화에는 없음"과 "시리즈 따르기로 되돌리기"를 쓴다. 칸을 고치면 그 종류는 시리즈를 따르지 않는다. */
 export function SegmentsForm({ data, values, update }: {
   data: DialogData; values: SegmentValues; update: (patch: Partial<SegmentValues>) => void
 }) {
   const now = data.position.toFixed(3)
+  const inSeries = !!data.series_label
+  const wholeSeries = inSeries && values.series
   const change = (kind: string, patch: Partial<SegmentValuesData>) =>
     update({ segments: values.segments.map(entry => entry.kind === kind ? { ...entry, ...patch } : entry) })
   return <div className="space-y-4">
+    {inSeries && <div className="space-y-1">
+      <RadioGroup aria-label="적용 범위" value={values.series ? 'series' : 'video'}
+        onValueChange={scope => update({ series: scope === 'series' })}>
+        <label className="flex items-center gap-2 text-body"><RadioGroupItem value="video" />이 화만</label>
+        <label className="flex min-w-0 items-center gap-2 text-body"><RadioGroupItem value="series" />
+          <span className="min-w-0 break-words">{data.series_label}</span></label>
+      </RadioGroup>
+      {wholeSeries && data.series_note && <p className="break-words text-label text-muted-foreground">{data.series_note}</p>}
+    </div>}
     {data.segments.map(row => {
-      const entry = values.segments.find(value => value.kind === row.kind) ?? { kind: row.kind, start: '', end: '' }
+      const entry = values.segments.find(value => value.kind === row.kind) ?? { kind: row.kind, start: '', end: '', follow: false }
+      const edit = (patch: Partial<SegmentValuesData>) => change(row.kind, { ...patch, follow: false })
       return <div key={row.kind} role="group" aria-label={row.label} className="min-w-0 space-y-2" data-segment={row.kind}>
-        <div className="flex min-w-0 items-center justify-between gap-2">
+        <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
           <p className="flex min-w-0 flex-wrap items-baseline gap-x-2 text-body-strong">
             {row.label}{row.origin && <span className="text-label font-normal text-muted-foreground">{row.origin}</span>}
           </p>
-          <Button variant="ghost" size="xs" disabled={!entry.start && !entry.end}
-            onClick={() => change(row.kind, { start: '', end: '' })}>{row.label} 비우기</Button>
+          <SegmentActions row={row} entry={entry} inSeries={inSeries} wholeSeries={wholeSeries} edit={edit}
+            follow={() => change(row.kind, { start: row.series_start, end: row.series_end, follow: true })} />
         </div>
         <div className="grid grid-cols-2 gap-3">
           {(['start', 'end'] as const).map(field => <SegmentTime key={field} label={`${row.label} ${field === 'start' ? '시작' : '끝'}(초)`}
             caption={field === 'start' ? '시작(초)' : '끝(초)'} value={entry[field]} maximum={data.maximum}
-            onChange={value => change(row.kind, { [field]: value })} onNow={() => change(row.kind, { [field]: now })} />)}
+            onChange={value => { if (value !== entry[field]) edit({ [field]: value }) }} onNow={() => edit({ [field]: now })} />)}
         </div>
       </div>
     })}
+  </div>
+}
+
+function SegmentActions({ row, entry, inSeries, wholeSeries, edit, follow }: {
+  row: SegmentRowData; entry: SegmentValuesData; inSeries: boolean; wholeSeries: boolean
+  edit: (patch: Partial<SegmentValuesData>) => void; follow: () => void
+}) {
+  const empty = !entry.start && !entry.end
+  if (!inSeries || wholeSeries) {
+    return <Button variant="ghost" size="xs" disabled={empty} onClick={() => edit({ start: '', end: '' })}>{row.label} 비우기</Button>
+  }
+  return <div className="flex flex-wrap gap-1">
+    <Button variant="ghost" size="xs" disabled={empty && (!entry.follow || !row.series_start)} onClick={() => edit({ start: '', end: '' })}>이 화에는 없음</Button>
+    <Button variant="ghost" size="xs" disabled={entry.follow} aria-label={`${row.label} 시리즈 따르기로 되돌리기`}
+      onClick={follow}>시리즈 따르기로 되돌리기</Button>
   </div>
 }
 

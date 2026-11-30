@@ -987,7 +987,31 @@ try:
         core.set_segment(video.id, SegmentKind.ENDING, video.duration - 15, video.duration)
         web_modal('segments', {'video_id': video.id}, segments_check('set'))
         core.playback.end()
-        metrics['checks'].append('오프닝·엔딩 구간 표시 창(빈 창·정한 창·지금 위치) 컨테이너 촬영')
+        # #443 시리즈에 속한 화: 적용 범위·출처·이 화에는 없음·시리즈 따르기로 되돌리기와 시리즈 구간 바꾸기 확인 창.
+        episode = next(v for v in core.videos() if core.series_for_video(v.id) is not None and v.id != video.id)
+        core.apply_series_segments(episode.id, {SegmentKind.OPENING: (12.5, 40.25), SegmentKind.ENDING: None})
+        core.mark_segment_absent(episode.id, SegmentKind.OPENING)
+        core.playback.start(episode.id, 0)
+        core.playback.report(20)
+        def series_segments_check():
+            wait(lambda: dialogs.container is not None)
+            settle(300)
+            container = dialogs.container
+            assert current()['series_label'].startswith('시리즈 전체 · ')
+            footer_layout('segments-series-video')
+            capture('container-segments-series-video', container)
+            click('시리즈 따르기로 되돌리기')  # 첫 단추가 오프닝이다(엔딩은 이미 시리즈를 따라 꺼져 있다).
+            settle(200)
+            capture('container-segments-series-follow', container)
+            result = json.loads(dialogs.bridge.act(current()['id'], 'save', json.dumps({'series': True, 'segments': [
+                {'kind': 'opening', 'start': '10', 'end': '30', 'follow': False},
+                {'kind': 'ending', 'start': '', 'end': '', 'follow': False}]})))
+            assert result['dialog']['confirm_title'] == '시리즈 구간 바꾸기', result
+            settle(300)
+            capture('container-segments-series-confirm', container)
+        web_modal('segments', {'video_id': episode.id}, series_segments_check)
+        core.playback.end()
+        metrics['checks'].append('오프닝·엔딩 구간 표시 창(빈 창·정한 창·지금 위치·시리즈 화·시리즈 구간 확인 창) 컨테이너 촬영')
         metrics['checks'].append('무작위 이어 재생 범위(재생 중 컨테이너)·태그 이름 변경 촬영과 끝 단추 배치 기록')
         window.pages.setCurrentWidget(host)
         settle(300)

@@ -164,6 +164,7 @@ class DialogModel:
         elif kind == 'segments':
             from .web_segments_dialog import initial_values
             self.values['segments'] = initial_values(self.core, context['video_id'])
+            self.values['series'] = False
         elif kind == 'video-exclude':
             video = self.core.video(context['video_id'])
             def exclude():
@@ -560,6 +561,38 @@ class DialogModel:
             raise ValueError('올바른 시각을 입력하세요.')
         return round(number, 3)
 
+    def save_segments(self, data):
+        """오프닝·엔딩 구간 저장. 시리즈 전체로 저장하면서 기존 시리즈 구간을 고치거나 지워 다른 화가 바뀌면 확인 창을
+        거친다. 확인하면 창이 본 범위를 넘겨, 그 사이 바뀌었으면 바꾸지 않고 지금 범위로 다시 묻는다."""
+        from .segments import SeriesSegmentsChanged
+        from .web_segments_dialog import save, series_changes, series_message
+        c, video_id = self.core, self.context['video_id']
+
+        def done():
+            self.owner.window.statusBar().showMessage('오프닝·엔딩 구간을 저장했습니다.')
+            self.owner.pop(accepted=True)
+        if not (data.get('series') is True and c.series_for_video(video_id) is not None):
+            save(c, video_id, data.get('segments'))
+            done()
+            return
+        changes = series_changes(c, video_id, data.get('segments'))
+
+        def apply(impact):
+            try:
+                c.apply_series_segments(video_id, changes, expected_impact=impact)
+            except SeriesSegmentsChanged as changed:
+                ask(changed.impact, f'{changed}\n')
+                return
+            done()
+
+        def ask(impact, notice=''):
+            if impact.replaces_existing and impact.other_videos:
+                self.confirm(notice + series_message(c, video_id, impact), lambda: apply(impact),
+                             title='시리즈 구간 바꾸기', destructive=True)
+            else:
+                apply(impact)
+        ask(c.series_segment_impact(video_id, changes))
+
     def confirm(self, message, callback, *, title='자막 검수', destructive=False):
         self.confirmation, self.pending = message, callback
         self.confirm_title, self.confirm_destructive = title, destructive
@@ -618,10 +651,7 @@ class DialogModel:
             self.owner.pop(accepted=True)
             return
         if kind == 'segments' and action == 'save':
-            from .web_segments_dialog import save
-            save(c, ctx['video_id'], data.get('segments'))
-            self.owner.window.statusBar().showMessage('오프닝·엔딩 구간을 저장했습니다.')
-            self.owner.pop(accepted=True)
+            self.save_segments(data)
             return
         if kind == 'video-rename' and action == 'save':
             c.rename_video(ctx['video_id'], data['name'])

@@ -14,17 +14,22 @@ class DialogRow(TypedDict):
 
 
 class SegmentValuesData(TypedDict):
-    """구간 표시 창의 입력 한 종류. 시작·끝은 영상 시작 기준 초이고 빈 문자열이면 비운 칸이다."""
+    """구간 표시 창의 입력 한 종류. 시작·끝은 영상 시작 기준 초이고 빈 문자열이면 비운 칸이다.
+    follow는 시리즈에 속한 화에서 이 종류가 시리즈 구간을 따르는지다(이 화만 저장할 때 그 화의 기록을 지운다)."""
     kind: str
     start: str
     end: str
+    follow: bool
 
 
 class SegmentRowData(TypedDict):
-    """구간 표시 창이 종류마다 보이는 이름과 지금 적용된 구간의 출처(없으면 빈 문자열)."""
+    """구간 표시 창이 종류마다 보이는 이름과 지금 적용된 구간의 출처(없으면 빈 문자열).
+    series_start·series_end는 시리즈 구간을 이 화의 시각으로 푼 값이다("시리즈 따르기로 되돌리기"가 채운다. 없으면 빈 문자열)."""
     kind: str
     label: str
     origin: str
+    series_start: str
+    series_end: str
 
 
 class DialogValues(TypedDict):
@@ -39,7 +44,7 @@ class DialogValues(TypedDict):
     fallback: bool
     key_action: str
     key: str
-    # 화면 자막 영역의 "시리즈 전체에 적용" 선택지.
+    # 화면 자막 영역의 "시리즈 전체에 적용" 선택지. 오프닝·엔딩 구간 표시 창에서는 적용 범위(켜면 시리즈 전체)다.
     series: bool
     # 오프닝·엔딩 구간 표시 창의 종류별 시작·끝.
     segments: list[SegmentValuesData]
@@ -75,7 +80,7 @@ class DialogData(TypedDict):
     short_label: str
     keep_reviewed: bool
     # 화면 자막 영역의 "시리즈 전체에 적용" 선택지 이름(시리즈에 속하지 않은 영상이면 빈 문자열이라 보이지 않는다)과
-    # 선택지 아래 한 줄 안내.
+    # 선택지 아래 한 줄 안내. 오프닝·엔딩 구간 표시 창에서는 적용 범위 "시리즈 전체" 선택지 이름과 그 안내다.
     series_label: str
     series_note: str
     # 화면 자막 영역 고치기에서 선택지를 켰을 때 information 대신 보이는 시리즈 범위 안내(확인 창과 같은 문구·숫자).

@@ -516,7 +516,7 @@ def test_v9_migration_failure_rolls_back_and_preserves_backup(screen):
     assert restored.translation_queue()[0].source == ONSCREEN
 
 
-@pytest.mark.parametrize('version', [7, 8, 9, 10, 11, 12, 13])
+@pytest.mark.parametrize('version', [7, 8, 9, 10, 11, 12, 13, 14])
 def test_upgrade_backup_restore_keeps_onscreen_results_protection_progress_and_video_glossary(screen, tmp_path, version):
     core, media, adapter, _, _, _, _, reopen = screen
     a, b = core.videos()
