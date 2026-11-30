@@ -193,7 +193,9 @@ class AppCore:
             CommandType.NEXT_HIGHLIGHT: lambda: self._highlights.adjacent(forward=True),
         }
         self._viewings = ViewingStore(self._connect, clock, viewing_settings or ViewingSettings())
-        self.playback.subscribe(ViewingRecorder(self._start_viewing, self._viewings.report, self._viewings.end))
+        self._viewing_recorder = ViewingRecorder(self._start_viewing, self._viewings.report, self._viewings.end,
+                                                 self._viewings.skip)
+        self.playback.subscribe(self._viewing_recorder)
         self._translation_sources = TranslationSources()
         self._queue_order = QueueOrder(self._connect, sources=self._translation_sources)
         self._subtitles = Subtitles(self._connect, clock, transcriber, self.playback_location, self._queue_order)
@@ -621,8 +623,13 @@ class AppCore:
         """오프닝·엔딩 건너뛰기 명령. 넘어갈 자리를 돌려주고 탐색은 화면이 한다. 구간 밖이면 None이다.
 
         reaches_end면 영상 끝에 닿은 것과 같은 흐름(무작위 이어 재생이면 다음 영상, 아니면 마지막 장면에서 멈춤)을 탄다.
+        지금 위치부터 넘어갈 자리까지를 지금 시청의 건너뛴 구간으로 남긴다(다 봄 판정에만 들어가고 시청 시간에는 들어가지
+        않는다). 일반 탐색은 건너뛴 구간을 남기지 않는다.
         """
-        return self._segments.skip()
+        skip = self._segments.skip()
+        if skip is not None:
+            self._viewing_recorder.skipped(self.playback.position, skip.end)
+        return skip
 
     def last_highlight_revisited_at(self, highlight_id: int) -> datetime | None:
         return self._revisits.last_for_highlight(highlight_id)

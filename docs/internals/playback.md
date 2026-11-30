@@ -13,13 +13,15 @@
 `SegmentSkip.end`가 넘어갈 시각이고, `reaches_end`면 화면이 영상 끝으로 탐색한 뒤 영상 끝(EOF)과 같은 무작위 이어 재생 흐름을
 태웁니다(`MainWindow.skip_segment`). 모아보기와 `record_viewing=False` 재생에서는 둘 다 `None`입니다. 화면은 위치 보고마다
 `show_position`에서 단추를 갱신하고, 키·단추는 같은 명령 `CommandType.SKIP_SEGMENT`(기본 키 S)를 씁니다.
+`skip_segment()`는 지금 위치부터 넘어갈 자리까지를 지금 시청의 건너뛴 구간(`Viewing.skipped`)으로 남깁니다(`ViewingRecorder.skipped`).
+다 봄 판정은 재생된 구간과 이 구간의 합집합을 쓰고, 시청 시간은 재생된 구간만 셉니다. 일반 탐색은 건너뛴 구간을 남기지 않습니다.
 
 시리즈 구간은 복사하지 않고 상속으로 풉니다. 화의 구간은 종류마다 그 화의 기록(`episode_segments`: 직접 정함 또는 `absent = 1`인
 이 화에는 없음)이 있으면 그것을, 없으면 시리즈의 `series_segments`를 씁니다(`segment_states(video_id)`가 출처와 시리즈 구간을 함께
 돌려줍니다). `mark_segment_absent`는 시리즈에 속한 화만 받고, `clear_segment`는 그 화의 기록을 지워 시리즈 따르기로 되돌립니다.
 `series_segment_impact(video_id, changes)`가 바뀌는 다른 화 수(그 종류를 따르는 화, 제외 영상 빼고)를 돌려주고,
 `apply_series_segments(video_id, changes, expected_impact=...)`는 범위가 달라졌으면 `SeriesSegmentsChanged`로 거부합니다. 적용하면
-지금 화의 그 종류는 시리즈를 따르고, 시리즈 구간을 따르던 제외 영상은 바뀌기 전 구간을 직접 정함으로 남깁니다. 시리즈 소속을 바꾸는 동작
+지금 화의 그 종류는 시리즈를 따르고, 시리즈 구간을 따르던 제외 영상은 바뀌기 전 상태(있던 구간은 직접 정함, 처음 정한 종류는 이 화에는 없음)를 남깁니다. 이 화만 저장할 때 시리즈에 속한 화의 비운 종류는 지금 시리즈 구간이 없어도 이 화에는 없음으로 남습니다. 시리즈 소속을 바꾸는 동작
 (시리즈 편집·자동 묶기)은 전에 `Segments.memberships()`를 읽고 뒤에 `follow_membership`으로 빠진 화에 따르던 시리즈 구간을 직접 정함으로
 남깁니다(시리즈가 지워져 `series_segments`가 함께 지워져도 남길 수 있게 전에 읽습니다).
 

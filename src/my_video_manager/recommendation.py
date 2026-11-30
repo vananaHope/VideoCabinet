@@ -191,7 +191,7 @@ def select_recommendations(videos, statuses, tags, series, dismissed, revisit_ti
     latest_viewings, tag_scores = {}, {}
     for record in viewing_records:
         if record.video_id not in visible or classify_viewing(
-                record.played_seconds, record.duration, viewing_settings) == ViewingKind.GLANCE:
+                record.counted_seconds, record.duration, viewing_settings) == ViewingKind.GLANCE:
             continue
         started = (datetime.fromisoformat(record.started_at)
                    if isinstance(record.started_at, str) else record.started_at)

@@ -74,8 +74,8 @@ def _read(core, video_id, entries):
 
 def save(core, video_id, entries):
     """이 화만 저장한다. 시리즈 밖 화는 채운 종류를 정하고 비운 종류를 지운다. 시리즈에 속한 화는 따르는 종류의 기록을
-    지우고, 채운 종류는 직접 정함, 비운 종류는 이 화에는 없음(시리즈 구간이 없으면 기록을 지움)으로 둔다.
-    하나라도 잘못이면 아무것도 바꾸지 않는다."""
+    지우고, 채운 종류는 직접 정함, 비운 종류는 이 화에는 없음으로 둔다(지금 시리즈 구간이 없어도 나중에 생길 시리즈 구간을
+    막는다). 하나라도 잘못이면 아무것도 바꾸지 않는다."""
     read = _read(core, video_id, entries)
     in_series = core.series_for_video(video_id) is not None
     states = {state.kind: state for state in core.segment_states(video_id)}
@@ -86,7 +86,7 @@ def save(core, video_id, entries):
                 core.clear_segment(video_id, kind)
         elif times is not None:
             core.set_segment(video_id, kind, *times)
-        elif in_series and state.series is not None:
+        elif in_series:
             if state.origin is not SegmentOrigin.ABSENT:
                 core.mark_segment_absent(video_id, kind)
         elif state.origin is not None:

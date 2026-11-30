@@ -8,7 +8,7 @@ from datetime import date, datetime, timedelta, tzinfo
 from typing import Iterable
 
 from .viewing import (VideoViewingStatistics, Viewing, ViewingKind, ViewingRecord, ViewingSettings,
-                      _ViewingState, merge_intervals, summarize_viewings)
+                      _ViewingState, counted_seconds, merge_intervals, summarize_viewings)
 
 
 @dataclass(frozen=True)
@@ -108,7 +108,9 @@ def _records(viewings: Iterable[Viewing]) -> Iterable[ViewingRecord]:
     for viewing in viewings:
         seconds = sum(end - start for start, end in merge_intervals(viewing.intervals, viewing.duration))
         yield ViewingRecord(viewing.id, viewing.video_id, viewing.duration, seconds,
-                            viewing.started_at, viewing.updated_at, viewing.last_position)
+                            viewing.started_at, viewing.updated_at, viewing.last_position,
+                            counted_seconds(merge_intervals(viewing.intervals, viewing.duration), viewing.skipped,
+                                            viewing.duration))
 
 
 class _LocalDates:

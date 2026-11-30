@@ -69,6 +69,7 @@
 - `tests/test_viewing.py`: 순수 구간 계산과 코어 공개 동작으로 분류·탐색·배속·이어보기·복구를 검증.
 - `tests/test_highlights.py`: 키 명령, 종료·전환·되감기, 탐색 경계, 메모·시각 편집과 저장 보존을 공개 코어 API로 검증.
 - `tests/test_segments.py`: 공개 코어 API로 구간 저장·거부·엔딩 기준점·단추 표시·건너뛰기 목표·모아보기 제외·백업·v13 이전을 검증.
+- `tests/test_viewing_skips.py`: 건너뛴 구간의 다 봄 판정·시청 시간 제외·일반 탐색과의 구분·겹침·백업·v15 이전을 검증.
 - `tests/test_series_segments.py`: 시리즈 구간 상속·직접 정함·이 화에는 없음·되돌리기·확인 범위 대조·소속 변경·제외 영상·백업·v14 이전을 검증.
 - `tests/test_playback_segments_ui.py`, `tests/test_web_segments_dialog.py`: 재생 화면 단추·키·EOF 흐름과 구간 표시 창.
 - `tests/test_reel.py`: 공개 코어 API로 자동 전환·키 의미·복습 시계·시청 비간섭·저장 보존을 검증.
@@ -234,6 +235,9 @@ v14는 화별 오프닝·엔딩 구간 `episode_segments(video_id, kind, first, 
 비거나 뒤집히면 적용하지 않습니다. 기존 라이브러리에는 구간이 없습니다.
 v15는 시리즈 구간 `series_segments(series_id, kind, first, second)`(시리즈가 지워지면 함께 지움)와 `episode_segments.absent`(이 화에는
 없음)를 더합니다. 기존 화의 구간은 모두 직접 정함입니다.
+v16은 시청 `viewings.skipped`(오프닝·엔딩 건너뛰기 명령으로 넘긴 구간의 JSON, 기본 `[]`)를 더합니다. 시청 표는 `ViewingStore`가 만들므로
+이전은 이미 있는 표에만 열을 더합니다. 다 봄·보다 만·틀어보기 판정은 `intervals ∪ skipped`(`counted_seconds`), 시청 시간·통계는
+`intervals`만 씁니다. 기존 시청은 건너뛴 구간이 없습니다.
 
 ## 중복 실행 방지
 

@@ -128,3 +128,19 @@ def test_this_episode_only_sets_absent_direct_and_follow_per_kind(window):
         act(dialogs, 'save', series=False, segments=entries(('10', '40'), ('100', '120'), follow=(True, True)))
     open_dialog(window, follow_again)
     assert applied(core, first) == [(OPENING, 10, 40, SegmentOrigin.SERIES), (ENDING, 100, 120, SegmentOrigin.SERIES)]
+
+
+def test_absent_kind_stays_absent_when_saved_unchanged_without_a_series_segment(window):
+    core, dialogs = window.core, window.web_host.dialogs
+    first, second = (video.id for video in core.videos())
+    core.apply_series_segments(first, {OPENING: (10, 40), ENDING: (100, 120)})
+    core.mark_segment_absent(first, ENDING)
+    core.apply_series_segments(second, {OPENING: (10, 40), ENDING: None})
+
+    def save_unchanged():
+        data = state(dialogs)
+        act(dialogs, 'save', series=False, segments=data['values']['segments'])
+    open_dialog(window, save_unchanged)
+    assert [(s.kind, s.origin) for s in core.segment_states(first)][1] == (ENDING, SegmentOrigin.ABSENT)
+    core.apply_series_segments(second, {OPENING: (10, 40), ENDING: (100, 120)})
+    assert [s.kind for s in core.segments(first)] == [OPENING]
