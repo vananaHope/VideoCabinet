@@ -160,7 +160,10 @@ def offscreen(app, directory, result):
         settle()
         # 위치 갱신(0.1초)이 의도한 상태를 되돌렸으면 여기서 실패한다.
         assert page.subtitle_language_button.label == language, (name, page.subtitle_language_button.label)
-        assert fits(page), name
+        row = page.controls.layout()
+        assert fits(page), (name, row.minimumSize().width() - page.controls.width(), row.spacing(),
+                            [(b.accessibleName()[:12], b.text(), b.width(), b.sizeHint().width())
+                             for b in (*page.control_buttons, page.menu_button) if b.isVisible()])
         # 화면 번역 단추는 화면 번역 자막이 없는 영상에서도 늘 보여 영상마다 줄이 밀리지 않는다.
         assert page.onscreen_button.isVisible() and page.onscreen_button.isEnabled(), name
         shortened = [button for button in page.compact_order if button.compact]

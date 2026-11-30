@@ -42,6 +42,8 @@ surface.resize(320, 240)
 surface.show()
 player = MpvPlayer(int(surface.winId()))
 mpv = player._player
+# 러너에는 소리 장치가 없어 기본 출력이면 mpv가 음성 트랙을 끈다.
+mpv.ao = "null"
 choice = AudioTrackChoice(2, "kor", "더빙")
 player.set_volume(40)
 player.set_muted(True)
