@@ -12,6 +12,7 @@ import { TagPicker } from '@/components/tag-picker'
 import { Choice, DialogFrame, DialogList, TextArea } from './dialog-parts'
 import { TranslationForm } from './TranslationForm'
 import { RandomScopeForm, randomScopeReady } from './RandomScopeForm'
+import { SegmentsForm } from './SegmentsForm'
 
 type FormValues = Omit<DialogValues, 'start' | 'end'> & { start: number | string; end: number | string }
 type Draft = { form: FormValues; selected: string; member: string; available: string; scroll: number[] }
@@ -90,7 +91,7 @@ function DialogBody({ bridge, data, drafts }: { bridge: DialogsBridge; data: Dia
   }
   const button = (label: string, action: string, disabled = false, variant: 'default' | 'outline' | 'destructive' | 'destructive-outline' = 'outline', payload: object = {}) =>
     <Button key={label} variant={variant} disabled={busy || disabled} onClick={() => void act(action, action === 'close' ? { accepted: !editable } : payload)}>{label}</Button>
-  const editable = ['series', 'tag-rename', 'highlight', 'subtitles', 'line', 'range', 'translation', 'video-rename', 'random-scope', 'onscreen-region'].includes(kind)
+  const editable = ['series', 'tag-rename', 'highlight', 'subtitles', 'line', 'range', 'translation', 'video-rename', 'random-scope', 'onscreen-region', 'segments'].includes(kind)
   const disabledEdit = data.locked || !currentSelected
   // 검수 화면이 지금 보는 자막의 작업이 화면 번역이면 화면 자막 영역 하나의 줄을 보고 있다.
   const onscreen = data.task_kind === 'onscreen_translation'
@@ -151,6 +152,7 @@ function DialogBody({ bridge, data, drafts }: { bridge: DialogsBridge; data: Dia
       {kind === 'translation' && data.translation && <TranslationForm data={data.translation} form={form} update={update} act={act} busy={busy}
         request={{ pending: data.network_busy, information: data.information, warning: data.warning }} />}
       {kind === 'random-scope' && <RandomScopeForm data={data} values={form} update={update} />}
+      {kind === 'segments' && <SegmentsForm data={data} values={form} update={update} />}
       {kind === 'video-rename' && <Input aria-label="영상 제목" value={form.name} onChange={event => update({ name: event.target.value })} />}
       {/* 대화상자 안내는 입력 아래 한곳에 쌓는다: 요청 실패(오류) → 확인할 점(경고) → 결과·설명(정보). 대화상자가 스크롤되므로 접지 않는다.
           번역 설정의 경고·정보는 키 확인·목록 조회 결과뿐이라 키 입력 아래에 보인다. */}

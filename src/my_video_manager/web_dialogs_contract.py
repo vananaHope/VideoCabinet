@@ -12,6 +12,7 @@ DIALOGS = BridgeContract(
     signals={'dialogsChanged': str},
     data_types=(web_translation_data.TranslationSelectionData, web_translation_data.TranslationModelData,
                 web_translation_data.TranslationProviderData, web_translation_data.TranslationSettingsData,
-                web_dialogs_data.DialogRow, web_dialogs_data.DialogValues,
+                web_dialogs_data.DialogRow, web_dialogs_data.SegmentValuesData,
+                web_dialogs_data.SegmentRowData, web_dialogs_data.DialogValues,
                 web_dialogs_data.DialogData, web_dialogs_data.DialogSnapshot),
 )

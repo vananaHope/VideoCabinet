@@ -22,7 +22,7 @@ TITLES = {
     'range': '구간 원어 자막 다시 생성', 'translation': '번역 방식 / 재시도',
     'video-rename': '제목 변경', 'video-exclude': '영상 제외',
     'random-scope': '무작위 이어 재생 범위', 'onscreen-region': '화면 자막 영역 · 읽을 언어',
-    'onscreen-region-delete': '화면 자막 영역 지우기',
+    'onscreen-region-delete': '화면 자막 영역 지우기', 'segments': '오프닝·엔딩 구간',
 }
 RANDOM_SCOPE_CHOICES = (('all', '영상 전체'), ('list', '재생을 시작한 목록'), ('tags', '태그 고르기'))
 # 검수 화면의 SRT 저장 작업 → (번역 자막인가, 번역 출처).
@@ -161,6 +161,9 @@ class DialogModel:
                 self.ask_series_delete()
             else:
                 self.ask_region_delete()
+        elif kind == 'segments':
+            from .web_segments_dialog import initial_values
+            self.values['segments'] = initial_values(self.core, context['video_id'])
         elif kind == 'video-exclude':
             video = self.core.video(context['video_id'])
             def exclude():
@@ -352,8 +355,8 @@ class DialogModel:
     @property
     def expired(self):
         """대화상자가 기대는 상태가 사라졌는지. 범위 고르기는 무작위 이어 재생이 끝나면(목록 복귀 등),
-        화면 자막 영역은 그 영상의 재생이 끝나면 쓸모가 없다."""
-        if self.kind in ('onscreen-region', 'onscreen-region-delete'):
+        화면 자막 영역과 오프닝·엔딩 구간은 그 영상의 재생이 끝나면 쓸모가 없다."""
+        if self.kind in ('onscreen-region', 'onscreen-region-delete', 'segments'):
             session = self.core.playback.session
             return session is None or session.video_id != self.context['video_id']
         return self.kind == 'random-scope' and not self.core.random_continuous_enabled
@@ -404,7 +407,7 @@ class DialogModel:
                     choices=[], values=self.values.copy(), maximum=0.0, locked=False, warning='',
                     confirmation=self.confirmation, confirm_title=self.confirm_title, confirm_destructive=self.confirm_destructive, translation=None, network_busy=False, information=self.information,
                     series_label='', series_note='', series_information='', series_move_information='',
-                    move_language='', move_information='')
+                    move_language='', move_information='', segments=[], position=0.0)
         if kind == 'tags':
             highlight = ctx.get('highlight_id')
             tags = c.highlight_tags(highlight) if highlight is not None else c.video_tags(ctx['video_id'])
@@ -491,6 +494,9 @@ class DialogModel:
                             moved = c.onscreen_subtitle_region_series_impact(ctx['video_id'], editing.id,
                                                                              mode=RegionEdit.MOVE)
                             data['series_move_information'] = self.series_move_message(moved)
+        elif kind == 'segments':
+            from .web_segments_dialog import snapshot
+            data.update(snapshot(c, ctx['video_id']))
         elif kind == 'review':
             providers = c.translation_line_providers(ctx['video_id'], source=source)
             lines = c.review_lines(ctx['video_id']) if region_id is None else c.onscreen_review_lines(region_id)
@@ -609,6 +615,12 @@ class DialogModel:
                 self.scope_candidates = None
                 raise ValueError('고른 범위에 재생할 수 있는 영상이 없습니다. 다른 범위를 고르세요.')
             c.set_random_continuous_scope(scope)
+            self.owner.pop(accepted=True)
+            return
+        if kind == 'segments' and action == 'save':
+            from .web_segments_dialog import save
+            save(c, ctx['video_id'], data.get('segments'))
+            self.owner.window.statusBar().showMessage('오프닝·엔딩 구간을 저장했습니다.')
             self.owner.pop(accepted=True)
             return
         if kind == 'video-rename' and action == 'save':

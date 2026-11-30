@@ -1,0 +1,46 @@
+import type { DialogData, DialogValues, SegmentValuesData } from '@/bridge-types'
+import { Button } from '@/components/ui/button'
+import { Input } from '@/components/ui/input'
+
+type SegmentValues = Pick<DialogValues, 'segments'>
+
+/** 오프닝·엔딩 구간 표시 창: 종류마다 시작·끝(초)을 입력하거나 '지금' 단추로 지금 재생 위치를 찍는다. 둘 다 비우면 건너뛰지 않는다. */
+export function SegmentsForm({ data, values, update }: {
+  data: DialogData; values: SegmentValues; update: (patch: Partial<SegmentValues>) => void
+}) {
+  const now = data.position.toFixed(3)
+  const change = (kind: string, patch: Partial<SegmentValuesData>) =>
+    update({ segments: values.segments.map(entry => entry.kind === kind ? { ...entry, ...patch } : entry) })
+  return <div className="space-y-4">
+    {data.segments.map(row => {
+      const entry = values.segments.find(value => value.kind === row.kind) ?? { kind: row.kind, start: '', end: '' }
+      return <div key={row.kind} role="group" aria-label={row.label} className="min-w-0 space-y-2" data-segment={row.kind}>
+        <div className="flex min-w-0 items-center justify-between gap-2">
+          <p className="flex min-w-0 flex-wrap items-baseline gap-x-2 text-body-strong">
+            {row.label}{row.origin && <span className="text-label font-normal text-muted-foreground">{row.origin}</span>}
+          </p>
+          <Button variant="ghost" size="xs" disabled={!entry.start && !entry.end}
+            onClick={() => change(row.kind, { start: '', end: '' })}>{row.label} 비우기</Button>
+        </div>
+        <div className="grid grid-cols-2 gap-3">
+          {(['start', 'end'] as const).map(field => <SegmentTime key={field} label={`${row.label} ${field === 'start' ? '시작' : '끝'}(초)`}
+            caption={field === 'start' ? '시작(초)' : '끝(초)'} value={entry[field]} maximum={data.maximum}
+            onChange={value => change(row.kind, { [field]: value })} onNow={() => change(row.kind, { [field]: now })} />)}
+        </div>
+      </div>
+    })}
+  </div>
+}
+
+function SegmentTime({ label, caption, value, maximum, onChange, onNow }: {
+  label: string; caption: string; value: string; maximum: number; onChange: (value: string) => void; onNow: () => void
+}) {
+  return <div className="flex min-w-0 items-end gap-2">
+    <label className="min-w-0 flex-1 space-y-2 text-body">{caption}
+      <Input type="number" min={0} max={maximum} step={0.001} aria-label={label} value={value}
+        onChange={event => onChange(event.target.value)}
+        onBlur={() => { if (value !== '' && Number.isFinite(Number(value))) onChange(Number(Number(value).toFixed(3)).toString()) }} />
+    </label>
+    <Button variant="outline" aria-label={`${label}을 지금 위치로`} onClick={onNow}>지금</Button>
+  </div>
+}
