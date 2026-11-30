@@ -70,6 +70,7 @@
 - `tests/test_highlights.py`: 키 명령, 종료·전환·되감기, 탐색 경계, 메모·시각 편집과 저장 보존을 공개 코어 API로 검증.
 - `tests/test_segments.py`: 공개 코어 API로 구간 저장·거부·엔딩 기준점·단추 표시·건너뛰기 목표·모아보기 제외·백업·v13 이전을 검증.
 - `tests/test_viewing_skips.py`: 건너뛴 구간의 다 봄 판정·시청 시간 제외·일반 탐색과의 구분·겹침·백업·v15 이전을 검증.
+- `tests/test_chapter_segments.py`: 고정 ffprobe 출력의 장 파싱·이름 알아보기, 직접 정함 → 챕터 → 시리즈 우선순위, 시리즈 적용, 백그라운드 채우기의 장 채우기·다시 읽지 않기를 검증.
 - `tests/test_segment_auto_skip.py`: 자동 건너뛰기 설정 범위·재생으로 들어설 때만 넘김·탐색 진입·시작 위치·되돌리기·백업·v16 이전을 검증.
 - `tests/test_series_segments.py`: 시리즈 구간 상속·직접 정함·이 화에는 없음·되돌리기·확인 범위 대조·소속 변경·제외 영상·백업·v14 이전을 검증.
 - `tests/test_playback_segments_ui.py`, `tests/test_web_segments_dialog.py`: 재생 화면 단추·키·EOF 흐름과 구간 표시 창.
@@ -241,6 +242,8 @@ v16은 시청 `viewings.skipped`(오프닝·엔딩 건너뛰기 명령으로 넘
 `intervals`만 씁니다. 기존 시청은 건너뛴 구간이 없습니다.
 v17은 자동 건너뛰기 설정 `series_segment_auto_skip(series_id)`·`video_segment_auto_skip(video_id)`(켠 것만 행, 시리즈·영상이 지워지면
 함께 지움)를 더합니다. 기존 라이브러리는 모두 꺼짐입니다.
+v18은 장(챕터)에서 알아본 구간 `chapter_segments(video_id, kind, start, end)`(영상 시작 기준 초)와 장을 읽은 영상 `chapter_checks(video_id)`를
+더합니다. 기존 영상은 읽지 않은 상태라 해상도와 같은 백그라운드 채우기(`ResolutionBackfill`)가 한 번 읽습니다.
 
 ## 중복 실행 방지
 

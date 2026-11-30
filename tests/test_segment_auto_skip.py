@@ -126,5 +126,5 @@ def test_auto_skip_setting_survives_backup_restore_and_migration(auto, tmp_path)
     assert restored.segment_auto_skip(first) and not restored.segment_auto_skip(other)
     replace_with_frozen(restored.database, 16)
     upgraded = open_core()
-    assert upgraded.create_backup(core.database.parent / "now.zip").metadata.db_version == LIBRARY_DB_VERSION == 17
+    assert upgraded.create_backup(core.database.parent / "now.zip").metadata.db_version == LIBRARY_DB_VERSION
     assert not upgraded.segment_auto_skip(first)

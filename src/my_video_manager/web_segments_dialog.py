@@ -27,7 +27,7 @@ def initial_values(core, video_id):
     entries = []
     for state in core.segment_states(video_id):
         start, end = _times(None if state.applied is None else (state.applied.start, state.applied.end))
-        follow = in_series and state.origin in (SegmentOrigin.SERIES, None)
+        follow = state.origin is SegmentOrigin.CHAPTER or (in_series and state.origin in (SegmentOrigin.SERIES, None))
         entries.append(dict(kind=state.kind.value, start=start, end=end, follow=follow))
     return entries
 
@@ -40,10 +40,12 @@ def snapshot(core, video_id):
     position = core.playback.position if session is not None and session.video_id == video_id else 0.0
     rows = []
     for state in core.segment_states(video_id):
-        series_start, series_end = _times(state.series)
+        series_start, series_end = _times(state.inherited)
+        follow_label = ('챕터 구간으로 되돌리기' if state.chapter is not None
+                        else '시리즈 따르기로 되돌리기' if series is not None else '')
         rows.append(dict(kind=state.kind.value, label=state.kind.label,
                          origin=ORIGIN_LABELS[state.origin] if state.origin is not None else '',
-                         series_start=series_start, series_end=series_end))
+                         series_start=series_start, series_end=series_end, follow_label=follow_label))
     return dict(segments=rows, position=position, maximum=video.duration,
                 series_label=f'시리즈 전체 · {series.name}' if series is not None else '',
                 series_note=SERIES_NOTE if series is not None else '',
@@ -77,20 +79,20 @@ def _read(core, video_id, entries):
 
 
 def save(core, video_id, entries):
-    """이 화만 저장한다. 시리즈 밖 화는 채운 종류를 정하고 비운 종류를 지운다. 시리즈에 속한 화는 따르는 종류의 기록을
-    지우고, 채운 종류는 직접 정함, 비운 종류는 이 화에는 없음으로 둔다(지금 시리즈 구간이 없어도 나중에 생길 시리즈 구간을
-    막는다). 하나라도 잘못이면 아무것도 바꾸지 않는다."""
+    """이 화만 저장한다. 따르는 종류(follow: 챕터 구간이나 시리즈 구간)는 그 화의 기록을 지우고, 채운 종류는 직접 정함으로
+    둔다. 비운 종류는 시리즈에 속하거나 챕터 구간이 있는 화면 이 화에는 없음(지금 시리즈 구간이 없어도 나중에 생길 시리즈
+    구간을 막는다), 아니면 기록을 지운다. 하나라도 잘못이면 아무것도 바꾸지 않는다."""
     read = _read(core, video_id, entries)
     in_series = core.series_for_video(video_id) is not None
     states = {state.kind: state for state in core.segment_states(video_id)}
     for kind, (entry, times) in read.items():
         state = states[kind]
-        if in_series and entry.get('follow') is True:
-            if state.origin is not SegmentOrigin.SERIES:
+        if (in_series or state.chapter is not None) and entry.get('follow') is True:
+            if state.origin in (SegmentOrigin.DIRECT, SegmentOrigin.ABSENT):
                 core.clear_segment(video_id, kind)
         elif times is not None:
             core.set_segment(video_id, kind, *times)
-        elif in_series:
+        elif in_series or state.chapter is not None:
             if state.origin is not SegmentOrigin.ABSENT:
                 core.mark_segment_absent(video_id, kind)
         elif state.origin is not None:

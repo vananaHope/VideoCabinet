@@ -36,7 +36,7 @@ export function SegmentsForm({ data, values, update }: {
           <p className="flex min-w-0 flex-wrap items-baseline gap-x-2 text-body-strong">
             {row.label}{row.origin && <span className="text-label font-normal text-muted-foreground">{row.origin}</span>}
           </p>
-          <SegmentActions row={row} entry={entry} inSeries={inSeries} wholeSeries={wholeSeries} edit={edit}
+          <SegmentActions row={row} entry={entry} wholeSeries={wholeSeries} edit={edit}
             follow={() => change(row.kind, { start: row.series_start, end: row.series_end, follow: true })} />
         </div>
         <div className="grid grid-cols-2 gap-3">
@@ -55,18 +55,20 @@ export function SegmentsForm({ data, values, update }: {
   </div>
 }
 
-function SegmentActions({ row, entry, inSeries, wholeSeries, edit, follow }: {
-  row: SegmentRowData; entry: SegmentValuesData; inSeries: boolean; wholeSeries: boolean
+/** 따를 구간(시리즈 구간·챕터 구간)이 있는 종류는 이 화만 고칠 때 "이 화에는 없음"과 되돌리기(row.follow_label)를,
+ *  아니면(시리즈 전체로 저장할 때 포함) 비우기를 쓴다. */
+function SegmentActions({ row, entry, wholeSeries, edit, follow }: {
+  row: SegmentRowData; entry: SegmentValuesData; wholeSeries: boolean
   edit: (patch: Partial<SegmentValuesData>) => void; follow: () => void
 }) {
   const empty = !entry.start && !entry.end
-  if (!inSeries || wholeSeries) {
+  if (!row.follow_label || wholeSeries) {
     return <Button variant="ghost" size="xs" disabled={empty} onClick={() => edit({ start: '', end: '' })}>{row.label} 비우기</Button>
   }
   return <div className="flex flex-wrap gap-1">
     <Button variant="ghost" size="xs" disabled={empty && !entry.follow} onClick={() => edit({ start: '', end: '' })}>이 화에는 없음</Button>
-    <Button variant="ghost" size="xs" disabled={entry.follow} aria-label={`${row.label} 시리즈 따르기로 되돌리기`}
-      onClick={follow}>시리즈 따르기로 되돌리기</Button>
+    <Button variant="ghost" size="xs" disabled={entry.follow} aria-label={`${row.label} ${row.follow_label}`}
+      onClick={follow}>{row.follow_label}</Button>
   </div>
 }
 

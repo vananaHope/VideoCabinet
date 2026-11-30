@@ -1,4 +1,7 @@
-"""기존 영상의 해상도를 한 항목씩 채운다. 파일 I/O 중 DB 잠금을 잡지 않는다."""
+"""기존 영상의 해상도와 장(챕터)을 한 항목씩 채운다. 파일 I/O 중 DB 잠금을 잡지 않는다.
+
+장 읽기 전에 등록된 영상(chapter_checks에 없음)도 같은 ffprobe 읽기로 장을 채운다. 읽지 못해도 장은 읽음으로 남겨
+같은 영상을 되풀이해 읽지 않는다(파일이 바뀌면 등록 때 다시 읽는다)."""
 from dataclasses import dataclass
 from pathlib import Path
 import sqlite3
@@ -6,6 +9,7 @@ from threading import Lock
 from time import perf_counter
 
 from .library import _fingerprint, _signature
+from .segments import store_chapters
 
 
 @dataclass(frozen=True)
@@ -40,12 +44,13 @@ class ResolutionBackfill:
         started = perf_counter()
         with self._connect() as db:
             db.execute('PRAGMA busy_timeout=50')
-            row = db.execute('SELECT id, fingerprint FROM videos WHERE resolution_checked=0 ORDER BY id LIMIT 1').fetchone()
+            row = db.execute('SELECT id, fingerprint FROM videos v WHERE resolution_checked=0 OR NOT EXISTS '
+                             '(SELECT 1 FROM chapter_checks c WHERE c.video_id = v.id) ORDER BY id LIMIT 1').fetchone()
             if row is None:
                 return ResolutionResult(None, 'exhausted')
             video_id, fingerprint = row
             paths = [Path(r[0]) for r in db.execute('SELECT path FROM locations WHERE video_id=? ORDER BY path', (video_id,))]
-        info, message = None, ''
+        info, chapters, message = None, None, ''
         for path in paths:
             if cancellation.is_set():
                 return ResolutionResult(video_id, 'cancelled')
@@ -58,6 +63,8 @@ class ResolutionBackfill:
                 candidate = reader(path, cancellation=cancellation) if reader else self._media.read(path)
                 if _signature(path) != signature:
                     continue
+                if candidate is not None and chapters is None:
+                    chapters = candidate.chapters
                 if candidate and candidate.width and candidate.height:
                     info = candidate
                     break
@@ -72,6 +79,8 @@ class ResolutionBackfill:
                 db.execute('PRAGMA busy_timeout=50')
                 db.execute('UPDATE videos SET width=?, height=?, resolution_checked=? WHERE id=? AND resolution_checked=0',
                            (info.width if info else None, info.height if info else None, 1 if info else 2, video_id))
+                if not db.execute('SELECT 1 FROM chapter_checks WHERE video_id=?', (video_id,)).fetchone():
+                    store_chapters(db, video_id, chapters if chapters is not None else ())
         except sqlite3.OperationalError as error:
             if 'locked' not in str(error).lower() and 'busy' not in str(error).lower():
                 raise

@@ -21,6 +21,9 @@ class MediaInfo:
     format: str
     width: int | None = None
     height: int | None = None
+    # 파일의 장(챕터): (제목, 시작, 끝) 초. None이면 장을 읽지 않은 정보다(해상도만 읽기 등). 영상 정보의 같음 비교에는
+    # 넣지 않는다(장은 구간 알아보기에만 쓴다).
+    chapters: tuple[tuple[str, float, float], ...] | None = field(default=(), compare=False)
 
 
 class MediaReader(Protocol):
@@ -144,7 +147,7 @@ def _signature(path: Path) -> tuple[int, int]:
     return info.st_size, info.st_mtime_ns
 
 
-LIBRARY_DB_VERSION = 17
+LIBRARY_DB_VERSION = 18
 
 
 def migrate_library(db, *, before_upgrade=None) -> None:
@@ -284,6 +287,11 @@ def migrate_library(db, *, before_upgrade=None) -> None:
             from .segments import migrate_segment_auto_skip
             migrate_segment_auto_skip(db)
             db.execute("PRAGMA user_version = 17")
+        if version < 18:
+            # 파일 장(챕터)에서 알아본 오프닝·엔딩. 기존 영상은 읽지 않은 상태라 다음 검사 때 읽는다.
+            from .segments import migrate_chapter_segments
+            migrate_chapter_segments(db)
+            db.execute("PRAGMA user_version = 18")
         db.commit()
     except BaseException:
         db.rollback()
@@ -455,6 +463,8 @@ class Library:
             db.execute("DELETE FROM library_file_checks WHERE path=?", (str(path),))
             db.execute("UPDATE videos SET width=?, height=?, resolution_checked=1 WHERE id=?",
                        (info.width, info.height, video_id))
+            from .segments import store_chapters
+            store_chapters(db, video_id, info.chapters)
         if not existing:
             (on_registered or self._on_registered)(video_id)
         return (self._already_registered(path, existing["excluded"], reconnected=was_missing
