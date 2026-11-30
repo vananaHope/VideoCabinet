@@ -59,6 +59,13 @@ class OnScreenRegionDeleteDialog(_Entry):
         super().__init__(parent, 'onscreen-region-delete', video_id=video_id, region_id=region_id)
 
 
+class SegmentsDialog(_Entry):
+    """재생 중인 화의 오프닝·엔딩 구간 표시 창. 재생 작업 메뉴에서 연다."""
+
+    def __init__(self, core, video_id, parent):
+        super().__init__(parent, 'segments', video_id=video_id)
+
+
 class ReviewDialog(_Entry):
     def __init__(self, core, video_id, jump, changed, parent=None):
         super().__init__(parent, 'review', video_id=video_id, jump=jump, changed=changed)

@@ -20,6 +20,7 @@ from .recommendation import (
     RECOMMENDATION_PERIODS, RecommendationRow, RecommendationStore, select_recommendations)
 from .playback import PlaybackHub
 from .reel import HighlightReel, ReelEntry, ReelPlayback, ReelSettings
+from .segments import Segment, SegmentKind, SegmentSkip, Segments, SegmentState, SeriesSegmentImpact
 from .revisit import Revisits
 from .series import Series, SeriesStore, adjacent_video
 from .search import Search, SearchResponse
@@ -75,6 +76,8 @@ class CommandType(str, Enum):
     CYCLE_AUDIO_TRACK = "cycle_audio_track"
     # 기본 키는 없고 키 배치에서 지정할 수 있다.
     TOGGLE_LOUDNESS_NORMALIZATION = "toggle_loudness_normalization"
+    # 재생 화면의 '오프닝 건너뛰기'·'엔딩 건너뛰기' 단추와 같은 명령. 구간 안에서만 동작한다.
+    SKIP_SEGMENT = "skip_segment"
 
 
 @dataclass(frozen=True)
@@ -106,6 +109,7 @@ DEFAULT_KEY_BINDINGS = {
     "0": Command(CommandType.CHANGE_VOLUME, 5),
     "M": Command(CommandType.TOGGLE_MUTE),
     "A": Command(CommandType.CYCLE_AUDIO_TRACK),
+    "S": Command(CommandType.SKIP_SEGMENT),
     "Ctrl+Shift+H": Command(CommandType.EMERGENCY_HIDE),
     "Ctrl+Shift+R": Command(CommandType.RANDOM_PLAY),
 }
@@ -235,6 +239,8 @@ class AppCore:
         self._reel = HighlightReel(self.playback, self.videos, self.all_highlights,
                                    self._revisits, reel_settings or ReelSettings())
         self.playback.subscribe(self._reel)
+        self._segments = Segments(self._connect, self.playback)
+        self.playback.subscribe(self._segments)
         self._search = Search(self._connect)
         self._resolution = ResolutionBackfill(self._connect, media)
         self._thumbnail_backfill = ThumbnailBackfill(self._connect, media, self._thumbnails, self.settings)
@@ -585,6 +591,52 @@ class AppCore:
             # 항목별 재생 수명주기는 닫되, 같은 영상의 자막 선택은 엔진과 함께 유지한다.
             self._subtitle_selection.translated = translated
             self._subtitle_selection.chosen = chosen
+
+    def segments(self, video_id: int) -> tuple[Segment, ...]:
+        """이 화에 적용되는 오프닝·엔딩 구간(영상 시작 기준 초로 풀어 낸 값)과 출처. 오프닝·엔딩 순이다."""
+        return self._segments.list(video_id)
+
+    def set_segment(self, video_id: int, kind: SegmentKind, start: float, end: float) -> Segment:
+        """이 화의 오프닝·엔딩 구간을 정한다. 시각은 영상 시작 기준 초이고, 엔딩은 영상 끝 기준으로 저장한다.
+
+        끝이 시작보다 앞서거나 영상 길이를 넘으면 ValueError이고 아무것도 바꾸지 않는다.
+        """
+        return self._segments.set(video_id, kind, start, end)
+
+    def clear_segment(self, video_id: int, kind: SegmentKind) -> None:
+        """이 화의 기록(직접 정함·이 화에는 없음)을 지운다. 시리즈에 속한 화는 시리즈 따르기로 되돌아간다."""
+        self._segments.clear(video_id, kind)
+
+    def mark_segment_absent(self, video_id: int, kind: SegmentKind) -> None:
+        """이 화에는 없음: 시리즈 구간이 있어도 이 화에서는 그 종류의 단추가 나오지 않는다. 시리즈 밖이면 ValueError다."""
+        self._segments.mark_absent(video_id, kind)
+
+    def segment_states(self, video_id: int) -> tuple[SegmentState, ...]:
+        """종류마다 이 화에 적용되는 구간, 출처(직접 정함·시리즈에서 옴·이 화에는 없음)와 시리즈 구간. 표시 창이 쓴다."""
+        return self._segments.states(video_id)
+
+    def series_segment_impact(self, video_id: int, changes) -> SeriesSegmentImpact:
+        """지금 화에서 시리즈 구간을 바꾸면 적용되는 구간이 바뀌는 다른 화 수. changes는 종류 → (시작, 끝) 또는
+        None(지우기)이고 시각은 지금 화의 시작 기준 초다. 시리즈 밖이거나 시각이 잘못되면 ValueError다."""
+        return self._segments.series_impact(video_id, changes)
+
+    def apply_series_segments(self, video_id: int, changes, *,
+                              expected_impact: SeriesSegmentImpact | None = None) -> None:
+        """지금 화에서 시리즈 구간을 정하거나 지운다. 시리즈 구간을 따르는 화(나중에 들어올 화 포함)가 모두 따르고,
+        직접 정한 화는 그대로다. 지금 화의 그 종류는 시리즈를 따른다. 확인 창이 본 범위(expected_impact)와 지금
+        범위가 다르면 SeriesSegmentsChanged를 던지고 아무것도 바꾸지 않는다."""
+        self._segments.apply_series(video_id, changes, expected=expected_impact)
+
+    def segment_skip(self) -> SegmentSkip | None:
+        """지금 재생 위치에서 보일 건너뛰기 단추. 구간 밖, 모아보기, 기록하지 않는 재생이면 None이다."""
+        return self._segments.current()
+
+    def skip_segment(self) -> SegmentSkip | None:
+        """오프닝·엔딩 건너뛰기 명령. 넘어갈 자리를 돌려주고 탐색은 화면이 한다. 구간 밖이면 None이다.
+
+        reaches_end면 영상 끝에 닿은 것과 같은 흐름(무작위 이어 재생이면 다음 영상, 아니면 마지막 장면에서 멈춤)을 탄다.
+        """
+        return self._segments.skip()
 
     def last_highlight_revisited_at(self, highlight_id: int) -> datetime | None:
         return self._revisits.last_for_highlight(highlight_id)
@@ -1191,17 +1243,20 @@ class AppCore:
         excluded = {video.id for video in self.excluded_videos()}
         if excluded.intersection(video_ids):
             raise ValueError("제외된 영상은 되돌린 뒤 시리즈를 편집하세요.")
-        before = self._onscreen_series.memberships()
+        before, segments = self._onscreen_series.memberships(), self._segments.memberships()
         edited = self._series.edit(series_id, name, video_ids, preserved_video_ids=excluded)
         self._onscreen_series.follow_membership(before)
+        self._segments.follow_membership(segments)
         return next(series for series in self.series() if series.id == edited.id)
 
     def _regroup(self):
         """자동 묶기. 소속이 바뀌면 화면 자막 영역을 맞춘다: 시리즈에서 빠진 화는 직접 정함이 되고, 새로 들어온 화
-        가운데 영역이 없는 화는 시리즈 영역을 받는다."""
-        before = self._onscreen_series.memberships()
+        가운데 영역이 없는 화는 시리즈 영역을 받는다. 오프닝·엔딩 구간도 같다: 빠진 화는 받던 시리즈 구간을 직접
+        정함으로 남긴다."""
+        before, segments = self._onscreen_series.memberships(), self._segments.memberships()
         self._series.regroup(self.videos() + self.excluded_videos())
         self._onscreen_series.follow_membership(before)
+        self._segments.follow_membership(segments)
 
     def adjacent_video(self, video_id: int, visible_video_ids: tuple[int, ...], *, forward: bool) -> int | None:
         """시리즈 순서를 우선하고, 시리즈 밖에서는 재생을 시작한 목록 순서를 쓴다."""

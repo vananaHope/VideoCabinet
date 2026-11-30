@@ -363,6 +363,8 @@ class MainWindow(QMainWindow):
         self.progress.duration = next(v.duration for v in self.core.videos() if v.id == video_id)
         self.refresh_highlights()
         self.position_timer.start()
+        # 새 엔진의 mpv 자식 창이 건너뛰기 단추를 덮지 않게 한다.
+        self.playback_page.segment_button.raise_()
         self.surface.setFocus()
 
     def open_in_player(self, video_id, path, start):
@@ -393,6 +395,7 @@ class MainWindow(QMainWindow):
         self.core.end_playback()
         self.reel.shown = None
         self.playback_page.show_reel(None, False, {})
+        self.playback_page.update_segment_skip()
 
     def create_player(self):
         self.web_host.cancel_return()
@@ -468,6 +471,19 @@ class MainWindow(QMainWindow):
         self._pending_random_eof = None
         if (hold := self._current_hold()) is not None:
             hold.eof, hold.seeking = False, True
+
+    def skip_segment(self, skip):
+        """오프닝·엔딩 건너뛰기. 구간 끝으로 탐색하고, 엔딩 끝이 영상 끝이면 영상 끝에 닿은 것과 같은 흐름을 탄다.
+
+        영상 끝: 무작위 이어 재생이면 다음 영상으로 넘어가고, 아니면 엔진(keep-open)이 마지막 장면에서 멈춘다.
+        """
+        session = self.core.playback.session
+        self.user_seeking()
+        if skip.reaches_end:
+            self.player.seek_to(self.progress.duration)
+            self._queue_random_eof(session)
+        else:
+            self.player.seek_to(skip.end)
 
     def sync_position(self):
         if self.player and self.core.playback.session is not None:

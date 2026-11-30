@@ -20,6 +20,7 @@ from .time_display import timestamp
 from .key_display import display_keys
 from .qt_keys import key_name
 from .playback_help import REEL_MEANINGS, PlaybackHelp
+from .segment_ui import SegmentSkipButton
 from .translation_kind import translation_task
 from .theme import playback_pixels, playback_stylesheet, playback_font, set_tabular_numbers, set_type_role
 from .video_click import VideoClick, VideoClickJudge
@@ -172,6 +173,9 @@ class PlaybackPage(QWidget):
         self.surface.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.surface.setMouseTracking(True)
         content.addWidget(self.surface, 1)
+        # 구간 안에서만 보이는 오프닝·엔딩 건너뛰기 단추. 영상 위에 떠서 전체 화면의 막대가 숨어도 보인다.
+        self.segment_button = SegmentSkipButton(self.surface)
+        self.segment_button.clicked.connect(lambda: self.press(Command(CommandType.SKIP_SEGMENT)))
         self.highlights_panel = PlaybackHighlights()
         self.highlights_panel.activated.connect(self.jump_highlight)
         content.addWidget(self.highlights_panel)
@@ -306,6 +310,7 @@ class PlaybackPage(QWidget):
             ("하이라이트 목록 · 시각·메모 편집", window.show_highlights),
             ("자막 만들기 / 원어 지정", window.subtitles.request),
             ("화면 자막 영역 정하기", self.choose_onscreen_region),
+            ("오프닝·엔딩 구간 정하기", self.choose_segments),
             ("번역 CLI / 재시도", window.translations.settings),
             ("자막 검수 / SRT 내보내기", window.show_review),
         ):
@@ -415,6 +420,22 @@ class PlaybackPage(QWidget):
         selector.show()
         selector.raise_()
         selector.setFocus()
+
+    def choose_segments(self):
+        """재생 작업 메뉴의 '오프닝·엔딩 구간 정하기'. 재생은 멈추지 않고, 표시 창의 '지금' 단추가 지금 위치를 찍는다."""
+        from .web_dialogs_entries import SegmentsDialog
+        session = self.core.playback.session
+        if session is None:
+            return
+        try:
+            SegmentsDialog(self.core, session.video_id, self.shell).exec()
+        finally:
+            self.update_segment_skip()
+
+    def update_segment_skip(self):
+        """지금 위치가 구간 안이면 건너뛰기 단추를 보인다. 영역을 정하는 동안에는 숨긴다."""
+        skip = self.core.segment_skip() if self.region_selector is None else None
+        self.segment_button.show_skip(skip)
 
     def confirm_onscreen_region(self, video_id, rect, region_id=None):
         """읽을 언어를 웹 업무 대화상자로 확인한다. 확인하면 자막 대기열에 화면 자막 만들기가 들어간다.
@@ -555,6 +576,7 @@ class PlaybackPage(QWidget):
             button.setToolTip(f'{name} · {bindings[button.command.kind]}')
         self.update_reel_buttons()
         # 기본 키가 없는 명령이라 키가 없으면 툴팁은 기능 이름만 보인다.
+        self.segment_button.set_keys(bindings[CommandType.SKIP_SEGMENT])
         random_keys = next(row.keys for row in self.core.key_bindings()
                            if row.command.kind == CommandType.TOGGLE_RANDOM_CONTINUOUS)
         self.random_button.setToolTip('무작위 이어 재생 켜기/끄기'
@@ -1050,6 +1072,7 @@ class PlaybackPage(QWidget):
                                       if open_start is not None else "")
         self.open_range_label.setToolTip(self.position_label.toolTip())
         self.draw_onscreen_translation()
+        self.update_segment_skip()
         self.update_controls()
 
     def show_reel(self, current, repeat, keys):
@@ -1135,6 +1158,7 @@ class PlaybackPage(QWidget):
             # 화면 자막 영역을 정하는 동안은 멈춘 장면을 바꾸지 않는다. 덮개 밖 단추로 눌러도 같다.
             return True
         changed = False
+        status = None
         try:
             if command.kind in (CommandType.PREVIOUS_VIDEO, CommandType.NEXT_VIDEO):
                 if not repeated:
@@ -1180,6 +1204,14 @@ class PlaybackPage(QWidget):
                 changed = not repeated and self.cycle_audio_track()
             elif command.kind == CommandType.SEEK:
                 self.seek(command=command)
+            elif command.kind == CommandType.SKIP_SEGMENT:
+                # 구간 밖에서는 아무것도 하지 않는다. 모아보기·기록하지 않는 재생에서는 코어가 구간을 주지 않는다.
+                if not repeated and window.sync_position() is not None:
+                    skip = window.core.skip_segment()
+                    if skip is not None:
+                        window.skip_segment(skip)
+                        status = skip.status
+                        self.segment_button.show_skip(None)
             else:
                 window.player.execute(command)
                 changed = True
@@ -1188,7 +1220,8 @@ class PlaybackPage(QWidget):
                 window.apply_audio()
                 self.update_volume_button()
             # 바꾸지 못했거나 실패한 조작은 재생 상태 표시 없이 지금처럼 안내·경고로만 알린다.
-            status = self.playback_status(command) if changed else None
+            if changed:
+                status = self.playback_status(command)
             show_status = getattr(window.player, "show_status", None)
             if status and show_status:
                 show_status(status, STATUS_SECONDS)

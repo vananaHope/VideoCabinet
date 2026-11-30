@@ -104,6 +104,11 @@ def playback_stylesheet():
     QScrollBar::handle:hover {{ background: {c['muted-foreground']}; }}
     QScrollBar::add-page, QScrollBar::sub-page {{ background: {c['card']}; }}
     QWidget#videoSurface {{ background: {VIDEO_BACKGROUND}; border: 0; }}
+    /* 영상 위에 뜨는 오프닝·엔딩 건너뛰기 단추. 밝은 장면에서도 테두리로 영상과 구별된다. */
+    QPushButton#segmentSkip {{ background: {c['popover']}; color: {c['popover-foreground']};
+        border: 1px solid {c['muted-foreground']}; padding: {spacing * 2}px {spacing * 3}px;
+        font-size: {playback_pixels('typography', 'text-base')}px; }}
+    QPushButton#segmentSkip:hover {{ border-color: {c['foreground']}; }}
     {_type_role_rules()}
     """
 

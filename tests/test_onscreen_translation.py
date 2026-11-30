@@ -516,7 +516,7 @@ def test_v9_migration_failure_rolls_back_and_preserves_backup(screen):
     assert restored.translation_queue()[0].source == ONSCREEN
 
 
-@pytest.mark.parametrize('version', [7, 8, 9, 10, 11, 12])
+@pytest.mark.parametrize('version', [7, 8, 9, 10, 11, 12, 13, 14])
 def test_upgrade_backup_restore_keeps_onscreen_results_protection_progress_and_video_glossary(screen, tmp_path, version):
     core, media, adapter, _, _, _, _, reopen = screen
     a, b = core.videos()
@@ -529,7 +529,7 @@ def test_upgrade_backup_restore_keeps_onscreen_results_protection_progress_and_v
     read_screen(core, media, b.id)
     core.process_next_translation()
     if version < LIBRARY_DB_VERSION:
-        # 고정된 이전 버전 DDL에는 화면 번역·보호·영상 용어집(v9), 원문 검수·구간 요청(v10), 시리즈 영역(v11), 검수 전 원어 원문(v12), 다시 읽기 요청(v13)이 아직 없다.
+        # 고정된 이전 버전 DDL에는 화면 번역·보호·영상 용어집(v9), 원문 검수·구간 요청(v10), 시리즈 영역(v11), 검수 전 원어 원문(v12), 다시 읽기 요청(v13), 오프닝·엔딩 구간(v14)이 아직 없다.
         replace_with_frozen(core.database, version)
     archive = core.create_backup(tmp_path / f'v{version}.zip')
     assert archive.metadata.db_version == version

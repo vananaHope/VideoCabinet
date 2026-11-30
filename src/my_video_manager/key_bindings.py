@@ -75,6 +75,7 @@ def command_label(command: Command) -> str:
         "toggle_mute": "음소거 켜기 / 끄기",
         "cycle_audio_track": "음성 트랙 바꾸기",
         "toggle_loudness_normalization": "음량 평준화 켜기 / 끄기",
+        "skip_segment": "오프닝·엔딩 건너뛰기",
     }.get(kind, kind)
 
 

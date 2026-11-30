@@ -348,7 +348,7 @@ def test_fullscreen_default_label_rebinding_and_reset(tmp_path):
     assert core.key_bindings()[0].command.kind == CommandType.TOGGLE_PAUSE
     # 재생 명령(기본 키 없는 무작위 이어 재생·음량 평준화 켜기/끄기 포함) 뒤에 재생 밖에서도 동작하는 긴급 탈출이 온다.
     kinds = [row.command.kind for row in core.key_bindings()]
-    assert kinds.index(CommandType.TOGGLE_FULLSCREEN) < kinds.index(CommandType.TOGGLE_RANDOM_CONTINUOUS)
+    assert kinds.index(CommandType.TOGGLE_FULLSCREEN) < kinds.index(CommandType.SKIP_SEGMENT)
     assert kinds[-4:] == [CommandType.TOGGLE_RANDOM_CONTINUOUS, CommandType.TOGGLE_LOUDNESS_NORMALIZATION,
                           CommandType.EMERGENCY_HIDE, CommandType.RANDOM_PLAY]
     command = Command(CommandType.TOGGLE_FULLSCREEN)
