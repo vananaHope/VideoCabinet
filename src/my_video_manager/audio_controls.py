@@ -23,10 +23,14 @@ NO_AUDIO = "음성 없음"
 
 
 def volume_labels(volume, muted):
-    """(넓을 때 글자, 좁을 때 글자, 접근성 이름)."""
+    """(넓을 때 글자, 좁을 때 글자, 접근성 이름).
+
+    좁을 때는 아이콘만 남긴다. 숫자까지 남기면 1100 폭의 가장 넓은 줄(무작위 범위를 켠 창 모드)이 넘친다.
+    지금 음량은 툴팁·접근성 이름과 바꿀 때의 재생 상태 표시로 알 수 있다.
+    """
     if muted:
         return f"{MUTED} 음소거", MUTED, "음량 음소거"
-    return f"{SPEAKER} {volume}%", f"{SPEAKER}{volume}", f"음량 {volume}%"
+    return f"{SPEAKER} {volume}%", SPEAKER, f"음량 {volume}%"
 
 
 class AudioPanel(QWidget):

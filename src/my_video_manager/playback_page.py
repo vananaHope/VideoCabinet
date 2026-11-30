@@ -130,6 +130,7 @@ class PlaybackPage(QWidget):
         self._reel = False
         # 음성 트랙 바꾸기가 바꾼 트랙의 재생 상태 표시 문구.
         self._track_status = None
+        self._volume_keys = ""
         # 화면 자막 영역을 끄는 덮개. 정하는 동안만 있다.
         self.region_selector = None
         # 화면 번역 자막의 켬·끔과 지금 엔진에 그린 띠. 재생 화면을 떠나면(end_playback) 처음 상태로 돌아간다.
@@ -240,9 +241,6 @@ class PlaybackPage(QWidget):
         self.volume_button = VolumeButton("", "음량", self.wheel_volume)
         self.volume_button.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
         set_tabular_numbers(self.volume_button)  # 음량 숫자가 바뀌어도 단추 폭이 흔들리지 않는다.
-        # 속도 단추와 달리 메뉴 화살표를 그리지 않는다. 가장 넓은 줄(1100 폭 무작위 범위)에 들어갈 폭을 아낀다.
-        self.volume_button.setObjectName("volumeButton")
-        self.volume_button.setStyleSheet("QToolButton#volumeButton::menu-indicator { image: none; width: 0px; }")
         self.audio_panel = AudioPanel()
         self.audio_panel.volume_changed.connect(lambda volume: self.change_audio(self.core.audio.set_volume, volume))
         self.audio_panel.mute_toggled.connect(lambda muted: self.change_audio(self.core.audio.set_muted, muted))
@@ -551,9 +549,9 @@ class PlaybackPage(QWidget):
                                      f' / 내리기 {speed_keys.get(False, "키 미할당")}')
         volume_keys = {row.command.amount > 0: display_keys(row.keys) for row in self.core.key_bindings()
                        if row.command.kind == CommandType.CHANGE_VOLUME}
-        self.volume_button.setToolTip(f'음량 · 올리기 {volume_keys.get(True, "키 미할당")}'
-                                      f' / 내리기 {volume_keys.get(False, "키 미할당")}'
-                                      f' · 음소거 {bindings[CommandType.TOGGLE_MUTE]} · 휠로 조절')
+        self._volume_keys = (f'올리기 {volume_keys.get(True, "키 미할당")} / 내리기 {volume_keys.get(False, "키 미할당")}'
+                             f' · 음소거 {bindings[CommandType.TOGGLE_MUTE]} · 휠로 조절')
+        self.update_volume_button()
         # Esc는 바꿀 수 없는 목록 복귀 키다. 이름은 모아보기 중 표시('모아보기 목록')를 따른다.
         self.list_button.setToolTip(f'{self.list_button.label} · Esc')
         self.update_subtitle_language_tooltip()
@@ -934,6 +932,8 @@ class PlaybackPage(QWidget):
         wide, compact, name = volume_labels(audio.volume, audio.muted)
         self.volume_button.set_label(wide, compact)
         self.volume_button.setAccessibleName(name)
+        # 좁은 창에서는 단추에 아이콘만 남으므로 지금 음량은 툴팁 앞에 둔다.
+        self.volume_button.setToolTip(f'{name} · {self._volume_keys}')
 
     def audio_tracks(self):
         tracks = getattr(self.shell.player, "audio_tracks", None)

@@ -300,9 +300,13 @@ def test_volume_button_shows_volume_and_mute_and_follows_keys(window):
     key(window, Qt.Key.Key_M)
     assert page.volume_button.label == "🔇︎ 음소거"
     assert page.volume_button.accessibleName() == "음량 음소거"
-    assert page.volume_button.toolTip() == "음량 · 올리기 0 / 내리기 9 · 음소거 M · 휠로 조절"
+    assert page.volume_button.toolTip() == "음량 음소거 · 올리기 0 / 내리기 9 · 음소거 M · 휠로 조절"
     rebind(window, Command(CommandType.CHANGE_VOLUME, 5), ("U",))
-    assert page.volume_button.toolTip() == "음량 · 올리기 U / 내리기 9 · 음소거 M · 휠로 조절"
+    assert page.volume_button.toolTip() == "음량 음소거 · 올리기 U / 내리기 9 · 음소거 M · 휠로 조절"
+    key(window, Qt.Key.Key_M)
+    assert page.volume_button.toolTip().startswith("음량 95% · ")
+    page.volume_button.set_compact(True)
+    assert (page.volume_button.text(), page.volume_button.label) == ("🔊︎", "🔊︎ 95%")
 
 
 def wheel(widget, delta):
