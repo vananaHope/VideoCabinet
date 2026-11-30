@@ -13,6 +13,20 @@ class DialogRow(TypedDict):
     end: float | None
 
 
+class SegmentValuesData(TypedDict):
+    """구간 표시 창의 입력 한 종류. 시작·끝은 영상 시작 기준 초이고 빈 문자열이면 비운 칸이다."""
+    kind: str
+    start: str
+    end: str
+
+
+class SegmentRowData(TypedDict):
+    """구간 표시 창이 종류마다 보이는 이름과 지금 적용된 구간의 출처(없으면 빈 문자열)."""
+    kind: str
+    label: str
+    origin: str
+
+
 class DialogValues(TypedDict):
     name: str
     text: str
@@ -27,6 +41,8 @@ class DialogValues(TypedDict):
     key: str
     # 화면 자막 영역의 "시리즈 전체에 적용" 선택지.
     series: bool
+    # 오프닝·엔딩 구간 표시 창의 종류별 시작·끝.
+    segments: list[SegmentValuesData]
 
 
 class DialogData(TypedDict):
@@ -71,6 +87,9 @@ class DialogData(TypedDict):
     # 켜졌으면 series_move_information이 보인다.
     move_language: str
     move_information: str
+    # 오프닝·엔딩 구간 표시 창: 종류별 행과 "지금 위치" 단추가 쓸 지금 재생 위치(초). maximum은 영상 길이다.
+    segments: list[SegmentRowData]
+    position: float
 
 
 class DialogSnapshot(TypedDict):
@@ -82,4 +101,5 @@ def row(identifier, title, detail='', status='', start=0, end=None):
 
 
 def values(**updates):
-    return {**dict(name='', text='', start=0.0, end=0.0, range=False, choice='', members=[], selections=[], fallback=False, key_action="keep", key="", series=False), **updates}
+    return {**dict(name='', text='', start=0.0, end=0.0, range=False, choice='', members=[], selections=[], fallback=False, key_action="keep", key="", series=False,
+                 segments=[]), **updates}

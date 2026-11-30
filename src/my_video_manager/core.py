@@ -19,6 +19,7 @@ from .recommendation import (
     RECOMMENDATION_PERIODS, RecommendationRow, RecommendationStore, select_recommendations)
 from .playback import PlaybackHub
 from .reel import HighlightReel, ReelEntry, ReelPlayback, ReelSettings
+from .segments import Segment, SegmentKind, SegmentSkip, Segments
 from .revisit import Revisits
 from .series import Series, SeriesStore, adjacent_video
 from .search import Search, SearchResponse
@@ -68,6 +69,8 @@ class CommandType(str, Enum):
     TOGGLE_RANDOM_CONTINUOUS = "toggle_random_continuous"
     # 재생 화면 '화면 번역' 단추와 같은 명령. 받아쓰기 쪽 자막 켜기/끄기와 따로 켜고 끈다.
     TOGGLE_ONSCREEN_TRANSLATION = "toggle_onscreen_translation"
+    # 재생 화면의 '오프닝 건너뛰기'·'엔딩 건너뛰기' 단추와 같은 명령. 구간 안에서만 동작한다.
+    SKIP_SEGMENT = "skip_segment"
 
 
 @dataclass(frozen=True)
@@ -95,6 +98,7 @@ DEFAULT_KEY_BINDINGS = {
     "\\": Command(CommandType.TOGGLE_REEL_REPEAT),
     ";": Command(CommandType.TOGGLE_HIGHLIGHT_LIST),
     "'": Command(CommandType.TOGGLE_FULLSCREEN),
+    "S": Command(CommandType.SKIP_SEGMENT),
     "Ctrl+Shift+H": Command(CommandType.EMERGENCY_HIDE),
     "Ctrl+Shift+R": Command(CommandType.RANDOM_PLAY),
 }
@@ -221,6 +225,8 @@ class AppCore:
         self._reel = HighlightReel(self.playback, self.videos, self.all_highlights,
                                    self._revisits, reel_settings or ReelSettings())
         self.playback.subscribe(self._reel)
+        self._segments = Segments(self._connect, self.playback)
+        self.playback.subscribe(self._segments)
         self._search = Search(self._connect)
         self._resolution = ResolutionBackfill(self._connect, media)
         self._thumbnail_backfill = ThumbnailBackfill(self._connect, media, self._thumbnails, self.settings)
@@ -571,6 +577,31 @@ class AppCore:
             # 항목별 재생 수명주기는 닫되, 같은 영상의 자막 선택은 엔진과 함께 유지한다.
             self._subtitle_selection.translated = translated
             self._subtitle_selection.chosen = chosen
+
+    def segments(self, video_id: int) -> tuple[Segment, ...]:
+        """이 화에 적용되는 오프닝·엔딩 구간(영상 시작 기준 초로 풀어 낸 값)과 출처. 오프닝·엔딩 순이다."""
+        return self._segments.list(video_id)
+
+    def set_segment(self, video_id: int, kind: SegmentKind, start: float, end: float) -> Segment:
+        """이 화의 오프닝·엔딩 구간을 정한다. 시각은 영상 시작 기준 초이고, 엔딩은 영상 끝 기준으로 저장한다.
+
+        끝이 시작보다 앞서거나 영상 길이를 넘으면 ValueError이고 아무것도 바꾸지 않는다.
+        """
+        return self._segments.set(video_id, kind, start, end)
+
+    def clear_segment(self, video_id: int, kind: SegmentKind) -> None:
+        self._segments.clear(video_id, kind)
+
+    def segment_skip(self) -> SegmentSkip | None:
+        """지금 재생 위치에서 보일 건너뛰기 단추. 구간 밖, 모아보기, 기록하지 않는 재생이면 None이다."""
+        return self._segments.current()
+
+    def skip_segment(self) -> SegmentSkip | None:
+        """오프닝·엔딩 건너뛰기 명령. 넘어갈 자리를 돌려주고 탐색은 화면이 한다. 구간 밖이면 None이다.
+
+        reaches_end면 영상 끝에 닿은 것과 같은 흐름(무작위 이어 재생이면 다음 영상, 아니면 마지막 장면에서 멈춤)을 탄다.
+        """
+        return self._segments.skip()
 
     def last_highlight_revisited_at(self, highlight_id: int) -> datetime | None:
         return self._revisits.last_for_highlight(highlight_id)

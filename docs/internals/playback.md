@@ -5,6 +5,15 @@
 영상 전환은 코어의 `switch_to(video_id)`에서 기존 시청과 열린 하이라이트 구간을 닫고
 기존 이어보기 규칙으로 시작 위치를 구해 새 시청을 시작합니다.
 
+## 오프닝·엔딩 건너뛰기
+
+`segments.py`의 `Segments`가 구간 저장·출처 풀기·건너뛰기 판단을 맡고 `PlaybackHub` 리스너로 붙습니다.
+공개 API는 `segments(video_id)`(풀어 낸 `Segment` 목록, 오프닝·엔딩 순), `set_segment(video_id, kind, start, end)`(영상 시작 기준 초,
+잘못된 값은 `ValueError`), `clear_segment(video_id, kind)`, `segment_skip()`(지금 위치에서 보일 단추), `skip_segment()`(명령)입니다.
+`SegmentSkip.end`가 넘어갈 시각이고, `reaches_end`면 화면이 영상 끝으로 탐색한 뒤 영상 끝(EOF)과 같은 무작위 이어 재생 흐름을
+태웁니다(`MainWindow.skip_segment`). 모아보기와 `record_viewing=False` 재생에서는 둘 다 `None`입니다. 화면은 위치 보고마다
+`show_position`에서 단추를 갱신하고, 키·단추는 같은 명령 `CommandType.SKIP_SEGMENT`(기본 키 S)를 씁니다.
+
 ## 하이라이트 모아보기
 
 모아보기는 `record_viewing=False`로 시작하므로 시청 기록·다 봄/보다 만·이어볼 위치가 바뀌지 않습니다.

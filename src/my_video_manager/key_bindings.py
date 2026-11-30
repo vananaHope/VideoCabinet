@@ -70,6 +70,7 @@ def command_label(command: Command) -> str:
         "random_play": "무작위 재생",
         "toggle_random_continuous": "무작위 이어 재생 켜기 / 끄기",
         "toggle_onscreen_translation": "화면 번역 자막 켜기 / 끄기",
+        "skip_segment": "오프닝·엔딩 건너뛰기",
     }.get(kind, kind)
 
 

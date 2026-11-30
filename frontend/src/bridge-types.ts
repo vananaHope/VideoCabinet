@@ -702,6 +702,18 @@ export interface DialogRow {
   end: number | null
 }
 
+export interface SegmentValuesData {
+  kind: string
+  start: string
+  end: string
+}
+
+export interface SegmentRowData {
+  kind: string
+  label: string
+  origin: string
+}
+
 export interface DialogValues {
   name: string
   text: string
@@ -715,6 +727,7 @@ export interface DialogValues {
   key_action: string
   key: string
   series: boolean
+  segments: Array<SegmentValuesData>
 }
 
 export interface DialogData {
@@ -749,6 +762,8 @@ export interface DialogData {
   series_move_information: string
   move_language: string
   move_information: string
+  segments: Array<SegmentRowData>
+  position: number
 }
 
 export interface DialogSnapshot {

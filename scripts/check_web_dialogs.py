@@ -36,6 +36,7 @@ from my_video_manager.web_thumbnail import register_thumbnail_scheme
 register_thumbnail_scheme()
 from my_video_manager.core import AppCore, Command, CommandType, MediaInfo
 from my_video_manager.random_continuous_play import RandomPlayScope
+from my_video_manager.segments import SegmentKind
 from my_video_manager.subtitles import TranscriberResult, TranscriptSegment
 from my_video_manager.translation import TranslatedLine
 from my_video_manager.ui import MainWindow
@@ -962,6 +963,31 @@ try:
         metrics['checks'].append('화면 자막 읽을 언어(직접 고르기·원어 기본값·언어 팩 없음 경고) 컨테이너 촬영')
         onscreen_region_edits()
         onscreen_series_regions()
+        # #442 오프닝·엔딩 구간 표시 창(재생 중 컨테이너): 빈 창 / 두 종류를 정한 창 / 잘못된 값 거부 안내.
+        core.playback.start(video.id, 0)
+        core.playback.report(83.5)
+        def segments_check(name):
+            def check():
+                wait(lambda: dialogs.container is not None)
+                settle(300)
+                container = dialogs.container
+                assert container.width() <= window.width() and container.height() <= window.height()
+                footer_layout(f'segments-{name}')
+                capture(f'container-segments-{name}', container)
+                if name == 'set':
+                    click('지금')
+                    input_value('엔딩 끝(초)', '1')
+                    result = json.loads(dialogs.bridge.act(current()['id'], 'save', json.dumps(
+                        {'segments': [{'kind': 'opening', 'start': '90', 'end': '30'}, {'kind': 'ending', 'start': '', 'end': ''}]})))
+                    assert result['error'] == '오프닝: 끝은 시작보다 뒤여야 합니다.', result
+                    capture('container-segments-now', container)
+            return check
+        web_modal('segments', {'video_id': video.id}, segments_check('empty'))
+        core.set_segment(video.id, SegmentKind.OPENING, 12.5, 40.25)
+        core.set_segment(video.id, SegmentKind.ENDING, video.duration - 15, video.duration)
+        web_modal('segments', {'video_id': video.id}, segments_check('set'))
+        core.playback.end()
+        metrics['checks'].append('오프닝·엔딩 구간 표시 창(빈 창·정한 창·지금 위치) 컨테이너 촬영')
         metrics['checks'].append('무작위 이어 재생 범위(재생 중 컨테이너)·태그 이름 변경 촬영과 끝 단추 배치 기록')
         window.pages.setCurrentWidget(host)
         settle(300)
