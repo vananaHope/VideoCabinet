@@ -157,3 +157,17 @@ def test_preview_hides_when_leaving_and_never_takes_focus(screen, qapp):
     QTest.mouseMove(progress, QPoint(x_for(progress, 90), 7))
     window.hide()
     assert not progress.preview.isVisible()
+
+
+def test_shown_preview_redraws_when_a_new_frame_arrives(progress):
+    pictures = {}
+    progress.preview_source = lambda seconds: pictures.get('frame')
+    QTest.mouseMove(progress, QPoint(x_for(progress, 80), 7))
+    assert progress.preview.isVisible() and progress.preview.image is None
+    pictures['frame'] = QImage(160, 90, QImage.Format.Format_RGB32)
+    progress.refresh_preview()
+    assert progress.preview.isVisible() and progress.preview.image is not None
+    assert progress.preview.text == timestamp(80)
+    progress.hide_preview()
+    progress.refresh_preview()
+    assert not progress.preview.isVisible()

@@ -3,7 +3,7 @@
 from dataclasses import dataclass
 import weakref
 
-from PySide6.QtCore import QEvent, Qt, QTimer
+from PySide6.QtCore import QEvent, QObject, Qt, QTimer, Signal
 from PySide6.QtGui import QGuiApplication, QImage, QShortcut
 from PySide6.QtWidgets import QApplication, QMainWindow, QMenu, QMessageBox, QStackedWidget, QWidget, QVBoxLayout
 
@@ -23,6 +23,10 @@ from .playback_page import PlaybackPage
 from .player_shutdown import PlayerShutdown
 from .qt_keys import key_name
 from .theme import apply_theme, use_bundled_font
+
+
+class _PreviewSignals(QObject):
+    frame_ready = Signal(int)
 
 
 @dataclass
@@ -106,6 +110,10 @@ class MainWindow(QMainWindow):
         preview_image = weakref.WeakMethod(self.seek_preview_image)
         self.progress.preview_source = lambda seconds: (method := preview_image()) and method(seconds)
         self._preview_images = {}
+        # 장면 준비 알림은 뒤 스레드에서 온다. 신호로 UI 스레드에 넘겨 지금 영상이면 떠 있는 미리보기를 다시 그린다.
+        self._preview_signals = _PreviewSignals(self)
+        self._preview_signals.frame_ready.connect(self._seek_preview_ready, Qt.ConnectionType.QueuedConnection)
+        self.core.subscribe_seek_previews(self._preview_signals.frame_ready.emit)
         from .web_reel_page import WebReelControls
         self.reel = WebReelControls(self)
         self.setCentralWidget(self.pages)
@@ -356,6 +364,11 @@ class MainWindow(QMainWindow):
             self.end_playback()
             self.pages.setCurrentWidget(self._return_page)
             QMessageBox.critical(self, "재생 실패", str(error))
+
+    def _seek_preview_ready(self, video_id):
+        session = self.core.playback.session
+        if session is not None and session.video_id == video_id:
+            self.progress.refresh_preview()
 
     def seek_preview_image(self, seconds):
         """진행 막대 미리보기 공급자. 지금 재생 중인 영상의 장면을 그림으로 바꿔 영상마다 기억한다."""
