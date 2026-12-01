@@ -404,3 +404,17 @@ def test_playing_video_is_kept_even_over_the_limit(three, media, monkeypatch):
     wait_until(lambda: complete(core, video))
     wait_until(lambda: saved_names(core) == ['b.mkv'])
     assert image(core, video, 50.2) == 'b.mkv@50.5'
+
+
+def test_unwritable_use_time_still_reuses_saved_frames(core, media, monkeypatch):
+    import os
+    video = ids(core)['a.mkv']
+    prepared(core, video)
+
+    def read_only(*args, **kwargs):
+        raise PermissionError('read-only')
+    monkeypatch.setattr(os, 'utime', read_only)
+    core.switch_to(video)
+    wait_until(lambda: complete(core, video))
+    assert media.calls == ['a.mkv']
+    assert len(cache_files(core)) == 1

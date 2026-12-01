@@ -98,7 +98,10 @@ class PreviewCache:
                 if {key: manifest.get(key) for key in ('format', 'size', 'times')} != self._manifest(times):
                     raise ValueError('형식이 다른 저장분')
                 images = {times[index]: archive.read(f'{index}.jpg') for index in manifest['ready']}
-            os.utime(path)  # 수정 시각을 "최근에 씀"으로 쓴다.
+            try:
+                os.utime(path)  # 수정 시각을 "최근에 씀"으로 쓴다.
+            except OSError:
+                pass  # 갱신하지 못해도 읽은 장면은 그대로 쓴다. 정리 순서만 조금 앞당겨질 뿐이다.
             return images
         except FileNotFoundError:
             return {}
