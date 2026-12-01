@@ -1,6 +1,7 @@
 """화면은 입력을 코어에 전달하고 결과를 표시한다."""
 
 from dataclasses import dataclass
+import weakref
 
 from PySide6.QtCore import QEvent, Qt, QTimer
 from PySide6.QtGui import QGuiApplication, QImage, QShortcut
@@ -101,7 +102,9 @@ class MainWindow(QMainWindow):
         # 기존 화면 어댑터용 연결점. 위젯 구성과 갱신은 각 페이지 모듈이 소유한다.
         self.surface = self.playback_page.surface
         self.progress = self.playback_page.progress
-        self.progress.preview_source = self.seek_preview_image
+        # 막대가 창을 강하게 붙잡으면 창 → 막대 → 창 순환이 생겨 창 정리가 GC 때로 밀린다. 약한 참조로 둔다.
+        preview_image = weakref.WeakMethod(self.seek_preview_image)
+        self.progress.preview_source = lambda seconds: (method := preview_image()) and method(seconds)
         self._preview_images = {}
         from .web_reel_page import WebReelControls
         self.reel = WebReelControls(self)

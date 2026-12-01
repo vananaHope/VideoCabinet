@@ -143,7 +143,9 @@ class FFmpegMediaReader:
             process = subprocess.Popen([self.ffmpeg, '-v', 'error', '-nostdin', '-threads', '1',
                                         '-ss', f'{seconds:.3f}', '-noaccurate_seek',
                                         '-i', str(path), '-map', '0:V:0', '-an', '-sn', '-frames:v', '1',
-                                        '-vf', scale, '-threads', '1', '-f', 'image2pipe', '-c:v', 'mjpeg',
+                                        # 새 ffmpeg의 mjpeg는 제한 범위 YUV를 거부하므로 전체 범위로 바꿔 넣는다.
+                                        '-vf', scale, '-pix_fmt', 'yuvj420p', '-threads', '1',
+                                        '-f', 'image2pipe', '-c:v', 'mjpeg',
                                         '-q:v', '5', 'pipe:1'],
                                        stdout=subprocess.PIPE, stderr=subprocess.PIPE, creationflags=flags)
             deadline = time.monotonic() + 30
