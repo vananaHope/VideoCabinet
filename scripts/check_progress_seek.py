@@ -18,7 +18,7 @@ os.environ['QT_QPA_PLATFORM'] = 'windows'
 from PySide6.QtCore import QEvent, QEventLoop, QObject, QPoint, Qt, QTimer
 from PySide6.QtGui import QCursor
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication, QToolTip
+from PySide6.QtWidgets import QApplication
 
 from my_video_manager.adapters import FFmpegMediaReader
 from my_video_manager.core import AppCore
@@ -105,8 +105,8 @@ def main():
         move_cursor(intermediate)
         pos = point(.3)
         move_cursor(pos)
-        wait_for(lambda: QToolTip.isVisible() and QToolTip.text() == timestamp(target(pos)),
-                 '정확한 시각 툴팁 표시')
+        wait_for(lambda: progress.preview.isVisible() and progress.preview.text == timestamp(target(pos)),
+                 '정확한 시각 미리보기 표시')
         return pos
 
     def capture(name):
@@ -190,7 +190,7 @@ def main():
             'global': QCursor.pos().toTuple(),
             'progress_origin': progress.mapToGlobal(QPoint()).toTuple(),
             'widget_at_cursor': type(under).__name__ if under else None,
-            'tooltip_text': QToolTip.text(), 'tooltip_visible': QToolTip.isVisible(),
+            'preview_text': progress.preview.text, 'preview_visible': progress.preview.isVisible(),
         }
         result['mouse_moves'] = [pos.toTuple() for pos in probe.moves]
         result['seek_requests'] = seeks

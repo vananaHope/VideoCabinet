@@ -10,7 +10,7 @@ import pytest
 from PySide6.QtCore import QEvent, QEventLoop, QPoint, QPointF, Qt, QTimer
 from PySide6.QtGui import QMouseEvent
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication, QToolTip
+from PySide6.QtWidgets import QApplication
 
 from my_video_manager.core import AppCore, Command, CommandType, MediaInfo, playback_speed
 from my_video_manager.ui import MainWindow
@@ -548,8 +548,8 @@ def test_progress_hover_through_window_input_after_click(window, fullscreen):
     QTest.mouseClick(progress, Qt.MouseButton.LeftButton, pos=pos)
     # QWidget 오버로드의 OS 커서 이동에 기대지 않고 실제 창의 입력 경로로 보낸다.
     QTest.mouseMove(window.windowHandle(), progress.mapTo(window, pos))
-    assert QToolTip.isVisible()
-    assert QToolTip.text() == timestamp(progress_time(pos.x(), progress.width(), 120))
+    assert progress.preview.isVisible()
+    assert progress.preview.text == timestamp(progress_time(pos.x(), progress.width(), 120))
     assert window.surface.hasFocus()
 
 

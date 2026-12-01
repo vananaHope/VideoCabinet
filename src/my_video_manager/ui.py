@@ -1,9 +1,10 @@
 """화면은 입력을 코어에 전달하고 결과를 표시한다."""
 
 from dataclasses import dataclass
+import weakref
 
 from PySide6.QtCore import QEvent, Qt, QTimer
-from PySide6.QtGui import QGuiApplication, QShortcut
+from PySide6.QtGui import QGuiApplication, QImage, QShortcut
 from PySide6.QtWidgets import QApplication, QMainWindow, QMenu, QMessageBox, QStackedWidget, QWidget, QVBoxLayout
 
 from .adapters import MpvPlayer
@@ -101,6 +102,10 @@ class MainWindow(QMainWindow):
         # 기존 화면 어댑터용 연결점. 위젯 구성과 갱신은 각 페이지 모듈이 소유한다.
         self.surface = self.playback_page.surface
         self.progress = self.playback_page.progress
+        # 막대가 창을 강하게 붙잡으면 창 → 막대 → 창 순환이 생겨 창 정리가 GC 때로 밀린다. 약한 참조로 둔다.
+        preview_image = weakref.WeakMethod(self.seek_preview_image)
+        self.progress.preview_source = lambda seconds: (method := preview_image()) and method(seconds)
+        self._preview_images = {}
         from .web_reel_page import WebReelControls
         self.reel = WebReelControls(self)
         self.setCentralWidget(self.pages)
@@ -351,6 +356,19 @@ class MainWindow(QMainWindow):
             self.end_playback()
             self.pages.setCurrentWidget(self._return_page)
             QMessageBox.critical(self, "재생 실패", str(error))
+
+    def seek_preview_image(self, seconds):
+        """진행 막대 미리보기 공급자. 지금 재생 중인 영상의 장면을 그림으로 바꿔 영상마다 기억한다."""
+        session = self.core.playback.session
+        frame = self.core.seek_preview(session.video_id, seconds) if session is not None else None
+        if frame is None:
+            return None
+        key = (session.video_id, frame.seconds)
+        if key not in self._preview_images:
+            if any(cached[0] != session.video_id for cached in self._preview_images):
+                self._preview_images.clear()
+            self._preview_images[key] = QImage.fromData(frame.image)
+        return self._preview_images[key]
 
     def load_player(self, video_id, start):
         location = self.core.playback_location(video_id)
