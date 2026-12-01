@@ -190,7 +190,26 @@ class PlaybackPage(QWidget):
         self.progress = HighlightProgress()
         self.progress.seek_requested.connect(self.seek)
         self.progress.setFixedHeight(30)
-        bottom.addWidget(self.progress)
+        # 대사 이동·대사 반복은 진행 막대 오른쪽에 둔다. 가장 넓은 조작 줄(1100 폭 전체 화면의 무작위 범위·모아보기)에는
+        # 더 들어갈 폭이 없고, 진행 막대 옆이면 창 폭과 상관없이 늘 보인다. 대사 줄이 없는 영상에서는 흐리게 두고,
+        # 모아보기에서는 숨긴다(모아보기에는 모아보기 반복이 있다). 반복 켜짐은 눌림으로 보인다.
+        # 기호는 이전·다음 영상(⏮ ⏭)과 헷갈리지 않는 « » ↺를 쓴다.
+        self.line_previous_button = self._command_button("«", "이전 대사", CommandType.PREVIOUS_LINE)
+        self.line_repeat_button = self._command_button("↺ 대사 반복", "대사 반복", CommandType.TOGGLE_LINE_REPEAT)
+        self.line_repeat_button.setCheckable(True)
+        self.line_next_button = self._command_button("»", "다음 대사", CommandType.NEXT_LINE)
+        self.line_buttons = (self.line_previous_button, self.line_repeat_button, self.line_next_button)
+        self._has_lines = False
+        progress_row = QHBoxLayout()
+        progress_row.setContentsMargins(0, 0, 0, 0)
+        progress_row.setSpacing(TIGHT_CONTROL_SPACING)
+        progress_row.addWidget(self.progress, 1)
+        for button in self.line_buttons:
+            button.setProperty('playbackRole', 'symbol')
+            # 진행 막대 줄 높이 안에 들어가 조작 줄 전체 높이를 늘리지 않는다.
+            button.setFixedHeight(self.progress.height() - 4)
+            progress_row.addWidget(button, 0, Qt.AlignmentFlag.AlignVCenter)
+        bottom.addLayout(progress_row)
         # 조작 줄이 창 최소 너비를 넓히지 않게 하고, 좁으면 fit_controls가 단추 글자를 줄인다.
         self.controls = QWidget()
         self.controls.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
@@ -294,7 +313,7 @@ class PlaybackPage(QWidget):
         self.control_buttons = (self.list_button, self.previous_button, self.pause_button, self.next_button,
                                 self.random_button, self.random_scope_button, *self.reel_buttons, self.point_button, self.range_button, self.speed_button,
                                 self.volume_button, self.subtitles_button, self.onscreen_button, self.subtitle_language_button,
-                                self.key_guide_button, self.fullscreen_button)
+                                self.key_guide_button, self.fullscreen_button, *self.line_buttons)
         # 창이 좁을 때 이 순서대로 짧은 글자로 바꾼다. 하이라이트·속도 단추가 먼저 아이콘·값만 남기고, 다음에 범위 이름을 줄인다.
         # 모아보기 단추가 더해진 가장 넓은 줄은 열린 구간 표시·메뉴 단추와 전체 화면의 목록 단추까지 줄여야 들어간다.
         self.menu_button = ControlButton("메뉴 ⋯", "재생 작업 메뉴")
@@ -366,7 +385,9 @@ class PlaybackPage(QWidget):
         self.details_timer.start()
         window.statusBar().messageChanged.connect(self.show_notice)
         QApplication.instance().installEventFilter(self)
-        order = (self.surface, *self.control_buttons, self.menu_button, self.back_button,
+        # 조작 줄 → 메뉴 → 진행 막대 옆 대사 단추 → 머리 줄 순서다.
+        order = (self.surface, *self.control_buttons[:-len(self.line_buttons)], self.menu_button, *self.line_buttons,
+                 self.back_button,
                  self.highlights_button, self.highlights_panel.list, self.surface)
         for first, second in zip(order, order[1:]):
             QWidget.setTabOrder(first, second)
@@ -585,6 +606,7 @@ class PlaybackPage(QWidget):
                                       + (f' · {display_keys(random_keys)}' if random_keys else ''))
         self.point_button.setToolTip(f'지점 하이라이트 추가 · {bindings[CommandType.POINT_HIGHLIGHT]}')
         self.update_range_button()
+        self.update_line_buttons()
         # 속도는 올리기·내리기 두 명령이라 명령 종류 하나로 묶은 bindings 대신 명령마다 읽는다.
         speed_keys = {row.command.amount > 0: display_keys(row.keys) for row in self.core.key_bindings()
                       if row.command.kind == CommandType.CHANGE_SPEED}
@@ -797,6 +819,8 @@ class PlaybackPage(QWidget):
             return
         video_id = self.core.playback.session.video_id
         self._details = self.core.library_details(video_id)
+        # 검수·받아쓰기·화면 자막 읽기가 끝나 대사 줄이 생기거나 사라진 것도 이 주기로 읽는다.
+        self._has_lines = self.core.playback_has_lines()
         self._random_scope_shown = None  # 태그 이름이 바뀌었을 수 있어 범위 이름을 다시 읽는다.
         # 영역을 고치거나 지워 화면 번역 자막이 사라진 것도 이 주기로 읽는다.
         self.refresh_onscreen_translation()
@@ -921,6 +945,19 @@ class PlaybackPage(QWidget):
         self.random_scope_button.setAccessibleName(f"무작위 이어 재생 범위 {label.description}")
         self.random_scope_button.setToolTip(f"무작위 이어 재생 범위 바꾸기 · 지금 {label.description}")
 
+    def update_line_buttons(self):
+        """대사 단추는 대사 줄이 있는 일반 재생에서만 누를 수 있고, 대사 반복 켜짐을 눌림 상태로 보인다."""
+        usable = self._has_lines and not self._reel
+        reason = "" if usable else " · 대사가 없습니다"
+        repeat = self.core.line_repeat
+        self.line_repeat_button.setChecked(repeat is not None)
+        self.line_repeat_button.setAccessibleName("대사 반복 " + ("켜짐" if repeat is not None else "꺼짐"))
+        for button, name in ((self.line_previous_button, "이전 대사"), (self.line_repeat_button, "대사 반복 켜기/끄기"),
+                             (self.line_next_button, "다음 대사")):
+            button.setVisible(not self._reel)
+            button.setEnabled(usable)
+            button.setToolTip(f"{name} · {self._keys[button.command.kind]}{reason}")
+
     def show_reel_repeat(self, repeat):
         self.reel_repeat_button.setChecked(repeat)
         self.reel_repeat_button.set_label(f"↻ 반복 {'켜짐' if repeat else '꺼짐'}", "↻")
@@ -932,6 +969,7 @@ class PlaybackPage(QWidget):
         self.update_random_buttons()
         # 명령이 실행되지 않은 단추 누름이 눌림 상태만 바꿔 두지 않게 코어 상태로 되돌린다.
         self.show_reel_repeat(self._reel and self.core.reel_repeat)
+        self.update_line_buttons()
         self.update_volume_button()
         player = self.shell.player
         # stop_player는 엔진을 닫은 뒤 마지막 위치 보고를 저장한다.
@@ -1095,6 +1133,7 @@ class PlaybackPage(QWidget):
             self.reel_label.setText(f"하이라이트 {current.index}/{current.total} · 반복 {'켜짐' if repeat else '꺼짐'}")
         self.show_reel_repeat(bool(current and repeat))
         self.update_reel_buttons()
+        self.update_line_buttons()
         self.update_random_buttons()
         if self._help_requested:
             self.refresh_key_help()
@@ -1190,6 +1229,17 @@ class PlaybackPage(QWidget):
                 window.refresh_highlights()
                 window.sync_position()
                 changed = True
+            elif window.core.is_line_command(command):
+                # 이전·다음 대사는 누르고 있으면 연달아 넘기고, 대사 반복 켜기/끄기는 되풀이 입력을 무시한다.
+                if command.kind == CommandType.TOGGLE_LINE_REPEAT and repeated:
+                    return True
+                if window.sync_position() is None or window.core.playback.session is None:
+                    return True
+                move = window.core.execute_line_command(command)
+                if move.target is not None:
+                    self.seek(move.target)
+                status = move.status
+                self.update_line_buttons()
             elif command.kind == CommandType.TOGGLE_SUBTITLE_LANGUAGE:
                 if not repeated:
                     changed = window.translations.toggle()
