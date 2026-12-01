@@ -323,3 +323,14 @@ def test_backups_and_database_version_ignore_saved_frames(core, tmp_path):
         assert not [name for name in names if 'preview' in name], names
     with sqlite3.connect(core.database) as db:
         assert db.execute('PRAGMA user_version').fetchone()[0] == version
+
+
+def test_failing_to_save_does_not_stop_preparation(core, monkeypatch):
+    from my_video_manager.seek_preview import PreviewCache
+
+    def full_disk(*args, **kwargs):
+        raise OSError('No space left on device')
+    monkeypatch.setattr(PreviewCache, 'save', full_disk)
+    video = ids(core)['a.mkv']
+    core.switch_to(video)
+    wait_until(lambda: complete(core, video))

@@ -201,6 +201,13 @@ class SeekPreviews:
                 logger.exception('미리보기 장면 알림 실패')
         return True
 
+    def _save(self, fingerprint: str, times: tuple[float, ...], images: dict[float, bytes]) -> None:
+        """저장 실패(디스크 부족·권한)는 캐시만 포기하고 메모리의 장면 준비는 계속한다."""
+        try:
+            self._cache.save(fingerprint, times, images)
+        except OSError as error:
+            logger.info('미리보기 저장분을 쓰지 못함: %s', error)
+
     def _run(self, preparation: _Preparation, capture) -> None:
         cancellation = preparation.cancellation
         try:
@@ -225,12 +232,12 @@ class SeekPreviews:
                     images[seconds] = image
                     unsaved += 1
                     if unsaved >= PREVIEW_SAVE_EVERY:
-                        self._cache.save(fingerprint, times, images)
+                        self._save(fingerprint, times, images)
                         unsaved = 0
             finally:
                 # 취소·실패로 멈춰도 만든 만큼 남겨 다음에 이어서 채운다.
                 if unsaved:
-                    self._cache.save(fingerprint, times, images)
+                    self._save(fingerprint, times, images)
         except (OSError, ValueError, RuntimeError) as error:
             if not cancellation.is_set():
                 logger.info('미리보기 장면 준비를 멈춤 (영상 %s): %s', preparation.video_id, error)
