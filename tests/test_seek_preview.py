@@ -351,3 +351,103 @@ def test_undeletable_broken_cache_still_prepares(core, media, monkeypatch):
     core.switch_to(video)
     wait_until(lambda: complete(core, video))
     assert media.calls == ['a.mkv', 'a.mkv']
+
+
+@pytest.fixture
+def three(tmp_path, media):
+    core = AppCore(media=media, clock=lambda: NOW, database=tmp_path / 'data/library.sqlite3')
+    for name in ('a.mkv', 'b.mkv', 'c.mkv'):
+        core.add_file(video_file(tmp_path / 'videos', name, name.encode()))
+    return core
+
+
+def saved_names(core):
+    import zipfile
+    names = []
+    for path in sorted((core.database.parent / 'previews').glob('*.preview.zip')):  # 쓰는 중인 .tmp는 뺀다.
+        with zipfile.ZipFile(path) as archive:
+            names.append(archive.read('0.jpg').decode().split('@')[0])
+    return sorted(names)
+
+
+def limit_to_two(monkeypatch, core):
+    from my_video_manager import seek_preview
+    prepared(core, ids(core)['a.mkv'])
+    size, = (path.stat().st_size for path in cache_files(core))
+    monkeypatch.setattr(seek_preview, 'PREVIEW_CACHE_LIMIT', size * 2 + size // 2)
+
+
+def test_cache_over_the_limit_drops_least_recently_used(three, media, monkeypatch):
+    core = three
+    limit_to_two(monkeypatch, core)
+    time.sleep(0.02)
+    prepared(core, ids(core)['b.mkv'])
+    time.sleep(0.02)
+    # a를 다시 열면 "최근에 씀"이 되어 b가 먼저 지워진다.
+    prepared(core, ids(core)['a.mkv'])
+    time.sleep(0.02)
+    prepared(core, ids(core)['c.mkv'])
+    assert saved_names(core) == ['a.mkv', 'c.mkv']
+    # 지운 영상을 다시 열면 장면을 다시 만든다.
+    prepared(core, ids(core)['b.mkv'])
+    assert media.calls == ['a.mkv', 'b.mkv', 'c.mkv', 'b.mkv']
+    assert saved_names(core) == ['b.mkv', 'c.mkv']
+
+
+def test_playing_video_is_kept_even_over_the_limit(three, media, monkeypatch):
+    from my_video_manager import seek_preview
+    core = three
+    limit_to_two(monkeypatch, core)
+    monkeypatch.setattr(seek_preview, 'PREVIEW_CACHE_LIMIT', 1)
+    video = ids(core)['b.mkv']
+    core.switch_to(video)
+    wait_until(lambda: complete(core, video))
+    wait_until(lambda: saved_names(core) == ['b.mkv'])
+    assert image(core, video, 50.2) == 'b.mkv@50.5'
+
+
+def test_unwritable_use_time_still_reuses_saved_frames(core, media, monkeypatch):
+    import os
+    video = ids(core)['a.mkv']
+    prepared(core, video)
+
+    def read_only(*args, **kwargs):
+        raise PermissionError('read-only')
+    monkeypatch.setattr(os, 'utime', read_only)
+    core.switch_to(video)
+    wait_until(lambda: complete(core, video))
+    assert media.calls == ['a.mkv']
+    assert len(cache_files(core)) == 1
+
+
+def test_video_still_checking_its_file_keeps_its_saved_frames(core, media, monkeypatch):
+    """A에서 B로 바꾼 직후, B의 파일 지문을 확인하는 동안 A가 남은 장면을 저장해도 B의 저장분은 지우지 않는다."""
+    from my_video_manager import seek_preview
+    a, b = ids(core)['a.mkv'], ids(core)['b.mkv']
+    prepared(core, b)
+    size, = (path.stat().st_size for path in cache_files(core))
+    monkeypatch.setattr(seek_preview, 'PREVIEW_CACHE_LIMIT', size + 1)
+    original = media.capture_frames
+
+    def five_then_wait(path, times, *, size, cancellation):
+        if path.name != 'a.mkv':
+            yield from original(path, times, size=size, cancellation=cancellation)
+            return
+        yield from list(original(path, list(times)[:5], size=size, cancellation=cancellation))
+        cancellation.wait()
+    media.capture_frames = five_then_wait
+    checked = Event()
+    fingerprint = seek_preview._fingerprint
+
+    def slow_check(path):
+        if path.name == 'b.mkv':
+            checked.wait(5)
+        return fingerprint(path)
+    monkeypatch.setattr(seek_preview, '_fingerprint', slow_check)
+    core.switch_to(a)
+    wait_until(lambda: sum(image(core, a, t) == f'a.mkv@{t:g}' for t in preview_times(100)) == 5)
+    core.switch_to(b)
+    wait_until(lambda: saved_ready(core, a) == 5)
+    checked.set()
+    wait_until(lambda: complete(core, b))
+    assert media.calls == ['b.mkv', 'a.mkv']
