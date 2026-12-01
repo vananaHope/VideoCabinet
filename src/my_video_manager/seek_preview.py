@@ -10,6 +10,7 @@ from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass
 import logging
 import math
+import os
 from pathlib import Path
 from threading import Event, Lock, Thread
 from typing import Protocol
@@ -27,6 +28,8 @@ PREVIEW_SIZE = 160
 # 저장분 형식. 장면 시각 규칙·크기·저장 방식이 바뀌면 올려 이전 저장분을 버리고 다시 만든다.
 PREVIEW_CACHE_FORMAT = 1
 PREVIEW_CACHE_SUFFIX = '.preview.zip'
+# 저장분 폴더 전체 크기 상한(바이트). 넘으면 가장 오래 쓰지 않은 영상의 저장분부터 지운다.
+PREVIEW_CACHE_LIMIT = 500 * 1024 * 1024
 # 준비 도중 이만큼 새 장면이 쌓이면 저장해, 중간에 멈춰도 다음에 이어서 채운다.
 PREVIEW_SAVE_EVERY = 20
 
@@ -94,7 +97,9 @@ class PreviewCache:
                 manifest = json.loads(archive.read('manifest.json'))
                 if {key: manifest.get(key) for key in ('format', 'size', 'times')} != self._manifest(times):
                     raise ValueError('형식이 다른 저장분')
-                return {times[index]: archive.read(f'{index}.jpg') for index in manifest['ready']}
+                images = {times[index]: archive.read(f'{index}.jpg') for index in manifest['ready']}
+            os.utime(path)  # 수정 시각을 "최근에 씀"으로 쓴다.
+            return images
         except FileNotFoundError:
             return {}
         except (OSError, ValueError, KeyError, TypeError, IndexError, zipfile.BadZipFile) as error:
@@ -105,7 +110,9 @@ class PreviewCache:
                 pass  # 지우지 못해도 새로 만든 저장분이 덮어쓴다.
             return {}
 
-    def save(self, fingerprint: str, times: tuple[float, ...], images: dict[float, bytes]) -> None:
+    def save(self, fingerprint: str, times: tuple[float, ...], images: dict[float, bytes], *,
+             keep: Callable[[], Iterable[str]] = tuple) -> None:
+        """저장한 뒤 상한을 넘으면 정리한다. keep()은 지금 재생 중이라 지우면 안 되는 지문들이다."""
         self.directory.mkdir(parents=True, exist_ok=True)
         target = self.path(fingerprint)
         temporary = target.with_name(uuid4().hex + '.tmp')
@@ -118,12 +125,35 @@ class PreviewCache:
             temporary.replace(target)
         finally:
             temporary.unlink(missing_ok=True)
+        self.prune(keep={target, *(self.path(kept) for kept in keep())})
+
+    def prune(self, *, keep: set[Path]) -> None:
+        """폴더 전체가 상한을 넘으면 가장 오래 쓰지 않은 저장분부터 지운다. keep(재생 중인 영상)은 남긴다."""
+        entries = []
+        for path in self.directory.glob('*' + PREVIEW_CACHE_SUFFIX):
+            try:
+                stat = path.stat()
+            except OSError:
+                continue
+            entries.append((stat.st_mtime_ns, path.name, stat.st_size, path))
+        total = sum(entry[2] for entry in entries)
+        for _, _, size, path in sorted(entries):
+            if total <= PREVIEW_CACHE_LIMIT:
+                return
+            if path in keep:
+                continue
+            try:
+                path.unlink(missing_ok=True)
+                total -= size
+            except OSError:
+                pass  # 다른 곳에서 열린 저장분은 다음 정리에 맡긴다.
 
 
 class _Preparation:
     def __init__(self, video_id: int):
         self.video_id = video_id
         self.cancellation = Event()
+        self.fingerprint: str | None = None  # 지문을 확인한 뒤 채운다.
         self.times: list[float] = []  # 준비된 장면 시각(정렬)
         self.images: dict[float, bytes] = {}
 
@@ -188,6 +218,10 @@ class SeekPreviews:
             nearest = min(nearby, key=lambda t: abs(t - seconds))
             return PreviewFrame(nearest, current.images[nearest])
 
+    def _playing(self) -> tuple[str, ...]:
+        current = self._current
+        return (current.fingerprint,) if current is not None and current.fingerprint else ()
+
     def _add(self, preparation: _Preparation, images: dict[float, bytes]) -> bool:
         """준비된 장면을 메모리 목록에 넣고 알린다. 이미 바뀐·취소된 준비면 False."""
         with self._lock:
@@ -207,7 +241,7 @@ class SeekPreviews:
     def _save(self, fingerprint: str, times: tuple[float, ...], images: dict[float, bytes]) -> None:
         """저장 실패(디스크 부족·권한)는 캐시만 포기하고 메모리의 장면 준비는 계속한다."""
         try:
-            self._cache.save(fingerprint, times, images)
+            self._cache.save(fingerprint, times, images, keep=self._playing)
         except OSError as error:
             logger.info('미리보기 저장분을 쓰지 못함: %s', error)
 
@@ -220,6 +254,7 @@ class SeekPreviews:
             if _fingerprint(path) != fingerprint:
                 logger.info('미리보기 장면을 만들지 않음: 지문이 다른 파일 (영상 %s)', preparation.video_id)
                 return
+            preparation.fingerprint = fingerprint
             times = preview_times(duration)
             images = self._cache.load(fingerprint, times)
             if images and not self._add(preparation, images):

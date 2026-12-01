@@ -351,3 +351,56 @@ def test_undeletable_broken_cache_still_prepares(core, media, monkeypatch):
     core.switch_to(video)
     wait_until(lambda: complete(core, video))
     assert media.calls == ['a.mkv', 'a.mkv']
+
+
+@pytest.fixture
+def three(tmp_path, media):
+    core = AppCore(media=media, clock=lambda: NOW, database=tmp_path / 'data/library.sqlite3')
+    for name in ('a.mkv', 'b.mkv', 'c.mkv'):
+        core.add_file(video_file(tmp_path / 'videos', name, name.encode()))
+    return core
+
+
+def saved_names(core):
+    import zipfile
+    names = []
+    for path in cache_files(core):
+        with zipfile.ZipFile(path) as archive:
+            names.append(archive.read('0.jpg').decode().split('@')[0])
+    return sorted(names)
+
+
+def limit_to_two(monkeypatch, core):
+    from my_video_manager import seek_preview
+    prepared(core, ids(core)['a.mkv'])
+    size, = (path.stat().st_size for path in cache_files(core))
+    monkeypatch.setattr(seek_preview, 'PREVIEW_CACHE_LIMIT', size * 2 + size // 2)
+
+
+def test_cache_over_the_limit_drops_least_recently_used(three, media, monkeypatch):
+    core = three
+    limit_to_two(monkeypatch, core)
+    time.sleep(0.02)
+    prepared(core, ids(core)['b.mkv'])
+    time.sleep(0.02)
+    # a를 다시 열면 "최근에 씀"이 되어 b가 먼저 지워진다.
+    prepared(core, ids(core)['a.mkv'])
+    time.sleep(0.02)
+    prepared(core, ids(core)['c.mkv'])
+    assert saved_names(core) == ['a.mkv', 'c.mkv']
+    # 지운 영상을 다시 열면 장면을 다시 만든다.
+    prepared(core, ids(core)['b.mkv'])
+    assert media.calls == ['a.mkv', 'b.mkv', 'c.mkv', 'b.mkv']
+    assert saved_names(core) == ['b.mkv', 'c.mkv']
+
+
+def test_playing_video_is_kept_even_over_the_limit(three, media, monkeypatch):
+    from my_video_manager import seek_preview
+    core = three
+    limit_to_two(monkeypatch, core)
+    monkeypatch.setattr(seek_preview, 'PREVIEW_CACHE_LIMIT', 1)
+    video = ids(core)['b.mkv']
+    core.switch_to(video)
+    wait_until(lambda: complete(core, video))
+    wait_until(lambda: saved_names(core) == ['b.mkv'])
+    assert image(core, video, 50.2) == 'b.mkv@50.5'
