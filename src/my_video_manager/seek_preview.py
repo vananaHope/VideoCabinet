@@ -5,6 +5,7 @@
 """
 
 from bisect import bisect_left
+import json
 from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass
 import logging
@@ -12,6 +13,8 @@ import math
 from pathlib import Path
 from threading import Event, Lock, Thread
 from typing import Protocol
+from uuid import uuid4
+import zipfile
 
 from .library import _fingerprint
 
@@ -20,6 +23,12 @@ PREVIEW_FRAME_LIMIT = 100
 PREVIEW_MIN_INTERVAL = 1.0
 # 장면 그림의 긴 변 길이(px). 가로 영상은 폭이 이 값이고, 세로 영상은 높이가 이 값이다.
 PREVIEW_SIZE = 160
+
+# 저장분 형식. 장면 시각 규칙·크기·저장 방식이 바뀌면 올려 이전 저장분을 버리고 다시 만든다.
+PREVIEW_CACHE_FORMAT = 1
+PREVIEW_CACHE_SUFFIX = '.preview.zip'
+# 준비 도중 이만큼 새 장면이 쌓이면 저장해, 중간에 멈춰도 다음에 이어서 채운다.
+PREVIEW_SAVE_EVERY = 20
 
 logger = logging.getLogger(__name__)
 
@@ -62,6 +71,55 @@ def coarse_first(times: tuple[float, ...]) -> list[float]:
     return [times[index] for index in order]
 
 
+class PreviewCache:
+    """영상 지문(ADR 0002) 기준 미리보기 장면 저장분. 썸네일과 다른 폴더에 영상마다 zip 하나로 원자 교체한다.
+
+    manifest.json에 형식·크기·장면 시각 전체와 준비된 장면 목록을 둔다. 형식이나 시각 규칙이 맞지 않거나 깨진 저장분은
+    없는 것으로 보고 다시 만든다. 다시 만들 수 있는 캐시라 DB와 백업에는 들어가지 않는다.
+    """
+
+    def __init__(self, directory: Path):
+        self.directory = directory
+
+    def path(self, fingerprint: str) -> Path:
+        return self.directory / (fingerprint.split(':')[-1] + PREVIEW_CACHE_SUFFIX)
+
+    def _manifest(self, times: tuple[float, ...]) -> dict:
+        return {'format': PREVIEW_CACHE_FORMAT, 'size': PREVIEW_SIZE, 'times': list(times)}
+
+    def load(self, fingerprint: str, times: tuple[float, ...]) -> dict[float, bytes]:
+        path = self.path(fingerprint)
+        try:
+            with zipfile.ZipFile(path) as archive:
+                manifest = json.loads(archive.read('manifest.json'))
+                if {key: manifest.get(key) for key in ('format', 'size', 'times')} != self._manifest(times):
+                    raise ValueError('형식이 다른 저장분')
+                return {times[index]: archive.read(f'{index}.jpg') for index in manifest['ready']}
+        except FileNotFoundError:
+            return {}
+        except (OSError, ValueError, KeyError, TypeError, IndexError, zipfile.BadZipFile) as error:
+            logger.info('미리보기 저장분을 버리고 다시 만듦 (%s): %s', path.name, error)
+            try:
+                path.unlink(missing_ok=True)
+            except OSError:
+                pass  # 지우지 못해도 새로 만든 저장분이 덮어쓴다.
+            return {}
+
+    def save(self, fingerprint: str, times: tuple[float, ...], images: dict[float, bytes]) -> None:
+        self.directory.mkdir(parents=True, exist_ok=True)
+        target = self.path(fingerprint)
+        temporary = target.with_name(uuid4().hex + '.tmp')
+        ready = [index for index, seconds in enumerate(times) if seconds in images]
+        try:
+            with zipfile.ZipFile(temporary, 'w', zipfile.ZIP_STORED) as archive:
+                archive.writestr('manifest.json', json.dumps({**self._manifest(times), 'ready': ready}))
+                for index in ready:
+                    archive.writestr(f'{index}.jpg', images[times[index]])
+            temporary.replace(target)
+        finally:
+            temporary.unlink(missing_ok=True)
+
+
 class _Preparation:
     def __init__(self, video_id: int):
         self.video_id = video_id
@@ -73,10 +131,11 @@ class _Preparation:
 class SeekPreviews:
     """PlaybackHub 리스너. 재생이 시작되면 그 영상의 장면을 뒤에서 만든다. 같은 영상이면 이어서 쓴다."""
 
-    def __init__(self, media, source: Callable[[int], tuple[Path, str, float]]):
+    def __init__(self, media, source: Callable[[int], tuple[Path, str, float]], directory: Path):
         # source(video_id) -> (재생할 경로, 지문, 길이). 경로가 없으면 ValueError를 낸다.
         self._media = media
         self._source = source
+        self._cache = PreviewCache(directory)
         self._lock = Lock()
         self._current: _Preparation | None = None
         self._listeners: list[Callable[[int], None]] = []
@@ -129,6 +188,29 @@ class SeekPreviews:
             nearest = min(nearby, key=lambda t: abs(t - seconds))
             return PreviewFrame(nearest, current.images[nearest])
 
+    def _add(self, preparation: _Preparation, images: dict[float, bytes]) -> bool:
+        """준비된 장면을 메모리 목록에 넣고 알린다. 이미 바뀐·취소된 준비면 False."""
+        with self._lock:
+            if self._current is not preparation or preparation.cancellation.is_set():
+                return False
+            for seconds, image in images.items():
+                if seconds not in preparation.images:
+                    preparation.times.insert(bisect_left(preparation.times, seconds), seconds)
+                preparation.images[seconds] = image
+        for listener in self._listeners:
+            try:
+                listener(preparation.video_id)
+            except Exception:  # 알림을 받는 쪽의 실패가 준비를 멈추지 않게 한다.
+                logger.exception('미리보기 장면 알림 실패')
+        return True
+
+    def _save(self, fingerprint: str, times: tuple[float, ...], images: dict[float, bytes]) -> None:
+        """저장 실패(디스크 부족·권한)는 캐시만 포기하고 메모리의 장면 준비는 계속한다."""
+        try:
+            self._cache.save(fingerprint, times, images)
+        except OSError as error:
+            logger.info('미리보기 저장분을 쓰지 못함: %s', error)
+
     def _run(self, preparation: _Preparation, capture) -> None:
         cancellation = preparation.cancellation
         try:
@@ -138,21 +220,27 @@ class SeekPreviews:
             if _fingerprint(path) != fingerprint:
                 logger.info('미리보기 장면을 만들지 않음: 지문이 다른 파일 (영상 %s)', preparation.video_id)
                 return
-            times = coarse_first(preview_times(duration))
-            for seconds, image in capture(path, times, size=PREVIEW_SIZE, cancellation=cancellation):
-                if cancellation.is_set():
-                    return
-                with self._lock:
-                    if self._current is not preparation or cancellation.is_set():
+            times = preview_times(duration)
+            images = self._cache.load(fingerprint, times)
+            if images and not self._add(preparation, images):
+                return
+            missing = [seconds for seconds in coarse_first(times) if seconds not in images]
+            if not missing:
+                return
+            unsaved = 0
+            try:
+                for seconds, image in capture(path, missing, size=PREVIEW_SIZE, cancellation=cancellation):
+                    if cancellation.is_set() or not self._add(preparation, {seconds: image}):
                         return
-                    if seconds not in preparation.images:
-                        preparation.times.insert(bisect_left(preparation.times, seconds), seconds)
-                    preparation.images[seconds] = image
-                for listener in self._listeners:
-                    try:
-                        listener(preparation.video_id)
-                    except Exception:  # 알림을 받는 쪽의 실패가 준비를 멈추지 않게 한다.
-                        logger.exception('미리보기 장면 알림 실패')
+                    images[seconds] = image
+                    unsaved += 1
+                    if unsaved >= PREVIEW_SAVE_EVERY:
+                        self._save(fingerprint, times, images)
+                        unsaved = 0
+            finally:
+                # 취소·실패로 멈춰도 만든 만큼 남겨 다음에 이어서 채운다.
+                if unsaved:
+                    self._save(fingerprint, times, images)
         except (OSError, ValueError, RuntimeError) as error:
             if not cancellation.is_set():
                 logger.info('미리보기 장면 준비를 멈춤 (영상 %s): %s', preparation.video_id, error)
