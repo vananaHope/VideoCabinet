@@ -364,7 +364,7 @@ def three(tmp_path, media):
 def saved_names(core):
     import zipfile
     names = []
-    for path in cache_files(core):
+    for path in sorted((core.database.parent / 'previews').glob('*.preview.zip')):  # 쓰는 중인 .tmp는 뺀다.
         with zipfile.ZipFile(path) as archive:
             names.append(archive.read('0.jpg').decode().split('@')[0])
     return sorted(names)
@@ -418,3 +418,36 @@ def test_unwritable_use_time_still_reuses_saved_frames(core, media, monkeypatch)
     wait_until(lambda: complete(core, video))
     assert media.calls == ['a.mkv']
     assert len(cache_files(core)) == 1
+
+
+def test_video_still_checking_its_file_keeps_its_saved_frames(core, media, monkeypatch):
+    """A에서 B로 바꾼 직후, B의 파일 지문을 확인하는 동안 A가 남은 장면을 저장해도 B의 저장분은 지우지 않는다."""
+    from my_video_manager import seek_preview
+    a, b = ids(core)['a.mkv'], ids(core)['b.mkv']
+    prepared(core, b)
+    size, = (path.stat().st_size for path in cache_files(core))
+    monkeypatch.setattr(seek_preview, 'PREVIEW_CACHE_LIMIT', size + 1)
+    original = media.capture_frames
+
+    def five_then_wait(path, times, *, size, cancellation):
+        if path.name != 'a.mkv':
+            yield from original(path, times, size=size, cancellation=cancellation)
+            return
+        yield from list(original(path, list(times)[:5], size=size, cancellation=cancellation))
+        cancellation.wait()
+    media.capture_frames = five_then_wait
+    checked = Event()
+    fingerprint = seek_preview._fingerprint
+
+    def slow_check(path):
+        if path.name == 'b.mkv':
+            checked.wait(5)
+        return fingerprint(path)
+    monkeypatch.setattr(seek_preview, '_fingerprint', slow_check)
+    core.switch_to(a)
+    wait_until(lambda: sum(image(core, a, t) == f'a.mkv@{t:g}' for t in preview_times(100)) == 5)
+    core.switch_to(b)
+    wait_until(lambda: saved_ready(core, a) == 5)
+    checked.set()
+    wait_until(lambda: complete(core, b))
+    assert media.calls == ['b.mkv', 'a.mkv']

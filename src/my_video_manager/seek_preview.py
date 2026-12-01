@@ -114,8 +114,11 @@ class PreviewCache:
             return {}
 
     def save(self, fingerprint: str, times: tuple[float, ...], images: dict[float, bytes], *,
-             keep: Callable[[], Iterable[str]] = tuple) -> None:
-        """저장한 뒤 상한을 넘으면 정리한다. keep()은 지금 재생 중이라 지우면 안 되는 지문들이다."""
+             keep: Callable[[], Iterable[str] | None] = tuple) -> None:
+        """저장한 뒤 상한을 넘으면 정리한다. keep()은 지금 재생 중이라 지우면 안 되는 지문들이다.
+
+        keep()이 None이면 지울 수 없는 영상이 아직 정해지지 않은 것이라 정리를 다음 저장으로 미룬다.
+        """
         self.directory.mkdir(parents=True, exist_ok=True)
         target = self.path(fingerprint)
         temporary = target.with_name(uuid4().hex + '.tmp')
@@ -128,7 +131,9 @@ class PreviewCache:
             temporary.replace(target)
         finally:
             temporary.unlink(missing_ok=True)
-        self.prune(keep={target, *(self.path(kept) for kept in keep())})
+        kept = keep()
+        if kept is not None:
+            self.prune(keep={target, *(self.path(fingerprint) for fingerprint in kept)})
 
     def prune(self, *, keep: set[Path]) -> None:
         """폴더 전체가 상한을 넘으면 가장 오래 쓰지 않은 저장분부터 지운다. keep(재생 중인 영상)은 남긴다."""
@@ -221,9 +226,12 @@ class SeekPreviews:
             nearest = min(nearby, key=lambda t: abs(t - seconds))
             return PreviewFrame(nearest, current.images[nearest])
 
-    def _playing(self) -> tuple[str, ...]:
+    def _playing(self) -> tuple[str, ...] | None:
+        """재생 중인 영상의 지문. 그 영상이 아직 파일 지문을 확인하는 중이면 None(정리를 미룬다)."""
         current = self._current
-        return (current.fingerprint,) if current is not None and current.fingerprint else ()
+        if current is None:
+            return ()
+        return (current.fingerprint,) if current.fingerprint else None
 
     def _add(self, preparation: _Preparation, images: dict[float, bytes]) -> bool:
         """준비된 장면을 메모리 목록에 넣고 알린다. 이미 바뀐·취소된 준비면 False."""
