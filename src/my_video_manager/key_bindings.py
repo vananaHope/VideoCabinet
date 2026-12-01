@@ -65,7 +65,7 @@ def command_label(command: Command) -> str:
         "next_highlight": "다음 하이라이트", "toggle_subtitles": "자막 켜기 / 끄기",
         "previous_video": "이전 영상 / 시리즈 이전 화", "next_video": "다음 영상 / 시리즈 다음 화",
         "toggle_subtitle_language": "원어 / 번역·다듬은 자막 전환",
-        "toggle_reel_repeat": "구간 반복 켜기 / 끄기",
+        "toggle_reel_repeat": "모아보기 반복 켜기 / 끄기",
         "toggle_fullscreen": "전체 화면 켜기 / 끄기",
         "toggle_highlight_list": "하이라이트 패널 접기 / 펴기",
         "emergency_hide": "긴급 탈출(창 숨기기)",
@@ -76,6 +76,8 @@ def command_label(command: Command) -> str:
         "cycle_audio_track": "음성 트랙 바꾸기",
         "toggle_loudness_normalization": "음량 평준화 켜기 / 끄기",
         "skip_segment": "오프닝·엔딩 건너뛰기",
+        "previous_line": "이전 대사", "next_line": "다음 대사",
+        "toggle_line_repeat": "대사 반복 켜기 / 끄기",
     }.get(kind, kind)
 
 

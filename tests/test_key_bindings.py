@@ -49,7 +49,7 @@ def test_reel_repeat_has_korean_label_and_rebinding_survives_restart(tmp_path):
     core = open_core(tmp_path)
     command = Command(CommandType.TOGGLE_REEL_REPEAT)
     row = next(row for row in core.key_bindings() if row.command == command)
-    assert row.label == "구간 반복 켜기 / 끄기"
+    assert row.label == "모아보기 반복 켜기 / 끄기"
     assert row.keys == row.default_keys == ("\\",)
     bindings = draft(core)
     bindings[command] = ("R",)
@@ -61,6 +61,25 @@ def test_reel_repeat_has_korean_label_and_rebinding_survives_restart(tmp_path):
     assert open_core(tmp_path).command_for_key("\\") == command
 
 
+@pytest.mark.parametrize(("kind", "key", "label"), [
+    (CommandType.PREVIOUS_LINE, "Ctrl+Left", "이전 대사"),
+    (CommandType.NEXT_LINE, "Ctrl+Right", "다음 대사"),
+    (CommandType.TOGGLE_LINE_REPEAT, "Ctrl+Down", "대사 반복 켜기 / 끄기"),
+])
+def test_line_commands_have_labels_and_ctrl_arrow_defaults_that_can_be_rebound(tmp_path, kind, key, label):
+    core = open_core(tmp_path)
+    command = Command(kind)
+    row = next(row for row in core.key_bindings() if row.command == command)
+    assert row.label == label
+    assert row.keys == row.default_keys == (key,)
+    assert core.command_for_key(key) == command
+    bindings = draft(core)
+    bindings[command] = ("F9",)
+    core.save_key_bindings(bindings)
+    assert open_core(tmp_path).command_for_key("F9") == command
+    assert open_core(tmp_path).command_for_key(key) is None
+
+
 @pytest.mark.parametrize(("kind", "key"), [
     (CommandType.TOGGLE_PAUSE, "\\"), (CommandType.TOGGLE_REEL_REPEAT, "Enter"),
 ])
@@ -68,7 +87,7 @@ def test_reel_repeat_conflicts_only_with_a_different_command(tmp_path, kind, key
     core = open_core(tmp_path)
     bindings = draft(core)
     bindings[Command(kind)] = (key,)
-    with pytest.raises(ValueError, match="구간 반복"):
+    with pytest.raises(ValueError, match="모아보기 반복"):
         core.save_key_bindings(bindings)
     assert core.command_for_key("\\") == Command(CommandType.TOGGLE_REEL_REPEAT)
     assert core.command_for_key("Enter") == Command(CommandType.TOGGLE_PAUSE)

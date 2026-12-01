@@ -38,6 +38,22 @@
 (시리즈 편집·자동 묶기)은 전에 `Segments.memberships()`를 읽고 뒤에 `follow_membership`으로 빠진 화에 따르던 시리즈 구간을 직접 정함으로
 남깁니다(시리즈가 지워져 `series_segments`가 함께 지워져도 남길 수 있게 전에 읽습니다).
 
+## 대사 이동·대사 반복
+
+`line_navigation.py`의 `LineNavigation`이 대사 줄 만들기(`dialogue_lines`: 받아쓰기 줄, 없으면 화면 자막 줄. 끝 ≤ 시작은 버리고
+시작이 `SAME_START` 안으로 같은 줄은 묶음), 이전·다음 목표, 반복 상태와 돌아갈 시각을 맡고 `PlaybackHub` 리스너로 붙습니다.
+줄은 `Subtitles.transcript`·`OnScreenSubtitles.subtitles`에서 명령마다 다시 읽고, 반복 대상은 켤 때의 (시작, 끝)으로 고정합니다.
+공개 API는 `is_line_command`, `execute_line_command(command)`(`LineMove(target, status)`: 탐색할 시각 또는 None과 재생 상태 표시 문구),
+`line_repeat_due(eof=False)`, `line_repeat`(`LineRepeat`: 대상 번호·대사 수·반복 구간), `playback_has_lines()`입니다.
+이동 목표는 대사 시작 − `LEAD`(0.2초)이고, 엔진이 그 목표 근처(`ARRIVAL`)에 있으면 그 대사 위에 있는 것으로 보아 연달아 누를 때 같은
+대사로 다시 가지 않습니다. 반복 구간은 시작 − `LEAD`부터 끝 + `TAIL`(0.3초, 영상 길이로 자름)까지이고, 탐색 보고(`seeked=True`)가
+구간 밖이면 반복을 끄고 다음 `line_repeat_due()`가 꺼짐 문구를 한 번 돌려줍니다.
+화면은 `MainWindow.sync_position`에서 보고를 반영하고 자동 건너뛰기를 판단한 뒤, EOF를 꺼낸 자리에서 `line_repeat_due(eof=...)`를
+부릅니다(`MainWindow._repeat_line`). 돌아갈 시각이 있으면 그 EOF는 모아보기·무작위 이어 재생 흐름에 넘기지 않고, EOF에서는 keep-open으로
+멈춘 엔진을 `seek_to(..., resume=True)`로 다시 재생합니다. 긴급 탈출 보류 동안에는 부르지 않고, 재개하며 미룬 EOF를 적용할 때도 먼저
+묻습니다. 키·단추는 같은 명령 `PREVIOUS_LINE`·`NEXT_LINE`·`TOGGLE_LINE_REPEAT`(기본 Ctrl+←/→/↓)을 쓰고, 반복 켜기·끄기는 되풀이 입력을
+무시합니다. 탐색은 일반 탐색처럼 보고하므로 시청 시간·다 봄 판정은 바뀌지 않습니다.
+
 ## 진행 막대 미리보기
 
 `seek_preview.py`의 `SeekPreviews`가 미리보기 장면을 만들고 찾습니다. `PlaybackHub` 리스너로 붙어, 재생이 시작되면
