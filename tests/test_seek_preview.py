@@ -7,7 +7,7 @@ import time
 import pytest
 
 from my_video_manager.core import AppCore
-from my_video_manager.seek_preview import preview_times
+from my_video_manager.seek_preview import coarse_first, preview_times
 from test_library import NOW, Media, video_file
 
 
@@ -65,6 +65,12 @@ def image(core, video_id, seconds):
     return frame and frame.image.decode()
 
 
+def complete(core, video, duration=100):
+    """모든 장면이 준비됐다. 거친 간격부터 채우므로 끝 장면만으로는 다 됐는지 알 수 없다."""
+    frame = core.seek_preview
+    return all(frame(video, t) is not None and frame(video, t).seconds == t for t in preview_times(duration))
+
+
 @pytest.mark.parametrize('duration,expected', [
     (0, ()), (-1, ()), (float('nan'), ()),
     (0.5, (0.25,)), (3, (0.5, 1.5, 2.5)), (3.5, (0.5833, 1.75, 2.9167)),
@@ -83,7 +89,7 @@ def test_prepares_on_switch_and_returns_the_nearest_frame(core, media):
     video = ids(core)['a.mkv']
     assert core.seek_preview(video, 10) is None
     core.switch_to(video)
-    wait_until(lambda: image(core, video, 99.5) is not None)
+    wait_until(lambda: complete(core, video))
     assert image(core, video, 0) == 'a.mkv@0.5'
     assert image(core, video, 49.9) == 'a.mkv@49.5'
     assert image(core, video, 100) == 'a.mkv@99.5'
@@ -101,7 +107,7 @@ def test_switching_or_ending_cancels_and_never_mixes_videos(core, media):
     wait_until(lambda: media.calls == ['a.mkv'])
     core.switch_to(b)
     gate.set()
-    wait_until(lambda: image(core, b, 99.5) is not None)
+    wait_until(lambda: complete(core, b))
     assert core.seek_preview(a, 10) is None
     assert image(core, b, 10.2) == 'b.mkv@10.5'
 
@@ -109,7 +115,7 @@ def test_switching_or_ending_cancels_and_never_mixes_videos(core, media):
     assert core.seek_preview(b, 10) is None
     # 다시 열면 다시 만든다.
     core.switch_to(b)
-    wait_until(lambda: image(core, b, 10) is not None)
+    wait_until(lambda: complete(core, b))
     assert media.calls == ['a.mkv', 'b.mkv', 'b.mkv']
 
 
@@ -140,3 +146,56 @@ def test_media_without_preview_frames_shows_time_only(tmp_path):
     video, = core.videos()
     core.switch_to(video.id)
     assert core.seek_preview(video.id, 10) is None
+
+
+def test_coarse_first_order_covers_the_whole_bar_early():
+    times = tuple(range(10))
+    order = coarse_first(times)
+    assert order[:3] == [0, 9, 4]
+    assert sorted(order) == list(times)
+    assert coarse_first((1,)) == [1] and coarse_first(()) == []
+
+
+def test_partly_prepared_video_already_answers_everywhere(core, media):
+    video = ids(core)['a.mkv']
+    media.gates['a.mkv'] = gate = Event()
+    released = []
+
+    def frames(path, times, *, size, cancellation):
+        # 앞의 세 장만 내보내고 멈춘다.
+        for seconds in list(times)[:3]:
+            released.append(seconds)
+            yield seconds, f'a@{seconds:g}'.encode()
+        gate.wait(5)
+    media.capture_frames = frames
+    core.switch_to(video)
+    wait_until(lambda: len(released) == 3 and image(core, video, 50) is not None)
+    assert image(core, video, 0) == 'a@0.5'
+    assert image(core, video, 60) == 'a@49.5'
+    assert image(core, video, 100) == 'a@99.5'
+    gate.set()
+
+
+def test_every_new_frame_is_announced_until_cancelled(core, media):
+    a, b = ids(core)['a.mkv'], ids(core)['b.mkv']
+    announced = []
+    core.subscribe_seek_previews(announced.append)
+    core.switch_to(a)
+    wait_until(lambda: len(announced) == 100)
+    assert set(announced) == {a}
+    media.gates['b.mkv'] = gate = Event()
+    core.switch_to(b)
+    core.end_playback()
+    gate.set()
+    time.sleep(0.1)
+    assert len(announced) == 100
+
+
+def test_looking_up_frames_never_touches_the_media(core, media):
+    video = ids(core)['a.mkv']
+    core.switch_to(video)
+    wait_until(lambda: image(core, video, 99.5) is not None)
+    calls = list(media.calls)
+    for step in range(2000):
+        assert core.seek_preview(video, step / 20) is not None
+    assert media.calls == calls

@@ -259,6 +259,10 @@ class AppCore:
         """진행 막대 미리보기: 이 영상의 이 시각에 가장 가까운 준비된 장면. 아직 없거나 만들 수 없으면 None."""
         return self._seek_previews.frame(video_id, seconds)
 
+    def subscribe_seek_previews(self, listener: Callable[[int], None]) -> None:
+        """새 미리보기 장면이 준비될 때마다 영상 ID로 부른다. 뒤 스레드에서 부르므로 화면은 신호로 넘긴다."""
+        self._seek_previews.subscribe(listener)
+
     def fill_next_thumbnail(self, *, cancellation):
         return self._thumbnail_backfill.step(cancellation)
 

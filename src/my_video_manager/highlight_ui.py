@@ -86,6 +86,7 @@ class HighlightProgress(QWidget):
         # 진행 막대 미리보기 공급자: 시각 → 장면 그림 또는 None. 없으면 시각만 보인다.
         self.preview_source: Callable[[float], QImage | None] | None = None
         self.preview = SeekPreviewPopup(self)
+        self._preview_x = None
         self._drag_position = None
         self._press_position = None
         self._drag_moved = False
@@ -106,6 +107,7 @@ class HighlightProgress(QWidget):
             return
         # 드래그로 막대 밖에 나가도 양 끝에 고정한 지점을 가리킨다.
         x = max(PROGRESS_MARGIN, min(self.width() - PROGRESS_MARGIN, x))
+        self._preview_x = x
         image = self.preview_source(target) if self.preview_source is not None else None
         self.preview.show_preview(timestamp(target), image)
         window = self.window()
@@ -116,7 +118,13 @@ class HighlightProgress(QWidget):
         self.preview.show()
         self.preview.raise_()
 
+    def refresh_preview(self):
+        """새 장면이 준비되면 마우스를 움직이지 않아도 떠 있는 미리보기를 다시 그린다."""
+        if self._preview_x is not None and self.preview.isVisible():
+            self.show_preview(self._preview_x)
+
     def hide_preview(self):
+        self._preview_x = None
         self.preview.hide()
 
     def cancel_drag(self):

@@ -45,6 +45,23 @@ def preview_times(duration: float) -> tuple[float, ...]:
     return tuple((index + 0.5) * step for index in range(count))
 
 
+def coarse_first(times: tuple[float, ...]) -> list[float]:
+    """처음·끝·가운데 → 그 사이 순서. 준비 도중에도 막대 전체에서 대충의 장면이 나온다."""
+    if len(times) <= 2:
+        return list(times)
+    order, spans = [0, len(times) - 1], [(0, len(times) - 1)]
+    while spans:
+        next_spans = []
+        for low, high in spans:
+            if high - low < 2:
+                continue
+            middle = (low + high) // 2
+            order.append(middle)
+            next_spans += [(low, middle), (middle, high)]
+        spans = next_spans
+    return [times[index] for index in order]
+
+
 class _Preparation:
     def __init__(self, video_id: int):
         self.video_id = video_id
@@ -62,6 +79,11 @@ class SeekPreviews:
         self._source = source
         self._lock = Lock()
         self._current: _Preparation | None = None
+        self._listeners: list[Callable[[int], None]] = []
+
+    def subscribe(self, listener: Callable[[int], None]) -> None:
+        """새 장면이 준비될 때마다 영상 ID로 부른다. 준비 스레드에서 부르므로 화면은 자기 스레드로 넘겨야 한다."""
+        self._listeners.append(listener)
 
     # PlaybackHub 리스너
     def playback_started(self, session, position: float) -> None:
@@ -116,14 +138,21 @@ class SeekPreviews:
             if _fingerprint(path) != fingerprint:
                 logger.info('미리보기 장면을 만들지 않음: 지문이 다른 파일 (영상 %s)', preparation.video_id)
                 return
-            times = preview_times(duration)
+            times = coarse_first(preview_times(duration))
             for seconds, image in capture(path, times, size=PREVIEW_SIZE, cancellation=cancellation):
                 if cancellation.is_set():
                     return
                 with self._lock:
+                    if self._current is not preparation or cancellation.is_set():
+                        return
                     if seconds not in preparation.images:
                         preparation.times.insert(bisect_left(preparation.times, seconds), seconds)
                     preparation.images[seconds] = image
+                for listener in self._listeners:
+                    try:
+                        listener(preparation.video_id)
+                    except Exception:  # 알림을 받는 쪽의 실패가 준비를 멈추지 않게 한다.
+                        logger.exception('미리보기 장면 알림 실패')
         except (OSError, ValueError, RuntimeError) as error:
             if not cancellation.is_set():
                 logger.info('미리보기 장면 준비를 멈춤 (영상 %s): %s', preparation.video_id, error)
