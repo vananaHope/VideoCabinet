@@ -54,6 +54,29 @@
 묻습니다. 키·단추는 같은 명령 `PREVIOUS_LINE`·`NEXT_LINE`·`TOGGLE_LINE_REPEAT`(기본 Ctrl+←/→/↓)을 쓰고, 반복 켜기·끄기는 되풀이 입력을
 무시합니다. 탐색은 일반 탐색처럼 보고하므로 시청 시간·다 봄 판정은 바뀌지 않습니다.
 
+## 진행 막대 미리보기
+
+`seek_preview.py`의 `SeekPreviews`가 미리보기 장면을 만들고 찾습니다. `PlaybackHub` 리스너로 붙어, 재생이 시작되면
+(`switch_to`·모아보기·무작위 이어 재생·다음 화 이동이 모두 `playback.start`를 탑니다) 그 영상의 준비를 뒤 스레드에서 시작하고
+다른 영상의 준비는 취소합니다. 같은 영상이 다시 시작되면(같은 영상 안 모아보기 항목, 같은 영상 다시 열기) 이어 씁니다.
+`end_playback()`은 준비를 멈추고 장면을 버립니다. 공개 API는 `seek_preview(video_id, seconds)`로, 메모리에 있는 현재 영상의
+준비된 장면 중 그 시각에 가장 가까운 `PreviewFrame(seconds, image)`(JPEG 바이트)을, 없으면 `None`을 돌려줍니다.
+
+장면 시각은 `preview_times(duration)`: 최대 `PREVIEW_FRAME_LIMIT`(100)장, 최소 간격 1초, 각 칸의 가운데입니다.
+만드는 순서는 `coarse_first`로 처음·끝·가운데 → 그 사이(구간을 반씩 나누는 너비 우선)라, 준비 도중에도 막대 어디를 물어도
+가장 가까운 장면이 나옵니다. 장면 하나가 준비될 때마다 `subscribe_seek_previews(listener)`로 등록한 함수를 영상 ID로 부릅니다
+(준비 스레드에서 부르며, 취소된 준비는 알리지 않습니다). 장면 찾기는 메모리 목록만 보고 디스크나 미디어를 건드리지 않습니다.
+미디어 어댑터의 `capture_frames(path, times, size=, cancellation=)`가 시각마다 ffmpeg를 낮은 우선순위·스레드 1개로 띄워
+입력 앞 탐색(`-noaccurate_seek`)으로 가장 가까운 앞 키프레임 하나를 긴 변 `PREVIEW_SIZE`(160px)로 줄여 내보냅니다.
+회전 정보는 ffmpeg 자동 회전으로 반영됩니다. 이 동작이 없는 미디어 어댑터(테스트 가짜)는 장면을 만들지 않습니다.
+경로 없음·지문 불일치·ffmpeg 실패·드라이브 분리는 조용히 멈추고 로그만 남기며, 같은 재생 동안 다시 시도하지 않습니다.
+
+화면은 진행 막대(`HighlightProgress`)에 공급자 `preview_source`(시각 → `QImage` 또는 `None`)를 주입합니다(`MainWindow.seek_preview_image`).
+막대는 호버·드래그 때 포커스를 받지 않고 마우스를 가로채지 않는 `SeekPreviewPopup`을 막대 바로 위, 마우스 x 가운데에 띄우고
+좌우는 창 안으로 밀어 넣습니다. 막대를 벗어나거나(드래그 중 제외) 숨겨지거나 드래그가 끝나면 숨깁니다. 긴급 탈출로 창이 숨으면
+막대의 `hideEvent`로 함께 숨습니다. 새 장면 알림은 `MainWindow`가 Qt 신호(대기열 연결)로 UI 스레드에 넘기고,
+지금 재생 중인 영상이면 `HighlightProgress.refresh_preview()`가 떠 있는 미리보기를 마우스 움직임 없이 다시 그립니다. 화면 검사는 `scripts/check_seek_preview.py --offscreen`입니다.
+
 ## 하이라이트 모아보기
 
 모아보기는 `record_viewing=False`로 시작하므로 시청 기록·다 봄/보다 만·이어볼 위치가 바뀌지 않습니다.

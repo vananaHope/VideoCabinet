@@ -2,11 +2,13 @@
 
 from time import monotonic
 
-from PySide6.QtCore import QEvent, QItemSelectionModel, QSignalBlocker, QSize, Qt, Signal
-from PySide6.QtGui import QColor, QPainter, QPen
+from collections.abc import Callable
+
+from PySide6.QtCore import QEvent, QItemSelectionModel, QPoint, QRect, QSignalBlocker, QSize, Qt, Signal
+from PySide6.QtGui import QColor, QFontMetrics, QImage, QPainter, QPen
 from PySide6.QtWidgets import (
     QLabel, QListWidget, QListWidgetItem, QVBoxLayout, QWidget,
-    QStyledItemDelegate, QStyle, QSizePolicy, QToolTip,
+    QStyledItemDelegate, QStyle, QSizePolicy,
 )
 
 from .highlights import nearest_highlight
@@ -26,6 +28,47 @@ def progress_time(x: float, width: float, duration: float) -> float | None:
     return max(0.0, min(1.0, fraction)) * duration
 
 
+class SeekPreviewPopup(QWidget):
+    """진행 막대 미리보기: 장면 그림(있으면)과 시각. 포커스와 마우스를 가로채지 않는 떠 있는 창이다."""
+
+    PADDING = 4
+    GAP = 4
+
+    def __init__(self, parent=None):
+        super().__init__(parent, Qt.WindowType.ToolTip | Qt.WindowType.FramelessWindowHint)
+        self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.setFont(playback_font())
+        self.text = ''
+        self.image: QImage | None = None
+
+    def show_preview(self, text: str, image: QImage | None):
+        self.text, self.image = text, image if image is not None and not image.isNull() else None
+        metrics = QFontMetrics(self.font())
+        text_width, text_height = metrics.horizontalAdvance(self.text) + 2 * self.PADDING, metrics.height()
+        if self.image is None:
+            self.resize(text_width + 4, text_height + 2 * self.PADDING)
+        else:
+            self.resize(max(text_width, self.image.width()) + 2 * self.PADDING,
+                        self.image.height() + self.GAP + text_height + 2 * self.PADDING)
+        self.update()
+
+    def paintEvent(self, event):
+        c = PLAYBACK_COLORS
+        painter = QPainter(self)
+        painter.fillRect(self.rect(), QColor(c['popover']))
+        painter.setPen(QColor(c['border']))
+        painter.drawRect(self.rect().adjusted(0, 0, -1, -1))
+        top = self.PADDING
+        if self.image is not None:
+            painter.drawImage((self.width() - self.image.width()) // 2, top, self.image)
+            top += self.image.height() + self.GAP
+        painter.setPen(QColor(c['foreground']))
+        painter.drawText(QRect(0, top, self.width(), self.height() - top - self.PADDING),
+                         Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignVCenter, self.text)
+
+
 class HighlightProgress(QWidget):
     seek_requested = Signal(float)
 
@@ -36,15 +79,14 @@ class HighlightProgress(QWidget):
         self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.setMouseTracking(True)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.setStyleSheet(
-            f"QToolTip {{ color: {PLAYBACK_COLORS['foreground']}; "
-            f"background-color: {PLAYBACK_COLORS['popover']}; "
-            f"border: 1px solid {PLAYBACK_COLORS['border']}; }}"
-        )
         self.duration = 0
         self.position = 0
         self.highlights = ()
         self.open_start = None
+        # 진행 막대 미리보기 공급자: 시각 → 장면 그림 또는 None. 없으면 시각만 보인다.
+        self.preview_source: Callable[[float], QImage | None] | None = None
+        self.preview = SeekPreviewPopup(self)
+        self._preview_x = None
         self._drag_position = None
         self._press_position = None
         self._drag_moved = False
@@ -57,10 +99,38 @@ class HighlightProgress(QWidget):
     def displayed_position(self):
         return self._drag_position if self.dragging else self.position
 
+    def show_preview(self, x: float):
+        """막대의 x 지점 미리보기를 막대 바로 위, x 가운데에 띄우고 좌우는 재생 화면 안으로 밀어 넣는다."""
+        target = progress_time(x, self.width(), self.duration)
+        if target is None:
+            self.hide_preview()
+            return
+        # 드래그로 막대 밖에 나가도 양 끝에 고정한 지점을 가리킨다.
+        x = max(PROGRESS_MARGIN, min(self.width() - PROGRESS_MARGIN, x))
+        self._preview_x = x
+        image = self.preview_source(target) if self.preview_source is not None else None
+        self.preview.show_preview(timestamp(target), image)
+        window = self.window()
+        bounds = QRect(window.mapToGlobal(QPoint(0, 0)), window.size())
+        anchor = self.mapToGlobal(QPoint(round(x), 0))
+        left = max(bounds.left(), min(bounds.right() + 1 - self.preview.width(), anchor.x() - self.preview.width() // 2))
+        self.preview.move(left, anchor.y() - self.preview.height() - 2)
+        self.preview.show()
+        self.preview.raise_()
+
+    def refresh_preview(self):
+        """새 장면이 준비되면 마우스를 움직이지 않아도 떠 있는 미리보기를 다시 그린다."""
+        if self._preview_x is not None and self.preview.isVisible():
+            self.show_preview(self._preview_x)
+
+    def hide_preview(self):
+        self._preview_x = None
+        self.preview.hide()
+
     def cancel_drag(self):
         self._drag_position = self._press_position = None
         self._drag_moved = False
-        QToolTip.hideText()
+        self.hide_preview()
         self.update()
 
     def hideEvent(self, event):
@@ -83,7 +153,7 @@ class HighlightProgress(QWidget):
         if target is None:
             self.cancel_drag()
             return
-        QToolTip.showText(event.globalPosition().toPoint(), timestamp(target), self)
+        self.show_preview(event.position().x())
         if self.dragging:
             # 드래그 중에는 미리보기만 갱신한다. 엔진 탐색은 놓을 때 한 번 한다.
             self._drag_position = target
@@ -104,7 +174,8 @@ class HighlightProgress(QWidget):
         event.accept()
 
     def leaveEvent(self, event):
-        QToolTip.hideText()
+        if not self.dragging:
+            self.hide_preview()
         super().leaveEvent(event)
 
     def paintEvent(self, event):
