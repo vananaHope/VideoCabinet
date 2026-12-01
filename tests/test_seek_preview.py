@@ -1,0 +1,142 @@
+"""진행 막대 미리보기 장면: AppCore + 가짜 미디어로 준비·찾기·취소·조용한 실패를 확인한다."""
+from pathlib import Path
+import shutil
+from threading import Event
+import time
+
+import pytest
+
+from my_video_manager.core import AppCore
+from my_video_manager.seek_preview import preview_times
+from test_library import NOW, Media, video_file
+
+
+class PreviewMedia(Media):
+    """장면 바이트에 경로 이름과 시각을 담는다. gate를 걸면 그 경로의 장면을 내보내기 전에 기다린다."""
+
+    def __init__(self):
+        super().__init__()
+        self.calls = []
+        self.gates = {}
+        self.fail = set()
+
+    def capture_frames(self, path, times, *, size, cancellation):
+        self.calls.append(path.name)
+        if path.name in self.fail:
+            raise RuntimeError('ffmpeg failed')
+        for seconds in times:
+            gate = self.gates.get(path.name)
+            while gate is not None and not gate.wait(0.01):
+                if cancellation.is_set():
+                    return
+            if cancellation.is_set():
+                return
+            yield seconds, f'{path.name}@{seconds:g}'.encode()
+
+
+def wait_until(predicate, seconds=5):
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        if predicate():
+            return
+        time.sleep(0.01)
+    assert predicate()
+
+
+@pytest.fixture
+def media():
+    return PreviewMedia()
+
+
+@pytest.fixture
+def core(tmp_path, media):
+    core = AppCore(media=media, clock=lambda: NOW, database=tmp_path / 'data/library.sqlite3')
+    for name in ('a.mkv', 'b.mkv'):
+        core.add_file(video_file(tmp_path / 'videos', name, name.encode()))
+    return core
+
+
+def ids(core):
+    return {Path(v.locations[0].path).name: v.id for v in core.videos()}
+
+
+def image(core, video_id, seconds):
+    frame = core.seek_preview(video_id, seconds)
+    return frame and frame.image.decode()
+
+
+@pytest.mark.parametrize('duration,expected', [
+    (0, ()), (-1, ()), (float('nan'), ()),
+    (0.5, (0.25,)), (3, (0.5, 1.5, 2.5)), (3.5, (0.5833, 1.75, 2.9167)),
+])
+def test_short_videos_get_one_frame_per_second_centered_in_each_slot(duration, expected):
+    assert preview_times(duration) == pytest.approx(expected, abs=1e-4)
+
+
+def test_long_videos_are_capped_at_one_hundred_frames():
+    times = preview_times(7200)
+    assert len(times) == 100
+    assert times[0] == 36 and times[-1] == 7164
+
+
+def test_prepares_on_switch_and_returns_the_nearest_frame(core, media):
+    video = ids(core)['a.mkv']
+    assert core.seek_preview(video, 10) is None
+    core.switch_to(video)
+    wait_until(lambda: image(core, video, 99.5) is not None)
+    assert image(core, video, 0) == 'a.mkv@0.5'
+    assert image(core, video, 49.9) == 'a.mkv@49.5'
+    assert image(core, video, 100) == 'a.mkv@99.5'
+    assert core.seek_preview(video, 49.9).seconds == 49.5
+    # 다른 영상의 장면을 묻거나, 같은 영상을 다시 열면 새로 만들지 않는다.
+    assert core.seek_preview(ids(core)['b.mkv'], 10) is None
+    core.switch_to(video, start=20)
+    assert media.calls == ['a.mkv']
+
+
+def test_switching_or_ending_cancels_and_never_mixes_videos(core, media):
+    a, b = ids(core)['a.mkv'], ids(core)['b.mkv']
+    media.gates['a.mkv'] = gate = Event()
+    core.switch_to(a)
+    wait_until(lambda: media.calls == ['a.mkv'])
+    core.switch_to(b)
+    gate.set()
+    wait_until(lambda: image(core, b, 99.5) is not None)
+    assert core.seek_preview(a, 10) is None
+    assert image(core, b, 10.2) == 'b.mkv@10.5'
+
+    core.end_playback()
+    assert core.seek_preview(b, 10) is None
+    # 다시 열면 다시 만든다.
+    core.switch_to(b)
+    wait_until(lambda: image(core, b, 10) is not None)
+    assert media.calls == ['a.mkv', 'b.mkv', 'b.mkv']
+
+
+def test_highlight_reel_style_start_also_prepares(core):
+    video = ids(core)['b.mkv']
+    core.playback.start(video, 0, record_viewing=False)
+    wait_until(lambda: image(core, video, 5) is not None)
+
+
+def test_missing_file_changed_file_and_media_failure_are_silent(core, media, tmp_path):
+    a, b = ids(core)['a.mkv'], ids(core)['b.mkv']
+    (tmp_path / 'videos/a.mkv').write_bytes(b'different content')
+    core.switch_to(a)
+    media.fail.add('b.mkv')
+    core.switch_to(b)
+    shutil.move(tmp_path / 'videos/a.mkv', tmp_path / 'gone.mkv')
+    core.playback.start(a, 0, record_viewing=False)
+    core.end_playback()
+    time.sleep(0.1)
+    for video in (a, b):
+        assert core.seek_preview(video, 10) is None
+    assert 'a.mkv' not in media.calls
+
+
+def test_media_without_preview_frames_shows_time_only(tmp_path):
+    core = AppCore(media=Media(), clock=lambda: NOW, database=tmp_path / 'data/library.sqlite3')
+    core.add_file(video_file(tmp_path / 'videos'))
+    video, = core.videos()
+    core.switch_to(video.id)
+    assert core.seek_preview(video.id, 10) is None

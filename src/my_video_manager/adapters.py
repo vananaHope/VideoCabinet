@@ -128,6 +128,45 @@ class FFmpegMediaReader:
                 process.kill()
             process.communicate()
 
+    def capture_frames(self, path: Path, times, *, size: int, cancellation: Event) -> Iterator[tuple[float, bytes]]:
+        """진행 막대 미리보기 장면을 시각 순서대로 하나씩 뽑아 (시각, JPEG)로 내보낸다.
+
+        장면마다 입력 앞 탐색에서 정확한 탐색을 끄고 처음 디코딩된 프레임(가장 가까운 앞 키프레임)을 받는다.
+        긴 변을 size로 줄이고 회전 정보는 ffmpeg 자동 회전으로 반영한다. 썸네일 채우기처럼 낮은 우선순위·스레드 1개로
+        돌리고 취소되면 바로 끝낸다. 그 시각에 장면이 없으면 건너뛰고, ffmpeg가 실패하면 RuntimeError를 낸다.
+        """
+        flags = (subprocess.CREATE_NO_WINDOW | subprocess.BELOW_NORMAL_PRIORITY_CLASS) if sys.platform == 'win32' else 0
+        scale = f"scale='if(gte(iw,ih),{size},-2)':'if(gte(iw,ih),-2,{size})'"
+        for seconds in times:
+            if cancellation.is_set():
+                return
+            process = subprocess.Popen([self.ffmpeg, '-v', 'error', '-nostdin', '-threads', '1',
+                                        '-ss', f'{seconds:.3f}', '-noaccurate_seek',
+                                        '-i', str(path), '-map', '0:V:0', '-an', '-sn', '-frames:v', '1',
+                                        '-vf', scale, '-threads', '1', '-f', 'image2pipe', '-c:v', 'mjpeg',
+                                        '-q:v', '5', 'pipe:1'],
+                                       stdout=subprocess.PIPE, stderr=subprocess.PIPE, creationflags=flags)
+            deadline = time.monotonic() + 30
+            try:
+                while not cancellation.is_set():
+                    if time.monotonic() >= deadline:
+                        raise RuntimeError('미리보기 장면 캡처 제한 시간(30초)을 초과했습니다.')
+                    try:
+                        image, error = process.communicate(timeout=0.05)
+                        break
+                    except subprocess.TimeoutExpired:
+                        pass
+                else:
+                    return
+            finally:
+                if process.poll() is None:
+                    process.kill()
+                process.communicate()
+            if process.returncode:
+                raise RuntimeError(error.decode('utf-8', errors='replace').strip() or '미리보기 장면을 캡처할 수 없습니다.')
+            if image:
+                yield seconds, image
+
     def region_frames(
         self, path: Path, region: RegionRect, *, fps: float, cancellation: Event,
         start: float | None = None, end: float | None = None,

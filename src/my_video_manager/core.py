@@ -46,6 +46,7 @@ from .external_subtitles import ExternalSubtitleFile, ExternalSubtitleFileSummar
 from .resolution import ResolutionBackfill, ResolutionResult
 from .library_views import build_index, default_options, normalize_options
 from .thumbnails import ThumbnailBackfill
+from .seek_preview import PreviewFrame, SeekPreviews
 from .random_continuous_play import RandomContinuousPlay, RandomPlayScope, ScopeLabel
 
 
@@ -246,6 +247,17 @@ class AppCore:
         self._search = Search(self._connect)
         self._resolution = ResolutionBackfill(self._connect, media)
         self._thumbnail_backfill = ThumbnailBackfill(self._connect, media, self._thumbnails, self.settings)
+        # 진행 막대 미리보기: 재생이 시작되면(영상 전환·모아보기·무작위 이어 재생 모두) 그 영상의 장면을 뒤에서 만든다.
+        self._seek_previews = SeekPreviews(media, self._seek_preview_source)
+        self.playback.subscribe(self._seek_previews)
+
+    def _seek_preview_source(self, video_id: int) -> tuple[Path, str, float]:
+        video = self.video(video_id)
+        return self.playback_location(video_id).path, video.fingerprint, video.duration
+
+    def seek_preview(self, video_id: int, seconds: float) -> PreviewFrame | None:
+        """진행 막대 미리보기: 이 영상의 이 시각에 가장 가까운 준비된 장면. 아직 없거나 만들 수 없으면 None."""
+        return self._seek_previews.frame(video_id, seconds)
 
     def fill_next_thumbnail(self, *, cancellation):
         return self._thumbnail_backfill.step(cancellation)
@@ -1394,6 +1406,7 @@ class AppCore:
     def end_playback(self) -> None:
         """목록 복귀·종료: 시청을 마감하고 일시적인 이어 재생 상태를 버린다."""
         self.playback.end()
+        self._seek_previews.stop()
         self._random_continuous = RandomContinuousPlay()
 
     def scan(self, *, folders: Iterable[Path] | None = None) -> ScanResult:
