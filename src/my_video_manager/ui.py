@@ -548,6 +548,11 @@ class MainWindow(QMainWindow):
                 if (show_status := getattr(player, "show_status", None)) is not None:
                     show_status(skip.status, 1.5)
             eof = player.take_eof()
+            # 대사 반복. 반복 구간 끝이나 영상 끝(EOF)에 닿았으면 영상 끝 흐름(모아보기·무작위 이어 재생)보다 먼저
+            # 구간 시작으로 돌아간다. 긴급 탈출로 보류된 동안에는 미루고 재생을 재개하지 않는다.
+            if (hold is None and not self._stopping_player and self.core.playback.session is session
+                    and self._repeat_line(player, eof=eof)):
+                eof = False
             if self._stopping_player:
                 pass  # 마감 보고만 반영한다. 종료 중 EOF로 다음 영상을 열지 않는다.
             elif hold is not None and self.core.playback.session is session:
@@ -556,9 +561,10 @@ class MainWindow(QMainWindow):
                 if resumed and not hold.seeking:
                     # 남은 보고를 모두 반영한 뒤 미룬 전환을 이 항목에 적용한다.
                     self._hold = None
-                    self.core.advance_reel_if_due(eof=hold.eof)
-                    if hold.eof:
-                        self._queue_random_eof(session)
+                    if not (hold.eof and self._repeat_line(player, eof=True)):
+                        self.core.advance_reel_if_due(eof=hold.eof)
+                        if hold.eof:
+                            self._queue_random_eof(session)
             elif self.core.playback.session is session and eof:
                 self.core.advance_reel_if_due(eof=True)
                 self._queue_random_eof(session)
@@ -571,6 +577,22 @@ class MainWindow(QMainWindow):
             self._show_random_notice()
             return position
         return None
+
+    def _repeat_line(self, player, *, eof):
+        """대사 반복이 돌아갈 때면 구간 시작으로 탐색하고 True를 돌려준다. 반복이 꺼졌다는 안내만 있으면 표시만 한다.
+
+        EOF에서는 엔진(keep-open)이 마지막 장면에서 멈추므로 탐색과 함께 재생을 이어 간다.
+        """
+        move = self.core.line_repeat_due(eof=eof)
+        if move is None:
+            return False
+        if move.status and (show_status := getattr(player, "show_status", None)) is not None:
+            show_status(move.status, 1.5)
+        if move.target is None:
+            return False
+        self.user_seeking()
+        player.seek_to(move.target, resume=eof)
+        return True
 
     def _show_random_notice(self):
         if (notice := self.core.take_random_continuous_notice()) is not None:

@@ -19,6 +19,7 @@ from .key_bindings import KeyBinding, KeyBindings
 from .recommendation import (
     RECOMMENDATION_PERIODS, RecommendationRow, RecommendationStore, select_recommendations)
 from .playback import PlaybackHub
+from .line_navigation import LineMove, LineNavigation, LineRepeat
 from .reel import HighlightReel, ReelEntry, ReelPlayback, ReelSettings
 from .segments import Segment, SegmentKind, SegmentSkip, Segments, SegmentState, SeriesSegmentImpact
 from .revisit import Revisits
@@ -79,6 +80,10 @@ class CommandType(str, Enum):
     TOGGLE_LOUDNESS_NORMALIZATION = "toggle_loudness_normalization"
     # 재생 화면의 '오프닝 건너뛰기'·'엔딩 건너뛰기' 단추와 같은 명령. 구간 안에서만 동작한다.
     SKIP_SEGMENT = "skip_segment"
+    # 재생 화면의 대사 이동·대사 반복 단추와 같은 명령. 대사 줄은 받아쓰기 자막, 없으면 화면 자막이다.
+    PREVIOUS_LINE = "previous_line"
+    NEXT_LINE = "next_line"
+    TOGGLE_LINE_REPEAT = "toggle_line_repeat"
 
 
 @dataclass(frozen=True)
@@ -111,6 +116,9 @@ DEFAULT_KEY_BINDINGS = {
     "M": Command(CommandType.TOGGLE_MUTE),
     "A": Command(CommandType.CYCLE_AUDIO_TRACK),
     "S": Command(CommandType.SKIP_SEGMENT),
+    "Ctrl+Left": Command(CommandType.PREVIOUS_LINE),
+    "Ctrl+Right": Command(CommandType.NEXT_LINE),
+    "Ctrl+Down": Command(CommandType.TOGGLE_LINE_REPEAT),
     "Ctrl+Shift+H": Command(CommandType.EMERGENCY_HIDE),
     "Ctrl+Shift+R": Command(CommandType.RANDOM_PLAY),
 }
@@ -244,6 +252,9 @@ class AppCore:
         self.playback.subscribe(self._reel)
         self._segments = Segments(self._connect, self.playback)
         self.playback.subscribe(self._segments)
+        self._line_navigation = LineNavigation(self._transcript_spans, self._onscreen_spans,
+                                               lambda video_id: self.video(video_id).duration)
+        self.playback.subscribe(self._line_navigation)
         self._search = Search(self._connect)
         self._resolution = ResolutionBackfill(self._connect, media)
         self._thumbnail_backfill = ThumbnailBackfill(self._connect, media, self._thumbnails, self.settings)
@@ -684,6 +695,46 @@ class AppCore:
         else:
             self._viewing_recorder.skipped(self.playback.position, skip.end)
         return skip
+
+    def _transcript_spans(self, video_id):
+        transcript = self._subtitles.transcript(video_id)
+        return ((line.start, line.end) for line in transcript.lines) if transcript else ()
+
+    def _onscreen_spans(self, video_id):
+        return ((line.start, line.end) for subtitle in self._onscreen.subtitles(video_id) for line in subtitle.lines)
+
+    def is_line_command(self, command: Command) -> bool:
+        return command.kind in (CommandType.PREVIOUS_LINE, CommandType.NEXT_LINE, CommandType.TOGGLE_LINE_REPEAT)
+
+    def execute_line_command(self, command: Command) -> LineMove:
+        """대사 이동·대사 반복 명령. 탐색할 목표 시각(없으면 None)과 재생 상태 표시 문구를 돌려준다. 탐색은 화면이 한다.
+
+        이전 대사는 하이라이트 이동과 같은 1초 규칙, 다음 대사는 지금 위치 뒤에 시작하는 첫 대사이고, 목표는 대사 시작에서
+        짧은 앞 여유를 뺀 시각이다. 반복 중 이동하면 반복 대상도 옮긴다. 모아보기에서는 아무것도 하지 않는다.
+        """
+        if not self.is_line_command(command):
+            raise ValueError("대사 명령이 아닙니다.")
+        if self.reel_playback is not None:
+            return LineMove(None, "모아보기에서는 대사 이동을 쓸 수 없습니다")
+        if command.kind == CommandType.TOGGLE_LINE_REPEAT:
+            return self._line_navigation.toggle_repeat()
+        return self._line_navigation.move(forward=command.kind == CommandType.NEXT_LINE)
+
+    def line_repeat_due(self, *, eof: bool = False) -> LineMove | None:
+        """위치 보고 뒤(모아보기 전환 확인과 같은 자리)에 부른다. 반복 중 대사 끝이나 영상 끝(eof)에 닿았으면 반복 구간
+        시작을 돌려준다(영상 끝 흐름보다 먼저다). 탐색으로 반복 구간을 벗어나 반복이 꺼졌으면 target 없이 꺼짐 문구를 돌려준다.
+        긴급 탈출로 보류된 동안 화면은 부르지 않는다."""
+        return self._line_navigation.due(eof=eof)
+
+    @property
+    def line_repeat(self) -> LineRepeat | None:
+        """켜진 대사 반복(대상 대사 번호·전체 대사 수). 꺼졌으면 None이다. 재생 세션이 끝나면 꺼진다."""
+        return self._line_navigation.repeat
+
+    def playback_has_lines(self) -> bool:
+        """지금 재생 중인 영상에 대사 줄(받아쓰기 자막 줄, 없으면 화면 자막 줄)이 있는지."""
+        session = self.playback.session
+        return session is not None and self._line_navigation.has_lines(session.video_id)
 
     def last_highlight_revisited_at(self, highlight_id: int) -> datetime | None:
         return self._revisits.last_for_highlight(highlight_id)

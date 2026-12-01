@@ -122,13 +122,20 @@ def wait(predicate, label, seconds=10):
 
 
 def fits(page):
-    """조작 줄의 최소 폭이 줄 폭 안이고, 보이는 단추·시간 표시가 모두 줄 안에서 눌리지(잘리지) 않는다."""
+    """조작 줄의 최소 폭이 줄 폭 안이고, 보이는 단추·시간 표시가 모두 줄 안에서 눌리지(잘리지) 않는다.
+
+    진행 막대 오른쪽의 대사 단추(« ↺ »)도 막대 줄 안에서 잘리지 않고, 진행 막대는 줄 폭의 절반 넘게 남는다.
+    """
     row = page.controls.layout()
+    lines = [widget for widget in page.line_buttons if widget.isVisible()]
     widgets = [widget for widget in (*page.control_buttons, page.menu_button, page.position_label,
-                                     page.open_range_label) if widget.isVisible()]
+                                     page.open_range_label) if widget.isVisible() and widget not in page.line_buttons]
     inside = all(widget.geometry().right() < page.controls.width() for widget in widgets)
-    whole = all(widget.width() >= widget.sizeHint().width() for widget in widgets)
-    return row.minimumSize().width() <= page.controls.width() and inside and whole
+    whole = all(widget.width() >= widget.sizeHint().width() for widget in (*widgets, *lines))
+    bar = page.bottom_bar.contentsRect()
+    lines_inside = all(widget.geometry().right() <= bar.right() for widget in lines)
+    progress = page.progress.width() > page.controls.width() / 2
+    return row.minimumSize().width() <= page.controls.width() and inside and whole and lines_inside and progress
 
 
 def offscreen(app, directory, result):
