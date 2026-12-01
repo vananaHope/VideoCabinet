@@ -334,3 +334,20 @@ def test_failing_to_save_does_not_stop_preparation(core, monkeypatch):
     video = ids(core)['a.mkv']
     core.switch_to(video)
     wait_until(lambda: complete(core, video))
+
+
+def test_undeletable_broken_cache_still_prepares(core, media, monkeypatch):
+    video = ids(core)['a.mkv']
+    prepared(core, video)
+    saved, = cache_files(core)
+    saved.write_bytes(b'not a zip')
+    original = Path.unlink
+
+    def locked(self, *args, **kwargs):
+        if self == saved:
+            raise PermissionError('in use')
+        return original(self, *args, **kwargs)
+    monkeypatch.setattr(Path, 'unlink', locked)
+    core.switch_to(video)
+    wait_until(lambda: complete(core, video))
+    assert media.calls == ['a.mkv', 'a.mkv']

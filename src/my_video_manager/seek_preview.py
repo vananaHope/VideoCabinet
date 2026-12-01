@@ -99,7 +99,10 @@ class PreviewCache:
             return {}
         except (OSError, ValueError, KeyError, TypeError, IndexError, zipfile.BadZipFile) as error:
             logger.info('미리보기 저장분을 버리고 다시 만듦 (%s): %s', path.name, error)
-            path.unlink(missing_ok=True)
+            try:
+                path.unlink(missing_ok=True)
+            except OSError:
+                pass  # 지우지 못해도 새로 만든 저장분이 덮어쓴다.
             return {}
 
     def save(self, fingerprint: str, times: tuple[float, ...], images: dict[float, bytes]) -> None:
