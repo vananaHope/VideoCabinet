@@ -248,7 +248,7 @@ class AppCore:
         self._resolution = ResolutionBackfill(self._connect, media)
         self._thumbnail_backfill = ThumbnailBackfill(self._connect, media, self._thumbnails, self.settings)
         # 진행 막대 미리보기: 재생이 시작되면(영상 전환·모아보기·무작위 이어 재생 모두) 그 영상의 장면을 뒤에서 만든다.
-        self._seek_previews = SeekPreviews(media, self._seek_preview_source)
+        self._seek_previews = SeekPreviews(media, self._seek_preview_source, self.database.parent / 'previews')
         self.playback.subscribe(self._seek_previews)
 
     def _seek_preview_source(self, video_id: int) -> tuple[Path, str, float]:

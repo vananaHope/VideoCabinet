@@ -7,6 +7,7 @@ import time
 import pytest
 
 from my_video_manager.core import AppCore
+from my_video_manager.backup import create_backup
 from my_video_manager.seek_preview import coarse_first, preview_times
 from test_library import NOW, Media, video_file
 
@@ -113,10 +114,13 @@ def test_switching_or_ending_cancels_and_never_mixes_videos(core, media):
 
     core.end_playback()
     assert core.seek_preview(b, 10) is None
-    # 다시 열면 다시 만든다.
+    wait_until(lambda: saved_ready(core, b) == 100)
+    # 다시 열면 저장분을 쓴다. 장면을 하나도 못 만든 영상은 다시 만든다.
     core.switch_to(b)
     wait_until(lambda: complete(core, b))
-    assert media.calls == ['a.mkv', 'b.mkv', 'b.mkv']
+    core.switch_to(a)
+    wait_until(lambda: complete(core, a))
+    assert media.calls == ['a.mkv', 'b.mkv', 'a.mkv']
 
 
 def test_highlight_reel_style_start_also_prepares(core):
@@ -199,3 +203,123 @@ def test_looking_up_frames_never_touches_the_media(core, media):
     for step in range(2000):
         assert core.seek_preview(video, step / 20) is not None
     assert media.calls == calls
+
+
+def prepared(core, video):
+    core.switch_to(video)
+    wait_until(lambda: complete(core, video))
+    core.end_playback()
+    wait_until(lambda: saved_ready(core, video) == 100)
+
+
+def saved_ready(core, video):
+    import json
+    import zipfile
+    try:
+        with zipfile.ZipFile(core.database.parent / 'previews' / (core.video(video).fingerprint.split(':')[-1]
+                                                                   + '.preview.zip')) as archive:
+            return len(json.loads(archive.read('manifest.json'))['ready'])
+    except (OSError, zipfile.BadZipFile):
+        return 0
+
+
+def cache_files(core):
+    return sorted((core.database.parent / 'previews').glob('*'))
+
+
+def test_reopening_uses_the_saved_frames_without_media(core, media):
+    video = ids(core)['a.mkv']
+    prepared(core, video)
+    assert len(cache_files(core)) == 1
+    reopened = AppCore(media=media, clock=lambda: NOW, database=core.database)
+    reopened.switch_to(video)
+    wait_until(lambda: complete(reopened, video))
+    assert image(reopened, video, 49.9) == 'a.mkv@49.5'
+    assert media.calls == ['a.mkv']
+
+
+def test_moved_video_with_the_same_fingerprint_reuses_frames(core, media, tmp_path):
+    video = ids(core)['a.mkv']
+    prepared(core, video)
+    moved = tmp_path / 'elsewhere/renamed.mkv'
+    moved.parent.mkdir()
+    shutil.move(tmp_path / 'videos/a.mkv', moved)
+    core.reconnect_video(video, moved)
+    core.switch_to(video)
+    wait_until(lambda: image(core, video, 10.2) == 'a.mkv@10.5')
+    assert media.calls == ['a.mkv']
+
+
+@pytest.mark.parametrize('damage', ['garbage', 'format', 'times'])
+def test_broken_or_different_saved_frames_are_rebuilt(core, media, damage):
+    import json
+    import zipfile
+    video = ids(core)['a.mkv']
+    prepared(core, video)
+    saved, = cache_files(core)
+    if damage == 'garbage':
+        saved.write_bytes(b'not a zip')
+    else:
+        with zipfile.ZipFile(saved) as archive:
+            manifest = json.loads(archive.read('manifest.json'))
+            frames = {name: archive.read(name) for name in archive.namelist() if name != 'manifest.json'}
+        manifest['format' if damage == 'format' else 'times'] = 0 if damage == 'format' else manifest['times'][:-1]
+        with zipfile.ZipFile(saved, 'w') as archive:
+            archive.writestr('manifest.json', json.dumps(manifest))
+            for name, data in frames.items():
+                archive.writestr(name, data)
+    core.switch_to(video)
+    wait_until(lambda: complete(core, video))
+    assert media.calls == ['a.mkv', 'a.mkv']
+    core.end_playback()
+    wait_until(lambda: saved_ready(core, video) == 100)
+    reopened = AppCore(media=media, clock=lambda: NOW, database=core.database)
+    reopened.switch_to(video)
+    wait_until(lambda: image(reopened, video, 99.5) is not None)
+    assert media.calls == ['a.mkv', 'a.mkv']
+
+
+def test_stopped_preparation_resumes_with_only_the_missing_frames(core, media):
+    video = ids(core)['a.mkv']
+    asked = []
+    original = media.capture_frames
+
+    def stops_after_25(path, times, *, size, cancellation):
+        times = list(times)
+        asked.append(len(times))
+        for count, frame in enumerate(original(path, times, size=size, cancellation=cancellation)):
+            if count == 25:
+                raise RuntimeError('drive removed')
+            yield frame
+    media.capture_frames = stops_after_25
+    core.switch_to(video)
+    wait_until(lambda: len(cache_files(core)) == 1 and not list((core.database.parent / 'previews').glob('*.tmp')))
+    time.sleep(0.1)
+    core.end_playback()
+    media.capture_frames = lambda path, times, **kwargs: _record(asked, original, path, times, **kwargs)
+    core.switch_to(video)
+    wait_until(lambda: len(asked) == 2 and image(core, video, 99.5) is not None and image(core, video, 50.6) == 'a.mkv@50.5')
+    assert asked == [100, 75]
+
+
+def _record(asked, original, path, times, **kwargs):
+    times = list(times)
+    asked.append(len(times))
+    return original(path, times, **kwargs)
+
+
+def test_backups_and_database_version_ignore_saved_frames(core, tmp_path):
+    import sqlite3
+    import zipfile
+    with sqlite3.connect(core.database) as db:
+        version = db.execute('PRAGMA user_version').fetchone()[0]
+    prepared(core, ids(core)['a.mkv'])
+    assert cache_files(core)
+    for include_thumbnails in (False, True):
+        destination = tmp_path / f'backup-{include_thumbnails}.zip'
+        create_backup(core.database, destination, include_thumbnails=include_thumbnails)
+        with zipfile.ZipFile(destination) as archive:
+            names = archive.namelist()
+        assert not [name for name in names if 'preview' in name], names
+    with sqlite3.connect(core.database) as db:
+        assert db.execute('PRAGMA user_version').fetchone()[0] == version
