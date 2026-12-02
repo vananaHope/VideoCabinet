@@ -1,28 +1,92 @@
-# VideoCabinet
+<h1 align="center">
+  <img src="assets/icon/app-icon.svg" alt="VideoCabinet 아이콘" width="64" valign="middle" />
+  VideoCabinet
+</h1>
 
-VideoCabinet은 Windows용 개인 영상 라이브러리입니다. 폴더의 영상을 모아 썸네일로 보여 주고, 창 안에서 재생하며, **자막을 자동으로 만들고 번역·다듬기**까지 합니다.
+<p align="center">
+  <img src="https://img.shields.io/badge/Windows-x64-0078D4?style=flat" alt="지원 환경: Windows x64" />
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0--or--later-4f46e5?style=flat" alt="라이선스: GPL-3.0-or-later" /></a>
+  <img src="https://img.shields.io/badge/Python-3.10%2B-3776AB?style=flat&logo=python&logoColor=white" alt="Python 3.10 이상" />
+  <a href="https://github.com/vananaHope/VideoCabinet/actions/workflows/windows-tests.yml"><img src="https://github.com/vananaHope/VideoCabinet/actions/workflows/windows-tests.yml/badge.svg?branch=main" alt="Windows tests" /></a>
+</p>
 
-- 화면: Python + PySide6, 웹 UI(React·shadcn)
-- 재생: libmpv
-- 받아쓰기: faster-whisper large-v3-turbo(GPU)
+<h2 align="center">PC의 영상을 한곳에 모아 보고, 대사로 장면을 찾습니다.</h2>
 
-**최신 버전 받기 → [GitHub Releases](https://github.com/vananaHope/VideoCabinet/releases/latest)**
+<p align="center">
+  VideoCabinet은 Windows용 개인 영상 라이브러리입니다.<br />
+  폴더의 영상을 모아 썸네일로 보여 주고, 창 안에서 재생하며, <b>자막을 자동으로 만들고 번역·다듬기</b>까지 합니다.
+</p>
+
+<h3 align="center">
+  <a href="https://github.com/vananaHope/VideoCabinet/releases/latest"><ins>최신 버전 받기</ins></a>
+  &nbsp;·&nbsp;
+  <a href="docs/user-guide.md">사용 설명서 →</a>
+</h3>
+
+<p align="center">
+  <img src="docs/assets/readme/library.png" alt="VideoCabinet 라이브러리 화면: 영상 카드 격자와 선택한 영상의 길이·시청·태그·자막 정보" width="960" />
+</p>
 
 ## 주요 기능
 
-| 기능 | 설명 |
-|---|---|
-| 라이브러리 | 감시 폴더를 하위 폴더까지 검사해 썸네일·제목·해상도를 표시합니다. 시리즈를 자동으로 묶고 태그를 붙입니다. |
-| 재생 | mpv로 창 안에서 재생합니다(HEVC·AC3·DTS 등). 이어 보기, 배속, 키 배치 변경을 지원합니다. |
-| 하이라이트 | 재생 중 지점·구간을 표시하고 메모와 태그를 남깁니다. 모아보기로 복습합니다. |
-| 자동 자막 | GPU 받아쓰기로 원어 자막을 만듭니다. 대기열과 자동 규칙(폴더·태그)을 둡니다. |
-| 번역 | Codex·Claude CLI 또는 OpenCode Go(API)로 한국어 자막을 만듭니다. 맥락 줄과 용어집으로 일관성을 높입니다. |
-| 한국어 다듬기 | 한국어 영상은 띄어쓰기·문장부호·오인식을 고친 **다듬은 자막**을 따로 만듭니다. |
-| 외부 자막 | 영상 옆 SRT·VTT·SMI를 가져와 함께 검색합니다. |
-| 검색 | 원어·번역·외부 자막의 대사로 장면을 찾아 그 위치부터 재생합니다. |
-| 통계 | 시청 시간, 일별 차트, 많이 본 영상, 라이브러리 구성(길이·형식·해상도)을 보여 줍니다. |
-| 백업 | 라이브러리를 ZIP으로 백업하고 되돌립니다. DB 형식을 올리기 전에는 자동으로 백업합니다. |
-| 트레이 | 창을 닫으면 트레이로 숨고, 한 번만 실행됩니다. 긴급 탈출 키나 트레이 **창 숨기기**로 일시정지하고 바로 숨길 수 있습니다. |
+<table>
+  <tr>
+    <td width="40%">
+      <h3>재생과 하이라이트</h3>
+      <p>mpv로 창 안에서 재생합니다(HEVC·AC3·DTS 등). 이어 보기, 배속, 대사 단위 이동·반복, 키 배치 변경을 지원합니다.</p>
+      <p>재생 중 지점·구간을 하이라이트로 표시하고 메모와 태그를 남깁니다. 진행 막대에 마우스를 올리면 그 위치의 장면이 보입니다.</p>
+    </td>
+    <td><img src="docs/assets/readme/playback.png" alt="재생 화면: 번역 자막, 하이라이트 패널, 진행 막대 미리보기" width="100%" /></td>
+  </tr>
+  <tr>
+    <td width="40%">
+      <h3>자동 자막과 번역</h3>
+      <p>GPU 받아쓰기(faster-whisper large-v3-turbo)로 원어 자막을 만들고, Codex·Claude CLI 또는 OpenCode Go(API)로 한국어 자막을 만듭니다.</p>
+      <p>한국어 영상은 띄어쓰기·문장부호·오인식을 고친 <b>다듬은 자막</b>을 따로 만듭니다. 대기열과 자동 규칙(폴더·태그)으로 알아서 처리합니다.</p>
+    </td>
+    <td><img src="docs/assets/readme/queue.png" alt="자막 대기열 화면: 받아쓰는 중·대기·완료 상태와 진행률" width="100%" /></td>
+  </tr>
+  <tr>
+    <td width="40%">
+      <h3>대사 검색</h3>
+      <p>제목·태그·하이라이트 메모와 원어·번역·외부 자막의 대사를 한꺼번에 찾습니다.</p>
+      <p>결과를 고르면 그 장면부터 재생합니다.</p>
+    </td>
+    <td><img src="docs/assets/readme/search.png" alt="검색 화면: 대사에 '바다'가 나오는 장면 목록" width="100%" /></td>
+  </tr>
+  <tr>
+    <td width="40%">
+      <h3>하이라이트 모아보기</h3>
+      <p>모든 영상의 하이라이트를 이어서 봅니다. 태그로 골라 볼 수 있고, 시청 기록과 별도로 복습을 기록합니다.</p>
+    </td>
+    <td><img src="docs/assets/readme/reel.png" alt="하이라이트 모아보기 화면: 영상별 하이라이트 구간과 메모·태그" width="100%" /></td>
+  </tr>
+  <tr>
+    <td width="40%">
+      <h3>추천</h3>
+      <p>시청·하이라이트·태그를 근거로 지금 볼 만한 영상을 이어 보기, 다음 화 같은 이유별 줄로 보여 줍니다.</p>
+    </td>
+    <td><img src="docs/assets/readme/recommend.png" alt="추천 화면: 취향 맞춤과 이어 보기 줄" width="100%" /></td>
+  </tr>
+  <tr>
+    <td width="40%">
+      <h3>통계</h3>
+      <p>시청 시간, 일별 차트, 많이 본 영상, 라이브러리 구성(길이·형식·해상도)을 보여 줍니다.</p>
+    </td>
+    <td><img src="docs/assets/readme/statistics.png" alt="통계 화면: 시청 시간 요약 카드와 일별 시청 차트" width="100%" /></td>
+  </tr>
+</table>
+
+**이 밖에도**
+
+- **라이브러리**: 감시 폴더를 하위 폴더까지 검사해 썸네일·제목·해상도를 표시합니다. 시리즈를 자동으로 묶고 태그를 붙입니다.
+- **외부 자막**: 영상 옆 SRT·VTT·SMI를 가져와 함께 검색합니다.
+- **백업**: 라이브러리를 ZIP으로 백업하고 되돌립니다. DB 형식을 올리기 전에는 자동으로 백업합니다.
+- **트레이**: 창을 닫으면 트레이로 숨고, 한 번만 실행됩니다. 긴급 탈출 키나 트레이 **창 숨기기**로 일시정지하고 바로 숨길 수 있습니다.
+
+화면 구성: Python + PySide6 창 안의 웹 UI(React·shadcn), 재생은 libmpv입니다.
+
+<sub>스크린샷은 `scripts/readme_screenshots.py`가 만든 데모 라이브러리로 찍었습니다. 영상·제목·대사는 모두 지어낸 것입니다.</sub>
 
 ## 설치해서 쓰기
 
