@@ -7,7 +7,6 @@
   <img src="https://img.shields.io/badge/Windows-x64-0078D4?style=flat" alt="지원 환경: Windows x64" />
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0--or--later-4f46e5?style=flat" alt="라이선스: GPL-3.0-or-later" /></a>
   <img src="https://img.shields.io/badge/Python-3.10%2B-3776AB?style=flat&logo=python&logoColor=white" alt="Python 3.10 이상" />
-  <a href="https://github.com/vananaHope/VideoCabinet/actions/workflows/windows-tests.yml"><img src="https://github.com/vananaHope/VideoCabinet/actions/workflows/windows-tests.yml/badge.svg?branch=main" alt="Windows tests" /></a>
 </p>
 
 <h2 align="center">PC의 영상을 한곳에 모아 보고, 대사로 장면을 찾습니다.</h2>
