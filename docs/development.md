@@ -275,6 +275,22 @@ union은 서로 다른 항목을 추가할 때 쓰는 규칙입니다.
 생성 파일은 직접 수정하지 않습니다. 페이지 객체로 나뉘어 `library` 신호 접두어는 기술적으로
 필수가 아니지만 기존 호출부와 병렬 작업의 호환성을 위해 유지합니다.
 
+## README 스크린샷
+
+README의 앱 화면(`docs/assets/readme/*.png`)은 `scripts/readme_screenshots.py`가 만든 데모 라이브러리로 찍습니다.
+화면이 눈에 띄게 바뀌면 다시 찍어 함께 커밋합니다. 스크립트는 그림으로 그린 장면을 ffmpeg로 실제 영상 파일로 만들고,
+실제 ffmpeg 어댑터와 실제 mpv로 앱을 띄워 라이브러리·추천·모아보기·검색·자막 대기열·통계·재생 화면을 잡습니다.
+받아쓰기·번역만 미리 적어 둔 대사를 돌려주는 가짜입니다. 영상·제목·대사는 모두 스크립트 안에서 지어낸 것이라
+개인 라이브러리나 남의 저작물이 README에 들어가지 않습니다.
+
+지금 그림은 Linux 클라우드 세션에서 찍었습니다(화면 배율 2, 창 1100×720 → 2200×1440).
+`libmpv2`, `xvfb`와 Qt xcb 라이브러리가 더 필요하며, 목록은 스크립트 머리말에 있습니다.
+
+```bash
+xvfb-run -a -s "-screen 0 2400x1600x24" env QT_SCALE_FACTOR=2 \
+    python scripts/linux_offscreen_check.py scripts/readme_screenshots.py
+```
+
 ## 문제 해결
 
 ffmpeg/ffprobe를 찾지 못하면 설치 후 새 터미널을 열거나 PATH를 확인하세요.
