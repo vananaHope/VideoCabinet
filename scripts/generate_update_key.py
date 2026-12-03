@@ -273,14 +273,6 @@ def _is_encrypted_pkcs8_pem(pem_bytes: bytes) -> bool:
         if b'-----BEGIN ENCRYPTED PRIVATE KEY-----' not in pem_bytes:
             raise ValueError('Signing key secret is not a valid PKCS8 PEM private key') from None
         _validate_encrypted_pkcs8_der(pem_bytes)
-        try:
-            serialization.load_pem_private_key(pem_bytes, password=b'\x00')
-        except UnsupportedAlgorithm:
-            raise ValueError('Signing key secret uses an unsupported encryption algorithm') from None
-        except ValueError as exc:
-            message = str(exc)
-            if 'Could not deserialize' in message or 'ASN.1' in message:
-                raise ValueError('Signing key secret has malformed PKCS8 ASN.1 structure') from None
         return True
     except (ValueError, UnsupportedAlgorithm):
         raise ValueError('Signing key secret is not a valid PKCS8 PEM private key') from None

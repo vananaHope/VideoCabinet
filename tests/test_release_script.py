@@ -680,13 +680,14 @@ def test_release_rejects_mismatched_python_patch_version(repository, dry_run):
 
 def test_non_ci_python_build_rejected_by_default_and_disables_patch_when_opted_in(repository):
     repo, remote = repository
-    (repo / '.python-version').write_text('3.10.11\n', encoding='utf-8')
-    git(repo, 'add', '.python-version')
-    git(repo, 'commit', '-m', '테스트용 3.10.11 고정')
-    advanced = git(repo, 'rev-parse', 'HEAD')
-    git(remote, 'fetch', str(repo), 'main')
-    git(remote, 'update-ref', 'refs/heads/main', advanced)
-    git(repo, 'update-ref', 'refs/remotes/origin/main', advanced)
+    if (repo / '.python-version').read_bytes() != b'3.10.11\n':
+        (repo / '.python-version').write_bytes(b'3.10.11\n')
+        git(repo, 'add', '.python-version')
+        git(repo, 'commit', '-m', '테스트용 3.10.11 고정')
+        advanced = git(repo, 'rev-parse', 'HEAD')
+        git(remote, 'fetch', str(repo), 'main')
+        git(remote, 'update-ref', 'refs/heads/main', advanced)
+        git(repo, 'update-ref', 'refs/remotes/origin/main', advanced)
 
     uv_managed_sig = '3.10.11 (main, May  7 2023, 19:06:10) [MSC v.1929 64 bit (AMD64)]'
     before = snapshot(repository)
@@ -706,7 +707,7 @@ def test_non_ci_python_build_rejected_by_default_and_disables_patch_when_opted_i
         real_python_check=True, python_actual='3.10.11', python_sys_version=uv_managed_sig,
     )
     assert opted_in.returncode == 0, opted_in.stdout + opted_in.stderr
-    assert '전체 설치 전용으로 발행됩니다' in opted_in.stdout + opted_in.stderr
+    assert '전체 설치 전용으로 발행됩니다' in ' '.join((opted_in.stdout + opted_in.stderr).split())
     assert not (repo / 'dist/installer/MyVideoManager-Patch-0.2.0.exe').exists()
     arguments = json.loads((repo / 'dist/upload-arguments.json').read_text(encoding='utf-8-sig'))
     assets = {Path(arg).name for arg in arguments[3:arguments.index('--repo')]}
