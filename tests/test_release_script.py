@@ -186,8 +186,8 @@ def run_release(repository, *, build=False, status="404", build_fail=False, dry_
                 head_build=False, redirect=False, previous='first', key_state='matching', publish=False,
                 version='0.2.0', skip_tests=False, tests_fail=False, tests_dirty=False, uv_fail=False,
                 uv_fail_mode='', uv_fail_stage=False, external_lock_edit=False, git_hook_action='',
-                git_log_path=None, stub_uv=None, allow_different_python_build=False, real_python_check=False,
-                python_actual=None, python_sys_version=None, extra_path_entries=None):
+                git_log_path=None, utf8_bom_input=False, stub_uv=None, allow_different_python_build=False,
+                real_python_check=False, python_actual=None, python_sys_version=None, extra_path_entries=None):
     repo, _ = repository
     use_stub_uv = (UV is None) if stub_uv is None else bool(stub_uv)
     env = {**os.environ, "RELEASE_TEST_SCRIPT": str(repo / "scripts/release.ps1"),
@@ -205,6 +205,7 @@ def run_release(repository, *, build=False, status="404", build_fail=False, dry_
            'RELEASE_TEST_EXTERNAL_LOCK_EDIT': str(int(external_lock_edit)),
            'RELEASE_TEST_GIT_HOOK': git_hook_action,
            'RELEASE_TEST_GIT_LOG': str(git_log_path) if git_log_path else '',
+           'RELEASE_TEST_UTF8_BOM_INPUT': str(int(utf8_bom_input)),
            'RELEASE_TEST_STUB_UV': str(int(use_stub_uv)),
            'RELEASE_TEST_ALLOW_DIFF_PYTHON': str(int(allow_different_python_build)),
            'RELEASE_TEST_REAL_PYTHON_CHECK': str(int(real_python_check)),
@@ -229,6 +230,11 @@ def run_release(repository, *, build=False, status="404", build_fail=False, dry_
 $ErrorActionPreference = 'Stop'
 # 한국어 Windows PowerShell 5.1 기본 콘솔을 재현한다. UTF-8 보정은 제품 책임이다.
 [Console]::OutputEncoding = [Text.Encoding]::GetEncoding(949)
+$SavedHarnessInputEncoding = $null
+if ($env:RELEASE_TEST_UTF8_BOM_INPUT -eq '1') {
+    $SavedHarnessInputEncoding = [Console]::InputEncoding
+    [Console]::InputEncoding = [Text.Encoding]::GetEncoding(65001)
+}
 function global:gh {
     if ($env:MVM_UPDATE_SIGNING_PASSWORD -and $env:RELEASE_TEST_DRY_RUN -ne '1') { throw 'gh에 암호가 유출됨' }
     if ($args[0] -eq 'release' -and $args[1] -eq 'create') {
@@ -380,7 +386,9 @@ try {
         & $env:RELEASE_TEST_SCRIPT @CommonParams
     }
     $ResultCode = 0
-} catch { Write-Output $_; $ResultCode = 1 }
+} catch { Write-Output $_; $ResultCode = 1 } finally {
+    if ($null -ne $SavedHarnessInputEncoding) { [Console]::InputEncoding = $SavedHarnessInputEncoding }
+}
 Write-Output "RESTORED_ENCODING=$([Console]::OutputEncoding.CodePage)"
 Write-Output "POWERSHELL_MAJOR=$($PSVersionTable.PSVersion.Major)"
 Write-Output "PASSWORD_ENV_CLEARED=$(-not (Test-Path Env:MVM_UPDATE_SIGNING_PASSWORD))"
@@ -839,6 +847,16 @@ def test_external_staged_edit_before_hash_object_is_preserved(repository, tmp_pa
     assert f'M  {target}' in status_lines
     assert f' M {target}' not in status_lines
     assert f'MM {target}' not in status_lines
+
+
+def test_utf8_bom_console_input_encoding_preserves_blob_oid_match(repository):
+    # CP65001(BOM 포함 UTF-8) 콘솔 입력 인코딩 환경(예: GitHub Actions windows-latest)에서도
+    # git hash-object --stdin 기대 OID가 실제 인덱스 blob OID와 정확히 일치해야 한다.
+    repo, _ = repository
+    result = run_release(repository, dry_run=False, publish=True, utf8_bom_input=True)
+    assert result.returncode == 0, result.stdout + result.stderr
+    committed = set(git(repo, 'show', '--name-only', '--format=', 'HEAD').splitlines())
+    assert committed == {'pyproject.toml', 'uv.lock'}
 
 
 @pytest.mark.parametrize('target', ['pyproject.toml', 'uv.lock', 'both'])

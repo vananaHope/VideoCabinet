@@ -50,8 +50,16 @@ try {
         $Psi.RedirectStandardError = $true
         $Psi.StandardOutputEncoding = New-Object Text.UTF8Encoding($false)
         $Psi.StandardErrorEncoding = New-Object Text.UTF8Encoding($false)
-        $Process = [Diagnostics.Process]::Start($Psi)
+        # Windows PowerShell 5.1(.NET Framework)에서 콘솔 입력 인코딩이 BOM 포함 UTF-8(CP65001)이면
+        # Process.Start가 StandardInput 생성 시 UTF-8 BOM을 선두에 주입하므로 일시적으로 BOM 없는 UTF-8로 전환한다.
+        $OriginalInputEncoding = $null
+        if ([Console]::InputEncoding.GetPreamble().Length -gt 0) {
+            $OriginalInputEncoding = [Console]::InputEncoding
+            [Console]::InputEncoding = New-Object Text.UTF8Encoding($false)
+        }
+        $Process = $null
         try {
+            $Process = [Diagnostics.Process]::Start($Psi)
             $StdoutTask = $Process.StandardOutput.ReadToEndAsync()
             $StderrTask = $Process.StandardError.ReadToEndAsync()
             $Process.StandardInput.BaseStream.Write($Bytes, 0, $Bytes.Length)
@@ -64,7 +72,8 @@ try {
             }
             return $Stdout
         } finally {
-            $Process.Dispose()
+            if ($Process) { $Process.Dispose() }
+            if ($null -ne $OriginalInputEncoding) { [Console]::InputEncoding = $OriginalInputEncoding }
         }
     }
     function Restore-ManagedFile([string]$BaseCommit, [string]$RelativePath, [string]$FullPath, [byte[]]$ExpectedBytes, [string]$ExpectedOid, [bool]$StagedByScript) {
