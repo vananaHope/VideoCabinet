@@ -19,6 +19,11 @@ from bundle_fingerprint import file_sha256, verify_bundle_fingerprint
 from my_video_manager.app_version import RELEASE_REPOSITORY
 
 MANIFEST_FILENAME = 'update-manifest.json'
+# GitHub Actions actions/setup-python@v5가 설치하는 공식 python.org Windows 배포본 빌드 시그니처.
+# uv 관리 배포본(python-build-standalone)은 sys.version과 OpenSSL DLL이 달라 runtime_fingerprint가 갈린다.
+EXPECTED_PYTHON_BUILD_SIGNATURES = {
+    '3.10.11': 'tags/v3.10.11:7d4cc5a',
+}
 FULL_INSTALL_NOTE = (
     '이번 버전은 전체 설치 파일로 한 번 설치해야 합니다. '
     '이후 런타임 지문이 같은 버전부터 패치를 사용할 수 있습니다.'
@@ -66,7 +71,8 @@ def pinned_python_version(path: Path = Path('.python-version')) -> str:
     return version
 
 
-def check_python_version(path: Path = Path('.python-version'), *, actual: str | None = None) -> dict:
+def check_python_version(path: Path = Path('.python-version'), *, actual: str | None = None,
+                         sys_version: str | None = None, allow_non_ci_build: bool = False) -> dict:
     expected = pinned_python_version(path)
     current = platform.python_version() if actual is None else actual.strip()
     if current != expected:
@@ -74,7 +80,22 @@ def check_python_version(path: Path = Path('.python-version'), *, actual: str | 
             f'Python 버전이 .python-version({expected})과 다릅니다: 현재 {current}. '
             f'CI와 같은 패치 버전({expected})으로 .venv를 준비하세요.'
         )
-    return {'expected': expected, 'actual': current, 'matched': True}
+    full_version = sys.version if sys_version is None else sys_version
+    expected_build = EXPECTED_PYTHON_BUILD_SIGNATURES.get(expected)
+    ci_build_matched = True if expected_build is None else (expected_build in full_version)
+    if not ci_build_matched and not allow_non_ci_build:
+        raise ValueError(
+            f'Python {expected} 배포본이 CI 공식 python.org 빌드({expected_build})와 다릅니다: {full_version.splitlines()[0]}. '
+            'uv 관리 배포본 등은 runtime_fingerprint가 달라 패치 호환이 끊깁니다. '
+            '공식 python.org 3.10.11을 사용하거나, 비상 전체 설치 전용 발행이면 -AllowDifferentPythonBuild를 지정하세요.'
+        )
+    return {
+        'expected': expected,
+        'actual': current,
+        'expected_build': expected_build,
+        'ci_build_matched': ci_build_matched,
+        'matched': True,
+    }
 
 
 def check_junit_no_skips(junit_path: Path) -> dict:
@@ -192,13 +213,19 @@ def check_release_absent(repository: str, tag: str, *, api=gh_api, include_draft
     if include_drafts:
         releases_data = api(f'repos/{repository}/releases?per_page=100', paginate=True)
         parsed = json.loads(releases_data) if releases_data else []
+        if not isinstance(parsed, list):
+            raise ValueError('Invalid GitHub releases response format: expected JSON list')
         releases = []
         for item in parsed:
             if isinstance(item, list):
+                if not all(isinstance(entry, dict) for entry in item):
+                    raise ValueError('Invalid GitHub releases page format: expected list of objects')
                 releases.extend(item)
-            else:
+            elif isinstance(item, dict):
                 releases.append(item)
-        if any(isinstance(entry, dict) and entry.get('tag_name') == tag for entry in releases):
+            else:
+                raise ValueError('Invalid GitHub releases entry format: expected object or page list')
+        if any(entry.get('tag_name') == tag for entry in releases):
             raise ValueError(f'이미 있는 Release(초안 포함)입니다: {tag}')
     return {'repository': repository, 'tag': tag, 'absent': True, 'checked_drafts': include_drafts}
 
@@ -435,6 +462,7 @@ def main(argv: list[str] | None = None) -> int:
 
     py_check = commands.add_parser('check-python-version')
     py_check.add_argument('--python-version-file', type=Path, default=Path('.python-version'))
+    py_check.add_argument('--allow-non-ci-build', action='store_true')
 
     junit_check = commands.add_parser('check-junit-no-skips')
     junit_check.add_argument('--junit', type=Path, required=True)
@@ -486,7 +514,7 @@ def main(argv: list[str] | None = None) -> int:
                 repository=args.repository, pyproject=args.pyproject, base_ref=args.base_ref,
             )
         elif args.command == 'check-python-version':
-            result = check_python_version(args.python_version_file)
+            result = check_python_version(args.python_version_file, allow_non_ci_build=args.allow_non_ci_build)
         elif args.command == 'check-junit-no-skips':
             result = check_junit_no_skips(args.junit)
         else:

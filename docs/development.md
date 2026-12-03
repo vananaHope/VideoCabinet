@@ -42,6 +42,8 @@ powershell -ExecutionPolicy Bypass -File scripts/setup.ps1
 
 스크립트는 `.python-version`(`3.10.11`)을 기준으로 `uv venv`로 worktree별 `.venv`를 만들고
 `uv sync --frozen --inexact --python 3.10.11 --link-mode hardlink --extra dev --extra cuda`로 `uv.lock`에 잠긴 패키지를 사용자 uv 캐시에서 하드링크합니다.
+공식 python.org `3.10.11`이 PC에 설치되어 있으면 우선 사용하고, 없으면 `uv`가 관리하는 `3.10.11`을 내려받아 개발·테스트 환경을 맞춥니다(단, 비상 로컬 릴리스에서 CI와 동일한 `runtime_fingerprint`를 내려면 공식 python.org `3.10.11`이 필요합니다 — [릴리스 문서](release.md#비상용-로컬-scriptsreleaseps1) 참고).
+이미 `3.10.11` `.venv`가 있는 상태에서 `setup.ps1`을 다시 실행하면 `--inexact` 덕분에 별도로 추가한 `build` extra 등이 유지되지만, 기존 `.venv`가 다른 Python 버전(예: `3.10.6`)이었다면 `uv sync`가 `.venv`를 `3.10.11`로 교체하므로 필요 시 `uv sync --frozen --inexact --python 3.10.11 --link-mode hardlink --extra build`로 `build` extra를 다시 설치합니다.
 의존성이나 버전을 바꿨으면 `uv lock`으로 `uv.lock`을 함께 갱신합니다.
 `uv`가 없으면 winget의 `astral-sh.uv` **0.8.15**(2025-09-03 출시)를 설치합니다.
 이미 설치된 uv는 그대로 사용합니다. 캐시와 worktree가 다른 드라이브에 있는 등 하드링크가

@@ -120,7 +120,6 @@ jobs:
     env:
       PYTHONUTF8: '1'
       PYTHONIOENCODING: utf-8
-      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -130,14 +129,29 @@ jobs:
         id: setup
         uses: ./.github/actions/setup-windows-build
 
+      - name: 이전 정식 Release 지문 조회
+        id: previous
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_REPOSITORY: ${{ needs.preflight.outputs.repository }}
+          RELEASE_VERSION: ${{ needs.preflight.outputs.version }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $Raw = (& .venv/Scripts/python.exe -X utf8 scripts/release_metadata.py previous --repository $env:RELEASE_REPOSITORY --version $env:RELEASE_VERSION --allow-equal-version) -join "`n"
+          if ($LASTEXITCODE -ne 0) { throw "이전 Release 조회 실패 ($LASTEXITCODE)" }
+          $Prev = $Raw | ConvertFrom-Json
+          Write-Host "이전 Release: $($Prev.tag), $($Prev.reason)"
+          $Fingerprint = if ($Prev.runtime_fingerprint) { $Prev.runtime_fingerprint } else { '' }
+          "previous_fingerprint=$Fingerprint" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+
       - name: 드라이런 빌드·검증 실행
         id: build
         uses: ./.github/actions/run-release-build
         with:
           version: ${{ needs.preflight.outputs.version }}
-          repository: ${{ needs.preflight.outputs.repository }}
           inno_compiler: ${{ steps.setup.outputs.inno_compiler }}
-          dry_run: 'true'
+          previous_fingerprint: ${{ steps.previous.outputs.previous_fingerprint }}
 
       - name: 작업 트리 오염 확인 및 아티팩트 스테이징
         shell: pwsh
@@ -187,7 +201,6 @@ jobs:
     env:
       PYTHONUTF8: '1'
       PYTHONIOENCODING: utf-8
-      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -200,6 +213,7 @@ jobs:
       - name: 동일 태그 초안·정식 Release 중복 확인
         shell: pwsh
         env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           RELEASE_REPOSITORY: ${{ needs.preflight.outputs.repository }}
           RELEASE_TAG: ${{ needs.preflight.outputs.tag }}
         run: |
@@ -241,14 +255,29 @@ jobs:
               Remove-Item -LiteralPath $KeyDir -Recurse -Force
           }
 
+      - name: 이전 정식 Release 지문 조회
+        id: previous
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_REPOSITORY: ${{ needs.preflight.outputs.repository }}
+          RELEASE_VERSION: ${{ needs.preflight.outputs.version }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $Raw = (& .venv/Scripts/python.exe -X utf8 scripts/release_metadata.py previous --repository $env:RELEASE_REPOSITORY --version $env:RELEASE_VERSION) -join "`n"
+          if ($LASTEXITCODE -ne 0) { throw "이전 Release 조회 실패 ($LASTEXITCODE)" }
+          $Prev = $Raw | ConvertFrom-Json
+          Write-Host "이전 Release: $($Prev.tag), $($Prev.reason)"
+          $Fingerprint = if ($Prev.runtime_fingerprint) { $Prev.runtime_fingerprint } else { '' }
+          "previous_fingerprint=$Fingerprint" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+
       - name: 릴리스 빌드·검증 실행
         id: build
         uses: ./.github/actions/run-release-build
         with:
           version: ${{ needs.preflight.outputs.version }}
-          repository: ${{ needs.preflight.outputs.repository }}
           inno_compiler: ${{ steps.setup.outputs.inno_compiler }}
-          dry_run: 'false'
+          previous_fingerprint: ${{ steps.previous.outputs.previous_fingerprint }}
 
       - name: 서명용 임시 Ed25519 서명 키 준비 및 Windows ACL 제한
         id: signing_key
@@ -275,7 +304,7 @@ jobs:
           INSTALLER_PATH: ${{ steps.build.outputs.installer_path }}
           PATCH_PATH: ${{ steps.build.outputs.patch_path }}
           FINGERPRINT_PATH: ${{ steps.build.outputs.fingerprint_path }}
-          PREVIOUS_FINGERPRINT: ${{ steps.build.outputs.previous_fingerprint }}
+          PREVIOUS_FINGERPRINT: ${{ steps.previous.outputs.previous_fingerprint }}
         run: |
           $ErrorActionPreference = 'Stop'
           $ManifestPath = "dist/installer/$($env:RELEASE_VERSION)/update-manifest.json"
@@ -343,6 +372,7 @@ jobs:
       - name: Draft GitHub Release 생성
         shell: pwsh
         env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           RELEASE_REPOSITORY: ${{ needs.preflight.outputs.repository }}
           RELEASE_TAG: ${{ needs.preflight.outputs.tag }}
           INSTALLER_PATH: ${{ steps.build.outputs.installer_path }}

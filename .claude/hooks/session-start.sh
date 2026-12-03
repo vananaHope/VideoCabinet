@@ -15,10 +15,12 @@ if ! dpkg -s $QT_LIBS >/dev/null 2>&1; then
     || { apt-get update -q >/dev/null && apt-get install -y -q $QT_LIBS >/dev/null; }
 fi
 
-# 생성 타입의 유니코드 표가 저장소 기준(Python 3.10)과 같도록 3.10 가상 환경을 쓴다.
+# 생성 타입의 유니코드 표가 저장소 기준(.python-version의 3.10.11)과 같도록 우선 3.10.11을 쓰고,
+# 클라우드 컨테이너에 해당 패치가 없을 때만 3.10으로 폴백한다.
+PINNED_PYTHON="$(tr -d '[:space:]' < .python-version)"
 if [ ! -x .venv/bin/python ] || ! .venv/bin/python -c 'import sys; sys.exit(sys.version_info[:2] != (3, 10))'; then
   rm -rf .venv
-  uv venv -q .venv -p 3.10
+  uv venv -q .venv -p "$PINNED_PYTHON" 2>/dev/null || uv venv -q .venv -p 3.10
 fi
 uv sync -q --frozen --no-python-downloads --python .venv/bin/python --extra dev
 

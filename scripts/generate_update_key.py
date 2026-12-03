@@ -228,6 +228,17 @@ def decode_pem_secret(raw: str) -> bytes:
     return parsed
 
 
+def _is_encrypted_pkcs8_pem(pem_bytes: bytes) -> bool:
+    """Use cryptography parsing (not header labels alone) to verify encryption and validity."""
+    try:
+        serialization.load_pem_private_key(pem_bytes, password=None)
+    except TypeError:
+        return b'-----BEGIN ENCRYPTED PRIVATE KEY-----' in pem_bytes
+    except (ValueError, UnsupportedAlgorithm):
+        raise ValueError('Signing key secret is not a valid PKCS8 PEM private key') from None
+    return False
+
+
 def materialize_signing_key(path: Path, raw_secret: str, *, require_encrypted: bool = True,
                             restrict=restrict_key_directory,
                             check_dir=check_key_directory_acl, check_file=check_key_acl) -> dict:
@@ -236,7 +247,7 @@ def materialize_signing_key(path: Path, raw_secret: str, *, require_encrypted: b
     Existing parent directories never have their ACLs rewritten; they must already be private.
     """
     pem_bytes = decode_pem_secret(raw_secret)
-    encrypted = b'-----BEGIN ENCRYPTED PRIVATE KEY-----' in pem_bytes
+    encrypted = _is_encrypted_pkcs8_pem(pem_bytes)
     if require_encrypted and not encrypted:
         raise ValueError('CI signing key must be an encrypted PKCS8 PEM private key')
     target = private_key_path(path)

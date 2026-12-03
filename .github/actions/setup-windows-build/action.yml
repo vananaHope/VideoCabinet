@@ -54,6 +54,8 @@ runs:
         if ($LASTEXITCODE -ne 0) { throw "Python 경로 확인 실패 ($LASTEXITCODE)" }
         uv sync --frozen --no-python-downloads --python $PythonExe --extra build --extra dev
         if ($LASTEXITCODE -ne 0) { throw "uv sync 실패 ($LASTEXITCODE)" }
+        .venv/Scripts/python.exe -X utf8 scripts/release_metadata.py check-python-version | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw "CI Python 빌드 시그니처 검증 실패 ($LASTEXITCODE)" }
 
     - name: Inno Setup 6.5.4 설치 및 검증
       id: inno

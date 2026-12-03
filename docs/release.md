@@ -9,7 +9,7 @@ Inno Setup 6.5.4는 2025-09-24 공개된 고정 버전입니다.
 `ISCC.exe`를 PATH에 넣거나 `-InnoCompiler '설치 경로/ISCC.exe'`로 지정할 수 있습니다.
 
 ```powershell
-uv sync --frozen --inexact --no-python-downloads --link-mode hardlink --extra build
+uv sync --frozen --inexact --python 3.10.11 --link-mode hardlink --extra build
 winget install --id JRSoftware.InnoSetup --version 6.5.4 --exact --source winget --silent --accept-package-agreements --accept-source-agreements
 powershell -ExecutionPolicy Bypass -File scripts/build.ps1
 ```
@@ -170,10 +170,10 @@ $KeyPath = Join-Path $env:APPDATA 'my-video-manager/release-keys/update-ed25519.
 
 GitHub Actions를 쓸 수 없는 비상 상황이나 로컬 `-DryRun -Build` 리허설에는 기존 `scripts/release.ps1`을 그대로 사용할 수 있습니다. Git for Windows, GitHub CLI의 `gh auth login`, `uv`,
 "설치 파일 만들기"의 빌드 extra 설치까지 먼저 마쳐야 합니다.
-`release.ps1`은 의존성을 설치하지 않고 `build.ps1`을 호출하되, 실행 전 `.venv`의 Python 버전이 `.python-version`(`3.10.11`, CI와 동일)과 일치하는지 검증해 런타임 지문 불일치를 막습니다.
+`release.ps1`은 의존성을 설치하지 않고 `build.ps1`을 호출하되, 실행 전 `.venv`의 Python 패치 버전(`.python-version`의 `3.10.11`)과 **CI 공식 python.org 빌드 시그니처(`tags/v3.10.11:7d4cc5a`)** 일치 여부를 함께 검증합니다. uv 관리 `3.10.11`(`python-build-standalone`)은 `sys.version`과 OpenSSL DLL이 달라 CI와 `runtime_fingerprint`가 갈리므로 기본으로 차단되며, 비상 상황에서 전체 설치 전용으로 발행해야 한다면 `-AllowDifferentPythonBuild`를 명시해 진행합니다(이 경우 `release_metadata.py plan`이 지문 불일치를 자동 감지해 패치를 제외하고 전체 설치만 발행합니다).
 `main`에서만 실행하며 작업 트리가 깨끗하고 `main`, `origin/main`, 실제 원격 main이 모두 같아야 합니다. 기존 로컬/원격 태그나 GitHub Release가 있으면 멈춥니다.
-실제 발행 시에는 `pyproject.toml` 버전 갱신과 함께 `uv lock`으로 `uv.lock`을 동기화해 두 파일을 한 커밋에 포함하며, push 전 실패 시 두 파일을 함께 원복합니다.
-(비상 발행으로 태그를 푸시하면 GitHub Actions `release.yml`도 트리거되지만, `release.ps1`이 이미 만든 Release를 `preflight`가 감지해 중복 발행을 차단합니다.)
+실제 발행 시에는 `pyproject.toml` 버전 갱신과 함께 `uv lock`으로 `uv.lock`을 동기화해 두 파일을 한 커밋에 포함하며, 커밋·push 전 실패 시 스크립트가 수정한 내용과 일치하는 범위만 안전하게 원복합니다.
+(비상 발행은 태그를 push한 뒤 `gh release create`를 호출하므로 태그 push 시점에 `release.yml`도 트리거됩니다. `release.ps1`이 Release를 먼저 만들었으면 `preflight`가 즉시 차단하고, 그사이 실행되더라도 `build-and-release` 잡은 `release` Environment의 Required reviewers 승인과 `--include-drafts` 중복 검사에 가로막혀 중복 발행을 방지합니다.)
 
 실제 발행과 `-DryRun -Build`는 버전 커밋·빌드 전에 `scripts/run_tests.ps1`(전체 `pytest -n auto`)을 실행합니다.
 테스트가 실패하거나 작업 트리를 바꾸면 버전·커밋·태그·원격을 바꾸지 않고 멈춥니다. `-DryRun`만 주면 실행하지 않고 계획만 표시합니다.
@@ -224,7 +224,7 @@ Release에서 읽습니다. 태그는 `vX.Y.Z`여야 하며 새 버전 이상이
 "패치 불가(이전 매니페스트 검증 실패)" 이유와 함께 전체 설치만 발행합니다.
 접근 거부·네트워크·다운로드 실패는 메타데이터 부재로 간주하지 않고 중단합니다.
 
-이후 `pyproject.toml` 버전을 올려 한국어로 커밋하고 전체 설치 파일을 빌드합니다.
+이후 `pyproject.toml` 버전과 `uv.lock`을 함께 갱신해 한국어로 커밋하고 전체 설치 파일을 빌드합니다.
 새 번들의 실제 런타임 지문을 검사해 이전 지문과 같을 때만 패치를 만들고,
 설치 파일 체크섬·`update-manifest.json`·Ed25519 서명을 생성합니다.
 이전 Release나 매니페스트가 없으면 첫 릴리스로 취급해 `patch = null`입니다.

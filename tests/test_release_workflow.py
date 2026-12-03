@@ -6,6 +6,8 @@ import hashlib
 import importlib
 import io
 import json
+import locale
+import os
 from pathlib import Path
 import re
 import subprocess
@@ -28,7 +30,10 @@ except ModuleNotFoundError:
 
 
 ROOT = Path(__file__).resolve().parents[1]
-WORKFLOW_FILES = (
+ALL_GHA_FILES = tuple(sorted((ROOT / '.github/workflows').glob('*.yml'))) + tuple(
+    sorted((ROOT / '.github/actions').glob('*/action.yml'))
+)
+RELEASE_GHA_FILES = (
     ROOT / '.github/workflows/release.yml',
     ROOT / '.github/workflows/windows-tests.yml',
     ROOT / '.github/actions/setup-windows-build/action.yml',
@@ -51,12 +56,48 @@ def _iter_steps(doc: dict):
                 yield (job_id, step)
 
 
+def _strip_pwsh_comments(script: str) -> str:
+    """Strip PowerShell block (<# ... #>) and line (# ...) comments outside quotes."""
+    no_block = re.sub(r'<#.*?#>', '', script, flags=re.DOTALL)
+    cleaned_lines = []
+    for line in no_block.splitlines():
+        in_single = False
+        in_double = False
+        escaped = False
+        out = []
+        for ch in line:
+            if escaped:
+                out.append(ch)
+                escaped = False
+                continue
+            if ch == '`' and in_double:
+                out.append(ch)
+                escaped = True
+                continue
+            if ch == "'" and not in_double:
+                in_single = not in_single
+                out.append(ch)
+                continue
+            if ch == '"' and not in_single:
+                in_double = not in_double
+                out.append(ch)
+                continue
+            if ch == '#' and not in_single and not in_double:
+                break
+            out.append(ch)
+        stripped = ''.join(out).strip()
+        if stripped:
+            cleaned_lines.append(stripped)
+    return '\n'.join(cleaned_lines)
+
+
 def _eval_gha_if(expr: str, ctx: dict) -> bool:
-    """Evaluate the workflow's job-level `if` boolean expression on a concrete state."""
+    """Evaluate a GitHub Actions job-level `if` expression including implicit `success()` rules."""
     tokens = re.findall(
         r"&&|\|\||==|!=|[!()]|'[^']*'|[A-Za-z_][A-Za-z0-9_.\-]*\(\)|[A-Za-z_][A-Za-z0-9_.\-]*",
         expr,
     )
+    has_status_fn = any(tok in ('always()', 'failure()', 'cancelled()', 'success()') for tok in tokens)
     pos = 0
 
     def peek():
@@ -112,6 +153,8 @@ def _eval_gha_if(expr: str, ctx: dict) -> bool:
             return True
         if tok == 'cancelled()':
             return bool(ctx['cancelled'])
+        if tok == 'failure()':
+            return ctx['preflight_result'] == 'failure' or ctx['test_result'] == 'failure'
         if tok == 'success()':
             return ctx['preflight_result'] == 'success' and ctx['test_result'] == 'success'
         mapping = {
@@ -126,7 +169,24 @@ def _eval_gha_if(expr: str, ctx: dict) -> bool:
 
     result = bool(parse_or())
     assert pos == len(tokens), f'Unparsed tokens: {tokens[pos:]}'
+    if not has_status_fn:
+        # GitHub Actions wraps job `if` without status-check functions in implicit `success() && (...)`.
+        upstream_ok = (ctx['preflight_result'] == 'success' and ctx['test_result'] == 'success'
+                       and not ctx['cancelled'])
+        return upstream_ok and result
     return result
+
+
+def _walk_yaml_nodes(node, trail=()):
+    """Recursively yield `(path_tuple, value)` for every key/value in a YAML object."""
+    if isinstance(node, dict):
+        for key, value in node.items():
+            key_str = str(key)
+            yield (trail + (key_str,), value)
+            yield from _walk_yaml_nodes(value, trail + (key_str,))
+    elif isinstance(node, list):
+        for idx, item in enumerate(node):
+            yield from _walk_yaml_nodes(item, trail + (f'[{idx}]',))
 
 
 def assert_no_run_interpolation(doc: dict, label: str = 'workflow') -> None:
@@ -140,60 +200,80 @@ def assert_no_run_interpolation(doc: dict, label: str = 'workflow') -> None:
             )
 
 
-def assert_secret_boundaries(release: dict, *, actions_texts: dict[str, str] = ()) -> None:
-    """Enforce zero signing secrets at workflow/job env and minimal step-level scoping only."""
-    top_env = json.dumps(release.get('env') or {})
-    for secret in SIGNING_SECRETS:
-        assert secret not in top_env, f'워크플로 수준 env에 {secret} 노출 금지'
+def assert_all_workflows_secret_boundaries(docs_by_name: dict[str, dict]) -> None:
+    """Recursively enforce secret allowlists across every GitHub workflow and composite action."""
+    allowed_release_secret_paths = {
+        # release.yml step-level env ONLY (never workflow/job env, never with:, never run:).
+        ('release.yml', 'preflight', 'check', 'GH_TOKEN', 'GITHUB_TOKEN'),
+        ('release.yml', 'build-dry-run', 'previous', 'GH_TOKEN', 'GITHUB_TOKEN'),
+        ('release.yml', 'build-and-release', '동일 태그 초안·정식 Release 중복 확인', 'GH_TOKEN', 'GITHUB_TOKEN'),
+        ('release.yml', 'build-and-release', 'preflight_key', 'MVM_UPDATE_SIGNING_KEY_PEM', 'UPDATE_SIGNING_KEY_PEM'),
+        ('release.yml', 'build-and-release', '서명 키 사전 검증 (앱 공개 키 일치)', 'MVM_UPDATE_SIGNING_PASSWORD', 'UPDATE_SIGNING_PASSWORD'),
+        ('release.yml', 'build-and-release', 'previous', 'GH_TOKEN', 'GITHUB_TOKEN'),
+        ('release.yml', 'build-and-release', 'signing_key', 'MVM_UPDATE_SIGNING_KEY_PEM', 'UPDATE_SIGNING_KEY_PEM'),
+        ('release.yml', 'build-and-release', 'sign', 'MVM_UPDATE_SIGNING_PASSWORD', 'UPDATE_SIGNING_PASSWORD'),
+        ('release.yml', 'build-and-release', 'Draft GitHub Release 생성', 'GH_TOKEN', 'GITHUB_TOKEN'),
+    }
+    secret_expr_re = re.compile(r'secrets\.([A-Za-z0-9_]+)')
+    tojson_secrets_re = re.compile(r'toJSON\s*\(\s*secrets\s*\)', re.IGNORECASE)
 
-    jobs = release['jobs']
-    for job_id, job in jobs.items():
-        job_env = json.dumps(job.get('env') or {})
-        for secret in SIGNING_SECRETS:
-            assert secret not in job_env, f'잡 수준 env({job_id})에 {secret} 노출 금지'
-        if job_id != 'build-and-release':
-            job_dump = yaml.safe_dump(job, allow_unicode=True)
-            for secret in SIGNING_SECRETS:
-                assert secret not in job_dump, f'{job_id} 잡에 {secret} 참조 금지'
+    found_release_secret_paths = set()
+    for filename, doc in docs_by_name.items():
+        for trail, value in _walk_yaml_nodes(doc):
+            if trail and trail[-1] == 'secrets' and value == 'inherit':
+                raise AssertionError(f'{filename} {trail}: secrets: inherit 금지')
+            if not isinstance(value, str):
+                continue
+            if tojson_secrets_re.search(value):
+                raise AssertionError(f'{filename} {trail}: toJSON(secrets) 금지')
+            matches = secret_expr_re.findall(value)
+            if not matches:
+                continue
+            for secret_name in matches:
+                if secret_name in SIGNING_SECRETS and filename != 'release.yml':
+                    raise AssertionError(f'{filename} {trail}: 서명 시크릿({secret_name}) 노출 금지')
+                if filename in ('release.yml', 'windows-tests.yml', 'setup-windows-build/action.yml',
+                                'run-release-build/action.yml'):
+                    # Must ONLY appear inside jobs.<job>.steps[i].env.<VAR> of release.yml.
+                    if 'with' in trail:
+                        raise AssertionError(f'{filename} {trail}: with:를 통한 시크릿({secret_name}) 전달 금지')
+                    if 'run' in trail:
+                        raise AssertionError(f'{filename} {trail}: run: 본문에 시크릿({secret_name}) 참조 금지')
+                    if len(trail) != 6 or trail[0] != 'jobs' or trail[2] != 'steps' or trail[4] != 'env':
+                        raise AssertionError(f'{filename} {trail}: 워크플로/잡 수준 env 시크릿({secret_name}) 노출 금지')
+                    job_id = trail[1]
+                    step_idx = int(trail[3].strip('[]'))
+                    step = doc['jobs'][job_id]['steps'][step_idx]
+                    step_key = step.get('id') or step.get('name')
+                    var_name = trail[5]
+                    record = (filename, job_id, step_key, var_name, secret_name)
+                    if record not in allowed_release_secret_paths:
+                        raise AssertionError(f'{filename} {trail}: 허용되지 않은 시크릿 위치 {record}')
+                    found_release_secret_paths.add(record)
 
-    for name, text in dict(actions_texts).items():
-        for secret in SIGNING_SECRETS:
-            assert secret not in text, f'{name}에 {secret} 참조 금지'
-
-    steps = jobs['build-and-release']['steps']
-    pem_steps = []
-    pw_steps = []
-    for step in steps:
-        env_text = json.dumps(step.get('env') or {})
-        run_text = step.get('run') or ''
-        assert 'secrets.' not in run_text
-        if 'UPDATE_SIGNING_KEY_PEM' in env_text:
-            assert 'prepare-key' in run_text, f'UPDATE_SIGNING_KEY_PEM은 prepare-key 스텝에만 허용: {step.get("name")}'
-            pem_steps.append(step['name'])
-        if 'UPDATE_SIGNING_PASSWORD' in env_text:
-            assert ('release_metadata.py preflight' in run_text or "'sign'" in run_text), (
-                f'UPDATE_SIGNING_PASSWORD는 preflight/sign 스텝에만 허용: {step.get("name")}'
-            )
-            pw_steps.append(step['name'])
-
-    assert len(pem_steps) == 2, f'사전검증/서명 직전 2개 prepare-key 스텝만 허용: {pem_steps}'
-    assert len(pw_steps) == 2, f'preflight/sign 2개 스텝만 허용: {pw_steps}'
+    if 'release.yml' in docs_by_name:
+        assert found_release_secret_paths == allowed_release_secret_paths, (
+            f'기대한 시크릿 스코프와 불일치: missing={allowed_release_secret_paths - found_release_secret_paths}'
+        )
 
 
 def assert_build_job_if_gates(release: dict) -> None:
-    """Verify both build-dry-run and build-and-release `if` gates across the full truth table."""
+    """Verify test.if, needs lists, and build-dry-run/build-and-release `if` gates."""
     jobs = release['jobs']
+    assert jobs['test'].get('needs') == ['preflight']
+    assert jobs['test'].get('if') == "needs.preflight.outputs.run_tests == 'true'"
+    assert jobs['build-dry-run'].get('needs') == ['preflight', 'test']
+    assert jobs['build-and-release'].get('needs') == ['preflight', 'test']
+
     for job_id, expected_mode in (('build-dry-run', 'dry-run'), ('build-and-release', 'release')):
         expr = jobs[job_id].get('if')
         assert isinstance(expr, str) and expr.strip(), f'{job_id} must define an explicit if gate'
+        assert 'always()' in expr, f'{job_id} if 조건에 always()가 명시되어야 합니다'
         other_mode = 'release' if expected_mode == 'dry-run' else 'dry-run'
-        # Normal success path.
         assert _eval_gha_if(expr, dict(preflight_result='success', test_result='success',
                                        run_tests='true', cancelled=False, mode=expected_mode)) is True
-        # Allowed skip when skip_tests=true (run_tests='false').
         assert _eval_gha_if(expr, dict(preflight_result='success', test_result='skipped',
                                        run_tests='false', cancelled=False, mode=expected_mode)) is True
-        # Must block every unsafe/bypass combination.
         unsafe_cases = [
             dict(preflight_result='failure', test_result='success', run_tests='true', cancelled=False, mode=expected_mode),
             dict(preflight_result='cancelled', test_result='success', run_tests='true', cancelled=False, mode=expected_mode),
@@ -208,33 +288,94 @@ def assert_build_job_if_gates(release: dict) -> None:
             assert _eval_gha_if(expr, case) is False, f'{job_id} gate allowed unsafe case: {case}'
 
 
-def assert_release_operational_guards(release: dict, build_action: dict) -> None:
-    """Verify draft duplicate check (--include-drafts), key wipe before build, and zero-skip installer check."""
+def _has_active_key_cleanup(step: dict) -> bool:
+    if step.get('if') != 'always()':
+        return False
+    active = _strip_pwsh_comments(step.get('run') or '')
+    has_key_dir = bool(re.search(r"\$KeyDir\s*=\s*Join-Path\s+\$env:RUNNER_TEMP\s+'mvm-keys'", active))
+    has_remove = bool(re.search(r'Remove-Item\s+-LiteralPath\s+\$KeyDir\s+-Recurse\s+-Force', active))
+    return has_key_dir and has_remove
+
+
+def assert_release_operational_guards(release: dict, setup_action: dict, build_action: dict) -> None:
+    """Verify strict step ordering, uncommented security commands, and zero continue-on-error."""
+    for label, doc in (('release.yml', release), ('setup-windows-build', setup_action),
+                       ('run-release-build', build_action)):
+        for scope, step in _iter_steps(doc):
+            coe = step.get('continue-on-error')
+            assert coe in (None, False, 'false'), f'{label} ({scope}/{step.get("name")}): continue-on-error 금지'
+
     steps = release['jobs']['build-and-release']['steps']
-    absent_runs = [s.get('run', '') for s in steps if 'check-release-absent' in (s.get('run') or '')]
-    assert len(absent_runs) == 1
-    assert '--include-drafts' in absent_runs[0], 'check-release-absent must pass --include-drafts'
 
-    # Signing key must be deleted after preflight BEFORE run-release-build, and again in if: always() after sign.
-    preflight_idx = next(i for i, s in enumerate(steps) if 'release_metadata.py preflight' in (s.get('run') or ''))
-    build_idx = next(i for i, s in enumerate(steps) if s.get('uses') == './.github/actions/run-release-build')
-    sign_idx = next(i for i, s in enumerate(steps) if "'sign'" in (s.get('run') or ''))
-    cleanup_indices = [
-        i for i, s in enumerate(steps)
-        if s.get('if') == 'always()' and 'mvm-keys' in (s.get('run') or '') and 'Remove-Item' in (s.get('run') or '')
+    def find_step_index(predicate, description):
+        matches = [i for i, s in enumerate(steps) if predicate(s)]
+        assert len(matches) == 1, f'{description}: expected 1 step, found {matches}'
+        return matches[0]
+
+    setup_idx = find_step_index(lambda s: s.get('uses') == './.github/actions/setup-windows-build', 'setup')
+    absent_idx = find_step_index(
+        lambda s: 'check-release-absent' in _strip_pwsh_comments(s.get('run') or ''), 'check-release-absent'
+    )
+    preflight_key_idx = find_step_index(
+        lambda s: s.get('id') == 'preflight_key' and 'prepare-key' in _strip_pwsh_comments(s.get('run') or ''),
+        'preflight_key',
+    )
+    preflight_idx = find_step_index(
+        lambda s: 'release_metadata.py preflight' in _strip_pwsh_comments(s.get('run') or ''), 'preflight'
+    )
+    previous_idx = find_step_index(
+        lambda s: s.get('id') == 'previous' and 'release_metadata.py previous' in _strip_pwsh_comments(s.get('run') or ''),
+        'previous',
+    )
+    build_idx = find_step_index(lambda s: s.get('uses') == './.github/actions/run-release-build', 'build')
+    signing_key_idx = find_step_index(
+        lambda s: s.get('id') == 'signing_key' and 'prepare-key' in _strip_pwsh_comments(s.get('run') or ''),
+        'signing_key',
+    )
+    sign_idx = find_step_index(
+        lambda s: s.get('id') == 'sign' and "'sign'" in _strip_pwsh_comments(s.get('run') or ''), 'sign'
+    )
+    upload_idx = find_step_index(
+        lambda s: str(s.get('uses', '')).startswith('actions/upload-artifact@'), 'upload-artifact'
+    )
+    create_idx = find_step_index(
+        lambda s: 'gh release create' in _strip_pwsh_comments(s.get('run') or ''), 'gh release create'
+    )
+
+    cleanup_indices = [i for i, s in enumerate(steps) if _has_active_key_cleanup(s)]
+    prebuild_cleanups = [i for i in cleanup_indices if preflight_idx < i < build_idx]
+    postsign_cleanups = [i for i in cleanup_indices if sign_idx < i < create_idx]
+    assert len(prebuild_cleanups) == 1, '사전 검증 직후(빌드 전) 활성 mvm-keys 삭제 스텝 필요'
+    assert len(postsign_cleanups) == 1, '서명 직후 활성 mvm-keys 삭제 스텝 필요'
+
+    # 엄격한 단계 순서 강제: 서명용 키 준비는 반드시 build 이후에만 실행.
+    order = [
+        setup_idx, absent_idx, preflight_key_idx, preflight_idx, prebuild_cleanups[0],
+        previous_idx, build_idx, signing_key_idx, sign_idx, postsign_cleanups[0], upload_idx, create_idx,
     ]
-    assert any(preflight_idx < idx < build_idx for idx in cleanup_indices), (
-        '사전 검증 직후(빌드 전) 임시 서명 키 삭제 스텝이 필요합니다'
-    )
-    assert any(idx > sign_idx for idx in cleanup_indices), (
-        '서명 직후 if: always() 임시 서명 키 강제 삭제 스텝이 필요합니다'
+    assert order == sorted(order) and len(set(order)) == len(order), f'build-and-release 스텝 순서 위반: {order}'
+
+    # 주석 제거 후 활성 --include-drafts 인자 확인.
+    absent_active = _strip_pwsh_comments(steps[absent_idx].get('run') or '')
+    assert re.search(r'check-release-absent\b.*--include-drafts\b', absent_active), (
+        'check-release-absent 활성 명령에 --include-drafts 누락'
     )
 
+    # 주석 제거 후 활성 --draft --verify-tag 확인.
+    create_active = _strip_pwsh_comments(steps[create_idx].get('run') or '')
+    assert '--draft' in create_active and '--verify-tag' in create_active
+
+    # setup-windows-build에서 CI Python 빌드 시그니처 검증 확인.
+    setup_active = '\n'.join(_strip_pwsh_comments(s.get('run') or '') for s in setup_action['runs']['steps'])
+    assert 'release_metadata.py check-python-version' in setup_active
+
+    # run-release-build에서 주석 제거 후 활성 junitxml + check-junit-no-skips 확인.
     build_steps = build_action['runs']['steps']
-    patch_test_runs = [s.get('run', '') for s in build_steps if 'test_patch_installer.py' in (s.get('run') or '')]
-    assert len(patch_test_runs) == 1
-    assert '--junitxml=' in patch_test_runs[0]
-    assert 'check-junit-no-skips' in patch_test_runs[0]
+    patch_steps = [s for s in build_steps if 'test_patch_installer.py' in _strip_pwsh_comments(s.get('run') or '')]
+    assert len(patch_steps) == 1
+    patch_active = _strip_pwsh_comments(patch_steps[0].get('run') or '')
+    assert re.search(r'pytest\s+tests/test_patch_installer\.py\b.*--junitxml=', patch_active)
+    assert re.search(r'release_metadata\.py\s+check-junit-no-skips\s+--junit\b', patch_active)
 
 
 @pytest.fixture
@@ -247,8 +388,17 @@ def release_tools(monkeypatch):
     )
 
 
+def _all_gha_docs() -> dict[str, dict]:
+    docs = {}
+    for path in ALL_GHA_FILES:
+        rel = path.relative_to(ROOT / '.github').as_posix()
+        key = rel.split('/', 1)[1] if rel.startswith('workflows/') else rel.split('/', 1)[1]
+        docs[key] = _load_yaml(path)
+    return docs
+
+
 def test_workflow_yaml_files_parse_and_block_all_run_interpolations():
-    for path in WORKFLOW_FILES:
+    for path in RELEASE_GHA_FILES:
         doc = _load_yaml(path)
         assert isinstance(doc, dict), path
         assert_no_run_interpolation(doc, label=path.name)
@@ -269,10 +419,11 @@ def test_run_interpolation_guard_rejects_dynamic_expressions(expr):
 
 
 def test_release_workflow_permissions_environment_secrets_and_gates():
-    release = _load_yaml(ROOT / '.github/workflows/release.yml')
-    windows_tests = _load_yaml(ROOT / '.github/workflows/windows-tests.yml')
-    setup_action = _load_yaml(ROOT / '.github/actions/setup-windows-build/action.yml')
-    build_action = _load_yaml(ROOT / '.github/actions/run-release-build/action.yml')
+    docs = _all_gha_docs()
+    release = docs['release.yml']
+    windows_tests = docs['windows-tests.yml']
+    setup_action = docs['setup-windows-build/action.yml']
+    build_action = docs['run-release-build/action.yml']
 
     release_on = release.get('on') or release.get(True)
     assert release_on['push']['tags'] == ['v*.*.*']
@@ -294,23 +445,9 @@ def test_release_workflow_permissions_environment_secrets_and_gates():
     assert jobs['build-and-release']['environment'] == 'release'
     assert jobs['build-and-release']['timeout-minutes'] == 60
 
-    assert_secret_boundaries(
-        release,
-        actions_texts={
-            'setup-windows-build': (ROOT / '.github/actions/setup-windows-build/action.yml').read_text(encoding='utf-8'),
-            'run-release-build': (ROOT / '.github/actions/run-release-build/action.yml').read_text(encoding='utf-8'),
-        },
-    )
+    assert_all_workflows_secret_boundaries(docs)
     assert_build_job_if_gates(release)
-    assert_release_operational_guards(release, build_action)
-
-    release_create_runs = [
-        s.get('run', '') for s in jobs['build-and-release']['steps']
-        if 'gh release create' in (s.get('run') or '')
-    ]
-    assert len(release_create_runs) == 1
-    assert '--draft' in release_create_runs[0]
-    assert '--verify-tag' in release_create_runs[0]
+    assert_release_operational_guards(release, setup_action, build_action)
 
     # Python 패치 버전 단일 원본(.python-version = 3.10.11) 공유 확인.
     assert (ROOT / '.python-version').read_text(encoding='utf-8').strip() == '3.10.11'
@@ -337,33 +474,83 @@ def test_release_workflow_permissions_environment_secrets_and_gates():
 @pytest.mark.parametrize('mutation', [
     'workflow_env_secret',
     'job_env_secret',
+    'job_env_gh_token',
+    'tojson_secrets',
+    'step_with_secret',
+    'secrets_inherit',
+    'signing_secret_in_windows_tests',
     'dry_run_secret',
     'if_always_only',
+    'if_drop_always',
+    'if_drop_status_fns_implicit_success',
     'if_allow_preflight_failure',
     'if_allow_test_failure',
     'if_allow_cancelled',
-    'missing_include_drafts',
-    'missing_prebuild_key_cleanup',
-    'missing_junit_no_skips',
+    'tamper_test_if',
+    'drop_test_from_needs',
+    'move_signing_key_before_build',
+    'comment_out_remove_item',
+    'wrong_cleanup_dir',
+    'comment_out_include_drafts',
+    'comment_out_junit_no_skips',
+    'continue_on_error_true',
 ])
 def test_workflow_security_and_gate_validators_catch_regressions(mutation):
-    release = copy.deepcopy(_load_yaml(ROOT / '.github/workflows/release.yml'))
-    build_action = copy.deepcopy(_load_yaml(ROOT / '.github/actions/run-release-build/action.yml'))
+    docs = copy.deepcopy(_all_gha_docs())
+    release = docs['release.yml']
+    setup_action = docs['setup-windows-build/action.yml']
+    build_action = docs['run-release-build/action.yml']
 
     if mutation == 'workflow_env_secret':
         release['env'] = {'MVM_UPDATE_SIGNING_PASSWORD': '${{ secrets.UPDATE_SIGNING_PASSWORD }}'}
         with pytest.raises(AssertionError):
-            assert_secret_boundaries(release)
+            assert_all_workflows_secret_boundaries(docs)
     elif mutation == 'job_env_secret':
         release['jobs']['build-and-release']['env']['MVM_UPDATE_SIGNING_KEY_PEM'] = '${{ secrets.UPDATE_SIGNING_KEY_PEM }}'
         with pytest.raises(AssertionError):
-            assert_secret_boundaries(release)
+            assert_all_workflows_secret_boundaries(docs)
+    elif mutation == 'job_env_gh_token':
+        release['jobs']['build-and-release']['env']['GH_TOKEN'] = '${{ secrets.GITHUB_TOKEN }}'
+        with pytest.raises(AssertionError):
+            assert_all_workflows_secret_boundaries(docs)
+    elif mutation == 'tojson_secrets':
+        release['jobs']['preflight']['env'] = {'DUMP': '${{ toJSON(secrets) }}'}
+        with pytest.raises(AssertionError):
+            assert_all_workflows_secret_boundaries(docs)
+    elif mutation == 'step_with_secret':
+        release['jobs']['build-and-release']['steps'][7]['with']['token'] = '${{ secrets.UPDATE_SIGNING_PASSWORD }}'
+        with pytest.raises(AssertionError):
+            assert_all_workflows_secret_boundaries(docs)
+    elif mutation == 'secrets_inherit':
+        release['jobs']['test']['secrets'] = 'inherit'
+        with pytest.raises(AssertionError):
+            assert_all_workflows_secret_boundaries(docs)
+    elif mutation == 'signing_secret_in_windows_tests':
+        docs['windows-tests.yml']['jobs']['pytest']['env']['LEAK'] = '${{ secrets.UPDATE_SIGNING_KEY_PEM }}'
+        with pytest.raises(AssertionError):
+            assert_all_workflows_secret_boundaries(docs)
     elif mutation == 'dry_run_secret':
         release['jobs']['build-dry-run']['env']['MVM_UPDATE_SIGNING_PASSWORD'] = '${{ secrets.UPDATE_SIGNING_PASSWORD }}'
         with pytest.raises(AssertionError):
-            assert_secret_boundaries(release)
+            assert_all_workflows_secret_boundaries(docs)
     elif mutation == 'if_always_only':
         release['jobs']['build-and-release']['if'] = 'always()'
+        with pytest.raises(AssertionError):
+            assert_build_job_if_gates(release)
+    elif mutation == 'if_drop_always':
+        release['jobs']['build-and-release']['if'] = release['jobs']['build-and-release']['if'].replace('always() &&', '')
+        with pytest.raises(AssertionError):
+            assert_build_job_if_gates(release)
+    elif mutation == 'if_drop_status_fns_implicit_success':
+        expr = (
+            "needs.preflight.result == 'success' && "
+            "(needs.test.result == 'success' || (needs.test.result == 'skipped' && needs.preflight.outputs.run_tests != 'true')) && "
+            "needs.preflight.outputs.mode == 'release'"
+        )
+        # 암묵적 success() 때문에 test가 skipped이면 False로 평가되어야 한다.
+        assert _eval_gha_if(expr, dict(preflight_result='success', test_result='skipped',
+                                       run_tests='false', cancelled=False, mode='release')) is False
+        release['jobs']['build-and-release']['if'] = expr
         with pytest.raises(AssertionError):
             assert_build_job_if_gates(release)
     elif mutation == 'if_allow_preflight_failure':
@@ -382,25 +569,51 @@ def test_workflow_security_and_gate_validators_catch_regressions(mutation):
         release['jobs']['build-and-release']['if'] = release['jobs']['build-and-release']['if'].replace('!cancelled() &&', '')
         with pytest.raises(AssertionError):
             assert_build_job_if_gates(release)
-    elif mutation == 'missing_include_drafts':
+    elif mutation == 'tamper_test_if':
+        release['jobs']['test']['if'] = 'false'
+        with pytest.raises(AssertionError):
+            assert_build_job_if_gates(release)
+    elif mutation == 'drop_test_from_needs':
+        release['jobs']['build-and-release']['needs'] = ['preflight']
+        with pytest.raises(AssertionError):
+            assert_build_job_if_gates(release)
+    elif mutation == 'move_signing_key_before_build':
+        steps = release['jobs']['build-and-release']['steps']
+        sk_idx = next(i for i, s in enumerate(steps) if s.get('id') == 'signing_key')
+        b_idx = next(i for i, s in enumerate(steps) if s.get('uses') == './.github/actions/run-release-build')
+        sk = steps.pop(sk_idx)
+        steps.insert(b_idx, sk)
+        with pytest.raises(AssertionError):
+            assert_release_operational_guards(release, setup_action, build_action)
+    elif mutation == 'comment_out_remove_item':
+        for step in release['jobs']['build-and-release']['steps']:
+            if step.get('name') == '사전 검증용 임시 서명 키 즉시 삭제':
+                step['run'] = step['run'].replace('Remove-Item', '# Remove-Item')
+        with pytest.raises(AssertionError):
+            assert_release_operational_guards(release, setup_action, build_action)
+    elif mutation == 'wrong_cleanup_dir':
+        for step in release['jobs']['build-and-release']['steps']:
+            if step.get('name') == '사전 검증용 임시 서명 키 즉시 삭제':
+                step['run'] = step['run'].replace("'mvm-keys'", "'other-dir'")
+        with pytest.raises(AssertionError):
+            assert_release_operational_guards(release, setup_action, build_action)
+    elif mutation == 'comment_out_include_drafts':
         for step in release['jobs']['build-and-release']['steps']:
             if 'check-release-absent' in (step.get('run') or ''):
-                step['run'] = step['run'].replace(' --include-drafts', '')
+                step['run'] = step['run'].replace(' --include-drafts', ' # --include-drafts')
         with pytest.raises(AssertionError):
-            assert_release_operational_guards(release, build_action)
-    elif mutation == 'missing_prebuild_key_cleanup':
-        release['jobs']['build-and-release']['steps'] = [
-            s for s in release['jobs']['build-and-release']['steps']
-            if s.get('name') != '사전 검증용 임시 서명 키 즉시 삭제'
-        ]
-        with pytest.raises(AssertionError):
-            assert_release_operational_guards(release, build_action)
-    elif mutation == 'missing_junit_no_skips':
+            assert_release_operational_guards(release, setup_action, build_action)
+    elif mutation == 'comment_out_junit_no_skips':
         for step in build_action['runs']['steps']:
             if 'check-junit-no-skips' in (step.get('run') or ''):
-                step['run'] = '.venv/Scripts/python.exe -m pytest tests/test_patch_installer.py -q'
+                step['run'] = step['run'].replace('.venv/Scripts/python.exe -X utf8 scripts/release_metadata.py check-junit-no-skips',
+                                                  '# .venv/Scripts/python.exe -X utf8 scripts/release_metadata.py check-junit-no-skips')
         with pytest.raises(AssertionError):
-            assert_release_operational_guards(release, build_action)
+            assert_release_operational_guards(release, setup_action, build_action)
+    elif mutation == 'continue_on_error_true':
+        release['jobs']['build-and-release']['steps'][2]['continue-on-error'] = True
+        with pytest.raises(AssertionError):
+            assert_release_operational_guards(release, setup_action, build_action)
 
 
 def test_release_ps1_uses_single_source_of_truth_from_release_metadata(release_tools):
@@ -461,13 +674,19 @@ def test_decode_pem_secret_supports_raw_and_base64_and_never_echoes_secret(relea
         assert secret_marker not in str(exc_info.value)
 
 
-def test_materialize_signing_key_enforces_encryption_acl_and_preserves_existing_dirs(release_tools, monkeypatch):
+def test_materialize_signing_key_enforces_crypto_encryption_acl_and_cli_rejection(release_tools, monkeypatch):
     meta, keytool, _ = release_tools
     key = Ed25519PrivateKey.generate()
     password = 'ci-test-signing-password'
     plain_pem = key.private_bytes(
         serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()
     ).decode('ascii')
+    fake_encrypted_header_plain_body = plain_pem.replace('PRIVATE KEY', 'ENCRYPTED PRIVATE KEY')
+    fake_encrypted_garbage = (
+        '-----BEGIN ENCRYPTED PRIVATE KEY-----\n'
+        + base64.b64encode(b'not-a-valid-der-encrypted-key').decode('ascii') + '\n'
+        + '-----END ENCRYPTED PRIVATE KEY-----\n'
+    )
     encrypted_pem = key.private_bytes(
         serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
         serialization.BestAvailableEncryption(password.encode('utf-8')),
@@ -475,12 +694,25 @@ def test_materialize_signing_key_enforces_encryption_acl_and_preserves_existing_
     encoded_secret = base64.b64encode(encrypted_pem.encode('ascii')).decode('ascii')
 
     with tempfile.TemporaryDirectory(prefix='mvm-key-test-') as temp_dir:
-        # CI 기본 정책: 암호화되지 않은 평문 키는 파일 작성 전에 즉시 거부한다.
-        plain_target = Path(temp_dir) / 'plain-keys' / 'update-ed25519.pem'
-        with pytest.raises(ValueError, match='encrypted'):
-            keytool.materialize_signing_key(plain_target, plain_pem)
-        assert not plain_target.exists()
-        assert not plain_target.parent.exists()
+        # 평문 키, 위장 헤더 평문 키, 손상 DER 키는 모두 디스크 기록 전 거부한다.
+        for label, bad_pem in (
+            ('plain', plain_pem),
+            ('fake-header', fake_encrypted_header_plain_body),
+            ('garbage-der', fake_encrypted_garbage),
+        ):
+            target = Path(temp_dir) / f'bad-{label}' / 'update-ed25519.pem'
+            with pytest.raises(ValueError):
+                keytool.materialize_signing_key(target, bad_pem)
+            assert not target.exists()
+            assert not target.parent.exists()
+
+        # release_metadata.py prepare-key CLI 진입점 자체가 평문 키를 거부하는지 검증.
+        cli_plain_target = Path(temp_dir) / 'cli-plain' / 'update-ed25519.pem'
+        monkeypatch.setenv(keytool.KEY_PEM_ENV, plain_pem)
+        with pytest.raises(SystemExit) as exc_info:
+            meta.main(['prepare-key', '--private-key', str(cli_plain_target)])
+        assert exc_info.value.code != 0
+        assert not cli_plain_target.exists()
 
         # 새 전용 디렉터리 생성 + ACL 제한 + 로드 검증.
         key_path = Path(temp_dir) / 'mvm-keys' / 'update-ed25519.pem'
@@ -586,7 +818,6 @@ def test_ci_preflight_validation_matrix(release_tools, tmp_path):
     def not_ancestor_git(cmd, **kwargs):
         return subprocess.CompletedProcess(cmd, 1, '', '')
 
-    # 태그 푸시 정상 경로: skip_tests/dry_run 입력과 무관하게 항상 release + run_tests=True.
     result = meta.ci_preflight(
         event_name='push', ref_type='tag', ref_name='v0.10.0', dry_run='true', skip_tests='true',
         pyproject=pyproject, api=ok_api, run=ok_git,
@@ -596,7 +827,6 @@ def test_ci_preflight_validation_matrix(release_tools, tmp_path):
         'repository': RELEASE_REPOSITORY, 'run_tests': True, 'project_version': '0.10.0',
     }
 
-    # workflow_dispatch + dry_run=false on tag ref: 성공 경로(skip_tests 선택 반영).
     for skip_flag, expected_run in (('false', True), ('true', False)):
         dispatch_release = meta.ci_preflight(
             event_name='workflow_dispatch', ref_type='tag', ref_name='v0.10.0',
@@ -606,14 +836,12 @@ def test_ci_preflight_validation_matrix(release_tools, tmp_path):
         assert dispatch_release['tag'] == 'v0.10.0'
         assert dispatch_release['run_tests'] is expected_run
 
-    # 버전 불일치 거부.
     with pytest.raises(ValueError, match='pyproject.toml'):
         meta.ci_preflight(
             event_name='push', ref_type='tag', ref_name='v0.11.0',
             pyproject=pyproject, api=ok_api, run=ok_git,
         )
 
-    # X.Y.Z 형식 위반 거부.
     for bad_tag in ('v0.10', 'v01.10.0', 'v0.10.0-rc1', '0.10.0'):
         with pytest.raises(ValueError):
             meta.ci_preflight(
@@ -621,21 +849,18 @@ def test_ci_preflight_validation_matrix(release_tools, tmp_path):
                 pyproject=pyproject, api=ok_api, run=ok_git,
             )
 
-    # origin/main 조상 아닌 커밋 거부.
     with pytest.raises(ValueError, match='조상'):
         meta.ci_preflight(
             event_name='push', ref_type='tag', ref_name='v0.10.0',
             pyproject=pyproject, api=ok_api, run=not_ancestor_git,
         )
 
-    # 이미 존재하는 Release 거부.
     with pytest.raises(ValueError, match='이미 있는 Release'):
         meta.ci_preflight(
             event_name='push', ref_type='tag', ref_name='v0.10.0',
             pyproject=pyproject, api=lambda endpoint, **kw: b'{"id": 1}', run=ok_git,
         )
 
-    # workflow_dispatch dry_run=true: 브랜치에서도 동작, 기본 버전은 pyproject.toml.
     dry = meta.ci_preflight(
         event_name='workflow_dispatch', ref_type='branch', ref_name='main',
         dry_run='true', skip_tests='true', pyproject=pyproject, api=ok_api, run=not_ancestor_git,
@@ -644,7 +869,6 @@ def test_ci_preflight_validation_matrix(release_tools, tmp_path):
     assert dry['version'] == '0.10.0'
     assert dry['run_tests'] is False
 
-    # workflow_dispatch dry_run=false는 비태그 ref(브랜치)에서 거부.
     with pytest.raises(ValueError, match='태그'):
         meta.ci_preflight(
             event_name='workflow_dispatch', ref_type='branch', ref_name='main',
@@ -652,7 +876,7 @@ def test_ci_preflight_validation_matrix(release_tools, tmp_path):
         )
 
 
-def test_check_release_absent_paginates_and_detects_draft_on_later_page(release_tools, monkeypatch):
+def test_check_release_absent_paginates_validates_json_and_handles_nonzero_exit(release_tools, monkeypatch):
     meta, _, _ = release_tools
     calls = []
 
@@ -662,7 +886,6 @@ def test_check_release_absent_paginates_and_detects_draft_on_later_page(release_
             return None
         if '/releases?' in endpoint:
             assert paginate is True
-            # gh api --paginate --slurp 형식: 페이지별 배열의 배열.
             return json.dumps([
                 [{'tag_name': f'v0.1.{i}', 'draft': False} for i in range(100)],
                 [{'tag_name': 'v0.10.0', 'draft': True}],
@@ -674,7 +897,18 @@ def test_check_release_absent_paginates_and_detects_draft_on_later_page(release_
         meta.check_release_absent(RELEASE_REPOSITORY, 'v0.10.0', api=api_with_paginated_draft, include_drafts=True)
     assert any('/releases?' in ep and pag for ep, pag in calls)
 
-    # gh_api(paginate=True)는 실제로 --paginate --slurp 인수를 전달한다.
+    # 비정상 최상위/원소 JSON 응답은 명확히 오류로 차단한다.
+    for malformed in (b'{}', b'"not-a-list"', b'[123]', b'[[123]]'):
+        def bad_api(endpoint, *, optional=False, binary=False, paginate=False, payload=malformed):
+            if endpoint.endswith('/releases/tags/v0.10.0'):
+                return None
+            if '/releases?' in endpoint:
+                return payload
+            return b'{}'
+        with pytest.raises(ValueError, match='Invalid GitHub releases'):
+            meta.check_release_absent(RELEASE_REPOSITORY, 'v0.10.0', api=bad_api, include_drafts=True)
+
+    # gh_api(paginate=True) 성공 및 비영 종료 코드 실패 처리 검증.
     captured = []
     monkeypatch.setattr(
         meta.subprocess, 'run',
@@ -683,8 +917,15 @@ def test_check_release_absent_paginates_and_detects_draft_on_later_page(release_
     assert meta.gh_api('repos/owner/repo/releases?per_page=100', paginate=True) == b'[[]]'
     assert '--paginate' in captured[0] and '--slurp' in captured[0]
 
+    monkeypatch.setattr(
+        meta.subprocess, 'run',
+        lambda cmd, **kw: subprocess.CompletedProcess(cmd, 1, b'[]', b'HTTP 500'),
+    )
+    with pytest.raises(ValueError, match='lookup failed'):
+        meta.gh_api('repos/owner/repo/releases?per_page=100', paginate=True)
 
-def test_check_junit_no_skips_and_check_python_version(release_tools, tmp_path):
+
+def test_check_junit_no_skips_and_python_build_signature_verification(release_tools, tmp_path):
     meta, _, _ = release_tools
 
     ok_xml = tmp_path / 'ok.xml'
@@ -708,9 +949,25 @@ def test_check_junit_no_skips_and_check_python_version(release_tools, tmp_path):
 
     py_file = tmp_path / '.python-version'
     py_file.write_text('3.10.11\n', encoding='utf-8')
-    assert meta.check_python_version(py_file, actual='3.10.11')['matched'] is True
+    official_sig = '3.10.11 (tags/v3.10.11:7d4cc5a, Apr  5 2023, 00:08:17) [MSC v.1929 64 bit (AMD64)]'
+    uv_managed_sig = '3.10.11 (main, May  7 2023, 19:06:10) [MSC v.1929 64 bit (AMD64)]'
+
+    matched = meta.check_python_version(py_file, actual='3.10.11', sys_version=official_sig)
+    assert matched['matched'] is True and matched['ci_build_matched'] is True
+
+    # uv 관리 3.10.11은 CI 공식 python.org 빌드와 지문이 갈리므로 기본 차단한다.
+    with pytest.raises(ValueError, match='tags/v3.10.11:7d4cc5a'):
+        meta.check_python_version(py_file, actual='3.10.11', sys_version=uv_managed_sig)
+
+    # 비상 전체 설치 전용 opt-in 플래그가 있을 때만 허용하며 ci_build_matched=False를 보고한다.
+    override = meta.check_python_version(
+        py_file, actual='3.10.11', sys_version=uv_managed_sig, allow_non_ci_build=True,
+    )
+    assert override['matched'] is True and override['ci_build_matched'] is False
+
+    # 패치 버전 자체가 다르면 opt-in으로도 허용하지 않는다.
     with pytest.raises(ValueError, match='3.10.11'):
-        meta.check_python_version(py_file, actual='3.10.6')
+        meta.check_python_version(py_file, actual='3.10.6', sys_version='3.10.6', allow_non_ci_build=True)
 
 
 def test_previous_release_allow_equal_only_for_dry_run(release_tools, monkeypatch):
@@ -777,8 +1034,9 @@ def test_install_inno_setup_verifies_sha256_and_uses_cache(release_tools, tmp_pa
     assert len(runs) == 1
 
 
-def test_cache_lock_notice_writes_to_stderr_not_stdout(tmp_path):
-    """cache_lock 대기 안내는 stderr로 출력해 install_inno_setup.py 등의 JSON stdout을 오염시키지 않는다."""
+@pytest.mark.parametrize('mode', ['utf8-flag', 'default-locale', 'cp1252-strict', 'cp1252-default'])
+def test_cache_lock_notice_writes_to_stderr_not_stdout(tmp_path, mode):
+    """PYTHONUTF8 없는 기본 Windows(cp949/cp1252) 포함 모든 인코딩에서 stderr로 안전하게 출력하고 stdout을 비운다."""
     script = ROOT / 'scripts/install_libmpv.py'
     cache = tmp_path / 'cache'
     cache.mkdir()
@@ -795,6 +1053,8 @@ with m['cache_lock'](cache, name='test.exe'):
     waiter_code = '''
 import runpy, sys
 from pathlib import Path
+if len(sys.argv) > 3 and sys.argv[3] == 'strict':
+    sys.stderr.reconfigure(encoding='cp1252', errors='strict')
 m = runpy.run_path(sys.argv[1])
 try:
     with m['cache_lock'](Path(sys.argv[2]), timeout=0.15, name='test.exe'):
@@ -802,18 +1062,37 @@ try:
 except TimeoutError:
     pass
 '''
-    owner = subprocess.Popen([sys.executable, '-c', owner_code, str(script), str(cache)])
+    clean_env = {k: v for k, v in os.environ.items() if k.upper() not in ('PYTHONUTF8', 'PYTHONIOENCODING')}
+    cmd = [sys.executable]
+    if mode == 'utf8-flag':
+        cmd += ['-X', 'utf8']
+    elif mode == 'cp1252-default':
+        clean_env['PYTHONIOENCODING'] = 'cp1252'
+    cmd += ['-c', waiter_code, str(script), str(cache)]
+    if mode == 'cp1252-strict':
+        cmd.append('strict')
+
+    owner = subprocess.Popen([sys.executable, '-c', owner_code, str(script), str(cache)], env=clean_env)
     try:
         deadline = time.monotonic() + 15
         while not (cache / 'ready').exists() and owner.poll() is None and time.monotonic() < deadline:
             time.sleep(0.02)
         assert (cache / 'ready').exists()
-        waiter = subprocess.run(
-            [sys.executable, '-c', waiter_code, str(script), str(cache)],
-            capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=15,
-        )
-        assert waiter.stdout == ''
-        assert '잠금 해제를 기다립니다' in waiter.stderr
+        waiter = subprocess.run(cmd, env=clean_env, capture_output=True, timeout=15)
+        assert waiter.returncode == 0, waiter.stderr
+        assert waiter.stdout == b''
+        if mode in ('utf8-flag', 'cp1252-strict'):
+            decoded = waiter.stderr.decode('utf-8')
+            assert '잠금 해제를 기다립니다' in decoded
+        elif mode == 'cp1252-default':
+            decoded = waiter.stderr.decode('ascii')
+            assert 'test.exe' in decoded and r'\uc7a0\uae08' in decoded
+        else:
+            try:
+                decoded = waiter.stderr.decode('utf-8')
+            except UnicodeDecodeError:
+                decoded = waiter.stderr.decode(locale.getpreferredencoding(False))
+            assert '잠금 해제를 기다립니다' in decoded
     finally:
         (cache / 'release').touch()
         owner.wait(timeout=15)

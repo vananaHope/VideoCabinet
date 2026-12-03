@@ -22,7 +22,18 @@ from my_video_manager.update_manifest import verify_manifest
 
 ROOT = Path(__file__).parents[1]
 POWERSHELL = shutil.which("powershell") or shutil.which("pwsh")
+UV = shutil.which("uv")
 pytestmark = pytest.mark.skipif(POWERSHELL is None, reason="PowerShell 필요")
+
+MINIMAL_UV_LOCK = (
+    'version = 1\n'
+    'revision = 3\n'
+    'requires-python = ">=3.10"\n\n'
+    '[[package]]\n'
+    'name = "test"\n'
+    'version = "0.1.0"\n'
+    'source = { virtual = "." }\n'
+)
 
 
 def git(repository, *arguments):
@@ -49,13 +60,17 @@ def repository(request, monkeypatch):
     shutil.copyfile(ROOT / "scripts/release.ps1", repo / "scripts/release.ps1")
     (repo / "pyproject.toml").write_text('[project]\nname = "test"\nversion = "0.1.0"\n', encoding="utf-8")
     (repo / ".python-version").write_text(f"{platform.python_version()}\n", encoding="utf-8")
+    (repo / ".gitattributes").write_text("uv.lock text eol=lf\n.python-version text eol=lf\n", encoding="utf-8")
     (repo / ".gitignore").write_text("dist/\n.venv/\n", encoding="utf-8")
     python = repo / '.venv/Scripts/python.exe'
     python.parent.mkdir(parents=True)
     shutil.copyfile(sys.executable, python)
     shutil.copyfile(Path(sys.prefix) / 'pyvenv.cfg', repo / '.venv/pyvenv.cfg')
-    subprocess.run(["uv", "lock", "--no-python-downloads", "--python", str(python)],
-                   cwd=repo, check=True, capture_output=True, text=True, encoding="utf-8")
+    if UV:
+        subprocess.run([UV, "lock", "--no-python-downloads", "--python", str(python)],
+                       cwd=repo, check=True, capture_output=True, text=True, encoding="utf-8")
+    else:
+        (repo / "uv.lock").write_text(MINIMAL_UV_LOCK, encoding="utf-8")
     monkeypatch.setenv('PYTHONPATH', os.pathsep.join((str(ROOT / 'src'), str(Path(sys.prefix) / 'Lib/site-packages'))))
     monkeypatch.setenv('RELEASE_TEST_SOURCE_SCRIPTS', str(ROOT / 'scripts'))
     monkeypatch.syspath_prepend(str(ROOT / 'scripts'))
@@ -157,8 +172,10 @@ exit 0
 
 def run_release(repository, *, build=False, status="404", build_fail=False, dry_run=True, dirty_build=False,
                 head_build=False, redirect=False, previous='first', key_state='matching', publish=False,
-                version='0.2.0', skip_tests=False, tests_fail=False, tests_dirty=False, uv_fail=False):
+                version='0.2.0', skip_tests=False, tests_fail=False, tests_dirty=False, uv_fail=False,
+                external_lock_edit=False, stub_uv=None):
     repo, _ = repository
+    use_stub_uv = (UV is None) if stub_uv is None else bool(stub_uv)
     env = {**os.environ, "RELEASE_TEST_SCRIPT": str(repo / "scripts/release.ps1"),
            "RELEASE_TEST_STATUS": status, "RELEASE_TEST_BUILD": str(int(build)),
            "RELEASE_TEST_BUILD_FAIL": str(int(build_fail)),
@@ -168,7 +185,9 @@ def run_release(repository, *, build=False, status="404", build_fail=False, dry_
            'RELEASE_TEST_PREVIOUS': previous, 'RELEASE_TEST_PUBLISH': str(int(publish)),
            'RELEASE_TEST_VERSION': version, 'RELEASE_TEST_RELEASE_REPOSITORY': RELEASE_REPOSITORY,
            'RELEASE_TEST_SKIP_TESTS': str(int(skip_tests)), 'RELEASE_TEST_TESTS_FAIL': str(int(tests_fail)),
-           'RELEASE_TEST_TESTS_DIRTY': str(int(tests_dirty)), 'RELEASE_TEST_UV_FAIL': str(int(uv_fail))}
+           'RELEASE_TEST_TESTS_DIRTY': str(int(tests_dirty)), 'RELEASE_TEST_UV_FAIL': str(int(uv_fail)),
+           'RELEASE_TEST_EXTERNAL_LOCK_EDIT': str(int(external_lock_edit)),
+           'RELEASE_TEST_STUB_UV': str(int(use_stub_uv))}
     env['RELEASE_TEST_PREVIOUS_KEY'] = env['RELEASE_TEST_KEY']
     if key_state == 'missing':
         env['RELEASE_TEST_KEY'] += '.missing'
@@ -214,6 +233,28 @@ if ($env:RELEASE_TEST_UV_FAIL -eq '1') {
         }
         $global:LASTEXITCODE = 0
     }
+} elseif ($env:RELEASE_TEST_STUB_UV -eq '1') {
+    function global:uv {
+        if ($args[0] -eq 'lock') {
+            $Ver = [regex]::Match([IO.File]::ReadAllText((Join-Path (Get-Location) 'pyproject.toml')), 'version = "([^"\r\n]+)"').Groups[1].Value
+            $LockFile = Join-Path (Get-Location) 'uv.lock'
+            $Text = [IO.File]::ReadAllText($LockFile)
+            $UpdatedLock = [regex]::Replace($Text, 'version = "[^"\r\n]+"', "version = `"$Ver`"", 1)
+            [IO.File]::WriteAllText($LockFile, $UpdatedLock, (New-Object Text.UTF8Encoding($false)))
+        }
+        $global:LASTEXITCODE = 0
+    }
+}
+if ($env:RELEASE_TEST_EXTERNAL_LOCK_EDIT -eq '1') {
+    $RealGit = (Get-Command git -CommandType Application).Source
+    function global:git {
+        if ($args[0] -eq 'commit') {
+            [IO.File]::AppendAllText((Join-Path (Get-Location) 'uv.lock'), "`n# external-user-edit`n")
+            $global:LASTEXITCODE = 1
+            return
+        }
+        & $RealGit @args
+    }
 }
 try {
     if ($env:RELEASE_TEST_REDIRECT -eq '1') {
@@ -235,8 +276,7 @@ exit $ResultCode
 def snapshot(repository):
     repo, remote = repository
     return (git(repo, "rev-parse", "HEAD"), git(repo, "show-ref"),
-            (repo / "pyproject.toml").read_text(encoding="utf-8"),
-            (repo / "uv.lock").read_text(encoding="utf-8"),
+            (repo / "pyproject.toml").read_bytes(), (repo / "uv.lock").read_bytes(),
             git(remote, "show-ref"))
 
 
@@ -500,11 +540,12 @@ def test_publication_uploads_only_eligible_assets_with_verified_manifest(reposit
     committed = set(git(repo, 'show', '--name-only', '--format=', 'HEAD').splitlines())
     assert committed == {'pyproject.toml', 'uv.lock'}
     assert 'version = "0.2.0"' in (repo / 'uv.lock').read_text(encoding='utf-8')
-    lock_check = subprocess.run(
-        ['uv', 'lock', '--check', '--no-python-downloads', '--python', str(repo / '.venv/Scripts/python.exe')],
-        cwd=repo, capture_output=True, text=True, encoding='utf-8',
-    )
-    assert lock_check.returncode == 0, lock_check.stdout + lock_check.stderr
+    if UV:
+        lock_check = subprocess.run(
+            [UV, 'lock', '--check', '--no-python-downloads', '--python', str(repo / '.venv/Scripts/python.exe')],
+            cwd=repo, capture_output=True, text=True, encoding='utf-8',
+        )
+        assert lock_check.returncode == 0, lock_check.stdout + lock_check.stderr
 
 
 def test_uv_lock_failure_before_commit_restores_pyproject_and_uv_lock(repository):
@@ -514,11 +555,32 @@ def test_uv_lock_failure_before_commit_restores_pyproject_and_uv_lock(repository
     assert result.returncode != 0
     assert snapshot(repository) == before
     assert git(repo, 'status', '--porcelain') == ''
-    lock_check = subprocess.run(
-        ['uv', 'lock', '--check', '--no-python-downloads', '--python', str(repo / '.venv/Scripts/python.exe')],
-        cwd=repo, capture_output=True, text=True, encoding='utf-8',
-    )
-    assert lock_check.returncode == 0, lock_check.stdout + lock_check.stderr
+    if UV:
+        lock_check = subprocess.run(
+            [UV, 'lock', '--check', '--no-python-downloads', '--python', str(repo / '.venv/Scripts/python.exe')],
+            cwd=repo, capture_output=True, text=True, encoding='utf-8',
+        )
+        assert lock_check.returncode == 0, lock_check.stdout + lock_check.stderr
+
+
+def test_precommit_external_uv_lock_edit_is_preserved_not_overwritten(repository):
+    repo, remote = repository
+    before = snapshot(repository)
+    result = run_release(repository, dry_run=False, external_lock_edit=True)
+    assert result.returncode != 0
+    assert git(repo, 'rev-parse', 'HEAD') == before[0]
+    assert git(remote, 'show-ref') == before[4]
+    assert '# external-user-edit' in (repo / 'uv.lock').read_text(encoding='utf-8')
+    assert '다른 작업 파일 변경이 있어 자동 복구하지 않습니다' in result.stdout
+
+
+def test_pip_only_stub_uv_flow_still_updates_and_commits_uv_lock(repository):
+    repo, _ = repository
+    result = run_release(repository, dry_run=False, publish=True, stub_uv=True)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert 'version = "0.2.0"' in (repo / 'uv.lock').read_text(encoding='utf-8')
+    committed = set(git(repo, 'show', '--name-only', '--format=', 'HEAD').splitlines())
+    assert committed == {'pyproject.toml', 'uv.lock'}
 
 
 @pytest.mark.parametrize('dry_run', [True, False])

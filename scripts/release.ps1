@@ -4,6 +4,8 @@
     [switch]$Build,
     # 급할 때만: 발행 전 전체 테스트를 건너뛴다.
     [switch]$SkipTests,
+    # 비상 전체 설치 전용: CI 공식 python.org 3.10.11 빌드와 다른 3.10.11 배포본(예: uv 관리)을 허용한다.
+    [switch]$AllowDifferentPythonBuild,
     [string]$PrivateKey = '',
     # 기본값은 src/my_video_manager/app_version.py의 RELEASE_REPOSITORY와 같아야 한다(테스트가 검사).
     [string]$ReleaseRepository = 'vananaHope/VideoCabinet'
@@ -80,7 +82,12 @@ try {
             throw "$Tool 도구가 필요합니다. Git for Windows, GitHub CLI(gh auth login), uv를 먼저 준비하세요."
         }
     }
-    Get-Metadata @('check-python-version') | Out-Null
+    $PythonCheckArgs = @('check-python-version')
+    if ($AllowDifferentPythonBuild) { $PythonCheckArgs += '--allow-non-ci-build' }
+    $PythonCheck = Get-Metadata $PythonCheckArgs
+    if ($PythonCheck.ci_build_matched -eq $false) {
+        Write-Warning '현재 Python 3.10.11 배포본이 CI 공식 python.org 빌드와 달라 runtime_fingerprint가 달라집니다. 패치 대신 전체 설치 전용으로 발행됩니다.'
+    }
     $LockPath = Join-Path (Get-Location) 'uv.lock'
     if (-not (Test-Path -LiteralPath $LockPath -PathType Leaf)) {
         throw 'uv.lock 파일이 없습니다. uv lock을 먼저 실행하세요.'
@@ -196,13 +203,23 @@ try {
     $PushAttempted = $false
     $PushConfirmed = $false
     $ProjectUpdated = $false
+    $LockUpdated = $false
+    $UvLockFailed = $false
+    $UpdatedLockBytes = $null
     try {
         # 2. project.version과 uv.lock을 함께 갱신하고 한국어로 커밋한다.
         $Offset = $ProjectSection.Groups['body'].Index + $VersionMatch.Groups['version'].Index
         $Updated = $ProjectText.Remove($Offset, $CurrentVersion.Length).Insert($Offset, $Version)
         [IO.File]::WriteAllText($ProjectPath, $Updated, (New-Object Text.UTF8Encoding($false)))
         $ProjectUpdated = $true
-        Invoke-Uv @('lock', '--no-python-downloads', '--python', $Python) | Write-Host
+        try {
+            Invoke-Uv @('lock', '--no-python-downloads', '--python', $Python) | Write-Host
+        } catch {
+            $UvLockFailed = $true
+            throw
+        }
+        $UpdatedLockBytes = [IO.File]::ReadAllBytes($LockPath)
+        $LockUpdated = $true
         Get-Git @('add', '--', 'pyproject.toml', 'uv.lock') | Write-Host
         Get-Git @('commit', '-m', $CommitMessage) | Write-Host
         $VersionCommit = Get-Git @('rev-parse', 'HEAD')
@@ -263,9 +280,19 @@ try {
                 if ((Get-Git @('rev-parse', 'HEAD')) -ne $VersionCommit) {
                     throw '실행 중 HEAD가 바뀌었습니다.'
                 }
-                # 커밋 이전 실패는 우리가 쓴 버전·잠금 파일만 원본으로 복구한다.
-                if ($VersionCommit -eq $HeadCommit -and $ProjectUpdated -and [IO.File]::ReadAllText($ProjectPath) -eq $Updated) {
-                    Get-Git @('restore', '--source', $HeadCommit, '--staged', '--worktree', '--', 'pyproject.toml', 'uv.lock') | Write-Host
+                # 커밋 이전 실패는 우리가 쓴 버전·잠금 파일이 외부에서 수정되지 않았을 때만 원본으로 복구한다.
+                if ($VersionCommit -eq $HeadCommit) {
+                    if ($ProjectUpdated -and [IO.File]::ReadAllText($ProjectPath) -eq $Updated) {
+                        Get-Git @('restore', '--source', $HeadCommit, '--staged', '--worktree', '--', 'pyproject.toml') | Write-Host
+                    }
+                    if ($UvLockFailed) {
+                        Get-Git @('restore', '--source', $HeadCommit, '--staged', '--worktree', '--', 'uv.lock') | Write-Host
+                    } elseif ($LockUpdated -and $null -ne $UpdatedLockBytes -and (Test-Path -LiteralPath $LockPath -PathType Leaf)) {
+                        $CurrentLockBytes = [IO.File]::ReadAllBytes($LockPath)
+                        if ([System.Linq.Enumerable]::SequenceEqual($CurrentLockBytes, $UpdatedLockBytes)) {
+                            Get-Git @('restore', '--source', $HeadCommit, '--staged', '--worktree', '--', 'uv.lock') | Write-Host
+                        }
+                    }
                 }
                 if (Get-Git @('status', '--porcelain', '--untracked-files=all')) {
                     throw '다른 작업 파일 변경이 있어 자동 복구하지 않습니다.'
