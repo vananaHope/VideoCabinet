@@ -59,14 +59,14 @@ vstack 플러그인의 관리자와 맡기기(`v-mode`), 지휘(`orchestrate-iss
 
 | 등급 | 구현 목록(앞부터) | 검토 목록(앞부터) |
 | --- | --- | --- |
-| `light` | codex:gpt-6.1-sol@medium → antigravity@medium → claude:sonnet@medium | codex:gpt-6-astra@medium → antigravity → 관리자 → claude@high |
-| `standard` | codex:gpt-6-astra@medium → antigravity@medium → claude:opus@medium | codex:gpt-6-astra@high → antigravity → claude@high |
-| `hard` | codex:gpt-6-astra@high → antigravity@high → claude@high | claude@high → codex:gpt-6-astra@high → antigravity@high |
-| `UI` | claude | codex:gpt-6-astra@high → antigravity → claude |
+| `light` | codex:gpt-6.2-astra@medium → antigravity:gemini-4-neon-high → claude:opus@medium | claude:opus@medium → antigravity:gemini-4-neon-high → codex:gpt-6.2-astra@medium |
+| `standard` | codex:gpt-6.2-astra@high → antigravity:gemini-4-neon-high → claude:opus@high | claude:fable@high → antigravity:gemini-4-neon-high → codex:gpt-6.2-astra@high |
+| `hard` | codex:gpt-6.2-astra@high → antigravity:gemini-4-neon-high → claude:fable@high | claude:fable@high → antigravity:gemini-4-neon-high → codex:gpt-6.2-astra@high |
+| `UI` | claude:opus@high | codex:gpt-6.2-astra@high → antigravity:gemini-4-neon-high → claude:fable@high |
 
 - 2차 의견: 같은 계열 검토일 때만
 - 배치 방식: 여유 균형
-- UI 작업은 등급과 따로 Claude가 구현한다. 위 `hard` 순서는 UI가 아닌 일에만 적용된다.
+- UI 작업은 등급과 따로 Claude(`claude:opus@high`)가 구현한다. 위 `hard` 순서는 UI가 아닌 일에만 적용된다.
 - 동시성·잠금·프로세스 수명을 다루는 일은 작아 보여도 `standard` 이상으로 정한다(#183에서 `light`로 맡긴 잠금 수정이 새 결함 3개를 만듦).
 
 ## 작업자 실패 알림
@@ -92,7 +92,7 @@ vstack 플러그인의 관리자와 맡기기(`v-mode`), 지휘(`orchestrate-iss
 
 ## 명세 점검 (선택)
 
-- 점검자(앞부터): claude:sonnet
+- 점검자(앞부터): claude:opus
 
 ## 추가 완료 조건
 
@@ -109,8 +109,8 @@ vstack 플러그인의 관리자와 맡기기(`v-mode`), 지휘(`orchestrate-iss
 
 ## 맡기기 배치 (선택)
 
-- 구현자: claude:opus → codex@high → antigravity@high
-- 검토자: codex → antigravity → claude
+- 구현자: antigravity:gemini-4-neon-high → claude:fable@high → codex:gpt-6.2-astra@high
+- 검토자: claude:fable@high → codex:gpt-6.2-astra@high → antigravity:gemini-4-neon-high
 - 배치 방식: 여유 균형
 
 ## 관리자 (선택)
