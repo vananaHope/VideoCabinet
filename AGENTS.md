@@ -31,7 +31,7 @@ Single-context: one `GLOSSARY.md` + `docs/adr/` at the repo root. See `docs/agen
 
 ### Issue orchestration
 
-Settings for the `orchestrate-issues` skill (vstack plugin). See `docs/agents/orchestration.md` and `docs/agents/common-findings.md`.
+Settings for the vstack plugin (delegation and the `orchestrate-issues` skill). See `docs/agents/orchestration.md` and `docs/agents/common-findings.md`.
 
 이 스킬은 vstack 플러그인의 `/vstack:orchestrate-issues`이고 Orca에서 쓴다(herdr app, omp, T3 Code로는 지휘하지 않는다).
 
