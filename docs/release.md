@@ -127,10 +127,10 @@ GPLv3 원문은 FFmpeg와 독립적인 `licenses/GPL-3.0.txt`에도 있습니다
    - **`Windows tests` (`workflow_call`)**: `.github/workflows/windows-tests.yml`의 10-shard 전체 pytest를 그대로 재사용합니다. 태그 푸시에서는 건너뛸 수 없습니다.
    - **`build · sign · draft release` (`windows-latest`, `environment: release`, `contents: write`, `timeout-minutes: 60`)**:
      - `release` Environment의 Required reviewers 승인 후 실행됩니다.
-     - Python `3.10.11` 고정 + `uv sync --frozen` + Inno Setup `6.5.4`(SHA-256 검증 설치·캐시) + `scripts/install_libmpv.py`를 준비합니다.
-     - 초안을 포함한 동일 태그 Release 중복 여부를 다시 확인하고, 임시 경로(`$env:RUNNER_TEMP\mvm-keys\update-ed25519.pem`)에 서명 키를 기록한 뒤 `icacls`로 현재 사용자와 `SYSTEM` 전용 ACL을 적용해 `release_metadata.py preflight`로 앱 내장 `UPDATE_PUBLIC_KEY` 일치를 빌드 전에 조기 검증합니다.
-     - `scripts/build.ps1`로 전체 설치 파일과 번들을 빌드·검증하고, `pytest tests/test_patch_installer.py`로 실제 조용한 설치·패치·거부 회귀를 확인한 뒤, 이전 정식 Release와 런타임 지문이 같을 때만 `-SkipPyInstaller -PatchOnly`로 패치를 추가 빌드합니다.
-     - `release_metadata.py sign`·`checksum`·`notes`로 `update-manifest.json`, `.sig`, `.sha256`, 릴리스 노트를 만들고, `if: always()` 정리 스텝에서 `$env:RUNNER_TEMP\mvm-keys`를 무조건 삭제합니다.
+     - `.python-version`(`3.10.11`) 고정 + `uv sync --frozen` + Inno Setup `6.5.4`(SHA-256 검증 설치·캐시) + `scripts/install_libmpv.py`를 준비합니다.
+     - 초안을 포함한 전체 Release 페이지(`gh api --paginate`)에서 동일 태그 중복 여부를 다시 확인하고, 임시 경로(`$env:RUNNER_TEMP\mvm-keys\update-ed25519.pem`)에 **암호화된** 서명 키를 기록한 뒤 `icacls`로 현재 사용자와 `SYSTEM` 전용 ACL을 적용해 `release_metadata.py preflight`로 앱 내장 `UPDATE_PUBLIC_KEY` 일치를 조기 검증합니다. 검증 직후 임시 키 디렉터리를 즉시 삭제해 빌드·테스트 동안 키가 디스크에 남지 않게 합니다.
+     - `scripts/build.ps1`로 전체 설치 파일과 번들을 빌드·검증하고, `pytest tests/test_patch_installer.py` 실설치·패치·거부 회귀를 **건너뜀 0건(`check-junit-no-skips`)** 기준으로 확인한 뒤, 이전 정식 Release와 런타임 지문이 같을 때만 `-SkipPyInstaller -PatchOnly`로 패치를 추가 빌드합니다.
+     - 빌드 완료 후 서명 직전에 임시 키를 다시 준비해 `release_metadata.py sign`으로 `update-manifest.json`·`.sig`를 생성하고, `if: always()` 정리 스텝에서 `$env:RUNNER_TEMP\mvm-keys`를 무조건 삭제합니다.
      - 산출물을 Actions Artifact로 14일 백업한 뒤 `gh release create ... --draft --verify-tag`로 Draft Release를 생성합니다.
 4. **수동 검수 및 Publish**
    - GitHub Releases 화면에서 생성된 Draft의 릴리스 노트와 첨부 에셋(`MyVideoManager-Setup-<ver>.exe`, `.sha256`, `update-manifest.json`, `update-manifest.json.sig`, 조건부 `MyVideoManager-Patch-<ver>.exe`)을 확인합니다.
@@ -147,8 +147,8 @@ GPLv3 원문은 FFmpeg와 독립적인 `licenses/GPL-3.0.txt`에도 있습니다
 
 | Secret 이름 | 값 | 비고 |
 |---|---|---|
-| `UPDATE_SIGNING_KEY_PEM` | 로컬 `%APPDATA%\my-video-manager\release-keys\update-ed25519.pem` 파일 원문 PEM 또는 base64 문자열 | 원문 PEM과 base64 인코딩 모두 자동 인식·검증합니다. 줄바꿈 손실이 우려되면 base64 인코딩 등록을 권장합니다. |
-| `UPDATE_SIGNING_PASSWORD` | 암호화 키의 패스프레이즈 | 암호화 키(PKCS8 ENCRYPTED PRIVATE KEY) 사용을 강력 권장합니다. `preflight`·`sign` 스텝에만 최소 범위로 전달됩니다. |
+| `UPDATE_SIGNING_KEY_PEM` | 로컬 `%APPDATA%\my-video-manager\release-keys\update-ed25519.pem` 파일의 **암호화된** 원문 PEM 또는 base64 문자열 | 원문 PEM과 base64 인코딩 모두 자동 인식·검증합니다. 암호화되지 않은 평문 키는 CI에서 거부됩니다. 줄바꿈 손실이 우려되면 base64 인코딩 등록을 권장합니다. |
+| `UPDATE_SIGNING_PASSWORD` | 암호화 키의 패스프레이즈 | 필수입니다. `preflight`·`sign` 스텝에만 최소 범위로 전달됩니다. |
 
 PowerShell에서 로컬 개인 키를 base64로 클립보드에 복사하는 예시(터미널에 키 내용을 출력하지 않음):
 
@@ -168,10 +168,11 @@ $KeyPath = Join-Path $env:APPDATA 'my-video-manager/release-keys/update-ed25519.
 
 ### 비상용 로컬 `scripts/release.ps1`
 
-GitHub Actions를 쓸 수 없는 비상 상황이나 로컬 `-DryRun -Build` 리허설에는 기존 `scripts/release.ps1`을 그대로 사용할 수 있습니다. Git for Windows, GitHub CLI의 `gh auth login`,
+GitHub Actions를 쓸 수 없는 비상 상황이나 로컬 `-DryRun -Build` 리허설에는 기존 `scripts/release.ps1`을 그대로 사용할 수 있습니다. Git for Windows, GitHub CLI의 `gh auth login`, `uv`,
 "설치 파일 만들기"의 빌드 extra 설치까지 먼저 마쳐야 합니다.
-`release.ps1`은 의존성을 설치하지 않고 `build.ps1`을 호출합니다. `main`에서만 실행하며 작업 트리가 깨끗하고 `main`,
-`origin/main`, 실제 원격 main이 모두 같아야 합니다. 기존 로컬/원격 태그나 GitHub Release가 있으면 멈춥니다.
+`release.ps1`은 의존성을 설치하지 않고 `build.ps1`을 호출하되, 실행 전 `.venv`의 Python 버전이 `.python-version`(`3.10.11`, CI와 동일)과 일치하는지 검증해 런타임 지문 불일치를 막습니다.
+`main`에서만 실행하며 작업 트리가 깨끗하고 `main`, `origin/main`, 실제 원격 main이 모두 같아야 합니다. 기존 로컬/원격 태그나 GitHub Release가 있으면 멈춥니다.
+실제 발행 시에는 `pyproject.toml` 버전 갱신과 함께 `uv lock`으로 `uv.lock`을 동기화해 두 파일을 한 커밋에 포함하며, push 전 실패 시 두 파일을 함께 원복합니다.
 (비상 발행으로 태그를 푸시하면 GitHub Actions `release.yml`도 트리거되지만, `release.ps1`이 이미 만든 Release를 `preflight`가 감지해 중복 발행을 차단합니다.)
 
 실제 발행과 `-DryRun -Build`는 버전 커밋·빌드 전에 `scripts/run_tests.ps1`(전체 `pytest -n auto`)을 실행합니다.

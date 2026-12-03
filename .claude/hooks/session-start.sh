@@ -20,7 +20,7 @@ if [ ! -x .venv/bin/python ] || ! .venv/bin/python -c 'import sys; sys.exit(sys.
   rm -rf .venv
   uv venv -q .venv -p 3.10
 fi
-uv sync -q --frozen --no-python-downloads --extra dev
+uv sync -q --frozen --no-python-downloads --python .venv/bin/python --extra dev
 
 # 웹 셸 파일(src/my_video_manager/web)을 만들어 둔다.
 (cd frontend && npm install --no-audit --no-fund --loglevel=error && npm run build >/dev/null)

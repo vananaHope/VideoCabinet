@@ -31,14 +31,16 @@ if (-not (Get-Command uv -ErrorAction SilentlyContinue)) {
 }
 uv --version
 Confirm-Exit 'uv check'
-$Python = python -c "import sys; print(sys.executable)"
-Confirm-Exit 'Python path'
+if (-not (Test-Path '.python-version')) {
+    throw '.python-version 파일이 없습니다.'
+}
+$PinnedPython = (Get-Content -LiteralPath '.python-version' -Raw).Trim()
 if (-not (Test-Path '.venv/Scripts/python.exe')) {
-    uv venv --python $Python .venv
+    uv venv --python $PinnedPython .venv
     Confirm-Exit 'venv'
 }
 # uv는 하드링크 불가 시 경고를 출력하고 복사로 자동 전환한다.
-uv sync --frozen --inexact --no-python-downloads --python $Python --link-mode hardlink --extra dev --extra cuda
+uv sync --frozen --inexact --python $PinnedPython --link-mode hardlink --extra dev --extra cuda
 Confirm-Exit 'Python dependencies'
 & .venv/Scripts/python.exe -c "from PySide6 import QtWebEngineWidgets, QtWebChannel"
 Confirm-Exit 'Qt WebEngine / WebChannel'

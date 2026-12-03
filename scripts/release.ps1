@@ -27,6 +27,11 @@ try {
         if ($LASTEXITCODE -ne 0) { throw "git $($Arguments -join ' ') 실패 ($LASTEXITCODE)" }
         return ($Result -join "`n").Trim()
     }
+    function Invoke-Uv([string[]]$Arguments) {
+        $ErrorActionPreference = 'Continue'
+        & uv @Arguments
+        if ($LASTEXITCODE -ne 0) { throw "uv $($Arguments -join ' ') 실패 ($LASTEXITCODE)" }
+    }
 
     $Python = Join-Path (Get-Location) '.venv/Scripts/python.exe'
     function Get-Metadata([string[]]$Arguments) {
@@ -70,10 +75,15 @@ try {
     if ($Build -and -not $DryRun) { throw '-Build는 -DryRun과 함께만 사용합니다.' }
     if ($ReleaseRepository -notmatch '^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$') { throw 'Release 저장소는 owner/name 형식이어야 합니다.' }
     if (-not (Test-Path -LiteralPath $Python -PathType Leaf)) { throw 'scripts/setup.ps1로 Python 환경을 먼저 준비하세요.' }
-    foreach ($Tool in @('git', 'gh')) {
+    foreach ($Tool in @('git', 'gh', 'uv')) {
         if (-not (Get-Command $Tool -ErrorAction SilentlyContinue)) {
-            throw "$Tool 도구가 필요합니다. Git for Windows와 GitHub CLI를 설치하고 gh auth login을 실행하세요."
+            throw "$Tool 도구가 필요합니다. Git for Windows, GitHub CLI(gh auth login), uv를 먼저 준비하세요."
         }
+    }
+    Get-Metadata @('check-python-version') | Out-Null
+    $LockPath = Join-Path (Get-Location) 'uv.lock'
+    if (-not (Test-Path -LiteralPath $LockPath -PathType Leaf)) {
+        throw 'uv.lock 파일이 없습니다. uv lock을 먼저 실행하세요.'
     }
 
     # 1. 읽기 전용 검사. dry-run에서는 fetch로 원격 추적 ref조차 바꾸지 않는다.
@@ -156,7 +166,7 @@ try {
     }
 
     if ($DryRun) {
-        Write-Host "계획: pyproject.toml 버전 $CurrentVersion -> $Version, 커밋: $CommitMessage"
+        Write-Host "계획: pyproject.toml·uv.lock 버전 $CurrentVersion -> $Version, 커밋: $CommitMessage"
         Write-Host "계획: 태그 $Tag 생성, origin에 main과 태그 push, 설치 파일·SHA-256·매니페스트·서명을 Release 저장소 $Repository에 게시"
         Write-Host '실제 발행 시 서명 키 필요: 앱 내장 공개 키 일치 검사 필수 (DryRun은 개인 키를 읽거나 암호를 묻지 않음).'
         $NotesPreview = Get-Metadata @('notes', '--version', $Version, '--extra-subject', $CommitMessage)
@@ -185,12 +195,15 @@ try {
     $CreatedTag = $null
     $PushAttempted = $false
     $PushConfirmed = $false
+    $ProjectUpdated = $false
     try {
-        # 2. project.version만 바꾸고 한국어로 커밋한다.
+        # 2. project.version과 uv.lock을 함께 갱신하고 한국어로 커밋한다.
         $Offset = $ProjectSection.Groups['body'].Index + $VersionMatch.Groups['version'].Index
         $Updated = $ProjectText.Remove($Offset, $CurrentVersion.Length).Insert($Offset, $Version)
         [IO.File]::WriteAllText($ProjectPath, $Updated, (New-Object Text.UTF8Encoding($false)))
-        Get-Git @('add', '--', 'pyproject.toml') | Write-Host
+        $ProjectUpdated = $true
+        Invoke-Uv @('lock', '--no-python-downloads', '--python', $Python) | Write-Host
+        Get-Git @('add', '--', 'pyproject.toml', 'uv.lock') | Write-Host
         Get-Git @('commit', '-m', $CommitMessage) | Write-Host
         $VersionCommit = Get-Git @('rev-parse', 'HEAD')
         # 3. 실패는 아래 catch에서 발행 여부와 로컬 변경을 확인한 뒤 복구한다.
@@ -250,9 +263,9 @@ try {
                 if ((Get-Git @('rev-parse', 'HEAD')) -ne $VersionCommit) {
                     throw '실행 중 HEAD가 바뀌었습니다.'
                 }
-                # 커밋 이전 실패는 우리가 쓴 버전 파일만 원본으로 복구한다.
-                if ($VersionCommit -eq $HeadCommit -and [IO.File]::ReadAllText($ProjectPath) -eq $Updated) {
-                    Get-Git @('restore', '--source', $HeadCommit, '--staged', '--worktree', '--', 'pyproject.toml') | Write-Host
+                # 커밋 이전 실패는 우리가 쓴 버전·잠금 파일만 원본으로 복구한다.
+                if ($VersionCommit -eq $HeadCommit -and $ProjectUpdated -and [IO.File]::ReadAllText($ProjectPath) -eq $Updated) {
+                    Get-Git @('restore', '--source', $HeadCommit, '--staged', '--worktree', '--', 'pyproject.toml', 'uv.lock') | Write-Host
                 }
                 if (Get-Git @('status', '--porcelain', '--untracked-files=all')) {
                     throw '다른 작업 파일 변경이 있어 자동 복구하지 않습니다.'

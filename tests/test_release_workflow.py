@@ -1,6 +1,7 @@
-"""GitHub Actions 릴리스 워크플로우·공유 메타데이터·서명 키 준비·Inno Setup 설치 회귀 검증."""
+"""GitHub Actions 릴리스 워크플로우·보안 경계·공유 메타데이터·서명 키 준비·Inno Setup 설치 회귀 검증."""
 
 import base64
+import copy
 import hashlib
 import importlib
 import io
@@ -10,6 +11,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import time
 
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
@@ -32,6 +34,7 @@ WORKFLOW_FILES = (
     ROOT / '.github/actions/setup-windows-build/action.yml',
     ROOT / '.github/actions/run-release-build/action.yml',
 )
+SIGNING_SECRETS = ('UPDATE_SIGNING_KEY_PEM', 'UPDATE_SIGNING_PASSWORD')
 
 
 def _load_yaml(path: Path) -> dict:
@@ -48,6 +51,192 @@ def _iter_steps(doc: dict):
                 yield (job_id, step)
 
 
+def _eval_gha_if(expr: str, ctx: dict) -> bool:
+    """Evaluate the workflow's job-level `if` boolean expression on a concrete state."""
+    tokens = re.findall(
+        r"&&|\|\||==|!=|[!()]|'[^']*'|[A-Za-z_][A-Za-z0-9_.\-]*\(\)|[A-Za-z_][A-Za-z0-9_.\-]*",
+        expr,
+    )
+    pos = 0
+
+    def peek():
+        return tokens[pos] if pos < len(tokens) else None
+
+    def consume(expected=None):
+        nonlocal pos
+        tok = tokens[pos]
+        if expected is not None and tok != expected:
+            raise AssertionError(f'Expected {expected}, got {tok}')
+        pos += 1
+        return tok
+
+    def parse_or():
+        val = parse_and()
+        while peek() == '||':
+            consume('||')
+            right = parse_and()
+            val = bool(val) or bool(right)
+        return val
+
+    def parse_and():
+        val = parse_not()
+        while peek() == '&&':
+            consume('&&')
+            right = parse_not()
+            val = bool(val) and bool(right)
+        return val
+
+    def parse_not():
+        if peek() == '!':
+            consume('!')
+            return not bool(parse_not())
+        return parse_cmp()
+
+    def parse_cmp():
+        left = parse_atom()
+        if peek() in ('==', '!='):
+            op = consume()
+            right = parse_atom()
+            return (left == right) if op == '==' else (left != right)
+        return left
+
+    def parse_atom():
+        tok = consume()
+        if tok == '(':
+            val = parse_or()
+            consume(')')
+            return val
+        if tok.startswith("'") and tok.endswith("'"):
+            return tok[1:-1]
+        if tok == 'always()':
+            return True
+        if tok == 'cancelled()':
+            return bool(ctx['cancelled'])
+        if tok == 'success()':
+            return ctx['preflight_result'] == 'success' and ctx['test_result'] == 'success'
+        mapping = {
+            'needs.preflight.result': ctx['preflight_result'],
+            'needs.test.result': ctx['test_result'],
+            'needs.preflight.outputs.run_tests': ctx['run_tests'],
+            'needs.preflight.outputs.mode': ctx['mode'],
+        }
+        if tok in mapping:
+            return mapping[tok]
+        raise AssertionError(f'Unsupported expression token: {tok}')
+
+    result = bool(parse_or())
+    assert pos == len(tokens), f'Unparsed tokens: {tokens[pos:]}'
+    return result
+
+
+def assert_no_run_interpolation(doc: dict, label: str = 'workflow') -> None:
+    """Block any `${{ ... }}` interpolation (needs/steps/inputs/github.event/secrets) inside `run:`."""
+    interpolation = re.compile(r'\$\{\{')
+    for scope, step in _iter_steps(doc):
+        run_script = step.get('run')
+        if isinstance(run_script, str):
+            assert not interpolation.search(run_script), (
+                f'{label} ({scope}/{step.get("name")}): run 본문에 표현식 직접 보간 금지'
+            )
+
+
+def assert_secret_boundaries(release: dict, *, actions_texts: dict[str, str] = ()) -> None:
+    """Enforce zero signing secrets at workflow/job env and minimal step-level scoping only."""
+    top_env = json.dumps(release.get('env') or {})
+    for secret in SIGNING_SECRETS:
+        assert secret not in top_env, f'워크플로 수준 env에 {secret} 노출 금지'
+
+    jobs = release['jobs']
+    for job_id, job in jobs.items():
+        job_env = json.dumps(job.get('env') or {})
+        for secret in SIGNING_SECRETS:
+            assert secret not in job_env, f'잡 수준 env({job_id})에 {secret} 노출 금지'
+        if job_id != 'build-and-release':
+            job_dump = yaml.safe_dump(job, allow_unicode=True)
+            for secret in SIGNING_SECRETS:
+                assert secret not in job_dump, f'{job_id} 잡에 {secret} 참조 금지'
+
+    for name, text in dict(actions_texts).items():
+        for secret in SIGNING_SECRETS:
+            assert secret not in text, f'{name}에 {secret} 참조 금지'
+
+    steps = jobs['build-and-release']['steps']
+    pem_steps = []
+    pw_steps = []
+    for step in steps:
+        env_text = json.dumps(step.get('env') or {})
+        run_text = step.get('run') or ''
+        assert 'secrets.' not in run_text
+        if 'UPDATE_SIGNING_KEY_PEM' in env_text:
+            assert 'prepare-key' in run_text, f'UPDATE_SIGNING_KEY_PEM은 prepare-key 스텝에만 허용: {step.get("name")}'
+            pem_steps.append(step['name'])
+        if 'UPDATE_SIGNING_PASSWORD' in env_text:
+            assert ('release_metadata.py preflight' in run_text or "'sign'" in run_text), (
+                f'UPDATE_SIGNING_PASSWORD는 preflight/sign 스텝에만 허용: {step.get("name")}'
+            )
+            pw_steps.append(step['name'])
+
+    assert len(pem_steps) == 2, f'사전검증/서명 직전 2개 prepare-key 스텝만 허용: {pem_steps}'
+    assert len(pw_steps) == 2, f'preflight/sign 2개 스텝만 허용: {pw_steps}'
+
+
+def assert_build_job_if_gates(release: dict) -> None:
+    """Verify both build-dry-run and build-and-release `if` gates across the full truth table."""
+    jobs = release['jobs']
+    for job_id, expected_mode in (('build-dry-run', 'dry-run'), ('build-and-release', 'release')):
+        expr = jobs[job_id].get('if')
+        assert isinstance(expr, str) and expr.strip(), f'{job_id} must define an explicit if gate'
+        other_mode = 'release' if expected_mode == 'dry-run' else 'dry-run'
+        # Normal success path.
+        assert _eval_gha_if(expr, dict(preflight_result='success', test_result='success',
+                                       run_tests='true', cancelled=False, mode=expected_mode)) is True
+        # Allowed skip when skip_tests=true (run_tests='false').
+        assert _eval_gha_if(expr, dict(preflight_result='success', test_result='skipped',
+                                       run_tests='false', cancelled=False, mode=expected_mode)) is True
+        # Must block every unsafe/bypass combination.
+        unsafe_cases = [
+            dict(preflight_result='failure', test_result='success', run_tests='true', cancelled=False, mode=expected_mode),
+            dict(preflight_result='cancelled', test_result='success', run_tests='true', cancelled=False, mode=expected_mode),
+            dict(preflight_result='skipped', test_result='skipped', run_tests='false', cancelled=False, mode=expected_mode),
+            dict(preflight_result='success', test_result='failure', run_tests='true', cancelled=False, mode=expected_mode),
+            dict(preflight_result='success', test_result='cancelled', run_tests='true', cancelled=False, mode=expected_mode),
+            dict(preflight_result='success', test_result='skipped', run_tests='true', cancelled=False, mode=expected_mode),
+            dict(preflight_result='success', test_result='success', run_tests='true', cancelled=True, mode=expected_mode),
+            dict(preflight_result='success', test_result='success', run_tests='true', cancelled=False, mode=other_mode),
+        ]
+        for case in unsafe_cases:
+            assert _eval_gha_if(expr, case) is False, f'{job_id} gate allowed unsafe case: {case}'
+
+
+def assert_release_operational_guards(release: dict, build_action: dict) -> None:
+    """Verify draft duplicate check (--include-drafts), key wipe before build, and zero-skip installer check."""
+    steps = release['jobs']['build-and-release']['steps']
+    absent_runs = [s.get('run', '') for s in steps if 'check-release-absent' in (s.get('run') or '')]
+    assert len(absent_runs) == 1
+    assert '--include-drafts' in absent_runs[0], 'check-release-absent must pass --include-drafts'
+
+    # Signing key must be deleted after preflight BEFORE run-release-build, and again in if: always() after sign.
+    preflight_idx = next(i for i, s in enumerate(steps) if 'release_metadata.py preflight' in (s.get('run') or ''))
+    build_idx = next(i for i, s in enumerate(steps) if s.get('uses') == './.github/actions/run-release-build')
+    sign_idx = next(i for i, s in enumerate(steps) if "'sign'" in (s.get('run') or ''))
+    cleanup_indices = [
+        i for i, s in enumerate(steps)
+        if s.get('if') == 'always()' and 'mvm-keys' in (s.get('run') or '') and 'Remove-Item' in (s.get('run') or '')
+    ]
+    assert any(preflight_idx < idx < build_idx for idx in cleanup_indices), (
+        '사전 검증 직후(빌드 전) 임시 서명 키 삭제 스텝이 필요합니다'
+    )
+    assert any(idx > sign_idx for idx in cleanup_indices), (
+        '서명 직후 if: always() 임시 서명 키 강제 삭제 스텝이 필요합니다'
+    )
+
+    build_steps = build_action['runs']['steps']
+    patch_test_runs = [s.get('run', '') for s in build_steps if 'test_patch_installer.py' in (s.get('run') or '')]
+    assert len(patch_test_runs) == 1
+    assert '--junitxml=' in patch_test_runs[0]
+    assert 'check-junit-no-skips' in patch_test_runs[0]
+
+
 @pytest.fixture
 def release_tools(monkeypatch):
     monkeypatch.syspath_prepend(str(ROOT / 'scripts'))
@@ -58,26 +247,33 @@ def release_tools(monkeypatch):
     )
 
 
-def test_workflow_yaml_files_parse_and_avoid_untrusted_run_interpolation():
-    forbidden = re.compile(r'\$\{\{\s*(github\.event\.|github\.head_ref|github\.ref|inputs\.|secrets\.)')
+def test_workflow_yaml_files_parse_and_block_all_run_interpolations():
     for path in WORKFLOW_FILES:
         doc = _load_yaml(path)
         assert isinstance(doc, dict), path
-        for scope, step in _iter_steps(doc):
-            run_script = step.get('run')
-            if isinstance(run_script, str):
-                assert not forbidden.search(run_script), (
-                    f'{path.name} ({scope}/{step.get("name")}): run 본문에 표현식 직접 보간 금지'
-                )
+        assert_no_run_interpolation(doc, label=path.name)
 
 
-def test_release_workflow_permissions_environment_and_secret_scoping():
+@pytest.mark.parametrize('expr', [
+    '${{ needs.preflight.outputs.version }}',
+    '${{ steps.build.outputs.installer_path }}',
+    '${{ inputs.version }}',
+    '${{ github.event.release.tag_name }}',
+    '${{ secrets.UPDATE_SIGNING_PASSWORD }}',
+])
+def test_run_interpolation_guard_rejects_dynamic_expressions(expr):
+    tampered = _load_yaml(ROOT / '.github/workflows/release.yml')
+    tampered['jobs']['preflight']['steps'][1]['run'] += f'\necho {expr}\n'
+    with pytest.raises(AssertionError, match='직접 보간 금지'):
+        assert_no_run_interpolation(tampered, label='tampered')
+
+
+def test_release_workflow_permissions_environment_secrets_and_gates():
     release = _load_yaml(ROOT / '.github/workflows/release.yml')
     windows_tests = _load_yaml(ROOT / '.github/workflows/windows-tests.yml')
     setup_action = _load_yaml(ROOT / '.github/actions/setup-windows-build/action.yml')
     build_action = _load_yaml(ROOT / '.github/actions/run-release-build/action.yml')
 
-    # PyYAML 1.1 parses bare `on:` as boolean True.
     release_on = release.get('on') or release.get(True)
     assert release_on['push']['tags'] == ['v*.*.*']
     dispatch_inputs = release_on['workflow_dispatch']['inputs']
@@ -87,7 +283,6 @@ def test_release_workflow_permissions_environment_and_secret_scoping():
     tests_on = windows_tests.get('on') or windows_tests.get(True)
     assert 'workflow_call' in tests_on
 
-    # 최소 권한: 워크플로우 기본 contents: read, build-and-release만 contents: write + release environment.
     assert release['permissions'] == {'contents': 'read'}
     jobs = release['jobs']
     assert jobs['preflight']['permissions'] == {'contents': 'read'}
@@ -99,48 +294,32 @@ def test_release_workflow_permissions_environment_and_secret_scoping():
     assert jobs['build-and-release']['environment'] == 'release'
     assert jobs['build-and-release']['timeout-minutes'] == 60
 
-    # 비밀값 최소 범위 노출 검증:
-    # - UPDATE_SIGNING_KEY_PEM은 prepare-key 스텝에만
-    # - UPDATE_SIGNING_PASSWORD는 preflight·sign 스텝에만
-    # - composite action 및 dry-run 잡에는 시크릿 참조가 전혀 없어야 한다.
-    for path in (ROOT / '.github/actions/setup-windows-build/action.yml',
-                 ROOT / '.github/actions/run-release-build/action.yml'):
-        text = path.read_text(encoding='utf-8')
-        assert 'UPDATE_SIGNING_KEY_PEM' not in text
-        assert 'UPDATE_SIGNING_PASSWORD' not in text
-    dry_run_text = yaml.safe_dump(jobs['build-dry-run'], allow_unicode=True)
-    assert 'UPDATE_SIGNING_KEY_PEM' not in dry_run_text
-    assert 'UPDATE_SIGNING_PASSWORD' not in dry_run_text
+    assert_secret_boundaries(
+        release,
+        actions_texts={
+            'setup-windows-build': (ROOT / '.github/actions/setup-windows-build/action.yml').read_text(encoding='utf-8'),
+            'run-release-build': (ROOT / '.github/actions/run-release-build/action.yml').read_text(encoding='utf-8'),
+        },
+    )
+    assert_build_job_if_gates(release)
+    assert_release_operational_guards(release, build_action)
 
-    pem_steps = []
-    pw_steps = []
-    cleanup_steps = []
-    release_create_runs = []
-    for step in jobs['build-and-release']['steps']:
-        env_text = json.dumps(step.get('env') or {})
-        run_text = step.get('run') or ''
-        if 'UPDATE_SIGNING_KEY_PEM' in env_text:
-            pem_steps.append(step['name'])
-        if 'UPDATE_SIGNING_PASSWORD' in env_text:
-            pw_steps.append(step['name'])
-        if step.get('if') == 'always()' and 'mvm-keys' in run_text and 'Remove-Item' in run_text:
-            cleanup_steps.append(step['name'])
-        if 'gh release create' in run_text:
-            release_create_runs.append(run_text)
-
-    assert len(pem_steps) == 1
-    assert len(pw_steps) == 2
-    assert len(cleanup_steps) == 1
+    release_create_runs = [
+        s.get('run', '') for s in jobs['build-and-release']['steps']
+        if 'gh release create' in (s.get('run') or '')
+    ]
     assert len(release_create_runs) == 1
     assert '--draft' in release_create_runs[0]
     assert '--verify-tag' in release_create_runs[0]
 
-    # Python 패치 버전 및 uv.lock 동기화 정합성(windows-tests.yml == setup-windows-build).
-    wt_python = next(s['with']['python-version'] for s in windows_tests['jobs']['pytest']['steps']
-                     if str(s.get('uses', '')).startswith('actions/setup-python@'))
-    rel_python = next(s['with']['python-version'] for s in setup_action['runs']['steps']
-                      if str(s.get('uses', '')).startswith('actions/setup-python@'))
-    assert wt_python == rel_python == '3.10.11'
+    # Python 패치 버전 단일 원본(.python-version = 3.10.11) 공유 확인.
+    assert (ROOT / '.python-version').read_text(encoding='utf-8').strip() == '3.10.11'
+    wt_python_step = next(s['with'] for s in windows_tests['jobs']['pytest']['steps']
+                          if str(s.get('uses', '')).startswith('actions/setup-python@'))
+    rel_python_step = next(s['with'] for s in setup_action['runs']['steps']
+                           if str(s.get('uses', '')).startswith('actions/setup-python@'))
+    assert wt_python_step.get('python-version-file') == '.python-version'
+    assert rel_python_step.get('python-version-file') == '.python-version'
 
     setup_text = yaml.safe_dump(setup_action, allow_unicode=True)
     assert 'Set-MpPreference -DisableRealtimeMonitoring $true' in setup_text
@@ -155,6 +334,75 @@ def test_release_workflow_permissions_environment_and_secret_scoping():
     assert 'release_metadata.py' in build_text
 
 
+@pytest.mark.parametrize('mutation', [
+    'workflow_env_secret',
+    'job_env_secret',
+    'dry_run_secret',
+    'if_always_only',
+    'if_allow_preflight_failure',
+    'if_allow_test_failure',
+    'if_allow_cancelled',
+    'missing_include_drafts',
+    'missing_prebuild_key_cleanup',
+    'missing_junit_no_skips',
+])
+def test_workflow_security_and_gate_validators_catch_regressions(mutation):
+    release = copy.deepcopy(_load_yaml(ROOT / '.github/workflows/release.yml'))
+    build_action = copy.deepcopy(_load_yaml(ROOT / '.github/actions/run-release-build/action.yml'))
+
+    if mutation == 'workflow_env_secret':
+        release['env'] = {'MVM_UPDATE_SIGNING_PASSWORD': '${{ secrets.UPDATE_SIGNING_PASSWORD }}'}
+        with pytest.raises(AssertionError):
+            assert_secret_boundaries(release)
+    elif mutation == 'job_env_secret':
+        release['jobs']['build-and-release']['env']['MVM_UPDATE_SIGNING_KEY_PEM'] = '${{ secrets.UPDATE_SIGNING_KEY_PEM }}'
+        with pytest.raises(AssertionError):
+            assert_secret_boundaries(release)
+    elif mutation == 'dry_run_secret':
+        release['jobs']['build-dry-run']['env']['MVM_UPDATE_SIGNING_PASSWORD'] = '${{ secrets.UPDATE_SIGNING_PASSWORD }}'
+        with pytest.raises(AssertionError):
+            assert_secret_boundaries(release)
+    elif mutation == 'if_always_only':
+        release['jobs']['build-and-release']['if'] = 'always()'
+        with pytest.raises(AssertionError):
+            assert_build_job_if_gates(release)
+    elif mutation == 'if_allow_preflight_failure':
+        release['jobs']['build-and-release']['if'] = (
+            "always() && !cancelled() && needs.test.result == 'success' && needs.preflight.outputs.mode == 'release'"
+        )
+        with pytest.raises(AssertionError):
+            assert_build_job_if_gates(release)
+    elif mutation == 'if_allow_test_failure':
+        release['jobs']['build-dry-run']['if'] = (
+            "always() && !cancelled() && needs.preflight.result == 'success' && needs.preflight.outputs.mode == 'dry-run'"
+        )
+        with pytest.raises(AssertionError):
+            assert_build_job_if_gates(release)
+    elif mutation == 'if_allow_cancelled':
+        release['jobs']['build-and-release']['if'] = release['jobs']['build-and-release']['if'].replace('!cancelled() &&', '')
+        with pytest.raises(AssertionError):
+            assert_build_job_if_gates(release)
+    elif mutation == 'missing_include_drafts':
+        for step in release['jobs']['build-and-release']['steps']:
+            if 'check-release-absent' in (step.get('run') or ''):
+                step['run'] = step['run'].replace(' --include-drafts', '')
+        with pytest.raises(AssertionError):
+            assert_release_operational_guards(release, build_action)
+    elif mutation == 'missing_prebuild_key_cleanup':
+        release['jobs']['build-and-release']['steps'] = [
+            s for s in release['jobs']['build-and-release']['steps']
+            if s.get('name') != '사전 검증용 임시 서명 키 즉시 삭제'
+        ]
+        with pytest.raises(AssertionError):
+            assert_release_operational_guards(release, build_action)
+    elif mutation == 'missing_junit_no_skips':
+        for step in build_action['runs']['steps']:
+            if 'check-junit-no-skips' in (step.get('run') or ''):
+                step['run'] = '.venv/Scripts/python.exe -m pytest tests/test_patch_installer.py -q'
+        with pytest.raises(AssertionError):
+            assert_release_operational_guards(release, build_action)
+
+
 def test_release_ps1_uses_single_source_of_truth_from_release_metadata(release_tools):
     meta, _, _ = release_tools
     script = (ROOT / 'scripts/release.ps1').read_text(encoding='utf-8-sig')
@@ -163,6 +411,8 @@ def test_release_ps1_uses_single_source_of_truth_from_release_metadata(release_t
     assert '$FullInstallNote' not in script
     assert "'notes'" in script
     assert "'checksum'" in script
+    assert "'check-python-version'" in script
+    assert "'uv.lock'" in script
 
 
 def test_uv_lock_pins_bundle_contract_versions_and_matches_pyproject():
@@ -211,10 +461,13 @@ def test_decode_pem_secret_supports_raw_and_base64_and_never_echoes_secret(relea
         assert secret_marker not in str(exc_info.value)
 
 
-def test_materialize_signing_key_enforces_acl_and_loads_with_password(release_tools, monkeypatch):
+def test_materialize_signing_key_enforces_encryption_acl_and_preserves_existing_dirs(release_tools, monkeypatch):
     meta, keytool, _ = release_tools
     key = Ed25519PrivateKey.generate()
     password = 'ci-test-signing-password'
+    plain_pem = key.private_bytes(
+        serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()
+    ).decode('ascii')
     encrypted_pem = key.private_bytes(
         serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
         serialization.BestAvailableEncryption(password.encode('utf-8')),
@@ -222,6 +475,14 @@ def test_materialize_signing_key_enforces_acl_and_loads_with_password(release_to
     encoded_secret = base64.b64encode(encrypted_pem.encode('ascii')).decode('ascii')
 
     with tempfile.TemporaryDirectory(prefix='mvm-key-test-') as temp_dir:
+        # CI 기본 정책: 암호화되지 않은 평문 키는 파일 작성 전에 즉시 거부한다.
+        plain_target = Path(temp_dir) / 'plain-keys' / 'update-ed25519.pem'
+        with pytest.raises(ValueError, match='encrypted'):
+            keytool.materialize_signing_key(plain_target, plain_pem)
+        assert not plain_target.exists()
+        assert not plain_target.parent.exists()
+
+        # 새 전용 디렉터리 생성 + ACL 제한 + 로드 검증.
         key_path = Path(temp_dir) / 'mvm-keys' / 'update-ed25519.pem'
         info = keytool.materialize_signing_key(key_path, encoded_secret)
         assert info['encrypted'] is True
@@ -236,6 +497,19 @@ def test_materialize_signing_key_enforces_acl_and_loads_with_password(release_to
         # 기존 키 파일은 덮어쓰지 않는다.
         with pytest.raises(FileExistsError):
             keytool.materialize_signing_key(key_path, encoded_secret)
+
+        # 이미 존재하는 상위 폴더는 ACL을 절대 덮어쓰지 않는다(restrict 미호출).
+        existing_dir = Path(temp_dir) / 'existing-shared'
+        existing_dir.mkdir()
+        restrict_called = []
+        with pytest.raises(ValueError, match='existing dir not private'):
+            keytool.materialize_signing_key(
+                existing_dir / 'update-ed25519.pem', encoded_secret,
+                restrict=lambda p: restrict_called.append(p),
+                check_dir=lambda p: (_ for _ in ()).throw(ValueError('existing dir not private')),
+            )
+        assert restrict_called == []
+        assert not (existing_dir / 'update-ed25519.pem').exists()
 
         # ACL 검증 실패 시 임시 키 파일을 남기지 않는다.
         bad_key_path = Path(temp_dir) / 'mvm-keys-bad' / 'update-ed25519.pem'
@@ -266,7 +540,6 @@ def test_notes_skips_current_tag_on_tag_push_and_includes_rename_note(release_to
     git('commit', '--allow-empty', '-m', '이전 버전 커밋')
     git('tag', '-a', 'v0.9.0', '-m', '0.9.0')
     git('commit', '--allow-empty', '-m', 'VideoCabinet 릴리스 워크플로우 추가')
-    # GitHub Actions 태그 푸시 상황 재현: 현재 태그 v0.10.0이 이미 HEAD에 붙어 있다.
     git('tag', '-a', 'v0.10.0', '-m', '0.10.0')
 
     collected = meta.collect_release_subjects('0.10.0', repo=repo)
@@ -302,7 +575,7 @@ def test_ci_preflight_validation_matrix(release_tools, tmp_path):
     pyproject = tmp_path / 'pyproject.toml'
     pyproject.write_text('[project]\nname = "my-video-manager"\nversion = "0.10.0"\n', encoding='utf-8')
 
-    def ok_api(endpoint, *, optional=False, binary=False):
+    def ok_api(endpoint, *, optional=False, binary=False, paginate=False):
         if endpoint.endswith('/releases/tags/v0.10.0'):
             return None
         return b'{}'
@@ -322,6 +595,16 @@ def test_ci_preflight_validation_matrix(release_tools, tmp_path):
         'mode': 'release', 'version': '0.10.0', 'tag': 'v0.10.0',
         'repository': RELEASE_REPOSITORY, 'run_tests': True, 'project_version': '0.10.0',
     }
+
+    # workflow_dispatch + dry_run=false on tag ref: 성공 경로(skip_tests 선택 반영).
+    for skip_flag, expected_run in (('false', True), ('true', False)):
+        dispatch_release = meta.ci_preflight(
+            event_name='workflow_dispatch', ref_type='tag', ref_name='v0.10.0',
+            dry_run='false', skip_tests=skip_flag, pyproject=pyproject, api=ok_api, run=ok_git,
+        )
+        assert dispatch_release['mode'] == 'release'
+        assert dispatch_release['tag'] == 'v0.10.0'
+        assert dispatch_release['run_tests'] is expected_run
 
     # 버전 불일치 거부.
     with pytest.raises(ValueError, match='pyproject.toml'):
@@ -361,7 +644,7 @@ def test_ci_preflight_validation_matrix(release_tools, tmp_path):
     assert dry['version'] == '0.10.0'
     assert dry['run_tests'] is False
 
-    # workflow_dispatch dry_run=false는 브랜치에서 거부.
+    # workflow_dispatch dry_run=false는 비태그 ref(브랜치)에서 거부.
     with pytest.raises(ValueError, match='태그'):
         meta.ci_preflight(
             event_name='workflow_dispatch', ref_type='branch', ref_name='main',
@@ -369,19 +652,65 @@ def test_ci_preflight_validation_matrix(release_tools, tmp_path):
         )
 
 
-def test_check_release_absent_detects_existing_draft_release(release_tools):
+def test_check_release_absent_paginates_and_detects_draft_on_later_page(release_tools, monkeypatch):
     meta, _, _ = release_tools
+    calls = []
 
-    def api_with_draft(endpoint, *, optional=False, binary=False):
+    def api_with_paginated_draft(endpoint, *, optional=False, binary=False, paginate=False):
+        calls.append((endpoint, paginate))
         if endpoint.endswith('/releases/tags/v0.10.0'):
-            return None  # GitHub /releases/tags/<tag> returns 404 for drafts.
+            return None
         if '/releases?' in endpoint:
-            return json.dumps([{'tag_name': 'v0.10.0', 'draft': True}]).encode('utf-8')
+            assert paginate is True
+            # gh api --paginate --slurp 형식: 페이지별 배열의 배열.
+            return json.dumps([
+                [{'tag_name': f'v0.1.{i}', 'draft': False} for i in range(100)],
+                [{'tag_name': 'v0.10.0', 'draft': True}],
+            ]).encode('utf-8')
         return b'{}'
 
-    assert meta.check_release_absent(RELEASE_REPOSITORY, 'v0.10.0', api=api_with_draft, include_drafts=False)['absent']
+    assert meta.check_release_absent(RELEASE_REPOSITORY, 'v0.10.0', api=api_with_paginated_draft, include_drafts=False)['absent']
     with pytest.raises(ValueError, match='초안 포함'):
-        meta.check_release_absent(RELEASE_REPOSITORY, 'v0.10.0', api=api_with_draft, include_drafts=True)
+        meta.check_release_absent(RELEASE_REPOSITORY, 'v0.10.0', api=api_with_paginated_draft, include_drafts=True)
+    assert any('/releases?' in ep and pag for ep, pag in calls)
+
+    # gh_api(paginate=True)는 실제로 --paginate --slurp 인수를 전달한다.
+    captured = []
+    monkeypatch.setattr(
+        meta.subprocess, 'run',
+        lambda cmd, **kw: captured.append(cmd) or subprocess.CompletedProcess(cmd, 0, b'[[]]', b''),
+    )
+    assert meta.gh_api('repos/owner/repo/releases?per_page=100', paginate=True) == b'[[]]'
+    assert '--paginate' in captured[0] and '--slurp' in captured[0]
+
+
+def test_check_junit_no_skips_and_check_python_version(release_tools, tmp_path):
+    meta, _, _ = release_tools
+
+    ok_xml = tmp_path / 'ok.xml'
+    ok_xml.write_text('<testsuites><testsuite tests="5" skipped="0" failures="0" errors="0"></testsuite></testsuites>', encoding='utf-8')
+    assert meta.check_junit_no_skips(ok_xml) == {'tests': 5, 'skipped': 0, 'failures': 0, 'errors': 0}
+
+    skipped_attr = tmp_path / 'skip-attr.xml'
+    skipped_attr.write_text('<testsuite tests="5" skipped="1" failures="0" errors="0"></testsuite>', encoding='utf-8')
+    with pytest.raises(ValueError, match='skipped'):
+        meta.check_junit_no_skips(skipped_attr)
+
+    skipped_elem = tmp_path / 'skip-elem.xml'
+    skipped_elem.write_text('<testsuite tests="1" skipped="0"><testcase><skipped message="no iscc"/></testcase></testsuite>', encoding='utf-8')
+    with pytest.raises(ValueError, match='skipped'):
+        meta.check_junit_no_skips(skipped_elem)
+
+    empty_xml = tmp_path / 'empty.xml'
+    empty_xml.write_text('<testsuite tests="0" skipped="0"></testsuite>', encoding='utf-8')
+    with pytest.raises(ValueError, match='no executed tests'):
+        meta.check_junit_no_skips(empty_xml)
+
+    py_file = tmp_path / '.python-version'
+    py_file.write_text('3.10.11\n', encoding='utf-8')
+    assert meta.check_python_version(py_file, actual='3.10.11')['matched'] is True
+    with pytest.raises(ValueError, match='3.10.11'):
+        meta.check_python_version(py_file, actual='3.10.6')
 
 
 def test_previous_release_allow_equal_only_for_dry_run(release_tools, monkeypatch):
@@ -435,19 +764,59 @@ def test_install_inno_setup_verifies_sha256_and_uses_cache(release_tools, tmp_pa
     assert len(runs) == 1
     assert '/VERYSILENT' in runs[0] and '/CURRENTUSER' in runs[0]
 
-    # 두 번째 호출은 캐시 스탬프 히트로 다운로드·설치를 모두 건너뛴다.
     compiler2 = inno.install(install_dir, cache_dir, urlopen=fake_urlopen, run=fake_run)
     assert compiler2 == compiler
     assert len(downloads) == 1
     assert len(runs) == 1
 
-    # SHA-256 불일치는 설치 실행 전에 즉시 차단하고 .part를 남기지 않는다.
     bad_install = tmp_path / 'bad-install'
     bad_cache = tmp_path / 'bad-cache'
     with pytest.raises(RuntimeError, match='SHA-256 불일치'):
         inno.install(bad_install, bad_cache, urlopen=lambda *a, **k: io.BytesIO(b'tampered'), run=fake_run)
     assert not list(bad_cache.glob('*.part'))
     assert len(runs) == 1
+
+
+def test_cache_lock_notice_writes_to_stderr_not_stdout(tmp_path):
+    """cache_lock 대기 안내는 stderr로 출력해 install_inno_setup.py 등의 JSON stdout을 오염시키지 않는다."""
+    script = ROOT / 'scripts/install_libmpv.py'
+    cache = tmp_path / 'cache'
+    cache.mkdir()
+    owner_code = '''
+import runpy, sys, time
+from pathlib import Path
+m = runpy.run_path(sys.argv[1])
+cache = Path(sys.argv[2])
+with m['cache_lock'](cache, name='test.exe'):
+    (cache / 'ready').touch()
+    while not (cache / 'release').exists():
+        time.sleep(0.02)
+'''
+    waiter_code = '''
+import runpy, sys
+from pathlib import Path
+m = runpy.run_path(sys.argv[1])
+try:
+    with m['cache_lock'](Path(sys.argv[2]), timeout=0.15, name='test.exe'):
+        pass
+except TimeoutError:
+    pass
+'''
+    owner = subprocess.Popen([sys.executable, '-c', owner_code, str(script), str(cache)])
+    try:
+        deadline = time.monotonic() + 15
+        while not (cache / 'ready').exists() and owner.poll() is None and time.monotonic() < deadline:
+            time.sleep(0.02)
+        assert (cache / 'ready').exists()
+        waiter = subprocess.run(
+            [sys.executable, '-c', waiter_code, str(script), str(cache)],
+            capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=15,
+        )
+        assert waiter.stdout == ''
+        assert '잠금 해제를 기다립니다' in waiter.stderr
+    finally:
+        (cache / 'release').touch()
+        owner.wait(timeout=15)
 
 
 def test_release_metadata_ci_preflight_runs_without_cryptography():

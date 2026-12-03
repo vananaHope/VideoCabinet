@@ -30,8 +30,8 @@
 
 ## 환경 준비
 
-Windows x64, **64비트 Python 3.10 이상**, **Node.js 22.12 이상**, `winget`, 인터넷 연결이 필요합니다.
-저장소 루트의 PowerShell에서 실행합니다. Python 3.10.6으로 검증했습니다.
+Windows x64, **64비트 Python 3.10 이상**(고정 기준: `.python-version`의 `3.10.11`), **Node.js 22.12 이상**, `winget`, 인터넷 연결이 필요합니다.
+저장소 루트의 PowerShell에서 실행합니다. Python 3.10.11으로 검증했습니다.
 Node는 [공식 다운로드](https://nodejs.org/en/download)에서 22 LTS 이상을 설치하고
 새 터미널의 `node --version`, `npm --version`으로 확인합니다.
 이미 실행 중인 앱은 종료한 뒤 설치 스크립트를 실행하세요(DLL을 교체합니다).
@@ -40,8 +40,8 @@ Node는 [공식 다운로드](https://nodejs.org/en/download)에서 22 LTS 이�
 powershell -ExecutionPolicy Bypass -File scripts/setup.ps1
 ```
 
-스크립트는 `uv venv`로 worktree별 `.venv`를 만들고
-`uv sync --frozen --inexact --no-python-downloads --link-mode hardlink --extra dev --extra cuda`로 `uv.lock`에 잠긴 패키지를 사용자 uv 캐시에서 하드링크합니다.
+스크립트는 `.python-version`(`3.10.11`)을 기준으로 `uv venv`로 worktree별 `.venv`를 만들고
+`uv sync --frozen --inexact --python 3.10.11 --link-mode hardlink --extra dev --extra cuda`로 `uv.lock`에 잠긴 패키지를 사용자 uv 캐시에서 하드링크합니다.
 의존성이나 버전을 바꿨으면 `uv lock`으로 `uv.lock`을 함께 갱신합니다.
 `uv`가 없으면 winget의 `astral-sh.uv` **0.8.15**(2025-09-03 출시)를 설치합니다.
 이미 설치된 uv는 그대로 사용합니다. 캐시와 worktree가 다른 드라이브에 있는 등 하드링크가

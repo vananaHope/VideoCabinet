@@ -228,16 +228,29 @@ def decode_pem_secret(raw: str) -> bytes:
     return parsed
 
 
-def materialize_signing_key(path: Path, raw_secret: str, *, restrict=restrict_key_directory,
+def materialize_signing_key(path: Path, raw_secret: str, *, require_encrypted: bool = True,
+                            restrict=restrict_key_directory,
                             check_dir=check_key_directory_acl, check_file=check_key_acl) -> dict:
-    """Write a CI signing key outside repositories with private Windows ACLs enforced."""
+    """Write a CI signing key outside repositories with private Windows ACLs enforced.
+
+    Existing parent directories never have their ACLs rewritten; they must already be private.
+    """
     pem_bytes = decode_pem_secret(raw_secret)
+    encrypted = b'-----BEGIN ENCRYPTED PRIVATE KEY-----' in pem_bytes
+    if require_encrypted and not encrypted:
+        raise ValueError('CI signing key must be an encrypted PKCS8 PEM private key')
     target = private_key_path(path)
     if target.exists():
         raise FileExistsError(f'Private key already exists: {target}')
-    target.parent.mkdir(parents=True, exist_ok=True)
-    restrict(target.parent)
-    check_dir(target)
+    try:
+        target.parent.mkdir(parents=True)
+    except FileExistsError:
+        if not target.parent.is_dir():
+            raise
+        check_dir(target)
+    else:
+        restrict(target.parent)
+        check_dir(target)
     fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, 'O_BINARY', 0), 0o600)
     try:
         with os.fdopen(fd, 'wb') as output:
@@ -252,7 +265,7 @@ def materialize_signing_key(path: Path, raw_secret: str, *, restrict=restrict_ke
         raise
     return {
         'path': str(target),
-        'encrypted': b'-----BEGIN ENCRYPTED PRIVATE KEY-----' in pem_bytes,
+        'encrypted': encrypted,
         'acl': 'verified',
     }
 

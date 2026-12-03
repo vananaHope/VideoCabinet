@@ -5,9 +5,11 @@ from dataclasses import asdict
 import json
 import os
 from pathlib import Path
+import platform
 import re
 import subprocess
 import sys
+import xml.etree.ElementTree as ET
 
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT / 'src') not in sys.path:
@@ -56,14 +58,63 @@ def pyproject_version(path: Path = Path('pyproject.toml')) -> str:
     return version
 
 
-def gh_api(endpoint: str, *, optional: bool = False, binary: bool = False) -> bytes | None:
+def pinned_python_version(path: Path = Path('.python-version')) -> str:
+    if not path.is_file():
+        raise FileNotFoundError(f'.python-version file is missing: {path}')
+    version = path.read_text(encoding='utf-8').strip()
+    version_tuple(version)
+    return version
+
+
+def check_python_version(path: Path = Path('.python-version'), *, actual: str | None = None) -> dict:
+    expected = pinned_python_version(path)
+    current = platform.python_version() if actual is None else actual.strip()
+    if current != expected:
+        raise ValueError(
+            f'Python 버전이 .python-version({expected})과 다릅니다: 현재 {current}. '
+            f'CI와 같은 패치 버전({expected})으로 .venv를 준비하세요.'
+        )
+    return {'expected': expected, 'actual': current, 'matched': True}
+
+
+def check_junit_no_skips(junit_path: Path) -> dict:
+    if not junit_path.is_file():
+        raise FileNotFoundError(f'JUnit report not found: {junit_path}')
+    root = ET.fromstring(junit_path.read_text(encoding='utf-8'))
+    suites = [root] if root.tag == 'testsuite' else list(root.findall('.//testsuite'))
+    if not suites:
+        raise ValueError(f'No testsuite entries found in JUnit report: {junit_path}')
+    tests = sum(int(suite.attrib.get('tests', 0)) for suite in suites)
+    skipped = sum(int(suite.attrib.get('skipped', 0)) for suite in suites)
+    skipped_elements = len(root.findall('.//testcase/skipped'))
+    skipped = max(skipped, skipped_elements)
+    failures = sum(int(suite.attrib.get('failures', 0)) for suite in suites)
+    errors = sum(int(suite.attrib.get('errors', 0)) for suite in suites)
+    if tests <= 0:
+        raise ValueError(f'JUnit report contains no executed tests: {junit_path}')
+    if skipped > 0:
+        raise ValueError(f'JUnit report contains {skipped} skipped test(s); skips are forbidden in release builds')
+    if failures > 0 or errors > 0:
+        raise ValueError(f'JUnit report contains failures={failures}, errors={errors}')
+    return {'tests': tests, 'skipped': skipped, 'failures': failures, 'errors': errors}
+
+
+def gh_api(endpoint: str, *, optional: bool = False, binary: bool = False,
+           paginate: bool = False) -> bytes | None:
     """Only an explicit HTTP 404 may mean absence; other failures stop release."""
     command = ['gh', 'api', endpoint, '--hostname', 'github.com']
-    command += ['-H', 'Accept: application/octet-stream'] if binary else ['--include']
+    if paginate:
+        command += ['--paginate', '--slurp']
+    else:
+        command += ['-H', 'Accept: application/octet-stream'] if binary else ['--include']
     result = subprocess.run(command, capture_output=True, timeout=60)
     if binary:
         if result.returncode:
             raise ValueError('Previous release asset download failed')
+        return result.stdout
+    if paginate:
+        if result.returncode:
+            raise ValueError('Previous release lookup failed (connection, permission or HTTP error)')
         return result.stdout
     parts = re.split(br'\r?\n\r?\n', result.stdout, maxsplit=1)
     header = parts[0]
@@ -139,8 +190,14 @@ def check_release_absent(repository: str, tag: str, *, api=gh_api, include_draft
     if existing is not None:
         raise ValueError(f'이미 있는 Release입니다: {tag}')
     if include_drafts:
-        releases_data = api(f'repos/{repository}/releases?per_page=100')
-        releases = json.loads(releases_data) if releases_data else []
+        releases_data = api(f'repos/{repository}/releases?per_page=100', paginate=True)
+        parsed = json.loads(releases_data) if releases_data else []
+        releases = []
+        for item in parsed:
+            if isinstance(item, list):
+                releases.extend(item)
+            else:
+                releases.append(item)
         if any(isinstance(entry, dict) and entry.get('tag_name') == tag for entry in releases):
             raise ValueError(f'이미 있는 Release(초안 포함)입니다: {tag}')
     return {'repository': repository, 'tag': tag, 'absent': True, 'checked_drafts': include_drafts}
@@ -376,6 +433,12 @@ def main(argv: list[str] | None = None) -> int:
     absent.add_argument('--tag', required=True)
     absent.add_argument('--include-drafts', action='store_true')
 
+    py_check = commands.add_parser('check-python-version')
+    py_check.add_argument('--python-version-file', type=Path, default=Path('.python-version'))
+
+    junit_check = commands.add_parser('check-junit-no-skips')
+    junit_check.add_argument('--junit', type=Path, required=True)
+
     args = parser.parse_args(argv)
     try:
         if args.command == 'previous':
@@ -393,7 +456,7 @@ def main(argv: list[str] | None = None) -> int:
         elif args.command == 'prepare-key':
             from generate_update_key import KEY_PEM_ENV, materialize_signing_key
             raw_secret = os.environ.get(KEY_PEM_ENV, '')
-            result = materialize_signing_key(args.private_key, raw_secret)
+            result = materialize_signing_key(args.private_key, raw_secret, require_encrypted=True)
         elif args.command == 'preflight':
             checked_signing_key(args.private_key or _default_key_path())
             result = {'signing_key': 'verified'}
@@ -422,9 +485,13 @@ def main(argv: list[str] | None = None) -> int:
                 dry_run=args.dry_run, input_version=args.input_version, skip_tests=args.skip_tests,
                 repository=args.repository, pyproject=args.pyproject, base_ref=args.base_ref,
             )
+        elif args.command == 'check-python-version':
+            result = check_python_version(args.python_version_file)
+        elif args.command == 'check-junit-no-skips':
+            result = check_junit_no_skips(args.junit)
         else:
             result = check_release_absent(args.repository, args.tag, include_drafts=args.include_drafts)
-    except (OSError, ValueError, TypeError, KeyError, RecursionError, subprocess.SubprocessError) as exc:
+    except (OSError, ValueError, TypeError, KeyError, RecursionError, ET.ParseError, subprocess.SubprocessError) as exc:
         parser.exit(1, f'Release metadata failed: {exc}\n')
     print(json.dumps(result, ensure_ascii=True))
     return 0

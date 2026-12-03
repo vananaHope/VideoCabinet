@@ -5,6 +5,7 @@ import hashlib
 import importlib
 import json
 from pathlib import Path
+import platform
 import shutil
 import subprocess
 import tempfile
@@ -47,11 +48,14 @@ def repository(request, monkeypatch):
     (repo / "scripts").mkdir()
     shutil.copyfile(ROOT / "scripts/release.ps1", repo / "scripts/release.ps1")
     (repo / "pyproject.toml").write_text('[project]\nname = "test"\nversion = "0.1.0"\n', encoding="utf-8")
+    (repo / ".python-version").write_text(f"{platform.python_version()}\n", encoding="utf-8")
     (repo / ".gitignore").write_text("dist/\n.venv/\n", encoding="utf-8")
     python = repo / '.venv/Scripts/python.exe'
     python.parent.mkdir(parents=True)
     shutil.copyfile(sys.executable, python)
     shutil.copyfile(Path(sys.prefix) / 'pyvenv.cfg', repo / '.venv/pyvenv.cfg')
+    subprocess.run(["uv", "lock", "--no-python-downloads", "--python", str(python)],
+                   cwd=repo, check=True, capture_output=True, text=True, encoding="utf-8")
     monkeypatch.setenv('PYTHONPATH', os.pathsep.join((str(ROOT / 'src'), str(Path(sys.prefix) / 'Lib/site-packages'))))
     monkeypatch.setenv('RELEASE_TEST_SOURCE_SCRIPTS', str(ROOT / 'scripts'))
     monkeypatch.syspath_prepend(str(ROOT / 'scripts'))
@@ -153,7 +157,7 @@ exit 0
 
 def run_release(repository, *, build=False, status="404", build_fail=False, dry_run=True, dirty_build=False,
                 head_build=False, redirect=False, previous='first', key_state='matching', publish=False,
-                version='0.2.0', skip_tests=False, tests_fail=False, tests_dirty=False):
+                version='0.2.0', skip_tests=False, tests_fail=False, tests_dirty=False, uv_fail=False):
     repo, _ = repository
     env = {**os.environ, "RELEASE_TEST_SCRIPT": str(repo / "scripts/release.ps1"),
            "RELEASE_TEST_STATUS": status, "RELEASE_TEST_BUILD": str(int(build)),
@@ -164,7 +168,7 @@ def run_release(repository, *, build=False, status="404", build_fail=False, dry_
            'RELEASE_TEST_PREVIOUS': previous, 'RELEASE_TEST_PUBLISH': str(int(publish)),
            'RELEASE_TEST_VERSION': version, 'RELEASE_TEST_RELEASE_REPOSITORY': RELEASE_REPOSITORY,
            'RELEASE_TEST_SKIP_TESTS': str(int(skip_tests)), 'RELEASE_TEST_TESTS_FAIL': str(int(tests_fail)),
-           'RELEASE_TEST_TESTS_DIRTY': str(int(tests_dirty))}
+           'RELEASE_TEST_TESTS_DIRTY': str(int(tests_dirty)), 'RELEASE_TEST_UV_FAIL': str(int(uv_fail))}
     env['RELEASE_TEST_PREVIOUS_KEY'] = env['RELEASE_TEST_KEY']
     if key_state == 'missing':
         env['RELEASE_TEST_KEY'] += '.missing'
@@ -201,6 +205,16 @@ function global:gh {
         $global:LASTEXITCODE = 1
     }
 }
+if ($env:RELEASE_TEST_UV_FAIL -eq '1') {
+    function global:uv {
+        if ($args[0] -eq 'lock') {
+            [IO.File]::AppendAllText((Join-Path (Get-Location) 'uv.lock'), "`n# partial")
+            $global:LASTEXITCODE = 1
+            return
+        }
+        $global:LASTEXITCODE = 0
+    }
+}
 try {
     if ($env:RELEASE_TEST_REDIRECT -eq '1') {
         & $env:RELEASE_TEST_SCRIPT -Version $env:RELEASE_TEST_VERSION -PrivateKey $env:RELEASE_TEST_KEY -DryRun:($env:RELEASE_TEST_DRY_RUN -eq '1') -Build:($env:RELEASE_TEST_BUILD -eq '1') -SkipTests:($env:RELEASE_TEST_SKIP_TESTS -eq '1') *>&1 | ForEach-Object { Write-Output $_ }
@@ -221,7 +235,9 @@ exit $ResultCode
 def snapshot(repository):
     repo, remote = repository
     return (git(repo, "rev-parse", "HEAD"), git(repo, "show-ref"),
-            (repo / "pyproject.toml").read_bytes(), git(remote, "show-ref"))
+            (repo / "pyproject.toml").read_text(encoding="utf-8"),
+            (repo / "uv.lock").read_text(encoding="utf-8"),
+            git(remote, "show-ref"))
 
 
 def test_release_repository_default_matches_app_constant():
@@ -358,7 +374,7 @@ def test_build_changes_are_preserved_with_exact_recovery_commands(repository):
     assert result.returncode != 0
     assert (repo / "build-change.txt").read_text() == "preserve me"
     assert git(repo, "rev-parse", "HEAD") != before[0]
-    assert git(remote, "show-ref") == before[3]
+    assert git(remote, "show-ref") == before[4]
     assert "git stash push --include-untracked" in result.stdout
     assert f"git log --oneline {before[0]}..HEAD" in result.stdout
     assert 'git revert' in result.stdout
@@ -391,7 +407,7 @@ def test_head_change_preserves_user_commit_and_never_suggests_reset(repository):
     assert result.returncode != 0
     assert git(repo, 'log', '-1', '--format=%s') == '빌드 중 사용자 작업'
     assert git(repo, 'rev-list', '--count', f'{before[0]}..HEAD') == '2'
-    assert git(remote, 'show-ref') == before[3]
+    assert git(remote, 'show-ref') == before[4]
     assert 'git revert' in result.stdout
     assert 'git reset --keep' not in result.stdout
 
@@ -481,6 +497,46 @@ def test_publication_uploads_only_eligible_assets_with_verified_manifest(reposit
     options = arguments[arguments.index('--repo'):]
     assert options[:4] == ['--repo', f'github.com/{RELEASE_REPOSITORY}', '--target', 'main']
     assert '--verify-tag' not in arguments
+    committed = set(git(repo, 'show', '--name-only', '--format=', 'HEAD').splitlines())
+    assert committed == {'pyproject.toml', 'uv.lock'}
+    assert 'version = "0.2.0"' in (repo / 'uv.lock').read_text(encoding='utf-8')
+    lock_check = subprocess.run(
+        ['uv', 'lock', '--check', '--no-python-downloads', '--python', str(repo / '.venv/Scripts/python.exe')],
+        cwd=repo, capture_output=True, text=True, encoding='utf-8',
+    )
+    assert lock_check.returncode == 0, lock_check.stdout + lock_check.stderr
+
+
+def test_uv_lock_failure_before_commit_restores_pyproject_and_uv_lock(repository):
+    repo, _ = repository
+    before = snapshot(repository)
+    result = run_release(repository, dry_run=False, uv_fail=True)
+    assert result.returncode != 0
+    assert snapshot(repository) == before
+    assert git(repo, 'status', '--porcelain') == ''
+    lock_check = subprocess.run(
+        ['uv', 'lock', '--check', '--no-python-downloads', '--python', str(repo / '.venv/Scripts/python.exe')],
+        cwd=repo, capture_output=True, text=True, encoding='utf-8',
+    )
+    assert lock_check.returncode == 0, lock_check.stdout + lock_check.stderr
+
+
+@pytest.mark.parametrize('dry_run', [True, False])
+def test_release_rejects_mismatched_python_patch_version(repository, dry_run):
+    repo, remote = repository
+    (repo / '.python-version').write_text('3.10.99\n', encoding='utf-8')
+    git(repo, 'add', '.python-version')
+    git(repo, 'commit', '-m', '테스트용 파이썬 버전 변경')
+    advanced = git(repo, 'rev-parse', 'HEAD')
+    git(remote, 'fetch', str(repo), 'main')
+    git(remote, 'update-ref', 'refs/heads/main', advanced)
+    git(repo, 'update-ref', 'refs/remotes/origin/main', advanced)
+    before = snapshot(repository)
+    result = run_release(repository, dry_run=dry_run)
+    assert result.returncode != 0
+    assert '3.10.99' in result.stdout + result.stderr
+    assert snapshot(repository) == before
+    assert not (repo / 'dist').exists()
 
 
 @pytest.mark.parametrize('dry_run,build,ran', [(True, False, False), (True, True, True), (False, False, True)])

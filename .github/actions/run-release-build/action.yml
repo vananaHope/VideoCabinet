@@ -77,8 +77,13 @@ runs:
       shell: pwsh
       run: |
         $ErrorActionPreference = 'Stop'
-        .venv/Scripts/python.exe -m pytest tests/test_patch_installer.py -q -rs
+        $Report = 'build/patch-installer-junit.xml'
+        New-Item -ItemType Directory -Force -Path (Split-Path $Report) | Out-Null
+        if (Test-Path -LiteralPath $Report) { Remove-Item -LiteralPath $Report -Force }
+        .venv/Scripts/python.exe -m pytest tests/test_patch_installer.py -q -rs --junitxml=$Report
         if ($LASTEXITCODE -ne 0) { throw "test_patch_installer.py 실패 ($LASTEXITCODE)" }
+        .venv/Scripts/python.exe -X utf8 scripts/release_metadata.py check-junit-no-skips --junit $Report | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw "test_patch_installer.py에 건너뛴 테스트가 있습니다 ($LASTEXITCODE)" }
 
     - name: 패치 판정 및 조건부 패치 빌드
       id: patch
