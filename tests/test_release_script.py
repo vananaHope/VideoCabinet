@@ -186,7 +186,7 @@ def run_release(repository, *, build=False, status="404", build_fail=False, dry_
                 head_build=False, redirect=False, previous='first', key_state='matching', publish=False,
                 version='0.2.0', skip_tests=False, tests_fail=False, tests_dirty=False, uv_fail=False,
                 uv_fail_mode='', uv_fail_stage=False, external_lock_edit=False, git_hook_action='',
-                stub_uv=None, allow_different_python_build=False, real_python_check=False,
+                git_log_path=None, stub_uv=None, allow_different_python_build=False, real_python_check=False,
                 python_actual=None, python_sys_version=None, extra_path_entries=None):
     repo, _ = repository
     use_stub_uv = (UV is None) if stub_uv is None else bool(stub_uv)
@@ -204,6 +204,7 @@ def run_release(repository, *, build=False, status="404", build_fail=False, dry_
            'RELEASE_TEST_UV_FAIL_STAGE': str(int(uv_fail_stage)),
            'RELEASE_TEST_EXTERNAL_LOCK_EDIT': str(int(external_lock_edit)),
            'RELEASE_TEST_GIT_HOOK': git_hook_action,
+           'RELEASE_TEST_GIT_LOG': str(git_log_path) if git_log_path else '',
            'RELEASE_TEST_STUB_UV': str(int(use_stub_uv)),
            'RELEASE_TEST_ALLOW_DIFF_PYTHON': str(int(allow_different_python_build)),
            'RELEASE_TEST_REAL_PYTHON_CHECK': str(int(real_python_check)),
@@ -287,8 +288,11 @@ if ($env:RELEASE_TEST_UV_FAIL -eq '1') {
         $global:LASTEXITCODE = 0
     }
 }
-if ($env:RELEASE_TEST_EXTERNAL_LOCK_EDIT -eq '1' -or $env:RELEASE_TEST_GIT_HOOK) {
+if ($env:RELEASE_TEST_EXTERNAL_LOCK_EDIT -eq '1' -or $env:RELEASE_TEST_GIT_HOOK -or $env:RELEASE_TEST_GIT_LOG) {
     function global:git {
+        if ($env:RELEASE_TEST_GIT_LOG) {
+            [IO.File]::AppendAllText($env:RELEASE_TEST_GIT_LOG, (($args -join ' ') + "`n"), $Utf8NoBom)
+        }
         $Hook = $env:RELEASE_TEST_GIT_HOOK
         if ($args[0] -eq 'add') {
             if ($Hook -eq 'before-add-pyproject') {
@@ -661,14 +665,22 @@ def test_publication_uploads_only_eligible_assets_with_verified_manifest(reposit
         assert lock_check.returncode == 0, lock_check.stdout + lock_check.stderr
 
 
-def test_uv_lock_failure_before_commit_restores_pyproject_and_uv_lock(repository):
+def test_uv_lock_failure_before_commit_restores_pyproject_and_uv_lock(repository, tmp_path):
     repo, _ = repository
     before = snapshot(repository)
-    result = run_release(repository, dry_run=False, uv_fail=True, uv_fail_mode='clean')
+    git_log = tmp_path / 'git-calls.log'
+    result = run_release(
+        repository, dry_run=False, uv_fail=True, uv_fail_mode='clean',
+        git_log_path=git_log,
+    )
     assert result.returncode != 0
     assert 'uv lock' in result.stdout + result.stderr
     assert snapshot(repository) == before
     assert git(repo, 'status', '--porcelain') == ''
+    recorded_calls = git_log.read_text(encoding='utf-8').splitlines()
+    assert recorded_calls
+    assert not any('reset --keep' in call for call in recorded_calls), recorded_calls
+    assert not any(call.startswith('reset ') or call == 'reset' for call in recorded_calls), recorded_calls
     if UV:
         lock_check = subprocess.run(
             [UV, 'lock', '--check', '--no-python-downloads', '--python', str(repo / '.venv/Scripts/python.exe')],
@@ -703,12 +715,12 @@ def test_uv_lock_failure_preserves_external_edits(repository, edit_mode):
 def test_precommit_external_uv_lock_edit_is_preserved_not_overwritten(repository, tmp_path):
     repo, remote = repository
     before = snapshot(repository)
-    # PATH에 git.exe가 복수로 존재할 때도 단일 실행 파일만 사용해 정상 동작하는지 함께 검증한다.
+    # PATH에 git 실행 파일이 복수로 존재할 때도 단일 실행 파일만 사용해 정상 동작하는지 함께 검증한다.
     real_git = shutil.which('git')
     dup_dir = tmp_path / 'dup-git'
     dup_dir.mkdir()
     if real_git:
-        shutil.copyfile(real_git, dup_dir / Path(real_git).name)
+        (dup_dir / 'git.cmd').write_text(f'@"{real_git}" %*\r\n', encoding='ascii')
     result = run_release(
         repository, dry_run=False, external_lock_edit=True,
         extra_path_entries=[dup_dir] if real_git else None,
@@ -758,6 +770,75 @@ def test_external_edit_around_git_add_aborts_before_commit_and_preserves_edit(re
     else:
         assert f'M  {target}' in status_lines
         assert git(repo, 'rev-parse', '--verify', f':{target}') == git(repo, 'hash-object', '--', target)
+
+
+@pytest.mark.parametrize('target', ['pyproject.toml', 'uv.lock'])
+def test_external_staged_edit_before_hash_object_is_preserved(repository, tmp_path, target):
+    repo, remote = repository
+    before = snapshot(repository)
+    before_bytes = {'pyproject.toml': before[2], 'uv.lock': before[3]}
+    head_oids = {
+        'pyproject.toml': git(repo, 'rev-parse', '--verify', 'HEAD:pyproject.toml'),
+        'uv.lock': git(repo, 'rev-parse', '--verify', 'HEAD:uv.lock'),
+    }
+    real_git = shutil.which('git')
+    assert real_git
+    short = 'pyproject' if target == 'pyproject.toml' else 'lock'
+    marker = f'# external-before-hash-object-{short}'
+    shim_dir = tmp_path / 'git-shim'
+    shim_dir.mkdir()
+    hook_fired = tmp_path / 'hook-fired.txt'
+    hook_script = tmp_path / 'hash_object_hook.py'
+    hook_script.write_text(
+        'import pathlib, subprocess, sys\n'
+        f'target = {target!r}\n'
+        f'marker = {marker!r}\n'
+        f'repo = pathlib.Path({str(repo)!r})\n'
+        f'fired = pathlib.Path({str(hook_fired)!r})\n'
+        f'real_git = {real_git!r}\n'
+        'args = sys.argv[1:]\n'
+        'if not fired.exists() and args and args[0] == "hash-object" and any(target in a for a in args):\n'
+        '    p = repo / target\n'
+        '    p.write_bytes(p.read_bytes() + f"\\n{marker}\\n".encode("utf-8"))\n'
+        '    subprocess.run([real_git, "-C", str(repo), "add", "--", target], check=True)\n'
+        '    fired.write_text("fired", encoding="utf-8")\n',
+        encoding='utf-8',
+    )
+    (shim_dir / 'git.cmd').write_text(
+        '@echo off\r\n'
+        'if "%~1"=="hash-object" (\r\n'
+        f'    "{sys.executable}" "{hook_script}" %* < NUL\r\n'
+        ')\r\n'
+        f'"{real_git}" %*\r\n',
+        encoding='ascii',
+    )
+    result = run_release(
+        repository, dry_run=False, publish=True,
+        extra_path_entries=[shim_dir],
+    )
+    assert hook_fired.exists()
+    assert result.returncode != 0
+    combined = ' '.join((result.stdout + result.stderr).split())
+    assert '버전 파일 스테이징 중 외부 변경이 감지되어 커밋을 중단합니다' in combined
+    assert not (repo / 'dist/installer').exists()
+    assert git(repo, 'rev-parse', 'HEAD') == before[0]
+    assert git(repo, 'tag', '--list', 'v0.2.0') == ''
+    assert git(remote, 'show-ref') == before[4]
+    assert marker in (repo / target).read_text(encoding='utf-8')
+    expected_external_oid = git(repo, 'hash-object', '--', target)
+    actual_index_oid = git(repo, 'rev-parse', '--verify', f':{target}')
+    assert actual_index_oid == expected_external_oid
+    assert actual_index_oid != head_oids[target]
+    other = 'uv.lock' if target == 'pyproject.toml' else 'pyproject.toml'
+    assert (repo / other).read_bytes() == before_bytes[other]
+    assert git(repo, 'rev-parse', '--verify', f':{other}') == head_oids[other]
+    status_lines = subprocess.run(
+        ['git', '-C', str(repo), 'status', '--porcelain'],
+        check=True, capture_output=True, text=True, encoding='utf-8',
+    ).stdout.splitlines()
+    assert f'M  {target}' in status_lines
+    assert f' M {target}' not in status_lines
+    assert f'MM {target}' not in status_lines
 
 
 @pytest.mark.parametrize('target', ['pyproject.toml', 'uv.lock', 'both'])

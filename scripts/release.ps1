@@ -38,6 +38,35 @@ try {
             return ($Result -join "`n").Trim()
         } finally { $ErrorActionPreference = $SavedPreference }
     }
+    function Get-BytesBlobOid([string]$RelativePath, [byte[]]$Bytes) {
+        $GitExecutable = (Get-Command git -CommandType Application | Select-Object -First 1).Source
+        $Psi = New-Object Diagnostics.ProcessStartInfo
+        $Psi.FileName = $GitExecutable
+        $Psi.Arguments = "hash-object --stdin --path=$RelativePath"
+        $Psi.WorkingDirectory = (Get-Location).Path
+        $Psi.UseShellExecute = $false
+        $Psi.RedirectStandardInput = $true
+        $Psi.RedirectStandardOutput = $true
+        $Psi.RedirectStandardError = $true
+        $Psi.StandardOutputEncoding = New-Object Text.UTF8Encoding($false)
+        $Psi.StandardErrorEncoding = New-Object Text.UTF8Encoding($false)
+        $Process = [Diagnostics.Process]::Start($Psi)
+        try {
+            $StdoutTask = $Process.StandardOutput.ReadToEndAsync()
+            $StderrTask = $Process.StandardError.ReadToEndAsync()
+            $Process.StandardInput.BaseStream.Write($Bytes, 0, $Bytes.Length)
+            $Process.StandardInput.BaseStream.Close()
+            $Process.WaitForExit()
+            $Stdout = $StdoutTask.GetAwaiter().GetResult().Trim()
+            $Stderr = $StderrTask.GetAwaiter().GetResult().Trim()
+            if ($Process.ExitCode -ne 0) {
+                throw "git hash-object --stdin --path=$RelativePath 실패 ($($Process.ExitCode)): $Stderr"
+            }
+            return $Stdout
+        } finally {
+            $Process.Dispose()
+        }
+    }
     function Restore-ManagedFile([string]$BaseCommit, [string]$RelativePath, [string]$FullPath, [byte[]]$ExpectedBytes, [string]$ExpectedOid, [bool]$StagedByScript) {
         $WorktreeMatches = $null -ne $ExpectedBytes -and
             (Test-Path -LiteralPath $FullPath -PathType Leaf) -and
@@ -228,6 +257,7 @@ try {
 
     # 버전 커밋과 태그는 이번 실행이 만든 상태만 복구한다.
     $VersionCommit = $HeadCommit
+    $VersionCommitCreated = $false
     $CreatedTag = $null
     $PushAttempted = $false
     $PushConfirmed = $false
@@ -245,11 +275,11 @@ try {
         $UpdatedProjectBytes = (New-Object Text.UTF8Encoding($false)).GetBytes($Updated)
         [IO.File]::WriteAllBytes($ProjectPath, $UpdatedProjectBytes)
         $ProjectUpdated = $true
-        $ExpectedProjectOid = Get-Git @('hash-object', '--', 'pyproject.toml')
+        $ExpectedProjectOid = Get-BytesBlobOid 'pyproject.toml' $UpdatedProjectBytes
         Invoke-Uv @('lock', '--no-python-downloads', '--python', $Python) | Write-Host
         $UpdatedLockBytes = [IO.File]::ReadAllBytes($LockPath)
         $LockUpdated = $true
-        $ExpectedLockOid = Get-Git @('hash-object', '--', 'uv.lock')
+        $ExpectedLockOid = Get-BytesBlobOid 'uv.lock' $UpdatedLockBytes
         $AddAttempted = $true
         Get-Git @('add', '--', 'pyproject.toml', 'uv.lock') | Write-Host
         if (-not (Test-Path -LiteralPath $ProjectPath -PathType Leaf) -or
@@ -262,6 +292,7 @@ try {
         }
         Get-Git @('commit', '-m', $CommitMessage) | Write-Host
         $VersionCommit = Get-Git @('rev-parse', 'HEAD')
+        $VersionCommitCreated = ($VersionCommit -ne $HeadCommit)
         # 3. 실패는 아래 catch에서 발행 여부와 로컬 변경을 확인한 뒤 복구한다.
         & "$PSScriptRoot/build.ps1"
         if ($LASTEXITCODE -ne 0) { throw '빌드에 실패했습니다.' }
@@ -320,7 +351,7 @@ try {
                     throw '실행 중 HEAD가 바뀌었습니다.'
                 }
                 # 커밋 이전 실패는 스크립트가 작성·스테이징한 내용과 일치할 때만 원본으로 복구한다.
-                if ($VersionCommit -eq $HeadCommit) {
+                if (-not $VersionCommitCreated) {
                     if ($ProjectUpdated) {
                         Restore-ManagedFile $HeadCommit 'pyproject.toml' $ProjectPath $UpdatedProjectBytes $ExpectedProjectOid $AddAttempted
                     }
@@ -335,8 +366,12 @@ try {
                     # 같은 이름을 외부에서 바꿨으면 삭제하지 않는다.
                     Get-Git @('update-ref', '-d', "refs/tags/$Tag", $CreatedTag) | Write-Host
                 }
-                Get-Git @('reset', '--keep', $HeadCommit) | Write-Host
-                Write-Warning "발행 전 실패: 로컬 버전 커밋과 이번 태그를 복구했습니다 (HEAD=$HeadCommit)."
+                if ($VersionCommitCreated) {
+                    Get-Git @('reset', '--keep', $HeadCommit) | Write-Host
+                    Write-Warning "발행 전 실패: 로컬 버전 커밋과 이번 태그를 복구했습니다 (HEAD=$HeadCommit)."
+                } else {
+                    Write-Warning "커밋 전 실패: 버전 파일 변경을 복구했습니다 (HEAD=$HeadCommit)."
+                }
             } catch {
                 Write-Warning "자동 복구 중단: $_"
                 Write-Warning 'git status와 git diff를 확인하고 보존할 변경을 먼저 저장하세요.'
