@@ -58,10 +58,10 @@ def repository(request, monkeypatch):
     git(repo, "config", "core.hooksPath", str(tmp_path / "no-hooks"))
     (repo / "scripts").mkdir()
     shutil.copyfile(ROOT / "scripts/release.ps1", repo / "scripts/release.ps1")
-    (repo / "pyproject.toml").write_text('[project]\nname = "test"\nversion = "0.1.0"\n', encoding="utf-8")
-    (repo / ".python-version").write_text(f"{platform.python_version()}\n", encoding="utf-8")
-    (repo / ".gitattributes").write_text("uv.lock text eol=lf\n.python-version text eol=lf\n", encoding="utf-8")
-    (repo / ".gitignore").write_text("dist/\n.venv/\n", encoding="utf-8")
+    (repo / "pyproject.toml").write_bytes(b'[project]\nname = "test"\nversion = "0.1.0"\n')
+    (repo / ".python-version").write_bytes(f"{platform.python_version()}\n".encode("utf-8"))
+    (repo / ".gitattributes").write_bytes(b"pyproject.toml text eol=lf\nuv.lock text eol=lf\n.python-version text eol=lf\n")
+    (repo / ".gitignore").write_bytes(b"dist/\n.venv/\n")
     python = repo / '.venv/Scripts/python.exe'
     python.parent.mkdir(parents=True)
     shutil.copyfile(sys.executable, python)
@@ -70,7 +70,7 @@ def repository(request, monkeypatch):
         subprocess.run([UV, "lock", "--no-python-downloads", "--python", str(python)],
                        cwd=repo, check=True, capture_output=True, text=True, encoding="utf-8")
     else:
-        (repo / "uv.lock").write_text(MINIMAL_UV_LOCK, encoding="utf-8")
+        (repo / "uv.lock").write_bytes(MINIMAL_UV_LOCK.encode("utf-8"))
     monkeypatch.setenv('PYTHONPATH', os.pathsep.join((str(ROOT / 'src'), str(Path(sys.prefix) / 'Lib/site-packages'))))
     monkeypatch.setenv('RELEASE_TEST_SOURCE_SCRIPTS', str(ROOT / 'scripts'))
     monkeypatch.syspath_prepend(str(ROOT / 'scripts'))
@@ -95,13 +95,25 @@ def repository(request, monkeypatch):
     # The real helper runs behind a fixture transport and an explicit in-process test pin.
     # No product test bypass or real GitHub command is available in this harness.
     (repo / 'scripts/release_metadata.py').write_text('''
-import json, os, sys
+import json, os, platform, sys
 from pathlib import Path
 sys.path.insert(0, os.environ['RELEASE_TEST_SOURCE_SCRIPTS'])
 import release_metadata as tool
 from cryptography.hazmat.primitives.serialization import load_pem_private_key
 from my_video_manager import update_manifest
 update_manifest.UPDATE_PUBLIC_KEY = bytes.fromhex(os.environ['RELEASE_TEST_PUBLIC'])
+if os.environ.get('RELEASE_TEST_REAL_PYTHON_CHECK') == '1':
+    original_py_check = tool.check_python_version
+    def check_python_version(path=Path('.python-version'), *, actual=None, sys_version=None, allow_non_ci_build=False):
+        return original_py_check(
+            path,
+            actual=os.environ.get('RELEASE_TEST_PYTHON_ACTUAL') or actual,
+            sys_version=os.environ.get('RELEASE_TEST_PYTHON_SYS_VERSION') or sys_version,
+            allow_non_ci_build=allow_non_ci_build,
+        )
+    tool.check_python_version = check_python_version
+else:
+    tool.EXPECTED_PYTHON_BUILD_SIGNATURES = {platform.python_version(): sys.version.splitlines()[0]}
 original = tool.previous_release
 def previous_release(repository, version):
     assert repository == os.environ['RELEASE_TEST_RELEASE_REPOSITORY'], repository
@@ -173,7 +185,9 @@ exit 0
 def run_release(repository, *, build=False, status="404", build_fail=False, dry_run=True, dirty_build=False,
                 head_build=False, redirect=False, previous='first', key_state='matching', publish=False,
                 version='0.2.0', skip_tests=False, tests_fail=False, tests_dirty=False, uv_fail=False,
-                external_lock_edit=False, stub_uv=None):
+                uv_fail_mode='', external_lock_edit=False, stub_uv=None,
+                allow_different_python_build=False, real_python_check=False,
+                python_actual=None, python_sys_version=None, extra_path_entries=None):
     repo, _ = repository
     use_stub_uv = (UV is None) if stub_uv is None else bool(stub_uv)
     env = {**os.environ, "RELEASE_TEST_SCRIPT": str(repo / "scripts/release.ps1"),
@@ -186,8 +200,18 @@ def run_release(repository, *, build=False, status="404", build_fail=False, dry_
            'RELEASE_TEST_VERSION': version, 'RELEASE_TEST_RELEASE_REPOSITORY': RELEASE_REPOSITORY,
            'RELEASE_TEST_SKIP_TESTS': str(int(skip_tests)), 'RELEASE_TEST_TESTS_FAIL': str(int(tests_fail)),
            'RELEASE_TEST_TESTS_DIRTY': str(int(tests_dirty)), 'RELEASE_TEST_UV_FAIL': str(int(uv_fail)),
+           'RELEASE_TEST_UV_FAIL_MODE': uv_fail_mode,
            'RELEASE_TEST_EXTERNAL_LOCK_EDIT': str(int(external_lock_edit)),
-           'RELEASE_TEST_STUB_UV': str(int(use_stub_uv))}
+           'RELEASE_TEST_STUB_UV': str(int(use_stub_uv)),
+           'RELEASE_TEST_ALLOW_DIFF_PYTHON': str(int(allow_different_python_build)),
+           'RELEASE_TEST_REAL_PYTHON_CHECK': str(int(real_python_check)),
+           'RELEASE_TEST_REAL_GIT': shutil.which('git') or ''}
+    if python_actual is not None:
+        env['RELEASE_TEST_PYTHON_ACTUAL'] = python_actual
+    if python_sys_version is not None:
+        env['RELEASE_TEST_PYTHON_SYS_VERSION'] = python_sys_version
+    if extra_path_entries:
+        env['PATH'] = os.pathsep.join([*map(str, extra_path_entries), env.get('PATH', '')])
     env['RELEASE_TEST_PREVIOUS_KEY'] = env['RELEASE_TEST_KEY']
     if key_state == 'missing':
         env['RELEASE_TEST_KEY'] += '.missing'
@@ -227,7 +251,12 @@ function global:gh {
 if ($env:RELEASE_TEST_UV_FAIL -eq '1') {
     function global:uv {
         if ($args[0] -eq 'lock') {
-            [IO.File]::AppendAllText((Join-Path (Get-Location) 'uv.lock'), "`n# partial")
+            if ($env:RELEASE_TEST_UV_FAIL_MODE -eq 'uv-lock-only') {
+                [IO.File]::AppendAllText((Join-Path (Get-Location) 'uv.lock'), "`n# external-lock-edit`n")
+            } elseif ($env:RELEASE_TEST_UV_FAIL_MODE -eq 'both') {
+                [IO.File]::AppendAllText((Join-Path (Get-Location) 'pyproject.toml'), "`n# external-pyproject-edit`n")
+                [IO.File]::AppendAllText((Join-Path (Get-Location) 'uv.lock'), "`n# external-lock-edit`n")
+            }
             $global:LASTEXITCODE = 1
             return
         }
@@ -239,14 +268,14 @@ if ($env:RELEASE_TEST_UV_FAIL -eq '1') {
             $Ver = [regex]::Match([IO.File]::ReadAllText((Join-Path (Get-Location) 'pyproject.toml')), 'version = "([^"\r\n]+)"').Groups[1].Value
             $LockFile = Join-Path (Get-Location) 'uv.lock'
             $Text = [IO.File]::ReadAllText($LockFile)
-            $UpdatedLock = [regex]::Replace($Text, 'version = "[^"\r\n]+"', "version = `"$Ver`"", 1)
+            $UpdatedLock = ([regex]'version = "[^"\r\n]+"').Replace($Text, "version = `"$Ver`"", 1)
             [IO.File]::WriteAllText($LockFile, $UpdatedLock, (New-Object Text.UTF8Encoding($false)))
         }
         $global:LASTEXITCODE = 0
     }
 }
 if ($env:RELEASE_TEST_EXTERNAL_LOCK_EDIT -eq '1') {
-    $RealGit = (Get-Command git -CommandType Application).Source
+    $RealGit = if ($env:RELEASE_TEST_REAL_GIT) { $env:RELEASE_TEST_REAL_GIT } else { (Get-Command git -CommandType Application | Select-Object -First 1).Source }
     function global:git {
         if ($args[0] -eq 'commit') {
             [IO.File]::AppendAllText((Join-Path (Get-Location) 'uv.lock'), "`n# external-user-edit`n")
@@ -257,10 +286,18 @@ if ($env:RELEASE_TEST_EXTERNAL_LOCK_EDIT -eq '1') {
     }
 }
 try {
+    $CommonParams = @{
+        Version = $env:RELEASE_TEST_VERSION
+        PrivateKey = $env:RELEASE_TEST_KEY
+        DryRun = ($env:RELEASE_TEST_DRY_RUN -eq '1')
+        Build = ($env:RELEASE_TEST_BUILD -eq '1')
+        SkipTests = ($env:RELEASE_TEST_SKIP_TESTS -eq '1')
+        AllowDifferentPythonBuild = ($env:RELEASE_TEST_ALLOW_DIFF_PYTHON -eq '1')
+    }
     if ($env:RELEASE_TEST_REDIRECT -eq '1') {
-        & $env:RELEASE_TEST_SCRIPT -Version $env:RELEASE_TEST_VERSION -PrivateKey $env:RELEASE_TEST_KEY -DryRun:($env:RELEASE_TEST_DRY_RUN -eq '1') -Build:($env:RELEASE_TEST_BUILD -eq '1') -SkipTests:($env:RELEASE_TEST_SKIP_TESTS -eq '1') *>&1 | ForEach-Object { Write-Output $_ }
+        & $env:RELEASE_TEST_SCRIPT @CommonParams *>&1 | ForEach-Object { Write-Output $_ }
     } else {
-        & $env:RELEASE_TEST_SCRIPT -Version $env:RELEASE_TEST_VERSION -PrivateKey $env:RELEASE_TEST_KEY -DryRun:($env:RELEASE_TEST_DRY_RUN -eq '1') -Build:($env:RELEASE_TEST_BUILD -eq '1') -SkipTests:($env:RELEASE_TEST_SKIP_TESTS -eq '1')
+        & $env:RELEASE_TEST_SCRIPT @CommonParams
     }
     $ResultCode = 0
 } catch { Write-Output $_; $ResultCode = 1 }
@@ -551,8 +588,9 @@ def test_publication_uploads_only_eligible_assets_with_verified_manifest(reposit
 def test_uv_lock_failure_before_commit_restores_pyproject_and_uv_lock(repository):
     repo, _ = repository
     before = snapshot(repository)
-    result = run_release(repository, dry_run=False, uv_fail=True)
+    result = run_release(repository, dry_run=False, uv_fail=True, uv_fail_mode='clean')
     assert result.returncode != 0
+    assert 'uv lock' in result.stdout + result.stderr
     assert snapshot(repository) == before
     assert git(repo, 'status', '--porcelain') == ''
     if UV:
@@ -563,14 +601,52 @@ def test_uv_lock_failure_before_commit_restores_pyproject_and_uv_lock(repository
         assert lock_check.returncode == 0, lock_check.stdout + lock_check.stderr
 
 
-def test_precommit_external_uv_lock_edit_is_preserved_not_overwritten(repository):
+@pytest.mark.parametrize('edit_mode', ['uv-lock-only', 'both'])
+def test_uv_lock_failure_preserves_external_edits(repository, edit_mode):
     repo, remote = repository
     before = snapshot(repository)
-    result = run_release(repository, dry_run=False, external_lock_edit=True)
+    result = run_release(repository, dry_run=False, uv_fail=True, uv_fail_mode=edit_mode)
+    assert result.returncode != 0
+    assert git(repo, 'rev-parse', 'HEAD') == before[0]
+    assert git(remote, 'show-ref') == before[4]
+    assert '# external-lock-edit' in (repo / 'uv.lock').read_text(encoding='utf-8')
+    status_lines = subprocess.run(
+        ['git', '-C', str(repo), 'status', '--porcelain'],
+        check=True, capture_output=True, text=True, encoding='utf-8',
+    ).stdout.splitlines()
+    assert ' M uv.lock' in status_lines
+    assert 'MM uv.lock' not in status_lines
+    if edit_mode == 'both':
+        assert '# external-pyproject-edit' in (repo / 'pyproject.toml').read_text(encoding='utf-8')
+        assert ' M pyproject.toml' in status_lines
+    else:
+        assert (repo / 'pyproject.toml').read_bytes() == before[2]
+    assert '다른 작업 파일 변경이 있어 자동 복구하지 않습니다' in result.stdout
+
+
+def test_precommit_external_uv_lock_edit_is_preserved_not_overwritten(repository, tmp_path):
+    repo, remote = repository
+    before = snapshot(repository)
+    # PATH에 git.exe가 복수로 존재할 때도 단일 실행 파일만 사용해 정상 동작하는지 함께 검증한다.
+    real_git = shutil.which('git')
+    dup_dir = tmp_path / 'dup-git'
+    dup_dir.mkdir()
+    if real_git:
+        shutil.copyfile(real_git, dup_dir / Path(real_git).name)
+    result = run_release(
+        repository, dry_run=False, external_lock_edit=True,
+        extra_path_entries=[dup_dir] if real_git else None,
+    )
     assert result.returncode != 0
     assert git(repo, 'rev-parse', 'HEAD') == before[0]
     assert git(remote, 'show-ref') == before[4]
     assert '# external-user-edit' in (repo / 'uv.lock').read_text(encoding='utf-8')
+    status_lines = subprocess.run(
+        ['git', '-C', str(repo), 'status', '--porcelain'],
+        check=True, capture_output=True, text=True, encoding='utf-8',
+    ).stdout.splitlines()
+    assert ' M uv.lock' in status_lines
+    assert 'MM uv.lock' not in status_lines
     assert '다른 작업 파일 변경이 있어 자동 복구하지 않습니다' in result.stdout
 
 
@@ -594,11 +670,56 @@ def test_release_rejects_mismatched_python_patch_version(repository, dry_run):
     git(remote, 'update-ref', 'refs/heads/main', advanced)
     git(repo, 'update-ref', 'refs/remotes/origin/main', advanced)
     before = snapshot(repository)
-    result = run_release(repository, dry_run=dry_run)
+    result = run_release(repository, dry_run=dry_run, real_python_check=True)
     assert result.returncode != 0
     assert '3.10.99' in result.stdout + result.stderr
+    assert '다릅니다' in result.stdout + result.stderr
     assert snapshot(repository) == before
     assert not (repo / 'dist').exists()
+
+
+def test_non_ci_python_build_rejected_by_default_and_disables_patch_when_opted_in(repository):
+    repo, remote = repository
+    (repo / '.python-version').write_text('3.10.11\n', encoding='utf-8')
+    git(repo, 'add', '.python-version')
+    git(repo, 'commit', '-m', '테스트용 3.10.11 고정')
+    advanced = git(repo, 'rev-parse', 'HEAD')
+    git(remote, 'fetch', str(repo), 'main')
+    git(remote, 'update-ref', 'refs/heads/main', advanced)
+    git(repo, 'update-ref', 'refs/remotes/origin/main', advanced)
+
+    uv_managed_sig = '3.10.11 (main, May  7 2023, 19:06:10) [MSC v.1929 64 bit (AMD64)]'
+    before = snapshot(repository)
+    rejected = run_release(
+        repository, dry_run=False, previous='same', publish=True,
+        real_python_check=True, python_actual='3.10.11', python_sys_version=uv_managed_sig,
+    )
+    assert rejected.returncode != 0
+    assert 'tags/v3.10.11:7d4cc5a' in rejected.stdout + rejected.stderr
+    assert snapshot(repository) == before
+    assert not (repo / 'dist').exists()
+
+    # -AllowDifferentPythonBuild 지정 시 이전 지문이 같아도 패치 생성·업로드를 강제로 비활성화한다.
+    opted_in = run_release(
+        repository, dry_run=False, previous='same', publish=True,
+        allow_different_python_build=True,
+        real_python_check=True, python_actual='3.10.11', python_sys_version=uv_managed_sig,
+    )
+    assert opted_in.returncode == 0, opted_in.stdout + opted_in.stderr
+    assert '전체 설치 전용으로 발행됩니다' in opted_in.stdout + opted_in.stderr
+    assert not (repo / 'dist/installer/MyVideoManager-Patch-0.2.0.exe').exists()
+    arguments = json.loads((repo / 'dist/upload-arguments.json').read_text(encoding='utf-8-sig'))
+    assets = {Path(arg).name for arg in arguments[3:arguments.index('--repo')]}
+    assert assets == {
+        'MyVideoManager-Setup-0.2.0.exe', 'MyVideoManager-Setup-0.2.0.exe.sha256',
+        'update-manifest.json', 'update-manifest.json.sig',
+    }
+    output = repo / 'dist/installer/0.2.0/update-manifest.json'
+    manifest = verify_manifest(output.read_bytes(), output.with_suffix('.json.sig').read_bytes(),
+                               public_key=bytes.fromhex(os.environ['RELEASE_TEST_PUBLIC']))
+    assert manifest.patch_available is False
+    assert manifest.patch is None
+    assert manifest.previous_runtime_fingerprint is None
 
 
 @pytest.mark.parametrize('dry_run,build,ran', [(True, False, False), (True, True, True), (False, False, True)])

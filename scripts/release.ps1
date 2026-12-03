@@ -85,8 +85,9 @@ try {
     $PythonCheckArgs = @('check-python-version')
     if ($AllowDifferentPythonBuild) { $PythonCheckArgs += '--allow-non-ci-build' }
     $PythonCheck = Get-Metadata $PythonCheckArgs
-    if ($PythonCheck.ci_build_matched -eq $false) {
-        Write-Warning '현재 Python 3.10.11 배포본이 CI 공식 python.org 빌드와 달라 runtime_fingerprint가 달라집니다. 패치 대신 전체 설치 전용으로 발행됩니다.'
+    $DisablePatchForPythonBuild = ($PythonCheck.ci_build_matched -eq $false)
+    if ($DisablePatchForPythonBuild) {
+        Write-Warning '현재 Python 배포본이 CI 공식 python.org 빌드와 달라 runtime_fingerprint가 달라집니다. 패치 대신 전체 설치 전용으로 발행됩니다.'
     }
     $LockPath = Join-Path (Get-Location) 'uv.lock'
     if (-not (Test-Path -LiteralPath $LockPath -PathType Leaf)) {
@@ -156,6 +157,10 @@ try {
         }
     }
     $Previous = Get-Metadata @('previous', '--repository', $Repository, '--version', $Version)
+    if ($DisablePatchForPythonBuild -and $Previous.runtime_fingerprint) {
+        $Previous.runtime_fingerprint = $null
+        $Previous.reason = "$($Previous.reason) (비공식 Python 빌드로 패치 비활성화)"
+    }
 
     # 발행 전 전체 테스트. 아직 아무것도 바꾸지 않았으므로 실패해도 복구할 상태가 없다.
     # -DryRun만 주면 계획 확인이라 건너뛰고, -DryRun -Build 리허설은 실제 발행처럼 실행한다.
@@ -205,12 +210,15 @@ try {
     $ProjectUpdated = $false
     $LockUpdated = $false
     $UvLockFailed = $false
+    $UpdatedProjectBytes = $null
+    $PreLockBytes = [IO.File]::ReadAllBytes($LockPath)
     $UpdatedLockBytes = $null
     try {
         # 2. project.version과 uv.lock을 함께 갱신하고 한국어로 커밋한다.
         $Offset = $ProjectSection.Groups['body'].Index + $VersionMatch.Groups['version'].Index
         $Updated = $ProjectText.Remove($Offset, $CurrentVersion.Length).Insert($Offset, $Version)
-        [IO.File]::WriteAllText($ProjectPath, $Updated, (New-Object Text.UTF8Encoding($false)))
+        $UpdatedProjectBytes = (New-Object Text.UTF8Encoding($false)).GetBytes($Updated)
+        [IO.File]::WriteAllBytes($ProjectPath, $UpdatedProjectBytes)
         $ProjectUpdated = $true
         try {
             Invoke-Uv @('lock', '--no-python-downloads', '--python', $Python) | Write-Host
@@ -221,6 +229,10 @@ try {
         $UpdatedLockBytes = [IO.File]::ReadAllBytes($LockPath)
         $LockUpdated = $true
         Get-Git @('add', '--', 'pyproject.toml', 'uv.lock') | Write-Host
+        if (-not [System.Linq.Enumerable]::SequenceEqual([IO.File]::ReadAllBytes($ProjectPath), $UpdatedProjectBytes) -or
+            -not [System.Linq.Enumerable]::SequenceEqual([IO.File]::ReadAllBytes($LockPath), $UpdatedLockBytes)) {
+            throw '버전 파일 스테이징 중 외부 변경이 감지되어 커밋을 중단합니다.'
+        }
         Get-Git @('commit', '-m', $CommitMessage) | Write-Host
         $VersionCommit = Get-Git @('rev-parse', 'HEAD')
         # 3. 실패는 아래 catch에서 발행 여부와 로컬 변경을 확인한 뒤 복구한다.
@@ -282,15 +294,27 @@ try {
                 }
                 # 커밋 이전 실패는 우리가 쓴 버전·잠금 파일이 외부에서 수정되지 않았을 때만 원본으로 복구한다.
                 if ($VersionCommit -eq $HeadCommit) {
-                    if ($ProjectUpdated -and [IO.File]::ReadAllText($ProjectPath) -eq $Updated) {
-                        Get-Git @('restore', '--source', $HeadCommit, '--staged', '--worktree', '--', 'pyproject.toml') | Write-Host
+                    if ($ProjectUpdated -and $null -ne $UpdatedProjectBytes -and (Test-Path -LiteralPath $ProjectPath -PathType Leaf)) {
+                        $CurrentProjectBytes = [IO.File]::ReadAllBytes($ProjectPath)
+                        if ([System.Linq.Enumerable]::SequenceEqual($CurrentProjectBytes, $UpdatedProjectBytes)) {
+                            Get-Git @('restore', '--source', $HeadCommit, '--staged', '--worktree', '--', 'pyproject.toml') | Write-Host
+                        } else {
+                            Get-Git @('reset', '--quiet', 'HEAD', '--', 'pyproject.toml') | Out-Null
+                        }
                     }
                     if ($UvLockFailed) {
-                        Get-Git @('restore', '--source', $HeadCommit, '--staged', '--worktree', '--', 'uv.lock') | Write-Host
+                        if (Test-Path -LiteralPath $LockPath -PathType Leaf) {
+                            $CurrentLockBytes = [IO.File]::ReadAllBytes($LockPath)
+                            if (-not [System.Linq.Enumerable]::SequenceEqual($CurrentLockBytes, $PreLockBytes)) {
+                                Get-Git @('reset', '--quiet', 'HEAD', '--', 'uv.lock') | Out-Null
+                            }
+                        }
                     } elseif ($LockUpdated -and $null -ne $UpdatedLockBytes -and (Test-Path -LiteralPath $LockPath -PathType Leaf)) {
                         $CurrentLockBytes = [IO.File]::ReadAllBytes($LockPath)
                         if ([System.Linq.Enumerable]::SequenceEqual($CurrentLockBytes, $UpdatedLockBytes)) {
                             Get-Git @('restore', '--source', $HeadCommit, '--staged', '--worktree', '--', 'uv.lock') | Write-Host
+                        } else {
+                            Get-Git @('reset', '--quiet', 'HEAD', '--', 'uv.lock') | Out-Null
                         }
                     }
                 }

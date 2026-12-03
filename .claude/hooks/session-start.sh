@@ -20,7 +20,8 @@ fi
 PINNED_PYTHON="$(tr -d '[:space:]' < .python-version)"
 if [ ! -x .venv/bin/python ] || ! .venv/bin/python -c 'import sys; sys.exit(sys.version_info[:2] != (3, 10))'; then
   rm -rf .venv
-  uv venv -q .venv -p "$PINNED_PYTHON" 2>/dev/null || uv venv -q .venv -p 3.10
+  uv venv -q --no-python-downloads .venv -p "$PINNED_PYTHON" 2>/dev/null \
+    || uv venv -q --no-python-downloads .venv -p 3.10
 fi
 uv sync -q --frozen --no-python-downloads --python .venv/bin/python --extra dev
 

@@ -81,11 +81,20 @@ def check_python_version(path: Path = Path('.python-version'), *, actual: str | 
             f'CI와 같은 패치 버전({expected})으로 .venv를 준비하세요.'
         )
     full_version = sys.version if sys_version is None else sys_version
+    summary = (full_version.splitlines() or [''])[0] or '<empty>'
     expected_build = EXPECTED_PYTHON_BUILD_SIGNATURES.get(expected)
-    ci_build_matched = True if expected_build is None else (expected_build in full_version)
+    if expected_build is None:
+        if not allow_non_ci_build:
+            raise ValueError(
+                f'Python {expected}에 등록된 CI 공식 빌드 시그니처가 없습니다. '
+                'EXPECTED_PYTHON_BUILD_SIGNATURES를 갱신하거나, 비상 전체 설치 전용 발행이면 -AllowDifferentPythonBuild를 지정하세요.'
+            )
+        ci_build_matched = False
+    else:
+        ci_build_matched = expected_build in full_version
     if not ci_build_matched and not allow_non_ci_build:
         raise ValueError(
-            f'Python {expected} 배포본이 CI 공식 python.org 빌드({expected_build})와 다릅니다: {full_version.splitlines()[0]}. '
+            f'Python {expected} 배포본이 CI 공식 python.org 빌드({expected_build})와 다릅니다: {summary}. '
             'uv 관리 배포본 등은 runtime_fingerprint가 달라 패치 호환이 끊깁니다. '
             '공식 python.org 3.10.11을 사용하거나, 비상 전체 설치 전용 발행이면 -AllowDifferentPythonBuild를 지정하세요.'
         )
@@ -212,20 +221,30 @@ def check_release_absent(repository: str, tag: str, *, api=gh_api, include_draft
         raise ValueError(f'이미 있는 Release입니다: {tag}')
     if include_drafts:
         releases_data = api(f'repos/{repository}/releases?per_page=100', paginate=True)
-        parsed = json.loads(releases_data) if releases_data else []
+        if not releases_data or not releases_data.strip():
+            raise ValueError('Invalid GitHub releases response format: empty payload')
+        parsed = json.loads(releases_data)
         if not isinstance(parsed, list):
             raise ValueError('Invalid GitHub releases response format: expected JSON list')
-        releases = []
-        for item in parsed:
-            if isinstance(item, list):
-                if not all(isinstance(entry, dict) for entry in item):
-                    raise ValueError('Invalid GitHub releases page format: expected list of objects')
-                releases.extend(item)
-            elif isinstance(item, dict):
-                releases.append(item)
+        if parsed:
+            all_pages = all(isinstance(item, list) for item in parsed)
+            all_objects = all(isinstance(item, dict) for item in parsed)
+            if not all_pages and not all_objects:
+                raise ValueError('Invalid GitHub releases entry format: expected uniform list of objects or pages')
+            releases = []
+            if all_pages:
+                for page in parsed:
+                    if not all(isinstance(entry, dict) for entry in page):
+                        raise ValueError('Invalid GitHub releases page format: expected list of objects')
+                    releases.extend(page)
             else:
-                raise ValueError('Invalid GitHub releases entry format: expected object or page list')
-        if any(entry.get('tag_name') == tag for entry in releases):
+                releases = parsed
+        else:
+            releases = []
+        for entry in releases:
+            if not isinstance(entry.get('tag_name'), str):
+                raise ValueError('Invalid GitHub releases entry format: missing string tag_name')
+        if any(entry['tag_name'] == tag for entry in releases):
             raise ValueError(f'이미 있는 Release(초안 포함)입니다: {tag}')
     return {'repository': repository, 'tag': tag, 'absent': True, 'checked_drafts': include_drafts}
 

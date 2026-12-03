@@ -10,6 +10,8 @@ Inno Setup 6.5.4는 2025-09-24 공개된 고정 버전입니다.
 
 ```powershell
 uv sync --frozen --inexact --python 3.10.11 --link-mode hardlink --extra build
+# 공식 python.org 3.10.11(CI와 동일 지문)을 강제할 때:
+# uv sync --frozen --inexact --python 3.10.11 --python-preference only-system --link-mode hardlink --extra build
 winget install --id JRSoftware.InnoSetup --version 6.5.4 --exact --source winget --silent --accept-package-agreements --accept-source-agreements
 powershell -ExecutionPolicy Bypass -File scripts/build.ps1
 ```
@@ -170,7 +172,7 @@ $KeyPath = Join-Path $env:APPDATA 'my-video-manager/release-keys/update-ed25519.
 
 GitHub Actions를 쓸 수 없는 비상 상황이나 로컬 `-DryRun -Build` 리허설에는 기존 `scripts/release.ps1`을 그대로 사용할 수 있습니다. Git for Windows, GitHub CLI의 `gh auth login`, `uv`,
 "설치 파일 만들기"의 빌드 extra 설치까지 먼저 마쳐야 합니다.
-`release.ps1`은 의존성을 설치하지 않고 `build.ps1`을 호출하되, 실행 전 `.venv`의 Python 패치 버전(`.python-version`의 `3.10.11`)과 **CI 공식 python.org 빌드 시그니처(`tags/v3.10.11:7d4cc5a`)** 일치 여부를 함께 검증합니다. uv 관리 `3.10.11`(`python-build-standalone`)은 `sys.version`과 OpenSSL DLL이 달라 CI와 `runtime_fingerprint`가 갈리므로 기본으로 차단되며, 비상 상황에서 전체 설치 전용으로 발행해야 한다면 `-AllowDifferentPythonBuild`를 명시해 진행합니다(이 경우 `release_metadata.py plan`이 지문 불일치를 자동 감지해 패치를 제외하고 전체 설치만 발행합니다).
+`release.ps1`은 의존성을 설치하지 않고 `build.ps1`을 호출하되, 실행 전 `.venv`의 Python 패치 버전(`.python-version`의 `3.10.11`)과 **CI 공식 python.org 빌드 시그니처(`tags/v3.10.11:7d4cc5a`)** 일치 여부를 함께 검증합니다. `uv`는 기본으로 uv 관리 `3.10.11`(`python-build-standalone`)을 내려받는데, 이 배포본은 `sys.version`과 OpenSSL DLL이 달라 CI와 `runtime_fingerprint`가 갈리므로 기본으로 차단됩니다. CI와 같은 지문으로 비상 발행하려면 공식 python.org `3.10.11`에 `--python-preference only-system`(또는 `python.exe` 경로)으로 `.venv`를 준비하고, 불가피하게 비공식 배포본으로 비상 발행해야 한다면 `-AllowDifferentPythonBuild`를 명시합니다(이 옵션을 주면 `release.ps1`이 이전 지문을 비워 패치 생성·업로드를 강제로 비활성화하고 전체 설치 전용으로 발행합니다).
 `main`에서만 실행하며 작업 트리가 깨끗하고 `main`, `origin/main`, 실제 원격 main이 모두 같아야 합니다. 기존 로컬/원격 태그나 GitHub Release가 있으면 멈춥니다.
 실제 발행 시에는 `pyproject.toml` 버전 갱신과 함께 `uv lock`으로 `uv.lock`을 동기화해 두 파일을 한 커밋에 포함하며, 커밋·push 전 실패 시 스크립트가 수정한 내용과 일치하는 범위만 안전하게 원복합니다.
 (비상 발행은 태그를 push한 뒤 `gh release create`를 호출하므로 태그 push 시점에 `release.yml`도 트리거됩니다. `release.ps1`이 Release를 먼저 만들었으면 `preflight`가 즉시 차단하고, 그사이 실행되더라도 `build-and-release` 잡은 `release` Environment의 Required reviewers 승인과 `--include-drafts` 중복 검사에 가로막혀 중복 발행을 방지합니다.)

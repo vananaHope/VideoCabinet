@@ -228,12 +228,60 @@ def decode_pem_secret(raw: str) -> bytes:
     return parsed
 
 
+def _read_der_tlv(data: bytes, offset: int) -> tuple[int, bytes, int]:
+    if offset >= len(data):
+        raise ValueError('Truncated ASN.1 DER data')
+    tag = data[offset]
+    offset += 1
+    if offset >= len(data):
+        raise ValueError('Truncated ASN.1 DER length')
+    first = data[offset]
+    offset += 1
+    if first & 0x80 == 0:
+        length = first
+    else:
+        count = first & 0x7F
+        if count == 0 or offset + count > len(data):
+            raise ValueError('Invalid ASN.1 DER length')
+        length = int.from_bytes(data[offset:offset + count], 'big')
+        offset += count
+    end = offset + length
+    if end > len(data):
+        raise ValueError('ASN.1 DER value exceeds buffer')
+    return tag, data[offset:end], end
+
+
+def _validate_encrypted_pkcs8_der(pem_bytes: bytes) -> None:
+    lines = [line for line in pem_bytes.decode('ascii').splitlines() if not line.startswith('-----')]
+    der = base64.b64decode(''.join(lines), validate=True)
+    outer_tag, outer_body, outer_end = _read_der_tlv(der, 0)
+    if outer_tag != 0x30 or outer_end != len(der):
+        raise ValueError('Encrypted PKCS8 PEM must be a single ASN.1 SEQUENCE')
+    alg_tag, alg_body, pos = _read_der_tlv(outer_body, 0)
+    if alg_tag != 0x30 or not alg_body:
+        raise ValueError('Encrypted PKCS8 PEM is missing AlgorithmIdentifier')
+    ct_tag, ct_body, end = _read_der_tlv(outer_body, pos)
+    if ct_tag != 0x04 or not ct_body or end != len(outer_body):
+        raise ValueError('Encrypted PKCS8 PEM has empty or malformed ciphertext')
+
+
 def _is_encrypted_pkcs8_pem(pem_bytes: bytes) -> bool:
-    """Use cryptography parsing (not header labels alone) to verify encryption and validity."""
+    """Use cryptography + ASN.1 DER parsing (not header labels alone) to verify encryption and validity."""
     try:
         serialization.load_pem_private_key(pem_bytes, password=None)
     except TypeError:
-        return b'-----BEGIN ENCRYPTED PRIVATE KEY-----' in pem_bytes
+        if b'-----BEGIN ENCRYPTED PRIVATE KEY-----' not in pem_bytes:
+            raise ValueError('Signing key secret is not a valid PKCS8 PEM private key') from None
+        _validate_encrypted_pkcs8_der(pem_bytes)
+        try:
+            serialization.load_pem_private_key(pem_bytes, password=b'\x00')
+        except UnsupportedAlgorithm:
+            raise ValueError('Signing key secret uses an unsupported encryption algorithm') from None
+        except ValueError as exc:
+            message = str(exc)
+            if 'Could not deserialize' in message or 'ASN.1' in message:
+                raise ValueError('Signing key secret has malformed PKCS8 ASN.1 structure') from None
+        return True
     except (ValueError, UnsupportedAlgorithm):
         raise ValueError('Signing key secret is not a valid PKCS8 PEM private key') from None
     return False
