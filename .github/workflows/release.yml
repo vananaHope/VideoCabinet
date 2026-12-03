@@ -1,0 +1,347 @@
+# VideoCabinet 공식 릴리스 워크플로우.
+# - main에 버전 범프 PR을 머지한 뒤 vX.Y.Z 태그를 푸시하면 전체 검증·빌드·서명 후 Draft Release를 생성한다.
+# - workflow_dispatch(dry_run: true 기본)는 release Environment 승인·시크릿 없이 빌드·검증·Artifact 업로드만 리허설한다.
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*.*.*'
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: '드라이런 리허설(서명·GitHub Release 생성 없이 빌드·검증·Artifact 업로드만 실행)'
+        type: boolean
+        required: false
+        default: true
+      version:
+        description: '드라이런 테스트 버전(X.Y.Z, 비워 두면 pyproject.toml 버전 사용)'
+        type: string
+        required: false
+        default: ''
+      skip_tests:
+        description: '긴급 시 10-shard Windows 테스트 생략(태그 푸시에서는 항상 실행)'
+        type: boolean
+        required: false
+        default: false
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  preflight:
+    name: preflight · frontend
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    outputs:
+      mode: ${{ steps.check.outputs.mode }}
+      version: ${{ steps.check.outputs.version }}
+      tag: ${{ steps.check.outputs.tag }}
+      repository: ${{ steps.check.outputs.repository }}
+      run_tests: ${{ steps.check.outputs.run_tests }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: 릴리스 사전 검증
+        id: check
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          EVENT_NAME: ${{ github.event_name }}
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_DRY_RUN: ${{ inputs.dry_run }}
+          INPUT_VERSION: ${{ inputs.version }}
+          INPUT_SKIP_TESTS: ${{ inputs.skip_tests }}
+        run: |
+          set -euo pipefail
+          if ! git rev-parse --verify --quiet refs/remotes/origin/main >/dev/null; then
+            git fetch --no-tags origin refs/heads/main:refs/remotes/origin/main
+          fi
+          OUTPUT="$(PYTHONPATH=src python3 scripts/release_metadata.py ci-preflight \
+            --event-name "$EVENT_NAME" \
+            --ref-type "$REF_TYPE" \
+            --ref-name "$REF_NAME" \
+            --dry-run "$INPUT_DRY_RUN" \
+            --input-version "$INPUT_VERSION" \
+            --skip-tests "$INPUT_SKIP_TESTS")"
+          python3 - "$OUTPUT" <<'PY' >> "$GITHUB_OUTPUT"
+          import json, sys
+          data = json.loads(sys.argv[1])
+          print(f"mode={data['mode']}")
+          print(f"version={data['version']}")
+          print(f"tag={data['tag']}")
+          print(f"repository={data['repository']}")
+          print(f"run_tests={'true' if data['run_tests'] else 'false'}")
+          PY
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: frontend lint · typecheck
+        working-directory: frontend
+        run: |
+          npm ci --no-audit --no-fund
+          npm run lint
+          npm run typecheck
+
+  test:
+    name: Windows tests
+    needs: [preflight]
+    if: needs.preflight.outputs.run_tests == 'true'
+    permissions:
+      contents: read
+    uses: ./.github/workflows/windows-tests.yml
+
+  build-dry-run:
+    name: build (dry-run)
+    needs: [preflight, test]
+    if: >-
+      always() &&
+      !cancelled() &&
+      needs.preflight.result == 'success' &&
+      (needs.test.result == 'success' || (needs.test.result == 'skipped' && needs.preflight.outputs.run_tests != 'true')) &&
+      needs.preflight.outputs.mode == 'dry-run'
+    runs-on: windows-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    env:
+      PYTHONUTF8: '1'
+      PYTHONIOENCODING: utf-8
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Windows 빌드 환경 준비
+        id: setup
+        uses: ./.github/actions/setup-windows-build
+
+      - name: 드라이런 빌드·검증 실행
+        id: build
+        uses: ./.github/actions/run-release-build
+        with:
+          version: ${{ needs.preflight.outputs.version }}
+          repository: ${{ needs.preflight.outputs.repository }}
+          inno_compiler: ${{ steps.setup.outputs.inno_compiler }}
+          dry_run: 'true'
+
+      - name: 작업 트리 오염 확인 및 아티팩트 스테이징
+        shell: pwsh
+        env:
+          INSTALLER_PATH: ${{ steps.build.outputs.installer_path }}
+          CHECKSUM_PATH: ${{ steps.build.outputs.checksum_path }}
+          PATCH_PATH: ${{ steps.build.outputs.patch_path }}
+          NOTES_PATH: ${{ steps.build.outputs.notes_path }}
+          FINGERPRINT_PATH: ${{ steps.build.outputs.fingerprint_path }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if (git status --porcelain --untracked-files=all) {
+              throw '빌드가 추적 대상 파일을 변경했습니다.'
+          }
+          $Stage = 'dist/release-artifacts'
+          if (Test-Path -LiteralPath $Stage) { Remove-Item -LiteralPath $Stage -Recurse -Force }
+          New-Item -ItemType Directory -Force -Path $Stage | Out-Null
+          foreach ($File in @($env:INSTALLER_PATH, $env:CHECKSUM_PATH, $env:NOTES_PATH, $env:FINGERPRINT_PATH)) {
+              Copy-Item -LiteralPath $File -Destination $Stage
+          }
+          if ($env:PATCH_PATH) {
+              Copy-Item -LiteralPath $env:PATCH_PATH -Destination $Stage
+          }
+
+      - name: 드라이런 산출물 업로드
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-dry-run-${{ needs.preflight.outputs.version }}
+          path: dist/release-artifacts/
+          retention-days: 7
+          if-no-files-found: error
+
+  build-and-release:
+    name: build · sign · draft release
+    needs: [preflight, test]
+    if: >-
+      always() &&
+      !cancelled() &&
+      needs.preflight.result == 'success' &&
+      (needs.test.result == 'success' || (needs.test.result == 'skipped' && needs.preflight.outputs.run_tests != 'true')) &&
+      needs.preflight.outputs.mode == 'release'
+    runs-on: windows-latest
+    environment: release
+    timeout-minutes: 60
+    permissions:
+      contents: write
+    env:
+      PYTHONUTF8: '1'
+      PYTHONIOENCODING: utf-8
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Windows 빌드 환경 준비
+        id: setup
+        uses: ./.github/actions/setup-windows-build
+
+      - name: 동일 태그 초안·정식 Release 중복 확인
+        shell: pwsh
+        env:
+          RELEASE_REPOSITORY: ${{ needs.preflight.outputs.repository }}
+          RELEASE_TAG: ${{ needs.preflight.outputs.tag }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          .venv/Scripts/python.exe -X utf8 scripts/release_metadata.py check-release-absent --repository $env:RELEASE_REPOSITORY --tag $env:RELEASE_TAG --include-drafts | Out-Null
+          if ($LASTEXITCODE -ne 0) { throw "동일 태그 Release 중복 확인 실패 ($LASTEXITCODE)" }
+
+      - name: 임시 Ed25519 서명 키 준비 및 Windows ACL 제한
+        id: signing_key
+        shell: pwsh
+        env:
+          MVM_UPDATE_SIGNING_KEY_PEM: ${{ secrets.UPDATE_SIGNING_KEY_PEM }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $KeyDir = Join-Path $env:RUNNER_TEMP 'mvm-keys'
+          if (Test-Path -LiteralPath $KeyDir) { Remove-Item -LiteralPath $KeyDir -Recurse -Force }
+          $KeyFile = Join-Path $KeyDir 'update-ed25519.pem'
+          $Output = (.venv/Scripts/python.exe -X utf8 scripts/release_metadata.py prepare-key --private-key $KeyFile) -join "`n"
+          if ($LASTEXITCODE -ne 0) { throw "서명 키 준비 실패 ($LASTEXITCODE)" }
+          $Info = $Output | ConvertFrom-Json
+          "key_path=$($Info.path)" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+
+      - name: 서명 키 사전 검증 (앱 공개 키 일치)
+        shell: pwsh
+        env:
+          SIGNING_KEY_PATH: ${{ steps.signing_key.outputs.key_path }}
+          MVM_UPDATE_SIGNING_PASSWORD: ${{ secrets.UPDATE_SIGNING_PASSWORD }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          .venv/Scripts/python.exe -X utf8 scripts/release_metadata.py preflight --private-key $env:SIGNING_KEY_PATH | Out-Null
+          if ($LASTEXITCODE -ne 0) { throw "서명 키 사전 검증 실패 ($LASTEXITCODE)" }
+
+      - name: 릴리스 빌드·검증 실행
+        id: build
+        uses: ./.github/actions/run-release-build
+        with:
+          version: ${{ needs.preflight.outputs.version }}
+          repository: ${{ needs.preflight.outputs.repository }}
+          inno_compiler: ${{ steps.setup.outputs.inno_compiler }}
+          dry_run: 'false'
+
+      - name: 업데이트 매니페스트 및 Ed25519 서명 생성
+        id: sign
+        shell: pwsh
+        env:
+          RELEASE_VERSION: ${{ needs.preflight.outputs.version }}
+          SIGNING_KEY_PATH: ${{ steps.signing_key.outputs.key_path }}
+          MVM_UPDATE_SIGNING_PASSWORD: ${{ secrets.UPDATE_SIGNING_PASSWORD }}
+          INSTALLER_PATH: ${{ steps.build.outputs.installer_path }}
+          PATCH_PATH: ${{ steps.build.outputs.patch_path }}
+          FINGERPRINT_PATH: ${{ steps.build.outputs.fingerprint_path }}
+          PREVIOUS_FINGERPRINT: ${{ steps.build.outputs.previous_fingerprint }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $ManifestPath = "dist/installer/$($env:RELEASE_VERSION)/update-manifest.json"
+          $SignaturePath = "$ManifestPath.sig"
+          $SignArgs = @(
+              'scripts/release_metadata.py', 'sign',
+              '--private-key', $env:SIGNING_KEY_PATH,
+              '--version', $env:RELEASE_VERSION,
+              '--runtime-fingerprint', $env:FINGERPRINT_PATH,
+              '--full', $env:INSTALLER_PATH,
+              '--output', $ManifestPath
+          )
+          if ($env:PREVIOUS_FINGERPRINT) { $SignArgs += @('--previous-fingerprint', $env:PREVIOUS_FINGERPRINT) }
+          if ($env:PATCH_PATH) { $SignArgs += @('--patch', $env:PATCH_PATH) }
+          & .venv/Scripts/python.exe -X utf8 @SignArgs | Out-Null
+          if ($LASTEXITCODE -ne 0) { throw "매니페스트 서명 생성 실패 ($LASTEXITCODE)" }
+          "manifest_path=$ManifestPath" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+          "signature_path=$SignaturePath" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+
+      - name: 임시 서명 키 디렉터리 강제 삭제
+        if: always()
+        shell: pwsh
+        run: |
+          $KeyDir = Join-Path $env:RUNNER_TEMP 'mvm-keys'
+          if (Test-Path -LiteralPath $KeyDir) {
+              Remove-Item -LiteralPath $KeyDir -Recurse -Force
+          }
+
+      - name: 작업 트리 오염 확인 및 아티팩트 스테이징
+        shell: pwsh
+        env:
+          INSTALLER_PATH: ${{ steps.build.outputs.installer_path }}
+          CHECKSUM_PATH: ${{ steps.build.outputs.checksum_path }}
+          PATCH_PATH: ${{ steps.build.outputs.patch_path }}
+          NOTES_PATH: ${{ steps.build.outputs.notes_path }}
+          FINGERPRINT_PATH: ${{ steps.build.outputs.fingerprint_path }}
+          MANIFEST_PATH: ${{ steps.sign.outputs.manifest_path }}
+          SIGNATURE_PATH: ${{ steps.sign.outputs.signature_path }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if (git status --porcelain --untracked-files=all) {
+              throw '빌드가 추적 대상 파일을 변경했습니다. Release 생성을 중단합니다.'
+          }
+          $Stage = 'dist/release-artifacts'
+          if (Test-Path -LiteralPath $Stage) { Remove-Item -LiteralPath $Stage -Recurse -Force }
+          New-Item -ItemType Directory -Force -Path $Stage | Out-Null
+          foreach ($File in @(
+              $env:INSTALLER_PATH, $env:CHECKSUM_PATH, $env:MANIFEST_PATH,
+              $env:SIGNATURE_PATH, $env:NOTES_PATH, $env:FINGERPRINT_PATH
+          )) {
+              Copy-Item -LiteralPath $File -Destination $Stage
+          }
+          if ($env:PATCH_PATH) {
+              Copy-Item -LiteralPath $env:PATCH_PATH -Destination $Stage
+          }
+
+      - name: 릴리스 산출물 백업 업로드
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-assets-${{ needs.preflight.outputs.version }}
+          path: dist/release-artifacts/
+          retention-days: 14
+          if-no-files-found: error
+
+      - name: Draft GitHub Release 생성
+        shell: pwsh
+        env:
+          RELEASE_REPOSITORY: ${{ needs.preflight.outputs.repository }}
+          RELEASE_TAG: ${{ needs.preflight.outputs.tag }}
+          INSTALLER_PATH: ${{ steps.build.outputs.installer_path }}
+          CHECKSUM_PATH: ${{ steps.build.outputs.checksum_path }}
+          PATCH_PATH: ${{ steps.build.outputs.patch_path }}
+          MANIFEST_PATH: ${{ steps.sign.outputs.manifest_path }}
+          SIGNATURE_PATH: ${{ steps.sign.outputs.signature_path }}
+          NOTES_PATH: ${{ steps.build.outputs.notes_path }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $Assets = @(
+              $env:INSTALLER_PATH,
+              $env:CHECKSUM_PATH,
+              $env:MANIFEST_PATH,
+              $env:SIGNATURE_PATH
+          )
+          if ($env:PATCH_PATH) { $Assets += $env:PATCH_PATH }
+          & gh release create $env:RELEASE_TAG @Assets `
+            --repo "github.com/$($env:RELEASE_REPOSITORY)" `
+            --draft `
+            --verify-tag `
+            --title "$($env:RELEASE_TAG) 릴리스" `
+            --notes-file $env:NOTES_PATH
+          if ($LASTEXITCODE -ne 0) {
+              throw "Draft Release 생성 실패 ($LASTEXITCODE)"
+          }

@@ -5,6 +5,7 @@ import getpass
 import json
 import os
 from pathlib import Path
+import re
 import sys
 import subprocess
 
@@ -14,7 +15,13 @@ from cryptography.exceptions import UnsupportedAlgorithm
 
 
 PASSWORD_ENV = 'MVM_UPDATE_SIGNING_PASSWORD'
+KEY_PEM_ENV = 'MVM_UPDATE_SIGNING_KEY_PEM'
 REPOSITORY_ROOT = Path(__file__).resolve().parents[1]
+_PKCS8_PEM_RE = re.compile(
+    r'\A-----BEGIN (?P<kind>ENCRYPTED PRIVATE KEY|PRIVATE KEY)-----\n'
+    r'(?P<body>(?:[A-Za-z0-9+/=]+\n)+)'
+    r'-----END (?P=kind)-----\Z'
+)
 
 
 def windows_acl(path: Path, *, run=subprocess.run) -> dict:
@@ -188,6 +195,66 @@ def signing_password(*, confirm: bool = False) -> bytes:
     if confirm and password != getpass.getpass('Confirm signing key password: '):
         raise ValueError('Signing key passwords do not match')
     return password.encode('utf-8')
+
+
+def _normalize_pkcs8_pem(text: str) -> bytes | None:
+    normalized = text.replace('\r\n', '\n').replace('\r', '\n').strip()
+    match = _PKCS8_PEM_RE.fullmatch(normalized)
+    if not match:
+        return None
+    body = match.group('body').replace('\n', '')
+    try:
+        base64.b64decode(body, validate=True)
+    except ValueError:
+        return None
+    return (normalized + '\n').encode('ascii')
+
+
+def decode_pem_secret(raw: str) -> bytes:
+    """Decode raw PKCS8 PEM or base64-encoded PKCS8 PEM without echoing secret text."""
+    if not isinstance(raw, str) or not raw.strip():
+        raise ValueError('Signing key secret is empty')
+    direct = _normalize_pkcs8_pem(raw)
+    if direct is not None:
+        return direct
+    compact = re.sub(r'\s+', '', raw)
+    try:
+        decoded = base64.b64decode(compact, validate=True).decode('ascii')
+    except (ValueError, UnicodeDecodeError):
+        raise ValueError('Signing key secret must be a PKCS8 PEM or base64-encoded PKCS8 PEM') from None
+    parsed = _normalize_pkcs8_pem(decoded)
+    if parsed is None:
+        raise ValueError('Signing key secret must contain a valid PKCS8 PEM private key') from None
+    return parsed
+
+
+def materialize_signing_key(path: Path, raw_secret: str, *, restrict=restrict_key_directory,
+                            check_dir=check_key_directory_acl, check_file=check_key_acl) -> dict:
+    """Write a CI signing key outside repositories with private Windows ACLs enforced."""
+    pem_bytes = decode_pem_secret(raw_secret)
+    target = private_key_path(path)
+    if target.exists():
+        raise FileExistsError(f'Private key already exists: {target}')
+    target.parent.mkdir(parents=True, exist_ok=True)
+    restrict(target.parent)
+    check_dir(target)
+    fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, 'O_BINARY', 0), 0o600)
+    try:
+        with os.fdopen(fd, 'wb') as output:
+            output.write(pem_bytes)
+    except BaseException:
+        target.unlink(missing_ok=True)
+        raise
+    try:
+        check_file(target)
+    except BaseException:
+        target.unlink(missing_ok=True)
+        raise
+    return {
+        'path': str(target),
+        'encrypted': b'-----BEGIN ENCRYPTED PRIVATE KEY-----' in pem_bytes,
+        'acl': 'verified',
+    }
 
 
 def load_signing_key(path: Path) -> Ed25519PrivateKey:

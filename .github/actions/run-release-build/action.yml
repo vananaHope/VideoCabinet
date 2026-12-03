@@ -1,0 +1,135 @@
+name: Run VideoCabinet release build
+description: 이전 정식 Release 조회, build.ps1 전체 빌드, 패치 실설치 회귀 검증, 조건부 패치 빌드, 체크섬·릴리스 노트 생성을 수행한다.
+
+inputs:
+  version:
+    description: 릴리스 버전 (X.Y.Z)
+    required: true
+  repository:
+    description: Release 저장소 (owner/name)
+    required: true
+  inno_compiler:
+    description: ISCC.exe 경로
+    required: true
+  dry_run:
+    description: 드라이런 여부 ('true' 또는 'false')
+    required: true
+
+outputs:
+  previous_fingerprint:
+    description: 검증된 이전 정식 Release의 런타임 지문 (없으면 빈 문자열)
+    value: ${{ steps.previous.outputs.previous_fingerprint }}
+  patch_available:
+    description: 패치 생성 여부 ('true' 또는 'false')
+    value: ${{ steps.patch.outputs.patch_available }}
+  installer_path:
+    description: 전체 설치 파일 경로
+    value: ${{ steps.assets.outputs.installer_path }}
+  checksum_path:
+    description: SHA-256 체크섬 파일 경로
+    value: ${{ steps.assets.outputs.checksum_path }}
+  patch_path:
+    description: 조건부 패치 설치 파일 경로 (없으면 빈 문자열)
+    value: ${{ steps.patch.outputs.patch_path }}
+  notes_path:
+    description: 릴리스 노트 파일 경로
+    value: ${{ steps.assets.outputs.notes_path }}
+  fingerprint_path:
+    description: 번들 runtime-fingerprint.json 경로
+    value: ${{ steps.assets.outputs.fingerprint_path }}
+
+runs:
+  using: composite
+  steps:
+    - name: 이전 정식 Release 지문 조회
+      id: previous
+      shell: pwsh
+      env:
+        RELEASE_REPOSITORY: ${{ inputs.repository }}
+        RELEASE_VERSION: ${{ inputs.version }}
+        RELEASE_DRY_RUN: ${{ inputs.dry_run }}
+      run: |
+        $ErrorActionPreference = 'Stop'
+        $ArgsList = @('scripts/release_metadata.py', 'previous', '--repository', $env:RELEASE_REPOSITORY, '--version', $env:RELEASE_VERSION)
+        if ($env:RELEASE_DRY_RUN -eq 'true') { $ArgsList += '--allow-equal-version' }
+        $Raw = (& .venv/Scripts/python.exe -X utf8 @ArgsList) -join "`n"
+        if ($LASTEXITCODE -ne 0) { throw "이전 Release 조회 실패 ($LASTEXITCODE)" }
+        $Prev = $Raw | ConvertFrom-Json
+        Write-Host "이전 Release: $($Prev.tag), $($Prev.reason)"
+        $Fingerprint = if ($Prev.runtime_fingerprint) { $Prev.runtime_fingerprint } else { '' }
+        "previous_fingerprint=$Fingerprint" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+
+    - name: 전체 설치 파일 빌드 및 번들 검증
+      shell: pwsh
+      env:
+        RELEASE_VERSION: ${{ inputs.version }}
+        INNO_COMPILER: ${{ inputs.inno_compiler }}
+      run: |
+        $ErrorActionPreference = 'Stop'
+        & scripts/build.ps1 -Version $env:RELEASE_VERSION -InnoCompiler $env:INNO_COMPILER
+        if ($LASTEXITCODE -ne 0) { throw "build.ps1 실패 ($LASTEXITCODE)" }
+        $Installer = "dist/installer/MyVideoManager-Setup-$($env:RELEASE_VERSION).exe"
+        if (-not (Test-Path -LiteralPath $Installer -PathType Leaf)) {
+            throw "설치 파일이 없습니다: $Installer"
+        }
+
+    - name: 패치 실설치·거부 회귀 검증
+      shell: pwsh
+      run: |
+        $ErrorActionPreference = 'Stop'
+        .venv/Scripts/python.exe -m pytest tests/test_patch_installer.py -q -rs
+        if ($LASTEXITCODE -ne 0) { throw "test_patch_installer.py 실패 ($LASTEXITCODE)" }
+
+    - name: 패치 판정 및 조건부 패치 빌드
+      id: patch
+      shell: pwsh
+      env:
+        RELEASE_VERSION: ${{ inputs.version }}
+        INNO_COMPILER: ${{ inputs.inno_compiler }}
+        PREVIOUS_FINGERPRINT: ${{ steps.previous.outputs.previous_fingerprint }}
+      run: |
+        $ErrorActionPreference = 'Stop'
+        $PlanArgs = @('scripts/release_metadata.py', 'plan', '--directory', 'dist/my-video-manager')
+        if ($env:PREVIOUS_FINGERPRINT) {
+            $PlanArgs += @('--previous-fingerprint', $env:PREVIOUS_FINGERPRINT)
+        }
+        $PlanRaw = (& .venv/Scripts/python.exe -X utf8 @PlanArgs) -join "`n"
+        if ($LASTEXITCODE -ne 0) { throw "패치 판정 실패 ($LASTEXITCODE)" }
+        $Plan = $PlanRaw | ConvertFrom-Json
+        Write-Host "패치 가능: $($Plan.patch_available) — $($Plan.reason)"
+        if ($Plan.patch_available) {
+            & scripts/build.ps1 -Version $env:RELEASE_VERSION -SkipPyInstaller -PatchOnly -InnoCompiler $env:INNO_COMPILER
+            if ($LASTEXITCODE -ne 0) { throw "패치 빌드 실패 ($LASTEXITCODE)" }
+            $PatchPath = "dist/installer/MyVideoManager-Patch-$($env:RELEASE_VERSION).exe"
+            if (-not (Test-Path -LiteralPath $PatchPath -PathType Leaf)) {
+                throw "패치 설치 파일이 없습니다: $PatchPath"
+            }
+            "patch_available=true" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+            "patch_path=$PatchPath" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+        } else {
+            "patch_available=false" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+            "patch_path=" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+        }
+
+    - name: SHA-256 체크섬 및 릴리스 노트 생성
+      id: assets
+      shell: pwsh
+      env:
+        RELEASE_VERSION: ${{ inputs.version }}
+        PATCH_AVAILABLE: ${{ steps.patch.outputs.patch_available }}
+      run: |
+        $ErrorActionPreference = 'Stop'
+        $Installer = "dist/installer/MyVideoManager-Setup-$($env:RELEASE_VERSION).exe"
+        $Checksum = "$Installer.sha256"
+        $NotesPath = "dist/installer/release-notes-$($env:RELEASE_VERSION).md"
+        $FingerprintPath = 'dist/my-video-manager/runtime-fingerprint.json'
+        .venv/Scripts/python.exe -X utf8 scripts/release_metadata.py checksum --file $Installer --output $Checksum | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw "체크섬 생성 실패 ($LASTEXITCODE)" }
+        $NotesArgs = @('scripts/release_metadata.py', 'notes', '--version', $env:RELEASE_VERSION, '--output', $NotesPath)
+        $NotesArgs += if ($env:PATCH_AVAILABLE -eq 'true') { '--patch-available' } else { '--full-install-only' }
+        .venv/Scripts/python.exe -X utf8 @NotesArgs | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw "릴리스 노트 생성 실패 ($LASTEXITCODE)" }
+        "installer_path=$Installer" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+        "checksum_path=$Checksum" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+        "notes_path=$NotesPath" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+        "fingerprint_path=$FingerprintPath" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append

@@ -116,9 +116,6 @@ try {
     if (-not $VersionMatch.Success) { throw 'pyproject.toml의 project.version을 찾을 수 없습니다.' }
     $CurrentVersion = $VersionMatch.Groups['version'].Value
     if ([version]$Version -le [version]$CurrentVersion) { throw '현재 버전보다 큰 새 버전을 지정하세요.' }
-    $MergedTags = Get-Git @('tag', '--merged', 'HEAD', '--sort=-version:refname', '--list', 'v[0-9]*')
-    $PreviousTag = ($MergedTags -split "`n")[0]
-    $Range = if ($PreviousTag) { "${PreviousTag}..HEAD" } else { 'HEAD' }
     $CommitMessage = "버전 $Version 릴리스 준비"
     $Installer = Join-Path (Get-Location) "dist/installer/MyVideoManager-Setup-$Version.exe"
     $Checksum = "$Installer.sha256"
@@ -142,11 +139,6 @@ try {
         }
     }
     $Previous = Get-Metadata @('previous', '--repository', $Repository, '--version', $Version)
-    $FullInstallNote = '이번 버전은 전체 설치 파일로 한 번 설치해야 합니다. 이후 런타임 지문이 같은 버전부터 패치를 사용할 수 있습니다.'
-    # 이름이 바뀐 첫 Release에만 넣는다. 이 Release를 발행한 뒤 $RenameNote·$IncludeRenameNote 선언,
-    # 이를 쓰는 DryRun·노트 분기, tests/test_release_script.py의 이름 안내 단언, docs/release.md의 이 문서 문단을 함께 지운다.
-    $RenameNote = '이번 버전부터 앱 이름이 My Video Manager에서 **VideoCabinet**으로 바뀌었습니다. 라이브러리·설정 데이터와 설치 위치는 그대로이므로 다시 설정하거나 옮길 필요가 없습니다.'
-    $IncludeRenameNote = $true
 
     # 발행 전 전체 테스트. 아직 아무것도 바꾸지 않았으므로 실패해도 복구할 상태가 없다.
     # -DryRun만 주면 계획 확인이라 건너뛰고, -DryRun -Build 리허설은 실제 발행처럼 실행한다.
@@ -167,18 +159,18 @@ try {
         Write-Host "계획: pyproject.toml 버전 $CurrentVersion -> $Version, 커밋: $CommitMessage"
         Write-Host "계획: 태그 $Tag 생성, origin에 main과 태그 push, 설치 파일·SHA-256·매니페스트·서명을 Release 저장소 $Repository에 게시"
         Write-Host '실제 발행 시 서명 키 필요: 앱 내장 공개 키 일치 검사 필수 (DryRun은 개인 키를 읽거나 암호를 묻지 않음).'
-        Write-Host "릴리스 노트 (기준: $Range):"
-        Get-Git @('-c', 'i18n.logOutputEncoding=utf-8', 'log', '--reverse', '--format=%s', $Range) | Write-Host
-        Write-Host $CommitMessage
+        $NotesPreview = Get-Metadata @('notes', '--version', $Version, '--extra-subject', $CommitMessage)
+        Write-Host "릴리스 노트 (기준: $($NotesPreview.range)):"
+        foreach ($Subject in $NotesPreview.subjects) { Write-Host $Subject }
         if ($Build) {
             & "$PSScriptRoot/build.ps1" -Version $Version
             if ($LASTEXITCODE -ne 0) { throw 'dry-run 빌드에 실패했습니다.' }
         }
         $Plan = Get-PatchPlan
         Show-AssetPlan $Plan
-        if ($IncludeRenameNote) { Write-Host "릴리스 노트 안내: $RenameNote" }
-        if ($null -eq $Plan.patch_available) { Write-Host "패치 불가 판정 시 릴리스 노트 안내: $FullInstallNote" }
-        elseif (-not $Plan.patch_available) { Write-Host "릴리스 노트 안내: $FullInstallNote" }
+        if ($NotesPreview.include_rename_note) { Write-Host "릴리스 노트 안내: $($NotesPreview.rename_note)" }
+        if ($null -eq $Plan.patch_available) { Write-Host "패치 불가 판정 시 릴리스 노트 안내: $($NotesPreview.full_install_note)" }
+        elseif (-not $Plan.patch_available) { Write-Host "릴리스 노트 안내: $($NotesPreview.full_install_note)" }
         if ($Build -and $Plan.patch_available) {
             & "$PSScriptRoot/build.ps1" -Version $Version -SkipPyInstaller -PatchOnly
             if ($LASTEXITCODE -ne 0) { throw 'dry-run 패치 빌드에 실패했습니다.' }
@@ -218,17 +210,12 @@ try {
         }
         Get-Metadata $ManifestArguments | Out-Null
         if (Get-Git @('status', '--porcelain', '--untracked-files=all')) { throw '빌드가 추적 대상 파일을 변경했습니다. 발행을 중단합니다.' }
-        $Digest = (Get-FileHash -LiteralPath $Installer -Algorithm SHA256).Hash.ToLowerInvariant()
-        [IO.File]::WriteAllText($Checksum, "$Digest  $([IO.Path]::GetFileName($Installer))`n", (New-Object Text.UTF8Encoding($false)))
+        Get-Metadata @('checksum', '--file', $Installer, '--output', $Checksum) | Out-Null
         # 6. 이전 태그 이후 커밋 제목으로 노트를 만든 뒤 4~5단계에 사용한다.
         $NotesPath = Join-Path (Split-Path $Installer) "release-notes-$Version.md"
-        $Subjects = Get-Git @('-c', 'i18n.logOutputEncoding=utf-8', 'log', '--reverse', '--format=%s', $Range)
-        $Notes = (($Subjects -split "`n" | ForEach-Object { "- $_" }) -join "`n")
-        $Notices = @()
-        if ($IncludeRenameNote) { $Notices += $RenameNote }
-        if (-not $Plan.patch_available) { $Notices += $FullInstallNote }
-        if ($Notices.Count -gt 0) { $Notes = (($Notices -join "`n`n") + "`n`n" + $Notes) }
-        [IO.File]::WriteAllText($NotesPath, $Notes, (New-Object Text.UTF8Encoding($false)))
+        $NotesArguments = @('notes', '--version', $Version, '--output', $NotesPath)
+        $NotesArguments += if ($Plan.patch_available) { '--patch-available' } else { '--full-install-only' }
+        Get-Metadata $NotesArguments | Out-Null
         # 4. 원격 main이 바뀌면 non-fast-forward/atomic push가 전체를 거부한다. 강제 push하지 않는다.
         Get-Git @('tag', '-a', $Tag, '-m', "버전 $Version 릴리스") | Write-Host
         $CreatedTag = Get-Git @('rev-parse', "refs/tags/$Tag")

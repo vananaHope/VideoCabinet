@@ -37,3 +37,12 @@ my_video_manager = ["web_tokens.json", "app.ico", "tray.ico", "web/*", "web/asse
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+
+[tool.uv]
+# check_bundle.py(PyAV 17.1.0/FFmpeg 8.1.1)·bundle_licenses.py(tokenizers 0.23.3)와
+# Python 3.10 cp310 wheel(onnxruntime 1.24+는 cp310 wheel 없음) 정합성을 잠금에 고정한다.
+constraint-dependencies = [
+    "av==17.1.0",
+    "tokenizers==0.23.3",
+    "onnxruntime==1.23.2; python_version < '3.11'",
+]

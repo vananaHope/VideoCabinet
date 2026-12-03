@@ -20,7 +20,7 @@
 | 웹 검사 | `npm --prefix frontend run lint` · `typecheck` · `build` |
 | 브리지 타입 생성 | `.venv/Scripts/python scripts/generate_web_types.py`(검사만: `--check`) |
 | 설치 파일 빌드 | `powershell -ExecutionPolicy Bypass -File scripts/build.ps1` |
-| Release 발행 | `powershell -ExecutionPolicy Bypass -File scripts/release.ps1 -Version x.y.z`(먼저 `-DryRun`, 빌드 전에 전체 테스트 실행) |
+| Release 발행 | 버전 범프 PR 머지 후 `vX.Y.Z` 태그 푸시(GitHub Actions `Release` 워크플로우, 비상 로컬: `scripts/release.ps1 -Version x.y.z`) |
 
 ## 완료 조건
 
@@ -41,7 +41,8 @@ powershell -ExecutionPolicy Bypass -File scripts/setup.ps1
 ```
 
 스크립트는 `uv venv`로 worktree별 `.venv`를 만들고
-`uv pip install --link-mode hardlink -e '.[dev,cuda]'`로 사용자 uv 캐시의 패키지를 하드링크합니다.
+`uv sync --frozen --inexact --no-python-downloads --link-mode hardlink --extra dev --extra cuda`로 `uv.lock`에 잠긴 패키지를 사용자 uv 캐시에서 하드링크합니다.
+의존성이나 버전을 바꿨으면 `uv lock`으로 `uv.lock`을 함께 갱신합니다.
 `uv`가 없으면 winget의 `astral-sh.uv` **0.8.15**(2025-09-03 출시)를 설치합니다.
 이미 설치된 uv는 그대로 사용합니다. 캐시와 worktree가 다른 드라이브에 있는 등 하드링크가
 불가능하면 uv가 경고를 출력하고 복사로 전환합니다. 하드링크된 `.venv` 패키지 파일을
@@ -130,8 +131,8 @@ Qt는 주 창이 숨거나 최소화된 동안에도 모달 열림·닫힘을 �
 
 ## CI
 
-`.github/workflows/windows-tests.yml`(**Windows tests**)은 PR과 `main` push마다 GitHub 호스팅 Windows 러너에서
-Windows 전용 테스트를 포함한 전체 pytest를 돌립니다. 수동 실행(`workflow_dispatch`)도 됩니다.
+`.github/workflows/windows-tests.yml`(**Windows tests**)은 PR과 `main` push마다 GitHub 호스팅 Windows 러너(Python `3.10.11`, `uv.lock` 기반 `uv sync --frozen`)에서
+Windows 전용 테스트를 포함한 전체 pytest를 돌립니다. 수동 실행(`workflow_dispatch`)과 릴리스 워크플로우의 재사용 호출(`workflow_call`)도 지원합니다.
 `docs/`, `*.md`, `LICENSE*`만 바꾼 변경은 건너뛰며, 같은 PR에 새 커밋이 오면 이전 실행을 취소합니다. 필수 체크는 아닙니다.
 
 - 전체를 한 러너에서 돌리면 오래 걸려 10개 조각으로 나눠 동시에 돌립니다. 조각은 `MVM_TEST_SHARD=i/n`
@@ -145,6 +146,8 @@ Windows 전용 테스트를 포함한 전체 pytest를 돌립니다. 수동 실�
 - 조각별 JUnit 결과(`pytest-results-<조각>`)를 7일 동안 Actions 산출물로 남깁니다.
 
 `.github/workflows/frontend.yml`(**Frontend checks**)은 `frontend/`가 바뀐 PR과 `main` push 때 Linux 러너에서 `npm run lint`와 `npm run typecheck`를 돌립니다(빌드는 Windows tests가 테스트 준비로 합니다).
+
+`.github/workflows/release.yml`(**Release**)은 `v*.*.*` 태그 푸시와 수동 `workflow_dispatch`(`dry_run` 기본 `true`)를 지원하며, 사전 검증·`frontend` 검사·`Windows tests`(`workflow_call`)·Windows 설치 파일 빌드·`test_patch_installer.py` 실설치 회귀 검증·Ed25519 서명·Draft GitHub Release 생성을 수행합니다. 자세한 절차와 `release` Environment/Secrets 설정은 [릴리스 문서](release.md#새-버전-올리기)를 보세요.
 
 테스트는 `tests/conftest.py`의 autouse 픽스처가 테스트에서 여는 SQLite 연결에 `PRAGMA synchronous = OFF`를 걸어
 디스크 동기화를 끕니다. 잠금 중이거나 DB가 아닌 파일이면 그 연결만 기본 동기화로 둡니다. 앱 코드의 설정은 바꾸지 않습니다.

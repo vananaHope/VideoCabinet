@@ -93,7 +93,7 @@ def test_setup_keeps_required_steps_and_skips_only_optional_checks(tmp_path, fas
     assert result.returncode == 0, (error, result.stdout, result.stderr)
     assert "uv --version" in calls
     assert "uv venv --python python.exe .venv" in calls
-    assert "uv pip install --python .venv/Scripts/python.exe --link-mode hardlink -e .[dev,cuda]" in calls
+    assert "uv sync --frozen --inexact --no-python-downloads --python python.exe --link-mode hardlink --extra dev --extra cuda" in calls
     for step in ("npm ci", "npm run build", "venv scripts/generate_web_types.py --check",
                  "venv scripts/install_libmpv.py"):
         assert step in calls
@@ -125,7 +125,7 @@ def test_uv_install_uses_executable_instead_of_winget_exit_code(tmp_path, uv_ins
         assert "uv를 찾을 수 없습니다" in error
     if uv_install == "broken":
         assert "uv check failed" in error
-    assert any(call.startswith("uv pip install") for call in calls) is (uv_install == "installed")
+    assert any(call.startswith("uv sync --frozen") for call in calls) is (uv_install == "installed")
 
 
 @pytest.mark.parametrize("installation", ["command", "file", "missing"])

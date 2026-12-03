@@ -9,12 +9,13 @@ Inno Setup 6.5.4는 2025-09-24 공개된 고정 버전입니다.
 `ISCC.exe`를 PATH에 넣거나 `-InnoCompiler '설치 경로/ISCC.exe'`로 지정할 수 있습니다.
 
 ```powershell
-uv pip install --python .venv/Scripts/python.exe --link-mode hardlink -e '.[build]'
+uv sync --frozen --inexact --no-python-downloads --link-mode hardlink --extra build
 winget install --id JRSoftware.InnoSetup --version 6.5.4 --exact --source winget --silent --accept-package-agreements --accept-source-agreements
 powershell -ExecutionPolicy Bypass -File scripts/build.ps1
 ```
 
-`setup.ps1`이 만든 `.venv`에는 pip이 없어도 됩니다. 위 명령은 uv로 해당 환경에 빌드 도구를 추가합니다.
+`setup.ps1`이 만든 `.venv`에는 pip이 없어도 됩니다. 위 명령은 `uv.lock`에 잠긴 버전 그대로 해당 환경에 빌드 도구를 추가합니다.
+(CI에서는 `scripts/install_inno_setup.py`가 공식 GitHub 릴리스에서 Inno Setup 6.5.4 설치 파일을 SHA-256 검증 후 무인 설치·캐시합니다.)
 웹 빌드 → 생성 검사 → PyInstaller 6.16.0 onedir → Inno Setup 순서입니다.
 버전은 `pyproject.toml`에서 읽고 `dist/installer/MyVideoManager-Setup-<version>.exe`로 만듭니다.
 실행 폴더는 `dist/my-video-manager/`이며 웹·디자인 토큰·아이콘·Qt WebEngine 리소스와 로캘,
@@ -105,10 +106,73 @@ GPLv3 원문은 FFmpeg와 독립적인 `licenses/GPL-3.0.txt`에도 있습니다
 
 ## 새 버전 올리기
 
-`scripts/release.ps1`은 로컬 릴리스용입니다. Git for Windows, GitHub CLI의 `gh auth login`,
+기본 릴리스 경로는 **GitHub Actions(`.github/workflows/release.yml`)**입니다.
+로컬 스크립트(`scripts/release.ps1`)는 GitHub Actions 장애 시 비상 수동 발행과 로컬 `-DryRun -Build` 리허설용으로 유지합니다.
+`build.ps1`, `release_metadata.py`, `install_inno_setup.py`, `install_libmpv.py`를 단일 원본으로 공유하며, 설치 파일명(`MyVideoManager-Setup-<ver>.exe`, `MyVideoManager-Patch-<ver>.exe`)과 설치 경로·AppId는 `PRODUCT.md`의 식별자 불변 원칙에 따라 유지합니다.
+
+### GitHub Actions 기본 릴리스 절차
+
+1. **버전 범프 PR 병합 (`main` 보호 규칙 준수)**
+   - 새 브랜치에서 `pyproject.toml`의 `[project].version`을 새 버전(`X.Y.Z`)으로 올리고 `uv lock`으로 `uv.lock`을 맞춘 뒤 `main`에 스쿼시 머지합니다.
+   - 워크플로우는 `main`에 직접 커밋하거나 푸시하지 않습니다.
+2. **annotated 태그 푸시 → 워크플로우 자동 실행**
+   ```powershell
+   git checkout main
+   git pull --ff-only origin main
+   git tag -a v0.10.0 -m "버전 0.10.0 릴리스"
+   git push origin v0.10.0
+   ```
+3. **자동 검증·빌드·서명·Draft Release 생성**
+   - **`preflight · frontend` (`ubuntu-latest`, `contents: read`)**: `X.Y.Z` 버전 형식, `v<ver>` 태그와 `pyproject.toml` 일치, 대상 커밋이 `origin/main`의 조상인지 여부, `gh api`로 동일 태그 Release 미존재(명시적 HTTP 404; 403·500은 중단), `frontend/` `lint`·`typecheck`를 검사합니다.
+   - **`Windows tests` (`workflow_call`)**: `.github/workflows/windows-tests.yml`의 10-shard 전체 pytest를 그대로 재사용합니다. 태그 푸시에서는 건너뛸 수 없습니다.
+   - **`build · sign · draft release` (`windows-latest`, `environment: release`, `contents: write`, `timeout-minutes: 60`)**:
+     - `release` Environment의 Required reviewers 승인 후 실행됩니다.
+     - Python `3.10.11` 고정 + `uv sync --frozen` + Inno Setup `6.5.4`(SHA-256 검증 설치·캐시) + `scripts/install_libmpv.py`를 준비합니다.
+     - 초안을 포함한 동일 태그 Release 중복 여부를 다시 확인하고, 임시 경로(`$env:RUNNER_TEMP\mvm-keys\update-ed25519.pem`)에 서명 키를 기록한 뒤 `icacls`로 현재 사용자와 `SYSTEM` 전용 ACL을 적용해 `release_metadata.py preflight`로 앱 내장 `UPDATE_PUBLIC_KEY` 일치를 빌드 전에 조기 검증합니다.
+     - `scripts/build.ps1`로 전체 설치 파일과 번들을 빌드·검증하고, `pytest tests/test_patch_installer.py`로 실제 조용한 설치·패치·거부 회귀를 확인한 뒤, 이전 정식 Release와 런타임 지문이 같을 때만 `-SkipPyInstaller -PatchOnly`로 패치를 추가 빌드합니다.
+     - `release_metadata.py sign`·`checksum`·`notes`로 `update-manifest.json`, `.sig`, `.sha256`, 릴리스 노트를 만들고, `if: always()` 정리 스텝에서 `$env:RUNNER_TEMP\mvm-keys`를 무조건 삭제합니다.
+     - 산출물을 Actions Artifact로 14일 백업한 뒤 `gh release create ... --draft --verify-tag`로 Draft Release를 생성합니다.
+4. **수동 검수 및 Publish**
+   - GitHub Releases 화면에서 생성된 Draft의 릴리스 노트와 첨부 에셋(`MyVideoManager-Setup-<ver>.exe`, `.sha256`, `update-manifest.json`, `update-manifest.json.sig`, 조건부 `MyVideoManager-Patch-<ver>.exe`)을 확인합니다.
+   - 필요하면 설치 파일을 내려받아 로컬에서 스모크 테스트한 뒤 **Publish release**를 클릭합니다. 공개되는 순간 `/releases/latest`와 인앱 업데이터에 원자적으로 노출됩니다.
+
+### GitHub `release` Environment 및 Secrets 1회 수동 등록
+
+서명 키는 저장소 전역 Secret이 아니라 **`release` Environment** 하위에만 등록합니다.
+
+1. GitHub 저장소 **Settings → Environments → New environment**에서 이름 `release`로 환경을 만듭니다.
+2. **Deployment protection rules**에서 **Required reviewers**를 켜고 오너 계정을 추가합니다(키 접근 승인 게이트).
+3. **Deployment branches and tags**에서 **Selected branches and tags**를 고르고 태그 규칙 `v*.*.*`를 추가합니다.
+4. 같은 `release` Environment의 **Environment secrets**에 아래 두 값을 등록합니다.
+
+| Secret 이름 | 값 | 비고 |
+|---|---|---|
+| `UPDATE_SIGNING_KEY_PEM` | 로컬 `%APPDATA%\my-video-manager\release-keys\update-ed25519.pem` 파일 원문 PEM 또는 base64 문자열 | 원문 PEM과 base64 인코딩 모두 자동 인식·검증합니다. 줄바꿈 손실이 우려되면 base64 인코딩 등록을 권장합니다. |
+| `UPDATE_SIGNING_PASSWORD` | 암호화 키의 패스프레이즈 | 암호화 키(PKCS8 ENCRYPTED PRIVATE KEY) 사용을 강력 권장합니다. `preflight`·`sign` 스텝에만 최소 범위로 전달됩니다. |
+
+PowerShell에서 로컬 개인 키를 base64로 클립보드에 복사하는 예시(터미널에 키 내용을 출력하지 않음):
+
+```powershell
+$KeyPath = Join-Path $env:APPDATA 'my-video-manager/release-keys/update-ed25519.pem'
+[Convert]::ToBase64String([IO.File]::ReadAllBytes($KeyPath)) | Set-Clipboard
+```
+
+### `workflow_dispatch` 드라이런 리허설
+
+태그를 만들기 전에 GitHub Actions **Release → Run workflow**로 안전하게 리허설할 수 있습니다.
+
+- `dry_run`: 기본값 `true`. `build-dry-run` 잡은 `environment: release`를 사용하지 않으므로 **Required reviewers 승인이나 Secrets 없이 `contents: read` 권한만으로** 실행됩니다.
+- `version`: 테스트할 `X.Y.Z` 버전. 비워 두면 `pyproject.toml` 버전을 사용합니다(이전 정식 Release와 같은 버전이어도 드라이런에서는 지문 비교 리허설을 허용합니다).
+- `skip_tests`: 기본값 `false`. 빠른 패키징 리허설이나 긴급 태그 재실행 시에만 `true`로 10-shard Windows 테스트를 건너뛸 수 있습니다(태그 푸시에서는 항상 전체 테스트를 실행합니다).
+- 드라이런은 서명과 GitHub Release 생성 없이 전체 빌드·`test_patch_installer.py`·패치 판정·체크섬·릴리스 노트 생성까지 수행하고 결과를 `release-dry-run-<version>` Artifact(7일 보관)로 올립니다.
+
+### 비상용 로컬 `scripts/release.ps1`
+
+GitHub Actions를 쓸 수 없는 비상 상황이나 로컬 `-DryRun -Build` 리허설에는 기존 `scripts/release.ps1`을 그대로 사용할 수 있습니다. Git for Windows, GitHub CLI의 `gh auth login`,
 "설치 파일 만들기"의 빌드 extra 설치까지 먼저 마쳐야 합니다.
 `release.ps1`은 의존성을 설치하지 않고 `build.ps1`을 호출합니다. `main`에서만 실행하며 작업 트리가 깨끗하고 `main`,
 `origin/main`, 실제 원격 main이 모두 같아야 합니다. 기존 로컬/원격 태그나 GitHub Release가 있으면 멈춥니다.
+(비상 발행으로 태그를 푸시하면 GitHub Actions `release.yml`도 트리거되지만, `release.ps1`이 이미 만든 Release를 `preflight`가 감지해 중복 발행을 차단합니다.)
 
 실제 발행과 `-DryRun -Build`는 버전 커밋·빌드 전에 `scripts/run_tests.ps1`(전체 `pytest -n auto`)을 실행합니다.
 테스트가 실패하거나 작업 트리를 바꾸면 버전·커밋·태그·원격을 바꾸지 않고 멈춥니다. `-DryRun`만 주면 실행하지 않고 계획만 표시합니다.
@@ -172,7 +236,7 @@ Release에서 읽습니다. 태그는 `vX.Y.Z`여야 하며 새 버전 이상이
 `gh release create`는 push한 그 태그로 Release를 만들며(`--target main`은 태그가 없는 저장소를 지정했을 때만 쓰임)
 전체 설치 파일·체크섬·매니페스트·서명과 해당하는 패치를 게시합니다.
 노트는 현재 main에 포함된 가장 높은 버전 태그 이후의 커밋 제목입니다(태그가 없으면 전체).
-이름이 바뀐 첫 Release에는 노트 맨 앞에 "앱 이름이 My Video Manager에서 VideoCabinet으로 바뀌었고 라이브러리·설정 데이터와 설치 위치는 그대로"라는 안내를 넣습니다(`release.ps1`의 `$RenameNote`·`$IncludeRenameNote`). 이 Release를 발행한 뒤 `$RenameNote`·`$IncludeRenameNote` 선언, 이를 쓰는 DryRun·노트 분기, `tests/test_release_script.py`의 이름 안내 단언, 이 문서 문단을 함께 지웁니다.
+이름이 바뀐 첫 Release에는 노트 맨 앞에 "앱 이름이 My Video Manager에서 VideoCabinet으로 바뀌었고 라이브러리·설정 데이터와 설치 위치는 그대로"라는 안내를 넣습니다(`scripts/release_metadata.py`의 `RENAME_NOTE`·`INCLUDE_RENAME_NOTE`를 `release.yml`과 `release.ps1`이 공유). 이 Release를 발행한 뒤 `RENAME_NOTE`·`INCLUDE_RENAME_NOTE` 선언, 이를 쓰는 notes·DryRun 분기, `tests/test_release_script.py`·`tests/test_release_workflow.py`의 이름 안내 단언, 이 문서 문단을 함께 지웁니다.
 설치 파일은 `dist/installer/MyVideoManager-Setup-<version>.exe`, 체크섬은 그 옆의 `.exe.sha256`입니다.
 패치는 `dist/installer/MyVideoManager-Patch-<version>.exe`, 메타데이터는
 `dist/installer/<version>/update-manifest.json`과 `update-manifest.json.sig`에 보존합니다.

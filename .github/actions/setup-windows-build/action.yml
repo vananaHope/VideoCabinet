@@ -1,0 +1,74 @@
+name: Setup Windows release build environment
+description: Windows 러너에서 Python 3.10.11, uv.lock, Node 22, Inno Setup 6.5.4, libmpv/FFmpeg 캐시를 준비한다.
+
+outputs:
+  inno_compiler:
+    description: 설치 또는 캐시 검증을 마친 Inno Setup 6.5.4 ISCC.exe 절대 경로
+    value: ${{ steps.inno.outputs.inno_compiler }}
+
+runs:
+  using: composite
+  steps:
+    - name: Defender 실시간 검사 끄기
+      shell: pwsh
+      run: Set-MpPreference -DisableRealtimeMonitoring $true
+
+    - uses: actions/setup-python@v5
+      with:
+        python-version: '3.10.11'
+
+    - uses: astral-sh/setup-uv@v6
+      with:
+        enable-cache: true
+        cache-dependency-glob: uv.lock
+
+    - uses: actions/setup-node@v4
+      with:
+        node-version: '22'
+        cache: npm
+        cache-dependency-path: frontend/package-lock.json
+
+    - name: libmpv 캐시
+      uses: actions/cache@v4
+      with:
+        path: ~\AppData\Local\my-video-manager\cache\libmpv
+        key: libmpv-${{ hashFiles('scripts/install_libmpv.py') }}
+
+    - name: FFmpeg 캐시
+      uses: actions/cache@v4
+      with:
+        path: ~\AppData\Local\my-video-manager\cache\ffmpeg
+        key: ffmpeg-${{ hashFiles('scripts/bundle_ffmpeg.py') }}
+
+    - name: Inno Setup 6.5.4 캐시
+      uses: actions/cache@v4
+      with:
+        path: ~\AppData\Local\Programs\Inno Setup 6
+        key: inno-setup-${{ hashFiles('scripts/install_inno_setup.py') }}
+
+    - name: Python 환경 동기화 (uv.lock)
+      shell: pwsh
+      run: |
+        $ErrorActionPreference = 'Stop'
+        $PythonExe = python -c "import sys; print(sys.executable)"
+        if ($LASTEXITCODE -ne 0) { throw "Python 경로 확인 실패 ($LASTEXITCODE)" }
+        uv sync --frozen --no-python-downloads --python $PythonExe --extra build --extra dev
+        if ($LASTEXITCODE -ne 0) { throw "uv sync 실패 ($LASTEXITCODE)" }
+
+    - name: Inno Setup 6.5.4 설치 및 검증
+      id: inno
+      shell: pwsh
+      run: |
+        $ErrorActionPreference = 'Stop'
+        $Output = (.venv/Scripts/python.exe -X utf8 scripts/install_inno_setup.py) -join "`n"
+        if ($LASTEXITCODE -ne 0) { throw "Inno Setup 6.5.4 준비 실패 ($LASTEXITCODE)" }
+        $Info = $Output | ConvertFrom-Json
+        "inno_compiler=$($Info.compiler)" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+        $Info.directory | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+
+    - name: libmpv 준비
+      shell: pwsh
+      run: |
+        $ErrorActionPreference = 'Stop'
+        .venv/Scripts/python.exe -X utf8 scripts/install_libmpv.py
+        if ($LASTEXITCODE -ne 0) { throw "libmpv 설치 실패 ($LASTEXITCODE)" }
