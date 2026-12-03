@@ -29,6 +29,30 @@ try {
         if ($LASTEXITCODE -ne 0) { throw "git $($Arguments -join ' ') 실패 ($LASTEXITCODE)" }
         return ($Result -join "`n").Trim()
     }
+    function Get-IndexBlobOid([string]$RelativePath) {
+        $SavedPreference = $ErrorActionPreference
+        try {
+            $ErrorActionPreference = 'Continue'
+            $Result = & git rev-parse --verify --quiet ":$RelativePath" 2>$null
+            if ($LASTEXITCODE -ne 0) { return $null }
+            return ($Result -join "`n").Trim()
+        } finally { $ErrorActionPreference = $SavedPreference }
+    }
+    function Restore-ManagedFile([string]$BaseCommit, [string]$RelativePath, [string]$FullPath, [byte[]]$ExpectedBytes, [string]$ExpectedOid, [bool]$StagedByScript) {
+        $WorktreeMatches = $null -ne $ExpectedBytes -and
+            (Test-Path -LiteralPath $FullPath -PathType Leaf) -and
+            [System.Linq.Enumerable]::SequenceEqual([IO.File]::ReadAllBytes($FullPath), $ExpectedBytes)
+        $IndexMatchesScript = $StagedByScript -and
+            $null -ne $ExpectedOid -and
+            ((Get-IndexBlobOid $RelativePath) -ceq $ExpectedOid)
+        if ($WorktreeMatches -and $IndexMatchesScript) {
+            Get-Git @('restore', '--source', $BaseCommit, '--staged', '--worktree', '--', $RelativePath) | Write-Host
+        } elseif ($WorktreeMatches) {
+            Get-Git @('restore', '--source', $BaseCommit, '--worktree', '--', $RelativePath) | Write-Host
+        } elseif ($IndexMatchesScript) {
+            Get-Git @('reset', '--quiet', 'HEAD', '--', $RelativePath) | Out-Null
+        }
+    }
     function Invoke-Uv([string[]]$Arguments) {
         $ErrorActionPreference = 'Continue'
         & uv @Arguments
@@ -209,10 +233,11 @@ try {
     $PushConfirmed = $false
     $ProjectUpdated = $false
     $LockUpdated = $false
-    $UvLockFailed = $false
+    $AddAttempted = $false
     $UpdatedProjectBytes = $null
-    $PreLockBytes = [IO.File]::ReadAllBytes($LockPath)
     $UpdatedLockBytes = $null
+    $ExpectedProjectOid = $null
+    $ExpectedLockOid = $null
     try {
         # 2. project.version과 uv.lock을 함께 갱신하고 한국어로 커밋한다.
         $Offset = $ProjectSection.Groups['body'].Index + $VersionMatch.Groups['version'].Index
@@ -220,17 +245,19 @@ try {
         $UpdatedProjectBytes = (New-Object Text.UTF8Encoding($false)).GetBytes($Updated)
         [IO.File]::WriteAllBytes($ProjectPath, $UpdatedProjectBytes)
         $ProjectUpdated = $true
-        try {
-            Invoke-Uv @('lock', '--no-python-downloads', '--python', $Python) | Write-Host
-        } catch {
-            $UvLockFailed = $true
-            throw
-        }
+        $ExpectedProjectOid = Get-Git @('hash-object', '--', 'pyproject.toml')
+        Invoke-Uv @('lock', '--no-python-downloads', '--python', $Python) | Write-Host
         $UpdatedLockBytes = [IO.File]::ReadAllBytes($LockPath)
         $LockUpdated = $true
+        $ExpectedLockOid = Get-Git @('hash-object', '--', 'uv.lock')
+        $AddAttempted = $true
         Get-Git @('add', '--', 'pyproject.toml', 'uv.lock') | Write-Host
-        if (-not [System.Linq.Enumerable]::SequenceEqual([IO.File]::ReadAllBytes($ProjectPath), $UpdatedProjectBytes) -or
-            -not [System.Linq.Enumerable]::SequenceEqual([IO.File]::ReadAllBytes($LockPath), $UpdatedLockBytes)) {
+        if (-not (Test-Path -LiteralPath $ProjectPath -PathType Leaf) -or
+            -not (Test-Path -LiteralPath $LockPath -PathType Leaf) -or
+            -not [System.Linq.Enumerable]::SequenceEqual([IO.File]::ReadAllBytes($ProjectPath), $UpdatedProjectBytes) -or
+            -not [System.Linq.Enumerable]::SequenceEqual([IO.File]::ReadAllBytes($LockPath), $UpdatedLockBytes) -or
+            (Get-IndexBlobOid 'pyproject.toml') -cne $ExpectedProjectOid -or
+            (Get-IndexBlobOid 'uv.lock') -cne $ExpectedLockOid) {
             throw '버전 파일 스테이징 중 외부 변경이 감지되어 커밋을 중단합니다.'
         }
         Get-Git @('commit', '-m', $CommitMessage) | Write-Host
@@ -292,30 +319,13 @@ try {
                 if ((Get-Git @('rev-parse', 'HEAD')) -ne $VersionCommit) {
                     throw '실행 중 HEAD가 바뀌었습니다.'
                 }
-                # 커밋 이전 실패는 우리가 쓴 버전·잠금 파일이 외부에서 수정되지 않았을 때만 원본으로 복구한다.
+                # 커밋 이전 실패는 스크립트가 작성·스테이징한 내용과 일치할 때만 원본으로 복구한다.
                 if ($VersionCommit -eq $HeadCommit) {
-                    if ($ProjectUpdated -and $null -ne $UpdatedProjectBytes -and (Test-Path -LiteralPath $ProjectPath -PathType Leaf)) {
-                        $CurrentProjectBytes = [IO.File]::ReadAllBytes($ProjectPath)
-                        if ([System.Linq.Enumerable]::SequenceEqual($CurrentProjectBytes, $UpdatedProjectBytes)) {
-                            Get-Git @('restore', '--source', $HeadCommit, '--staged', '--worktree', '--', 'pyproject.toml') | Write-Host
-                        } else {
-                            Get-Git @('reset', '--quiet', 'HEAD', '--', 'pyproject.toml') | Out-Null
-                        }
+                    if ($ProjectUpdated) {
+                        Restore-ManagedFile $HeadCommit 'pyproject.toml' $ProjectPath $UpdatedProjectBytes $ExpectedProjectOid $AddAttempted
                     }
-                    if ($UvLockFailed) {
-                        if (Test-Path -LiteralPath $LockPath -PathType Leaf) {
-                            $CurrentLockBytes = [IO.File]::ReadAllBytes($LockPath)
-                            if (-not [System.Linq.Enumerable]::SequenceEqual($CurrentLockBytes, $PreLockBytes)) {
-                                Get-Git @('reset', '--quiet', 'HEAD', '--', 'uv.lock') | Out-Null
-                            }
-                        }
-                    } elseif ($LockUpdated -and $null -ne $UpdatedLockBytes -and (Test-Path -LiteralPath $LockPath -PathType Leaf)) {
-                        $CurrentLockBytes = [IO.File]::ReadAllBytes($LockPath)
-                        if ([System.Linq.Enumerable]::SequenceEqual($CurrentLockBytes, $UpdatedLockBytes)) {
-                            Get-Git @('restore', '--source', $HeadCommit, '--staged', '--worktree', '--', 'uv.lock') | Write-Host
-                        } else {
-                            Get-Git @('reset', '--quiet', 'HEAD', '--', 'uv.lock') | Out-Null
-                        }
+                    if ($LockUpdated) {
+                        Restore-ManagedFile $HeadCommit 'uv.lock' $LockPath $UpdatedLockBytes $ExpectedLockOid $AddAttempted
                     }
                 }
                 if (Get-Git @('status', '--porcelain', '--untracked-files=all')) {

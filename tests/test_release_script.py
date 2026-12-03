@@ -185,8 +185,8 @@ exit 0
 def run_release(repository, *, build=False, status="404", build_fail=False, dry_run=True, dirty_build=False,
                 head_build=False, redirect=False, previous='first', key_state='matching', publish=False,
                 version='0.2.0', skip_tests=False, tests_fail=False, tests_dirty=False, uv_fail=False,
-                uv_fail_mode='', external_lock_edit=False, stub_uv=None,
-                allow_different_python_build=False, real_python_check=False,
+                uv_fail_mode='', uv_fail_stage=False, external_lock_edit=False, git_hook_action='',
+                stub_uv=None, allow_different_python_build=False, real_python_check=False,
                 python_actual=None, python_sys_version=None, extra_path_entries=None):
     repo, _ = repository
     use_stub_uv = (UV is None) if stub_uv is None else bool(stub_uv)
@@ -201,7 +201,9 @@ def run_release(repository, *, build=False, status="404", build_fail=False, dry_
            'RELEASE_TEST_SKIP_TESTS': str(int(skip_tests)), 'RELEASE_TEST_TESTS_FAIL': str(int(tests_fail)),
            'RELEASE_TEST_TESTS_DIRTY': str(int(tests_dirty)), 'RELEASE_TEST_UV_FAIL': str(int(uv_fail)),
            'RELEASE_TEST_UV_FAIL_MODE': uv_fail_mode,
+           'RELEASE_TEST_UV_FAIL_STAGE': str(int(uv_fail_stage)),
            'RELEASE_TEST_EXTERNAL_LOCK_EDIT': str(int(external_lock_edit)),
+           'RELEASE_TEST_GIT_HOOK': git_hook_action,
            'RELEASE_TEST_STUB_UV': str(int(use_stub_uv)),
            'RELEASE_TEST_ALLOW_DIFF_PYTHON': str(int(allow_different_python_build)),
            'RELEASE_TEST_REAL_PYTHON_CHECK': str(int(real_python_check)),
@@ -248,14 +250,25 @@ function global:gh {
         $global:LASTEXITCODE = 1
     }
 }
+$RealGit = if ($env:RELEASE_TEST_REAL_GIT) { $env:RELEASE_TEST_REAL_GIT } else { (Get-Command git -CommandType Application | Select-Object -First 1).Source }
+$Utf8NoBom = New-Object Text.UTF8Encoding($false)
 if ($env:RELEASE_TEST_UV_FAIL -eq '1') {
     function global:uv {
         if ($args[0] -eq 'lock') {
+            $StagedFiles = @()
             if ($env:RELEASE_TEST_UV_FAIL_MODE -eq 'uv-lock-only') {
-                [IO.File]::AppendAllText((Join-Path (Get-Location) 'uv.lock'), "`n# external-lock-edit`n")
+                [IO.File]::AppendAllText((Join-Path (Get-Location) 'uv.lock'), "`n# external-lock-edit`n", $Utf8NoBom)
+                $StagedFiles = @('uv.lock')
+            } elseif ($env:RELEASE_TEST_UV_FAIL_MODE -eq 'pyproject-only') {
+                [IO.File]::AppendAllText((Join-Path (Get-Location) 'pyproject.toml'), "`n# external-pyproject-edit`n", $Utf8NoBom)
+                $StagedFiles = @('pyproject.toml')
             } elseif ($env:RELEASE_TEST_UV_FAIL_MODE -eq 'both') {
-                [IO.File]::AppendAllText((Join-Path (Get-Location) 'pyproject.toml'), "`n# external-pyproject-edit`n")
-                [IO.File]::AppendAllText((Join-Path (Get-Location) 'uv.lock'), "`n# external-lock-edit`n")
+                [IO.File]::AppendAllText((Join-Path (Get-Location) 'pyproject.toml'), "`n# external-pyproject-edit`n", $Utf8NoBom)
+                [IO.File]::AppendAllText((Join-Path (Get-Location) 'uv.lock'), "`n# external-lock-edit`n", $Utf8NoBom)
+                $StagedFiles = @('pyproject.toml', 'uv.lock')
+            }
+            if ($env:RELEASE_TEST_UV_FAIL_STAGE -eq '1' -and $StagedFiles.Count -gt 0) {
+                & $RealGit add -- @StagedFiles | Out-Null
             }
             $global:LASTEXITCODE = 1
             return
@@ -269,18 +282,81 @@ if ($env:RELEASE_TEST_UV_FAIL -eq '1') {
             $LockFile = Join-Path (Get-Location) 'uv.lock'
             $Text = [IO.File]::ReadAllText($LockFile)
             $UpdatedLock = ([regex]'version = "[^"\r\n]+"').Replace($Text, "version = `"$Ver`"", 1)
-            [IO.File]::WriteAllText($LockFile, $UpdatedLock, (New-Object Text.UTF8Encoding($false)))
+            [IO.File]::WriteAllText($LockFile, $UpdatedLock, $Utf8NoBom)
         }
         $global:LASTEXITCODE = 0
     }
 }
-if ($env:RELEASE_TEST_EXTERNAL_LOCK_EDIT -eq '1') {
-    $RealGit = if ($env:RELEASE_TEST_REAL_GIT) { $env:RELEASE_TEST_REAL_GIT } else { (Get-Command git -CommandType Application | Select-Object -First 1).Source }
+if ($env:RELEASE_TEST_EXTERNAL_LOCK_EDIT -eq '1' -or $env:RELEASE_TEST_GIT_HOOK) {
     function global:git {
+        $Hook = $env:RELEASE_TEST_GIT_HOOK
+        if ($args[0] -eq 'add') {
+            if ($Hook -eq 'before-add-pyproject') {
+                [IO.File]::AppendAllText((Join-Path (Get-Location) 'pyproject.toml'), "`n# external-pre-add-pyproject`n", $Utf8NoBom)
+                & $RealGit @args
+                return
+            }
+            if ($Hook -eq 'before-add-lock') {
+                [IO.File]::AppendAllText((Join-Path (Get-Location) 'uv.lock'), "`n# external-pre-add-lock`n", $Utf8NoBom)
+                & $RealGit @args
+                return
+            }
+            if ($Hook -eq 'after-add-pyproject') {
+                & $RealGit @args
+                $AddExit = $LASTEXITCODE
+                [IO.File]::AppendAllText((Join-Path (Get-Location) 'pyproject.toml'), "`n# external-post-add-pyproject`n", $Utf8NoBom)
+                $global:LASTEXITCODE = $AddExit
+                return
+            }
+            if ($Hook -eq 'after-add-lock') {
+                & $RealGit @args
+                $AddExit = $LASTEXITCODE
+                [IO.File]::AppendAllText((Join-Path (Get-Location) 'uv.lock'), "`n# external-post-add-lock`n", $Utf8NoBom)
+                $global:LASTEXITCODE = $AddExit
+                return
+            }
+        }
         if ($args[0] -eq 'commit') {
-            [IO.File]::AppendAllText((Join-Path (Get-Location) 'uv.lock'), "`n# external-user-edit`n")
-            $global:LASTEXITCODE = 1
-            return
+            if ($env:RELEASE_TEST_EXTERNAL_LOCK_EDIT -eq '1') {
+                [IO.File]::AppendAllText((Join-Path (Get-Location) 'uv.lock'), "`n# external-user-edit`n", $Utf8NoBom)
+                $global:LASTEXITCODE = 1
+                return
+            }
+            if ($Hook -eq 'commit-fail-edit-pyproject') {
+                [IO.File]::AppendAllText((Join-Path (Get-Location) 'pyproject.toml'), "`n# external-commit-pyproject`n", $Utf8NoBom)
+                $global:LASTEXITCODE = 1
+                return
+            }
+            if ($Hook -eq 'commit-fail-edit-lock') {
+                [IO.File]::AppendAllText((Join-Path (Get-Location) 'uv.lock'), "`n# external-commit-lock`n", $Utf8NoBom)
+                $global:LASTEXITCODE = 1
+                return
+            }
+            if ($Hook -eq 'commit-fail-edit-both') {
+                [IO.File]::AppendAllText((Join-Path (Get-Location) 'pyproject.toml'), "`n# external-commit-pyproject`n", $Utf8NoBom)
+                [IO.File]::AppendAllText((Join-Path (Get-Location) 'uv.lock'), "`n# external-commit-lock`n", $Utf8NoBom)
+                $global:LASTEXITCODE = 1
+                return
+            }
+            if ($Hook -eq 'commit-fail-stage-pyproject') {
+                [IO.File]::AppendAllText((Join-Path (Get-Location) 'pyproject.toml'), "`n# external-staged-pyproject`n", $Utf8NoBom)
+                & $RealGit add -- pyproject.toml | Out-Null
+                $global:LASTEXITCODE = 1
+                return
+            }
+            if ($Hook -eq 'commit-fail-stage-lock') {
+                [IO.File]::AppendAllText((Join-Path (Get-Location) 'uv.lock'), "`n# external-staged-lock`n", $Utf8NoBom)
+                & $RealGit add -- uv.lock | Out-Null
+                $global:LASTEXITCODE = 1
+                return
+            }
+            if ($Hook -eq 'commit-fail-stage-both') {
+                [IO.File]::AppendAllText((Join-Path (Get-Location) 'pyproject.toml'), "`n# external-staged-pyproject`n", $Utf8NoBom)
+                [IO.File]::AppendAllText((Join-Path (Get-Location) 'uv.lock'), "`n# external-staged-lock`n", $Utf8NoBom)
+                & $RealGit add -- pyproject.toml uv.lock | Out-Null
+                $global:LASTEXITCODE = 1
+                return
+            }
         }
         & $RealGit @args
     }
@@ -647,6 +723,125 @@ def test_precommit_external_uv_lock_edit_is_preserved_not_overwritten(repository
     ).stdout.splitlines()
     assert ' M uv.lock' in status_lines
     assert 'MM uv.lock' not in status_lines
+    assert '다른 작업 파일 변경이 있어 자동 복구하지 않습니다' in result.stdout
+
+
+@pytest.mark.parametrize('timing', ['before-add', 'after-add'])
+@pytest.mark.parametrize('target', ['pyproject.toml', 'uv.lock'])
+def test_external_edit_around_git_add_aborts_before_commit_and_preserves_edit(repository, timing, target):
+    repo, remote = repository
+    before = snapshot(repository)
+    before_bytes = {'pyproject.toml': before[2], 'uv.lock': before[3]}
+    short = 'pyproject' if target == 'pyproject.toml' else 'lock'
+    marker = f"# external-{'pre' if timing == 'before-add' else 'post'}-add-{short}"
+    result = run_release(
+        repository, dry_run=False, publish=True,
+        git_hook_action=f'{timing}-{short}',
+    )
+    assert result.returncode != 0
+    combined = ' '.join((result.stdout + result.stderr).split())
+    assert '버전 파일 스테이징 중 외부 변경이 감지되어 커밋을 중단합니다' in combined
+    assert not (repo / 'dist/installer').exists()
+    assert git(repo, 'rev-parse', 'HEAD') == before[0]
+    assert git(repo, 'tag', '--list', 'v0.2.0') == ''
+    assert git(remote, 'show-ref') == before[4]
+    assert marker in (repo / target).read_text(encoding='utf-8')
+    other = 'uv.lock' if target == 'pyproject.toml' else 'pyproject.toml'
+    assert (repo / other).read_bytes() == before_bytes[other]
+    status_lines = subprocess.run(
+        ['git', '-C', str(repo), 'status', '--porcelain'],
+        check=True, capture_output=True, text=True, encoding='utf-8',
+    ).stdout.splitlines()
+    assert f'MM {target}' not in status_lines
+    if timing == 'after-add':
+        assert f' M {target}' in status_lines
+    else:
+        assert f'M  {target}' in status_lines
+        assert git(repo, 'rev-parse', '--verify', f':{target}') == git(repo, 'hash-object', '--', target)
+
+
+@pytest.mark.parametrize('target', ['pyproject.toml', 'uv.lock', 'both'])
+def test_commit_failure_with_worktree_external_edit_clears_mm_and_preserves_edit(repository, target):
+    repo, remote = repository
+    before = snapshot(repository)
+    before_bytes = {'pyproject.toml': before[2], 'uv.lock': before[3]}
+    head_oids = {
+        'pyproject.toml': git(repo, 'rev-parse', '--verify', 'HEAD:pyproject.toml'),
+        'uv.lock': git(repo, 'rev-parse', '--verify', 'HEAD:uv.lock'),
+    }
+    action_suffix = {'pyproject.toml': 'pyproject', 'uv.lock': 'lock', 'both': 'both'}[target]
+    edited_files = ['pyproject.toml', 'uv.lock'] if target == 'both' else [target]
+    markers = {'pyproject.toml': '# external-commit-pyproject', 'uv.lock': '# external-commit-lock'}
+    result = run_release(
+        repository, dry_run=False, publish=True,
+        git_hook_action=f'commit-fail-edit-{action_suffix}',
+    )
+    assert result.returncode != 0
+    assert git(repo, 'rev-parse', 'HEAD') == before[0]
+    assert git(repo, 'tag', '--list', 'v0.2.0') == ''
+    assert git(remote, 'show-ref') == before[4]
+    status_lines = subprocess.run(
+        ['git', '-C', str(repo), 'status', '--porcelain'],
+        check=True, capture_output=True, text=True, encoding='utf-8',
+    ).stdout.splitlines()
+    for name in ('pyproject.toml', 'uv.lock'):
+        if name in edited_files:
+            assert markers[name] in (repo / name).read_text(encoding='utf-8')
+            assert f' M {name}' in status_lines
+            assert f'MM {name}' not in status_lines
+            assert git(repo, 'rev-parse', '--verify', f':{name}') == head_oids[name]
+        else:
+            assert (repo / name).read_bytes() == before_bytes[name]
+            assert git(repo, 'rev-parse', '--verify', f':{name}') == head_oids[name]
+    assert '다른 작업 파일 변경이 있어 자동 복구하지 않습니다' in result.stdout
+
+
+@pytest.mark.parametrize('phase', ['uv-lock-fail', 'commit-fail'])
+@pytest.mark.parametrize('target', ['pyproject.toml', 'uv.lock', 'both'])
+def test_external_staged_index_is_preserved_on_precommit_failure(repository, phase, target):
+    repo, remote = repository
+    before = snapshot(repository)
+    before_bytes = {'pyproject.toml': before[2], 'uv.lock': before[3]}
+    head_oids = {
+        'pyproject.toml': git(repo, 'rev-parse', '--verify', 'HEAD:pyproject.toml'),
+        'uv.lock': git(repo, 'rev-parse', '--verify', 'HEAD:uv.lock'),
+    }
+    staged_files = ['pyproject.toml', 'uv.lock'] if target == 'both' else [target]
+    if phase == 'uv-lock-fail':
+        uv_mode = {'pyproject.toml': 'pyproject-only', 'uv.lock': 'uv-lock-only', 'both': 'both'}[target]
+        markers = {'pyproject.toml': '# external-pyproject-edit', 'uv.lock': '# external-lock-edit'}
+        result = run_release(
+            repository, dry_run=False, publish=True,
+            uv_fail=True, uv_fail_mode=uv_mode, uv_fail_stage=True,
+        )
+    else:
+        action_suffix = {'pyproject.toml': 'pyproject', 'uv.lock': 'lock', 'both': 'both'}[target]
+        markers = {'pyproject.toml': '# external-staged-pyproject', 'uv.lock': '# external-staged-lock'}
+        result = run_release(
+            repository, dry_run=False, publish=True,
+            git_hook_action=f'commit-fail-stage-{action_suffix}',
+        )
+    assert result.returncode != 0
+    assert git(repo, 'rev-parse', 'HEAD') == before[0]
+    assert git(repo, 'tag', '--list', 'v0.2.0') == ''
+    assert git(remote, 'show-ref') == before[4]
+    status_lines = subprocess.run(
+        ['git', '-C', str(repo), 'status', '--porcelain'],
+        check=True, capture_output=True, text=True, encoding='utf-8',
+    ).stdout.splitlines()
+    for name in ('pyproject.toml', 'uv.lock'):
+        if name in staged_files:
+            assert markers[name] in (repo / name).read_text(encoding='utf-8')
+            expected_oid = git(repo, 'hash-object', '--', name)
+            actual_index_oid = git(repo, 'rev-parse', '--verify', f':{name}')
+            assert actual_index_oid == expected_oid
+            assert actual_index_oid != head_oids[name]
+            assert f'M  {name}' in status_lines
+            assert f' M {name}' not in status_lines
+            assert f'MM {name}' not in status_lines
+        else:
+            assert (repo / name).read_bytes() == before_bytes[name]
+            assert git(repo, 'rev-parse', '--verify', f':{name}') == head_oids[name]
     assert '다른 작업 파일 변경이 있어 자동 복구하지 않습니다' in result.stdout
 
 
