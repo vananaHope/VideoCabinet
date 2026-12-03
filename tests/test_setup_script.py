@@ -12,13 +12,16 @@ import pytest
 
 POWERSHELL = shutil.which("powershell")
 pytestmark = pytest.mark.skipif(not POWERSHELL, reason="Windows PowerShell 필요")
-SCRIPT = Path(__file__).resolve().parents[1] / "scripts/setup.ps1"
+ROOT = Path(__file__).resolve().parents[1]
+SCRIPT = ROOT / "scripts/setup.ps1"
+PYTHON_VERSION = (ROOT / ".python-version").read_text(encoding="utf-8").strip()
 
 
 def run_setup(tmp_path, *, fast=True, missing="", uv_install="present", seven_zip_install="present"):
     (tmp_path / "scripts").mkdir()
     (tmp_path / "frontend").mkdir()
     shutil.copyfile(SCRIPT, tmp_path / "scripts/setup.ps1")
+    shutil.copyfile(ROOT / ".python-version", tmp_path / ".python-version")
     harness = tmp_path / "run.ps1"
     harness.write_text(r'''
 $ErrorActionPreference = 'Stop'
@@ -92,8 +95,8 @@ def test_setup_keeps_required_steps_and_skips_only_optional_checks(tmp_path, fas
     result, calls, error = run_setup(tmp_path, fast=fast)
     assert result.returncode == 0, (error, result.stdout, result.stderr)
     assert "uv --version" in calls
-    assert "uv venv --python python.exe .venv" in calls
-    assert "uv pip install --python .venv/Scripts/python.exe --link-mode hardlink -e .[dev,cuda]" in calls
+    assert f"uv venv --python {PYTHON_VERSION} .venv" in calls
+    assert f"uv sync --frozen --inexact --python {PYTHON_VERSION} --link-mode hardlink --extra dev --extra cuda" in calls
     for step in ("npm ci", "npm run build", "venv scripts/generate_web_types.py --check",
                  "venv scripts/install_libmpv.py"):
         assert step in calls
@@ -125,7 +128,7 @@ def test_uv_install_uses_executable_instead_of_winget_exit_code(tmp_path, uv_ins
         assert "uv를 찾을 수 없습니다" in error
     if uv_install == "broken":
         assert "uv check failed" in error
-    assert any(call.startswith("uv pip install") for call in calls) is (uv_install == "installed")
+    assert any(call.startswith("uv sync --frozen") for call in calls) is (uv_install == "installed")
 
 
 @pytest.mark.parametrize("installation", ["command", "file", "missing"])

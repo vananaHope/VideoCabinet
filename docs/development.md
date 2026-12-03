@@ -20,7 +20,7 @@
 | 웹 검사 | `npm --prefix frontend run lint` · `typecheck` · `build` |
 | 브리지 타입 생성 | `.venv/Scripts/python scripts/generate_web_types.py`(검사만: `--check`) |
 | 설치 파일 빌드 | `powershell -ExecutionPolicy Bypass -File scripts/build.ps1` |
-| Release 발행 | `powershell -ExecutionPolicy Bypass -File scripts/release.ps1 -Version x.y.z`(먼저 `-DryRun`, 빌드 전에 전체 테스트 실행) |
+| Release 발행 | 버전 범프 PR 머지 후 `vX.Y.Z` 태그 푸시(GitHub Actions `Release` 워크플로우, 비상 로컬: `scripts/release.ps1 -Version x.y.z`) |
 
 ## 완료 조건
 
@@ -30,8 +30,8 @@
 
 ## 환경 준비
 
-Windows x64, **64비트 Python 3.10 이상**, **Node.js 22.12 이상**, `winget`, 인터넷 연결이 필요합니다.
-저장소 루트의 PowerShell에서 실행합니다. Python 3.10.6으로 검증했습니다.
+Windows x64, **64비트 Python 3.10 이상**(고정 기준: `.python-version`의 `3.10.11`), **Node.js 22.12 이상**, `winget`, 인터넷 연결이 필요합니다.
+저장소 루트의 PowerShell에서 실행합니다. Python 3.10.11으로 검증했습니다.
 Node는 [공식 다운로드](https://nodejs.org/en/download)에서 22 LTS 이상을 설치하고
 새 터미널의 `node --version`, `npm --version`으로 확인합니다.
 이미 실행 중인 앱은 종료한 뒤 설치 스크립트를 실행하세요(DLL을 교체합니다).
@@ -40,8 +40,11 @@ Node는 [공식 다운로드](https://nodejs.org/en/download)에서 22 LTS 이�
 powershell -ExecutionPolicy Bypass -File scripts/setup.ps1
 ```
 
-스크립트는 `uv venv`로 worktree별 `.venv`를 만들고
-`uv pip install --link-mode hardlink -e '.[dev,cuda]'`로 사용자 uv 캐시의 패키지를 하드링크합니다.
+스크립트는 `.python-version`(`3.10.11`)을 기준으로 `uv venv`로 worktree별 `.venv`를 만들고
+`uv sync --frozen --inexact --python 3.10.11 --link-mode hardlink --extra dev --extra cuda`로 `uv.lock`에 잠긴 패키지를 사용자 uv 캐시에서 하드링크합니다.
+`uv`는 기본 설정에서 uv 관리 `3.10.11` 배포본을 우선 내려받아 개발·테스트 환경을 맞춥니다. 비상 로컬 릴리스에서 CI와 동일한 `runtime_fingerprint`를 내려면 공식 python.org `3.10.11`을 설치한 뒤 `--python-preference only-system` 또는 해당 `python.exe` 경로를 명시해 `.venv`를 준비해야 합니다([릴리스 문서](release.md#비상용-로컬-scriptsreleaseps1) 참고).
+이미 `3.10.11` `.venv`가 있는 상태에서 `setup.ps1`을 다시 실행하면 `--inexact` 덕분에 별도로 추가한 `build` extra 등이 유지되지만, 기존 `.venv`가 다른 Python 버전(예: `3.10.6`)이었다면 `uv sync`가 `.venv`를 `3.10.11`로 교체하므로 필요 시 `uv sync --frozen --inexact --python 3.10.11 --link-mode hardlink --extra build`로 `build` extra를 다시 설치합니다.
+의존성이나 버전을 바꿨으면 `uv lock`으로 `uv.lock`을 함께 갱신합니다.
 `uv`가 없으면 winget의 `astral-sh.uv` **0.8.15**(2025-09-03 출시)를 설치합니다.
 이미 설치된 uv는 그대로 사용합니다. 캐시와 worktree가 다른 드라이브에 있는 등 하드링크가
 불가능하면 uv가 경고를 출력하고 복사로 전환합니다. 하드링크된 `.venv` 패키지 파일을
@@ -130,8 +133,8 @@ Qt는 주 창이 숨거나 최소화된 동안에도 모달 열림·닫힘을 �
 
 ## CI
 
-`.github/workflows/windows-tests.yml`(**Windows tests**)은 PR과 `main` push마다 GitHub 호스팅 Windows 러너에서
-Windows 전용 테스트를 포함한 전체 pytest를 돌립니다. 수동 실행(`workflow_dispatch`)도 됩니다.
+`.github/workflows/windows-tests.yml`(**Windows tests**)은 PR과 `main` push마다 GitHub 호스팅 Windows 러너(Python `3.10.11`, `uv.lock` 기반 `uv sync --frozen`)에서
+Windows 전용 테스트를 포함한 전체 pytest를 돌립니다. 수동 실행(`workflow_dispatch`)과 릴리스 워크플로우의 재사용 호출(`workflow_call`)도 지원합니다.
 `docs/`, `*.md`, `LICENSE*`만 바꾼 변경은 건너뛰며, 같은 PR에 새 커밋이 오면 이전 실행을 취소합니다. 필수 체크는 아닙니다.
 
 - 전체를 한 러너에서 돌리면 오래 걸려 10개 조각으로 나눠 동시에 돌립니다. 조각은 `MVM_TEST_SHARD=i/n`
@@ -145,6 +148,8 @@ Windows 전용 테스트를 포함한 전체 pytest를 돌립니다. 수동 실�
 - 조각별 JUnit 결과(`pytest-results-<조각>`)를 7일 동안 Actions 산출물로 남깁니다.
 
 `.github/workflows/frontend.yml`(**Frontend checks**)은 `frontend/`가 바뀐 PR과 `main` push 때 Linux 러너에서 `npm run lint`와 `npm run typecheck`를 돌립니다(빌드는 Windows tests가 테스트 준비로 합니다).
+
+`.github/workflows/release.yml`(**Release**)은 `v*.*.*` 태그 푸시와 수동 `workflow_dispatch`(`dry_run` 기본 `true`)를 지원하며, 사전 검증·`frontend` 검사·`Windows tests`(`workflow_call`)·Windows 설치 파일 빌드·`test_patch_installer.py` 실설치 회귀 검증·Ed25519 서명·Draft GitHub Release 생성을 수행합니다. 자세한 절차와 `release` Environment/Secrets 설정은 [릴리스 문서](release.md#새-버전-올리기)를 보세요.
 
 테스트는 `tests/conftest.py`의 autouse 픽스처가 테스트에서 여는 SQLite 연결에 `PRAGMA synchronous = OFF`를 걸어
 디스크 동기화를 끕니다. 잠금 중이거나 DB가 아닌 파일이면 그 연결만 기본 동기화로 둡니다. 앱 코드의 설정은 바꾸지 않습니다.

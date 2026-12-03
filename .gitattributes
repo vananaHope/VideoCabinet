@@ -7,3 +7,5 @@ installer/hooks/*.py text eol=lf
 installer/licenses/** -text
 installer/license-sources/**/LICENSE -text
 assets/icon/*.svg -text
+uv.lock text eol=lf
+.python-version text eol=lf

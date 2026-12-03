@@ -5,6 +5,7 @@ import getpass
 import json
 import os
 from pathlib import Path
+import re
 import sys
 import subprocess
 
@@ -14,7 +15,13 @@ from cryptography.exceptions import UnsupportedAlgorithm
 
 
 PASSWORD_ENV = 'MVM_UPDATE_SIGNING_PASSWORD'
+KEY_PEM_ENV = 'MVM_UPDATE_SIGNING_KEY_PEM'
 REPOSITORY_ROOT = Path(__file__).resolve().parents[1]
+_PKCS8_PEM_RE = re.compile(
+    r'\A-----BEGIN (?P<kind>ENCRYPTED PRIVATE KEY|PRIVATE KEY)-----\n'
+    r'(?P<body>(?:[A-Za-z0-9+/=]+\n)+)'
+    r'-----END (?P=kind)-----\Z'
+)
 
 
 def windows_acl(path: Path, *, run=subprocess.run) -> dict:
@@ -188,6 +195,130 @@ def signing_password(*, confirm: bool = False) -> bytes:
     if confirm and password != getpass.getpass('Confirm signing key password: '):
         raise ValueError('Signing key passwords do not match')
     return password.encode('utf-8')
+
+
+def _normalize_pkcs8_pem(text: str) -> bytes | None:
+    normalized = text.replace('\r\n', '\n').replace('\r', '\n').strip()
+    match = _PKCS8_PEM_RE.fullmatch(normalized)
+    if not match:
+        return None
+    body = match.group('body').replace('\n', '')
+    try:
+        base64.b64decode(body, validate=True)
+    except ValueError:
+        return None
+    return (normalized + '\n').encode('ascii')
+
+
+def decode_pem_secret(raw: str) -> bytes:
+    """Decode raw PKCS8 PEM or base64-encoded PKCS8 PEM without echoing secret text."""
+    if not isinstance(raw, str) or not raw.strip():
+        raise ValueError('Signing key secret is empty')
+    direct = _normalize_pkcs8_pem(raw)
+    if direct is not None:
+        return direct
+    compact = re.sub(r'\s+', '', raw)
+    try:
+        decoded = base64.b64decode(compact, validate=True).decode('ascii')
+    except (ValueError, UnicodeDecodeError):
+        raise ValueError('Signing key secret must be a PKCS8 PEM or base64-encoded PKCS8 PEM') from None
+    parsed = _normalize_pkcs8_pem(decoded)
+    if parsed is None:
+        raise ValueError('Signing key secret must contain a valid PKCS8 PEM private key') from None
+    return parsed
+
+
+def _read_der_tlv(data: bytes, offset: int) -> tuple[int, bytes, int]:
+    if offset >= len(data):
+        raise ValueError('Truncated ASN.1 DER data')
+    tag = data[offset]
+    offset += 1
+    if offset >= len(data):
+        raise ValueError('Truncated ASN.1 DER length')
+    first = data[offset]
+    offset += 1
+    if first & 0x80 == 0:
+        length = first
+    else:
+        count = first & 0x7F
+        if count == 0 or offset + count > len(data):
+            raise ValueError('Invalid ASN.1 DER length')
+        length = int.from_bytes(data[offset:offset + count], 'big')
+        offset += count
+    end = offset + length
+    if end > len(data):
+        raise ValueError('ASN.1 DER value exceeds buffer')
+    return tag, data[offset:end], end
+
+
+def _validate_encrypted_pkcs8_der(pem_bytes: bytes) -> None:
+    lines = [line for line in pem_bytes.decode('ascii').splitlines() if not line.startswith('-----')]
+    der = base64.b64decode(''.join(lines), validate=True)
+    outer_tag, outer_body, outer_end = _read_der_tlv(der, 0)
+    if outer_tag != 0x30 or outer_end != len(der):
+        raise ValueError('Encrypted PKCS8 PEM must be a single ASN.1 SEQUENCE')
+    alg_tag, alg_body, pos = _read_der_tlv(outer_body, 0)
+    if alg_tag != 0x30 or not alg_body:
+        raise ValueError('Encrypted PKCS8 PEM is missing AlgorithmIdentifier')
+    ct_tag, ct_body, end = _read_der_tlv(outer_body, pos)
+    if ct_tag != 0x04 or not ct_body or end != len(outer_body):
+        raise ValueError('Encrypted PKCS8 PEM has empty or malformed ciphertext')
+
+
+def _is_encrypted_pkcs8_pem(pem_bytes: bytes) -> bool:
+    """Use cryptography + ASN.1 DER parsing (not header labels alone) to verify encryption and validity."""
+    try:
+        serialization.load_pem_private_key(pem_bytes, password=None)
+    except TypeError:
+        if b'-----BEGIN ENCRYPTED PRIVATE KEY-----' not in pem_bytes:
+            raise ValueError('Signing key secret is not a valid PKCS8 PEM private key') from None
+        _validate_encrypted_pkcs8_der(pem_bytes)
+        return True
+    except (ValueError, UnsupportedAlgorithm):
+        raise ValueError('Signing key secret is not a valid PKCS8 PEM private key') from None
+    return False
+
+
+def materialize_signing_key(path: Path, raw_secret: str, *, require_encrypted: bool = True,
+                            restrict=restrict_key_directory,
+                            check_dir=check_key_directory_acl, check_file=check_key_acl) -> dict:
+    """Write a CI signing key outside repositories with private Windows ACLs enforced.
+
+    Existing parent directories never have their ACLs rewritten; they must already be private.
+    """
+    pem_bytes = decode_pem_secret(raw_secret)
+    encrypted = _is_encrypted_pkcs8_pem(pem_bytes)
+    if require_encrypted and not encrypted:
+        raise ValueError('CI signing key must be an encrypted PKCS8 PEM private key')
+    target = private_key_path(path)
+    if target.exists():
+        raise FileExistsError(f'Private key already exists: {target}')
+    try:
+        target.parent.mkdir(parents=True)
+    except FileExistsError:
+        if not target.parent.is_dir():
+            raise
+        check_dir(target)
+    else:
+        restrict(target.parent)
+        check_dir(target)
+    fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, 'O_BINARY', 0), 0o600)
+    try:
+        with os.fdopen(fd, 'wb') as output:
+            output.write(pem_bytes)
+    except BaseException:
+        target.unlink(missing_ok=True)
+        raise
+    try:
+        check_file(target)
+    except BaseException:
+        target.unlink(missing_ok=True)
+        raise
+    return {
+        'path': str(target),
+        'encrypted': encrypted,
+        'acl': 'verified',
+    }
 
 
 def load_signing_key(path: Path) -> Ed25519PrivateKey:

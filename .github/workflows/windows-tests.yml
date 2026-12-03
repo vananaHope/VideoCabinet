@@ -21,9 +21,10 @@ on:
       - 'LICENSE*'
       - '.github/ISSUE_TEMPLATE/**'
   workflow_dispatch:
+  workflow_call:
 
 concurrency:
-  group: windows-tests-${{ github.event.pull_request.number || github.ref }}
+  group: windows-tests-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
 permissions:
@@ -55,12 +56,12 @@ jobs:
 
       - uses: actions/setup-python@v5
         with:
-          python-version: '3.10'
+          python-version-file: '.python-version'
 
       - uses: astral-sh/setup-uv@v6
         with:
           enable-cache: true
-          cache-dependency-glob: pyproject.toml
+          cache-dependency-glob: uv.lock
 
       - uses: actions/setup-node@v4
         with:
@@ -77,8 +78,8 @@ jobs:
       - name: Python 환경
         shell: pwsh
         run: |
-          uv venv --python (python -c "import sys; print(sys.executable)") .venv
-          uv pip install --python .venv/Scripts/python.exe -e '.[dev]'
+          $PythonExe = python -c "import sys; print(sys.executable)"
+          uv sync --frozen --no-python-downloads --python $PythonExe --extra dev
           # 멈춘 테스트를 이름과 스택으로 남기려고 CI에서만 쓴다.
           uv pip install --python .venv/Scripts/python.exe pytest-timeout==2.4.0
           .venv/Scripts/python.exe scripts/generate_web_types.py --check

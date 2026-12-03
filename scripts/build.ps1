@@ -82,7 +82,7 @@ if (-not $PatchOnly) {
 # 3. onedir: CUDA는 제외하고 Qt WebEngine·웹·미디어 도구를 동봉한다.
 if (-not $SkipPyInstaller) {
     & $Python -m PyInstaller --version
-    Confirm-Exit 'PyInstaller (uv pip install --python .venv/Scripts/python.exe --link-mode hardlink -e .[build])'
+    Confirm-Exit 'PyInstaller (uv sync --frozen --inexact --python 3.10.11 --link-mode hardlink --extra build)'
     & $Python scripts/prepare_bundle.py --version $Version
     Confirm-Exit 'Bundle assets'
     & $Python -m PyInstaller --noconfirm --clean --distpath (Split-Path $AppDirectory) installer/my-video-manager.spec

@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tempfile
 import time
 import urllib.request
@@ -59,7 +60,21 @@ def cache_lock(cache, timeout=None, *, name=NAME):
                 if deadline is not None and now >= deadline:
                     raise TimeoutError(f"{name} 캐시 잠금 대기 시간이 초과되었습니다.") from exc
                 if now >= next_notice:
-                    print(f"다른 프로세스가 {name} 캐시를 준비 중입니다. 잠금 해제를 기다립니다.", flush=True)
+                    message = f"다른 프로세스가 {name} 캐시를 준비 중입니다. 잠금 해제를 기다립니다."
+                    stream = sys.stderr
+                    if stream is not None:
+                        try:
+                            print(message, file=stream, flush=True)
+                        except UnicodeEncodeError:
+                            buffer = getattr(stream, "buffer", None)
+                            if buffer is not None:
+                                buffer.write((message + "\n").encode("utf-8"))
+                                buffer.flush()
+                            else:
+                                encoding = getattr(stream, "encoding", None) or "utf-8"
+                                safe = message.encode(encoding, errors="replace").decode(encoding, errors="replace")
+                                stream.write(safe + "\n")
+                                stream.flush()
                     next_notice = now + 30
                 time.sleep(0.1)
         try:

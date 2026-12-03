@@ -4,6 +4,8 @@
     [switch]$Build,
     # 급할 때만: 발행 전 전체 테스트를 건너뛴다.
     [switch]$SkipTests,
+    # 비상 전체 설치 전용: CI 공식 python.org 3.10.11 빌드와 다른 3.10.11 배포본(예: uv 관리)을 허용한다.
+    [switch]$AllowDifferentPythonBuild,
     [string]$PrivateKey = '',
     # 기본값은 src/my_video_manager/app_version.py의 RELEASE_REPOSITORY와 같아야 한다(테스트가 검사).
     [string]$ReleaseRepository = 'vananaHope/VideoCabinet'
@@ -26,6 +28,73 @@ try {
         $Result = & git @Arguments
         if ($LASTEXITCODE -ne 0) { throw "git $($Arguments -join ' ') 실패 ($LASTEXITCODE)" }
         return ($Result -join "`n").Trim()
+    }
+    function Get-IndexBlobOid([string]$RelativePath) {
+        $SavedPreference = $ErrorActionPreference
+        try {
+            $ErrorActionPreference = 'Continue'
+            $Result = & git rev-parse --verify --quiet ":$RelativePath" 2>$null
+            if ($LASTEXITCODE -ne 0) { return $null }
+            return ($Result -join "`n").Trim()
+        } finally { $ErrorActionPreference = $SavedPreference }
+    }
+    function Get-BytesBlobOid([string]$RelativePath, [byte[]]$Bytes) {
+        $GitExecutable = (Get-Command git -CommandType Application | Select-Object -First 1).Source
+        $Psi = New-Object Diagnostics.ProcessStartInfo
+        $Psi.FileName = $GitExecutable
+        $Psi.Arguments = "hash-object --stdin --path=$RelativePath"
+        $Psi.WorkingDirectory = (Get-Location).Path
+        $Psi.UseShellExecute = $false
+        $Psi.RedirectStandardInput = $true
+        $Psi.RedirectStandardOutput = $true
+        $Psi.RedirectStandardError = $true
+        $Psi.StandardOutputEncoding = New-Object Text.UTF8Encoding($false)
+        $Psi.StandardErrorEncoding = New-Object Text.UTF8Encoding($false)
+        # Windows PowerShell 5.1(.NET Framework)에서 콘솔 입력 인코딩이 BOM 포함 UTF-8(CP65001)이면
+        # Process.Start가 StandardInput 생성 시 UTF-8 BOM을 선두에 주입하므로 일시적으로 BOM 없는 UTF-8로 전환한다.
+        $OriginalInputEncoding = $null
+        if ([Console]::InputEncoding.GetPreamble().Length -gt 0) {
+            $OriginalInputEncoding = [Console]::InputEncoding
+            [Console]::InputEncoding = New-Object Text.UTF8Encoding($false)
+        }
+        $Process = $null
+        try {
+            $Process = [Diagnostics.Process]::Start($Psi)
+            $StdoutTask = $Process.StandardOutput.ReadToEndAsync()
+            $StderrTask = $Process.StandardError.ReadToEndAsync()
+            $Process.StandardInput.BaseStream.Write($Bytes, 0, $Bytes.Length)
+            $Process.StandardInput.BaseStream.Close()
+            $Process.WaitForExit()
+            $Stdout = $StdoutTask.GetAwaiter().GetResult().Trim()
+            $Stderr = $StderrTask.GetAwaiter().GetResult().Trim()
+            if ($Process.ExitCode -ne 0) {
+                throw "git hash-object --stdin --path=$RelativePath 실패 ($($Process.ExitCode)): $Stderr"
+            }
+            return $Stdout
+        } finally {
+            if ($Process) { $Process.Dispose() }
+            if ($null -ne $OriginalInputEncoding) { [Console]::InputEncoding = $OriginalInputEncoding }
+        }
+    }
+    function Restore-ManagedFile([string]$BaseCommit, [string]$RelativePath, [string]$FullPath, [byte[]]$ExpectedBytes, [string]$ExpectedOid, [bool]$StagedByScript) {
+        $WorktreeMatches = $null -ne $ExpectedBytes -and
+            (Test-Path -LiteralPath $FullPath -PathType Leaf) -and
+            [System.Linq.Enumerable]::SequenceEqual([IO.File]::ReadAllBytes($FullPath), $ExpectedBytes)
+        $IndexMatchesScript = $StagedByScript -and
+            $null -ne $ExpectedOid -and
+            ((Get-IndexBlobOid $RelativePath) -ceq $ExpectedOid)
+        if ($WorktreeMatches -and $IndexMatchesScript) {
+            Get-Git @('restore', '--source', $BaseCommit, '--staged', '--worktree', '--', $RelativePath) | Write-Host
+        } elseif ($WorktreeMatches) {
+            Get-Git @('restore', '--source', $BaseCommit, '--worktree', '--', $RelativePath) | Write-Host
+        } elseif ($IndexMatchesScript) {
+            Get-Git @('reset', '--quiet', 'HEAD', '--', $RelativePath) | Out-Null
+        }
+    }
+    function Invoke-Uv([string[]]$Arguments) {
+        $ErrorActionPreference = 'Continue'
+        & uv @Arguments
+        if ($LASTEXITCODE -ne 0) { throw "uv $($Arguments -join ' ') 실패 ($LASTEXITCODE)" }
     }
 
     $Python = Join-Path (Get-Location) '.venv/Scripts/python.exe'
@@ -70,10 +139,21 @@ try {
     if ($Build -and -not $DryRun) { throw '-Build는 -DryRun과 함께만 사용합니다.' }
     if ($ReleaseRepository -notmatch '^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$') { throw 'Release 저장소는 owner/name 형식이어야 합니다.' }
     if (-not (Test-Path -LiteralPath $Python -PathType Leaf)) { throw 'scripts/setup.ps1로 Python 환경을 먼저 준비하세요.' }
-    foreach ($Tool in @('git', 'gh')) {
+    foreach ($Tool in @('git', 'gh', 'uv')) {
         if (-not (Get-Command $Tool -ErrorAction SilentlyContinue)) {
-            throw "$Tool 도구가 필요합니다. Git for Windows와 GitHub CLI를 설치하고 gh auth login을 실행하세요."
+            throw "$Tool 도구가 필요합니다. Git for Windows, GitHub CLI(gh auth login), uv를 먼저 준비하세요."
         }
+    }
+    $PythonCheckArgs = @('check-python-version')
+    if ($AllowDifferentPythonBuild) { $PythonCheckArgs += '--allow-non-ci-build' }
+    $PythonCheck = Get-Metadata $PythonCheckArgs
+    $DisablePatchForPythonBuild = ($PythonCheck.ci_build_matched -eq $false)
+    if ($DisablePatchForPythonBuild) {
+        Write-Warning '현재 Python 배포본이 CI 공식 python.org 빌드와 달라 runtime_fingerprint가 달라집니다. 패치 대신 전체 설치 전용으로 발행됩니다.'
+    }
+    $LockPath = Join-Path (Get-Location) 'uv.lock'
+    if (-not (Test-Path -LiteralPath $LockPath -PathType Leaf)) {
+        throw 'uv.lock 파일이 없습니다. uv lock을 먼저 실행하세요.'
     }
 
     # 1. 읽기 전용 검사. dry-run에서는 fetch로 원격 추적 ref조차 바꾸지 않는다.
@@ -116,9 +196,6 @@ try {
     if (-not $VersionMatch.Success) { throw 'pyproject.toml의 project.version을 찾을 수 없습니다.' }
     $CurrentVersion = $VersionMatch.Groups['version'].Value
     if ([version]$Version -le [version]$CurrentVersion) { throw '현재 버전보다 큰 새 버전을 지정하세요.' }
-    $MergedTags = Get-Git @('tag', '--merged', 'HEAD', '--sort=-version:refname', '--list', 'v[0-9]*')
-    $PreviousTag = ($MergedTags -split "`n")[0]
-    $Range = if ($PreviousTag) { "${PreviousTag}..HEAD" } else { 'HEAD' }
     $CommitMessage = "버전 $Version 릴리스 준비"
     $Installer = Join-Path (Get-Location) "dist/installer/MyVideoManager-Setup-$Version.exe"
     $Checksum = "$Installer.sha256"
@@ -142,11 +219,10 @@ try {
         }
     }
     $Previous = Get-Metadata @('previous', '--repository', $Repository, '--version', $Version)
-    $FullInstallNote = '이번 버전은 전체 설치 파일로 한 번 설치해야 합니다. 이후 런타임 지문이 같은 버전부터 패치를 사용할 수 있습니다.'
-    # 이름이 바뀐 첫 Release에만 넣는다. 이 Release를 발행한 뒤 $RenameNote·$IncludeRenameNote 선언,
-    # 이를 쓰는 DryRun·노트 분기, tests/test_release_script.py의 이름 안내 단언, docs/release.md의 이 문서 문단을 함께 지운다.
-    $RenameNote = '이번 버전부터 앱 이름이 My Video Manager에서 **VideoCabinet**으로 바뀌었습니다. 라이브러리·설정 데이터와 설치 위치는 그대로이므로 다시 설정하거나 옮길 필요가 없습니다.'
-    $IncludeRenameNote = $true
+    if ($DisablePatchForPythonBuild -and $Previous.runtime_fingerprint) {
+        $Previous.runtime_fingerprint = $null
+        $Previous.reason = "$($Previous.reason) (비공식 Python 빌드로 패치 비활성화)"
+    }
 
     # 발행 전 전체 테스트. 아직 아무것도 바꾸지 않았으므로 실패해도 복구할 상태가 없다.
     # -DryRun만 주면 계획 확인이라 건너뛰고, -DryRun -Build 리허설은 실제 발행처럼 실행한다.
@@ -164,21 +240,21 @@ try {
     }
 
     if ($DryRun) {
-        Write-Host "계획: pyproject.toml 버전 $CurrentVersion -> $Version, 커밋: $CommitMessage"
+        Write-Host "계획: pyproject.toml·uv.lock 버전 $CurrentVersion -> $Version, 커밋: $CommitMessage"
         Write-Host "계획: 태그 $Tag 생성, origin에 main과 태그 push, 설치 파일·SHA-256·매니페스트·서명을 Release 저장소 $Repository에 게시"
         Write-Host '실제 발행 시 서명 키 필요: 앱 내장 공개 키 일치 검사 필수 (DryRun은 개인 키를 읽거나 암호를 묻지 않음).'
-        Write-Host "릴리스 노트 (기준: $Range):"
-        Get-Git @('-c', 'i18n.logOutputEncoding=utf-8', 'log', '--reverse', '--format=%s', $Range) | Write-Host
-        Write-Host $CommitMessage
+        $NotesPreview = Get-Metadata @('notes', '--version', $Version, '--extra-subject', $CommitMessage)
+        Write-Host "릴리스 노트 (기준: $($NotesPreview.range)):"
+        foreach ($Subject in $NotesPreview.subjects) { Write-Host $Subject }
         if ($Build) {
             & "$PSScriptRoot/build.ps1" -Version $Version
             if ($LASTEXITCODE -ne 0) { throw 'dry-run 빌드에 실패했습니다.' }
         }
         $Plan = Get-PatchPlan
         Show-AssetPlan $Plan
-        if ($IncludeRenameNote) { Write-Host "릴리스 노트 안내: $RenameNote" }
-        if ($null -eq $Plan.patch_available) { Write-Host "패치 불가 판정 시 릴리스 노트 안내: $FullInstallNote" }
-        elseif (-not $Plan.patch_available) { Write-Host "릴리스 노트 안내: $FullInstallNote" }
+        if ($NotesPreview.include_rename_note) { Write-Host "릴리스 노트 안내: $($NotesPreview.rename_note)" }
+        if ($null -eq $Plan.patch_available) { Write-Host "패치 불가 판정 시 릴리스 노트 안내: $($NotesPreview.full_install_note)" }
+        elseif (-not $Plan.patch_available) { Write-Host "릴리스 노트 안내: $($NotesPreview.full_install_note)" }
         if ($Build -and $Plan.patch_available) {
             & "$PSScriptRoot/build.ps1" -Version $Version -SkipPyInstaller -PatchOnly
             if ($LASTEXITCODE -ne 0) { throw 'dry-run 패치 빌드에 실패했습니다.' }
@@ -190,17 +266,42 @@ try {
 
     # 버전 커밋과 태그는 이번 실행이 만든 상태만 복구한다.
     $VersionCommit = $HeadCommit
+    $VersionCommitCreated = $false
     $CreatedTag = $null
     $PushAttempted = $false
     $PushConfirmed = $false
+    $ProjectUpdated = $false
+    $LockUpdated = $false
+    $AddAttempted = $false
+    $UpdatedProjectBytes = $null
+    $UpdatedLockBytes = $null
+    $ExpectedProjectOid = $null
+    $ExpectedLockOid = $null
     try {
-        # 2. project.version만 바꾸고 한국어로 커밋한다.
+        # 2. project.version과 uv.lock을 함께 갱신하고 한국어로 커밋한다.
         $Offset = $ProjectSection.Groups['body'].Index + $VersionMatch.Groups['version'].Index
         $Updated = $ProjectText.Remove($Offset, $CurrentVersion.Length).Insert($Offset, $Version)
-        [IO.File]::WriteAllText($ProjectPath, $Updated, (New-Object Text.UTF8Encoding($false)))
-        Get-Git @('add', '--', 'pyproject.toml') | Write-Host
+        $UpdatedProjectBytes = (New-Object Text.UTF8Encoding($false)).GetBytes($Updated)
+        [IO.File]::WriteAllBytes($ProjectPath, $UpdatedProjectBytes)
+        $ProjectUpdated = $true
+        $ExpectedProjectOid = Get-BytesBlobOid 'pyproject.toml' $UpdatedProjectBytes
+        Invoke-Uv @('lock', '--no-python-downloads', '--python', $Python) | Write-Host
+        $UpdatedLockBytes = [IO.File]::ReadAllBytes($LockPath)
+        $LockUpdated = $true
+        $ExpectedLockOid = Get-BytesBlobOid 'uv.lock' $UpdatedLockBytes
+        $AddAttempted = $true
+        Get-Git @('add', '--', 'pyproject.toml', 'uv.lock') | Write-Host
+        if (-not (Test-Path -LiteralPath $ProjectPath -PathType Leaf) -or
+            -not (Test-Path -LiteralPath $LockPath -PathType Leaf) -or
+            -not [System.Linq.Enumerable]::SequenceEqual([IO.File]::ReadAllBytes($ProjectPath), $UpdatedProjectBytes) -or
+            -not [System.Linq.Enumerable]::SequenceEqual([IO.File]::ReadAllBytes($LockPath), $UpdatedLockBytes) -or
+            (Get-IndexBlobOid 'pyproject.toml') -cne $ExpectedProjectOid -or
+            (Get-IndexBlobOid 'uv.lock') -cne $ExpectedLockOid) {
+            throw '버전 파일 스테이징 중 외부 변경이 감지되어 커밋을 중단합니다.'
+        }
         Get-Git @('commit', '-m', $CommitMessage) | Write-Host
         $VersionCommit = Get-Git @('rev-parse', 'HEAD')
+        $VersionCommitCreated = ($VersionCommit -ne $HeadCommit)
         # 3. 실패는 아래 catch에서 발행 여부와 로컬 변경을 확인한 뒤 복구한다.
         & "$PSScriptRoot/build.ps1"
         if ($LASTEXITCODE -ne 0) { throw '빌드에 실패했습니다.' }
@@ -218,17 +319,12 @@ try {
         }
         Get-Metadata $ManifestArguments | Out-Null
         if (Get-Git @('status', '--porcelain', '--untracked-files=all')) { throw '빌드가 추적 대상 파일을 변경했습니다. 발행을 중단합니다.' }
-        $Digest = (Get-FileHash -LiteralPath $Installer -Algorithm SHA256).Hash.ToLowerInvariant()
-        [IO.File]::WriteAllText($Checksum, "$Digest  $([IO.Path]::GetFileName($Installer))`n", (New-Object Text.UTF8Encoding($false)))
+        Get-Metadata @('checksum', '--file', $Installer, '--output', $Checksum) | Out-Null
         # 6. 이전 태그 이후 커밋 제목으로 노트를 만든 뒤 4~5단계에 사용한다.
         $NotesPath = Join-Path (Split-Path $Installer) "release-notes-$Version.md"
-        $Subjects = Get-Git @('-c', 'i18n.logOutputEncoding=utf-8', 'log', '--reverse', '--format=%s', $Range)
-        $Notes = (($Subjects -split "`n" | ForEach-Object { "- $_" }) -join "`n")
-        $Notices = @()
-        if ($IncludeRenameNote) { $Notices += $RenameNote }
-        if (-not $Plan.patch_available) { $Notices += $FullInstallNote }
-        if ($Notices.Count -gt 0) { $Notes = (($Notices -join "`n`n") + "`n`n" + $Notes) }
-        [IO.File]::WriteAllText($NotesPath, $Notes, (New-Object Text.UTF8Encoding($false)))
+        $NotesArguments = @('notes', '--version', $Version, '--output', $NotesPath)
+        $NotesArguments += if ($Plan.patch_available) { '--patch-available' } else { '--full-install-only' }
+        Get-Metadata $NotesArguments | Out-Null
         # 4. 원격 main이 바뀌면 non-fast-forward/atomic push가 전체를 거부한다. 강제 push하지 않는다.
         Get-Git @('tag', '-a', $Tag, '-m', "버전 $Version 릴리스") | Write-Host
         $CreatedTag = Get-Git @('rev-parse', "refs/tags/$Tag")
@@ -263,9 +359,14 @@ try {
                 if ((Get-Git @('rev-parse', 'HEAD')) -ne $VersionCommit) {
                     throw '실행 중 HEAD가 바뀌었습니다.'
                 }
-                # 커밋 이전 실패는 우리가 쓴 버전 파일만 원본으로 복구한다.
-                if ($VersionCommit -eq $HeadCommit -and [IO.File]::ReadAllText($ProjectPath) -eq $Updated) {
-                    Get-Git @('restore', '--source', $HeadCommit, '--staged', '--worktree', '--', 'pyproject.toml') | Write-Host
+                # 커밋 이전 실패는 스크립트가 작성·스테이징한 내용과 일치할 때만 원본으로 복구한다.
+                if (-not $VersionCommitCreated) {
+                    if ($ProjectUpdated) {
+                        Restore-ManagedFile $HeadCommit 'pyproject.toml' $ProjectPath $UpdatedProjectBytes $ExpectedProjectOid $AddAttempted
+                    }
+                    if ($LockUpdated) {
+                        Restore-ManagedFile $HeadCommit 'uv.lock' $LockPath $UpdatedLockBytes $ExpectedLockOid $AddAttempted
+                    }
                 }
                 if (Get-Git @('status', '--porcelain', '--untracked-files=all')) {
                     throw '다른 작업 파일 변경이 있어 자동 복구하지 않습니다.'
@@ -274,8 +375,12 @@ try {
                     # 같은 이름을 외부에서 바꿨으면 삭제하지 않는다.
                     Get-Git @('update-ref', '-d', "refs/tags/$Tag", $CreatedTag) | Write-Host
                 }
-                Get-Git @('reset', '--keep', $HeadCommit) | Write-Host
-                Write-Warning "발행 전 실패: 로컬 버전 커밋과 이번 태그를 복구했습니다 (HEAD=$HeadCommit)."
+                if ($VersionCommitCreated) {
+                    Get-Git @('reset', '--keep', $HeadCommit) | Write-Host
+                    Write-Warning "발행 전 실패: 로컬 버전 커밋과 이번 태그를 복구했습니다 (HEAD=$HeadCommit)."
+                } else {
+                    Write-Warning "커밋 전 실패: 버전 파일 변경을 복구했습니다 (HEAD=$HeadCommit)."
+                }
             } catch {
                 Write-Warning "자동 복구 중단: $_"
                 Write-Warning 'git status와 git diff를 확인하고 보존할 변경을 먼저 저장하세요.'
