@@ -152,7 +152,7 @@ def test_shrinking_discards_stale_responses_and_stops_new_calls(quality, mode):
 
 
 @pytest.mark.usefixtures('portable_dpapi')
-@pytest.mark.parametrize('identifier,default', [('codex', 120), ('claude', 120), ('opencode_go', 100)])
+@pytest.mark.parametrize('identifier,default', [('codex', 120), ('claude', 120), ('antigravity', 120), ('opencode_go', 100)])
 def test_real_adapters_shrink_recover_and_share_context_glossary(quality, tmp_path, server, identifier, default):
     create, _, _ = quality
     capture = tmp_path / 'calls.jsonl'
@@ -160,7 +160,9 @@ def test_real_adapters_shrink_recover_and_share_context_glossary(quality, tmp_pa
 import json, sys
 from pathlib import Path
 args = sys.argv[1:]
-data = json.loads(sys.stdin.read().split('SUBTITLE_DATA_JSON:\\n')[1])
+raw_stdin = sys.stdin.read()
+prompt = json.loads(raw_stdin.splitlines()[0])['message']['content'] if '--input-format' in args else raw_stdin
+data = json.loads(prompt.split('SUBTITLE_DATA_JSON:\\n')[1])
 path = Path(CAPTURE)
 count = len(path.read_text(encoding='utf-8').splitlines()) if path.exists() else 0
 with path.open('a', encoding='utf-8') as f:
@@ -169,6 +171,8 @@ result = {'lines': [] if count == 0 else [{'id': l['id'], 'text': '존'} for l i
           'glossary': [{'source': 'Jon', 'target': '존' if count == 1 else '욘'}, {'source': 4}]}
 if '--output-last-message' in args:
     Path(args[args.index('--output-last-message') + 1]).write_text(json.dumps(result), encoding='utf-8')
+elif '--input-format' in args:
+    print(json.dumps({'event': 'result', 'result': {'status': 'SUCCESS', 'structured_output': result}}))
 else:
     print(json.dumps({'structured_output': result}))
 '''.replace('CAPTURE', repr(str(capture)))

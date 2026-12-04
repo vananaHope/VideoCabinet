@@ -94,8 +94,10 @@ def save(core, identifier='codex', model=None, effort=None, *, fallback=True, ke
 
 
 @pytest.mark.usefixtures('portable_dpapi')
-@pytest.mark.parametrize('identifier,default', [('codex', 'gpt-5.6-terra'), ('claude', 'claude-sonnet-5-5')])
-@pytest.mark.parametrize('model,effort', [(None, ''), ('my-custom-model', 'max'), ('', '')])
+@pytest.mark.parametrize('identifier,default', [
+    ('codex', 'gpt-5.6-terra'), ('claude', 'claude-sonnet-5-5'), ('antigravity', 'gemini-4-neon-high'),
+])
+@pytest.mark.parametrize('model,effort', [(None, ''), ('my-custom-model', 'max'), ('', ''), ('', 'low')])
 def test_actual_cli_arguments_for_unset_explicit_and_cli_default(connected, tmp_path, identifier, default, model, effort):
     _, _, _, _, _, reopen = connected
     capture = tmp_path / 'arguments.json'
@@ -104,10 +106,14 @@ import json, sys
 from pathlib import Path
 args = sys.argv[1:]
 Path(CAPTURE).write_text(json.dumps(args))
-data = json.loads(sys.stdin.read().split('SUBTITLE_DATA_JSON:\\n')[1])
+raw_stdin = sys.stdin.read()
+prompt = json.loads(raw_stdin.splitlines()[0])['message']['content'] if '--input-format' in args else raw_stdin
+data = json.loads(prompt.split('SUBTITLE_DATA_JSON:\\n')[1])
 result = {'lines': [{'id': row['id'], 'text': '번역'} for row in data['targets']]}
 if '--output-last-message' in args:
     Path(args[args.index('--output-last-message')+1]).write_text(json.dumps(result), encoding='utf-8')
+elif '--input-format' in args:
+    print(json.dumps({'event': 'result', 'result': {'status': 'SUCCESS', 'structured_output': result}}))
 else:
     print(json.dumps({'structured_output': result}))
 '''.replace('CAPTURE', repr(str(capture)))
@@ -127,17 +133,34 @@ else:
     else:
         assert args[args.index(flag) + 1] == (default if model is None else model)
     if identifier == 'codex':
-        assert ('model_reasoning_effort=max' in args) == bool(effort)
+        assert (f'model_reasoning_effort={effort}' in args) == bool(effort)
         assert '--ignore-user-config' in args
     else:
         assert ('--effort' in args) == bool(effort)
         if effort:
             assert args[args.index('--effort') + 1] == effort
+        if identifier == 'antigravity':
+            assert '--input-format' in args and '--settings' in args and '--sandbox' in args
+
+
+@pytest.mark.usefixtures('portable_dpapi')
+def test_antigravity_suffixed_model_clears_conflicting_effort_on_save(connected):
+    core = connected[0]
+    notice = save(core, 'antigravity', 'gemini-4-neon-high', 'low')
+    assert '기본' in notice
+    selected = next(s for s in core.translation_settings()['selections'] if s['provider'] == 'antigravity')
+    assert selected['model'] == 'gemini-4-neon-high' and selected['effort'] == ''
+    notice = save(core, 'antigravity', 'gemini-3.8-flash-high', 'medium')
+    assert '기본' in notice
+    selected = next(s for s in core.translation_settings()['selections'] if s['provider'] == 'antigravity')
+    assert selected['model'] == 'gemini-3.8-flash-high' and selected['effort'] == ''
 
 
 @pytest.mark.usefixtures('portable_dpapi')
 @pytest.mark.parametrize('message', ['The model does not exist', 'Unsupported model custom',
-                                    'Invalid value for --effort', 'reasoning_effort is not supported'])
+                                    'Invalid value for --effort', 'reasoning_effort is not supported',
+                                    '--model gemini-4-neon-high conflicts with --effort=low',
+                                    'model nonexistent-model is not recognized'])
 def test_cli_configuration_error_is_failed_not_held(connected, tmp_path, message):
     *_, reopen = connected
     # 시간 초과 대신 실제 구성 오류 응답을 판정하도록 xdist 자식 시작에 30초를 허용한다.
@@ -154,7 +177,7 @@ def test_cli_configuration_error_is_failed_not_held(connected, tmp_path, message
 
 
 @pytest.mark.usefixtures('portable_dpapi')
-@pytest.mark.parametrize('identifier', ['codex', 'claude'])
+@pytest.mark.parametrize('identifier', ['codex', 'claude', 'antigravity'])
 @pytest.mark.parametrize('kind,attempts', [('usage_limit', 1), ('other', 1), ('format', 3)])
 def test_fallback_only_remaining_lines_persists_route_and_provenance(connected, identifier, kind, attempts):
     core, http, cli, store, _, reopen = connected

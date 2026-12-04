@@ -43,14 +43,25 @@ LINES = (TranscriptLine("one", 0, 1, "Hello"), TranscriptLine("two", 1, 2, "Worl
     ("HTTP 429", "usage_limit"),
     ("Unexpected status code: 429", "usage_limit"),
     ("구독 사용량 한도에 도달했습니다", "usage_limit"),
+    ("RESOURCE_EXHAUSTED: Quota exceeded for quota metric", "usage_limit"),
+    ("You are out of AI credits", "usage_limit"),
+    ("Model quota exhausted for gemini-4-neon-high", "usage_limit"),
     ("Not logged in. Please run claude auth login", "authentication"),
     ("Authentication failed: token expired", "authentication"),
+    ("authentication required", "authentication"),
+    ("UNAUTHENTICATED: please sign in", "authentication"),
     ("HTTP 401 Unauthorized", "authentication"),
     ("Invalid API key", "authentication"),
+    ('invalid model selection (--model "gemini-4-neon-high" --effort "low"): --model gemini-4-neon-high conflicts with --effort=low', "configuration"),
+    ("--model gemini-4-neon-high conflicts with --effort=max", "configuration"),
+    ("model nonexistent-model-xyz is not recognized as a known model or custom model in settings", "configuration"),
+    ('Gemini 4 Neon has no "max" effort (available: low, medium, high, xhigh)', "configuration"),
+    ('--effort is not supported for model "gemini-pro-orchestrator-neon"', "configuration"),
     ("Connection refused", "other"),
     ("maximum context length exceeded", "other"),
     ("The output did not match the schema", "other"),
     ("Executable claude.cmd not found", "other"),
+    ("Executable agy.exe not found", "other"),
     ("Session limit configuration file missing", "other"),
     ("Context window limit reached", "other"),
     ("Maximum output token limit reached", "other"),
@@ -75,6 +86,13 @@ def test_failure_diagnostics_ignore_subtitle_text_and_read_structured_cli_errors
     envelope = json.dumps({"is_error": True, "result": "You've hit your limit"})
     assert classify_cli_failure(cli_failure_detail("claude", envelope, "safe mode enabled")) == "usage_limit"
     assert classify_cli_failure(cli_failure_detail("codex", '{"type":"error","message":"usage_limit"}', "")) == "usage_limit"
+    agy_stream = '\n'.join(json.dumps(e) for e in [
+        {"event": "step_update", "step_update": {"step_type": "agent_response", "text_delta": "You've hit your usage limit"}},
+        {"event": "result", "result": {"status": "ERROR", "error": "authentication required"}},
+    ])
+    assert classify_cli_failure(cli_failure_detail("antigravity", agy_stream, "")) == "authentication"
+    agy_envelope = json.dumps({"status": "ERROR", "error": "RESOURCE_EXHAUSTED: quota exceeded"})
+    assert classify_cli_failure(cli_failure_detail("antigravity", agy_envelope, "")) == "usage_limit"
 
 
 @pytest.mark.parametrize("output", [
@@ -112,8 +130,29 @@ import json, os, sys
 from pathlib import Path
 args = sys.argv
 assert Path.cwd().parent.name == 'translation-temp'
-assert 'OPENAI_API_KEY' not in os.environ and 'ANTHROPIC_API_KEY' not in os.environ
-prompt = sys.stdin.read()
+assert all(k not in os.environ for k in ('OPENAI_API_KEY', 'ANTHROPIC_API_KEY', 'GEMINI_API_KEY', 'GOOGLE_API_KEY'))
+raw_stdin = sys.stdin.read()
+if '--input-format' in args:
+    assert args[args.index('--input-format') + 1] == 'stream-json'
+    assert args[args.index('--output-format') + 1] == 'stream-json'
+    assert '--sandbox' in args and '--disable-slash-commands' in args
+    settings = json.loads(Path(args[args.index('--settings') + 1]).read_text(encoding='utf-8'))
+    assert settings['agentMode'] == '' and settings['toolPermission'] == 'strict'
+    assert settings['allowNonWorkspaceAccess'] is False and settings['enableTerminalSandbox'] is True
+    assert settings['disableSlashCommands'] is True and settings['modelProvider'] == ''
+    assert set(settings['permissions']['deny']) >= {
+        'command(*)', 'read_file(*)', 'write_file(*)', 'read_url(*)',
+        'execute_url(*)', 'download_url(*)', 'mcp(*)',
+    }
+    schema_path = Path(args[args.index('--json-schema') + 1])
+    assert schema_path.parent == Path.cwd() and 'lines' in json.loads(schema_path.read_text(encoding='utf-8'))['properties']
+    lines = [line for line in raw_stdin.splitlines() if line.strip()]
+    assert len(lines) == 1
+    message = json.loads(lines[0])
+    assert message['event'] == 'user'
+    prompt = message['message']['content']
+else:
+    prompt = raw_stdin
 data = json.loads(prompt.split('SUBTITLE_DATA_JSON:\\n')[1])
 result = {'lines': [{'id': s['id'], 'text': '번역 ' + s['text']} for s in data['targets']]}
 if 'exec' in args:
@@ -124,6 +163,10 @@ if 'exec' in args:
     assert args[args.index('--disable') + 1] == 'hooks'
     assert args[args.index('-c') + 1] == 'project_doc_max_bytes=0'
     Path(args[args.index('--output-last-message') + 1]).write_text(json.dumps(result), encoding='utf-8')
+elif '--input-format' in args:
+    print(json.dumps({'event': 'init', 'init': {'permission_mode': 'strict'}}))
+    print(json.dumps({'event': 'step_update', 'step_update': {'step_type': 'agent_response', 'text_delta': 'ignored'}}))
+    print(json.dumps({'event': 'result', 'result': {'status': 'SUCCESS', 'structured_output': result}}))
 else:
     assert '-p' in args and '--safe-mode' in args and '--strict-mcp-config' in args
     assert args[args.index('--tools') + 1] == ''
@@ -138,11 +181,13 @@ else:
 '''
 
 
-@pytest.mark.parametrize("cli", ["codex", "claude"])
+@pytest.mark.parametrize("cli", ["codex", "claude", "antigravity"])
 def test_core_with_fake_cli_process_uses_safe_arguments_utf8_and_temp_directory(setup, tmp_path, cli, monkeypatch):
     core, _, _, _, reopen = setup
     monkeypatch.setenv("OPENAI_API_KEY", "do-not-use-api-billing")
     monkeypatch.setenv("ANTHROPIC_API_KEY", "do-not-use-api-billing")
+    monkeypatch.setenv("GEMINI_API_KEY", "do-not-use-api-billing")
+    monkeypatch.setenv("GOOGLE_API_KEY", "do-not-use-api-billing")
     # CLI 자식은 Windows에서 낮은 우선순위로 실행된다. xdist 부하에서
     # 시작/import가 늦어져도 성공 계약을 검사하도록 공용 대기 한도를 쓴다.
     # 시간 초과 동작은 아래 별도 테스트의 timeout=0.2로 검증한다.
@@ -205,6 +250,36 @@ def test_claude_error_envelope_is_held_even_with_zero_exit(setup, tmp_path):
     core.set_translation_cli("claude")
     source(core, core.videos()[0].id)
     assert core.process_next_translation().state == "held"
+
+
+def test_antigravity_error_envelope_is_held_even_with_zero_exit(setup, tmp_path):
+    core, _, _, _, reopen = setup
+    script = "import json; print(json.dumps({'event': 'result', 'result': {'status': 'ERROR', 'error': 'RESOURCE_EXHAUSTED'}}))"
+    core = reopen(fake_cli(tmp_path, script, "antigravity"))
+    core.set_translation_cli("antigravity")
+    source(core, core.videos()[0].id)
+    assert core.process_next_translation().state == "held"
+
+
+def test_antigravity_missing_structured_output_fails_with_format_error(setup, tmp_path):
+    core, _, _, _, reopen = setup
+    script = "import json; print(json.dumps({'event': 'result', 'result': {'status': 'SUCCESS', 'response': 'plain text'}}))"
+    core = reopen(fake_cli(tmp_path, script, "antigravity"))
+    core.set_translation_cli("antigravity")
+    source(core, core.videos()[0].id)
+    result = core.process_next_translation()
+    assert result.state == "failed" and "형식" in result.error
+
+
+def test_antigravity_executable_lookup_uses_agy_name(tmp_path, monkeypatch):
+    looked_up = []
+    monkeypatch.setattr("my_video_manager.translation_cli.shutil.which", lambda name: (looked_up.append(name), None)[1])
+    translator = SubscriptionCLITranslator(tmp_path)
+    with pytest.raises(TranslationError) as error:
+        translator.translate(LINES, "en", cli="antigravity")
+    assert looked_up == ["agy"]
+    assert error.value.kind == "missing_cli"
+    assert "agy" in error.value.detail
 
 
 def test_cli_timeout_fails_instead_of_hanging_queue(setup, tmp_path):

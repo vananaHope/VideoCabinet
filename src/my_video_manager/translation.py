@@ -12,7 +12,7 @@ from .translation_source import ONSCREEN, TRANSCRIPT, TranslationSources
 from .translation_schema import create_source_tables, install_transcript_references, install_onscreen_references
 from .subtitles import TranscriptLine, TranscriptSummary
 from .translation_kind import translation_task, TranslationTask
-from .translation_models import DEFAULT_PROVIDER, provider
+from .translation_models import CLI_PROVIDERS, DEFAULT_PROVIDER, PROVIDERS, provider
 from .translation_glossary import GlossaryStore, GlossaryEntry
 
 
@@ -538,7 +538,7 @@ class Translations:
     def _start_job(self, db, queue_id, cli):
         if db.execute("SELECT 1 FROM translation_job_options WHERE queue_id=?", (queue_id,)).fetchone():
             return
-        selections = {p: self._options.selection(p) for p in ('codex', 'claude', 'opencode_go')} if self._options else {}
+        selections = {p.id: self._options.selection(p.id) for p in PROVIDERS} if self._options else {}
         db.execute("INSERT OR IGNORE INTO translation_job_options SELECT id, ?, ? FROM translation_queue WHERE id=?",
                    (cli, json.dumps(selections), queue_id))
 
@@ -557,7 +557,7 @@ class Translations:
         return datetime.fromisoformat(row[0]) if row and datetime.fromisoformat(row[0]) > self._clock() else None
 
     def _can_fallback(self, cli):
-        return cli in ('codex', 'claude') and self._options is not None and self._options.fallback_enabled()
+        return cli in CLI_PROVIDERS and self._options is not None and self._options.fallback_enabled()
 
     def ready(self, *, cli=None):
         cli = self.cli if cli is None else cli

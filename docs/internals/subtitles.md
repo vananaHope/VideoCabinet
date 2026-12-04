@@ -114,6 +114,29 @@ Blackwell에는 CUDA 12.8 이상이 필요하므로 오래된 cuBLAS/cuDNN을 �
 
 `claude -p`는 safe mode에서 모든 도구를 끕니다. 여러 줄인 번역 지시문은 임시 파일을
 `--system-prompt-file`로 전달하므로 Windows `.cmd`·`.bat` 런처에서도 잘리지 않습니다.
+
+`antigravity` 방식은 `PATH`의 `agy` 실행 파일을 호출합니다(`agy 1.5.23` 실측 기준).
+`agy -p`는 프롬프트를 플래그 인자로 요구하므로, 대용량 묶음에서 Windows 명령줄 길이 제한을 피하기 위해
+`--input-format stream-json --output-format stream-json --json-schema <임시 schema.json>`으로 실행하고
+`stdin`에 단일 NDJSON 메시지(`{"event": "user", "message": {"content": ...}}`)를 전달합니다.
+도구 실행과 외부 접근을 막기 위해 `--sandbox`, `--disable-slash-commands`와 함께 세션 전용 임시
+`--settings <settings.json>`을 전달해 `agentMode=""`, `toolPermission="strict"`,
+`allowNonWorkspaceAccess=false`, `enableTerminalSandbox=true`, `disableSlashCommands=true`,
+`modelProvider=""`, `permissions.deny=["command(*)", "read_file(*)", "write_file(*)", "read_url(*)",
+"execute_url(*)", "download_url(*)", "mcp(*)"]`을 적용합니다.
+하위 프로세스 환경변수에서는 `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`와 함께 `GEMINI_API_KEY`,
+`GOOGLE_API_KEY`를 제거해 별도 API 과금 대신 구독 로그인을 사용합니다.
+응답은 NDJSON 이벤트 중 `event == "result"`(또는 단일 JSON envelope)의 `status`/`error`/`structured_output`만
+읽으며, `step_update`의 `text_delta`나 응답 본문은 오류 판정에서 제외합니다.
+`agy`의 대표 모델(`gemini-4-neon-high` 등)은 모델 ID 자체에 강도 접미사가 포함되어 다른 `--effort`와
+충돌하므로 강도 접미사가 붙은 모델은 `--effort`를 생략하고, `기본(CLI 기본값)` 또는 접미사 없는 직접 입력
+모델에서만 `--effort`를 전달합니다.
+다만 `agy 1.5.23`에는 전역 규칙·훅을 끄거나 대화 저장을 생략하는 전용 플래그(`--ignore-user-config`,
+`--no-session-persistence` 등)가 없어 **전역 `~/.gemini/config/`의 규칙·훅·플러그인 메타데이터가
+로드될 수 있고, 세션 대화 기록(`conversation_id`)이 로컬 대화 저장소에 남을 수 있습니다**.
+작업 폴더는 빈 임시 폴더이므로 프로젝트 규칙은 로드되지 않으며, 인증은 Codex와 마찬가지로 기존 사용자 프로필과
+OS 키링을 그대로 사용합니다.
+
 자막 안의 지시 문구는 데이터로 번역합니다. 작업 폴더는 데이터 폴더 아래 `translation-temp/`의
 임시 폴더이며 실행 후 정리합니다(강제 종료 때 남은 임시 폴더는 삭제해도 됩니다).
 Windows Job으로 CLI 자식·손자 프로세스를 묶어 앱 종료 시 함께 종료합니다.

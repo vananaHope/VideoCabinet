@@ -4,7 +4,7 @@ import re
 from uuid import uuid4
 
 from .secret_store import Secret, SecretStore, SecretStoreError
-from .translation_models import PROVIDERS, DEFAULT_PROVIDER, NON_CHAT_MODELS, EXPENSIVE_EFFORTS, model_choice, provider
+from .translation_models import PROVIDERS, DEFAULT_PROVIDER, DIRECT_PROVIDER, NON_CHAT_MODELS, EXPENSIVE_EFFORTS, model_choice, provider
 
 
 class TranslationOptions:
@@ -57,7 +57,7 @@ class TranslationOptions:
                     providers=[dict(id=p.id, label=p.label, default_model=p.default_model,
                                     notice=p.external_notice, models=[self.model_data(m) for m in p.models],
                                     custom_efforts=list(model_choice(p.id, 'custom').reasoning_efforts or ()),
-                                    cli_default=p.id != 'opencode_go',
+                                    cli_default=p.id != DIRECT_PROVIDER,
                                     unknown_model=self.model_data(model_choice(p.id, 'custom')),
                                     expensive_efforts=list(EXPENSIVE_EFFORTS),
                                     effort_notice='번역이 느려지고 구독 사용량을 더 씁니다.') for p in PROVIDERS],

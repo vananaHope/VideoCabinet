@@ -15,9 +15,35 @@ from .translation import TranslatedLine, TranslationResponse, TranslationCancell
 from .translation_glossary import parse_glossary, prompt_glossary, GLOSSARY_LIMIT, GLOSSARY_TERM_LENGTH
 
 # 선택 화면은 이 목록을 표시한다. CLI가 늘어도 Qt/웹 화면을 고칠 필요가 없다.
-from .translation_models import TRANSLATION_CHOICES
+from .translation_models import CLI_PROVIDERS, TRANSLATION_CHOICES
 
 TRANSLATION_CLI_CHOICES = TRANSLATION_CHOICES
+CLI_EXECUTABLES = {
+    "codex": "codex",
+    "claude": "claude",
+    "antigravity": "agy",
+}
+ANTIGRAVITY_SETTINGS = {
+    "agentMode": "",
+    "toolPermission": "strict",
+    "allowNonWorkspaceAccess": False,
+    "enableTerminalSandbox": True,
+    "disableSlashCommands": True,
+    "modelProvider": "",
+    "permissions": {
+        "allow": [],
+        "ask": [],
+        "deny": [
+            "command(*)",
+            "read_file(*)",
+            "write_file(*)",
+            "read_url(*)",
+            "execute_url(*)",
+            "download_url(*)",
+            "mcp(*)",
+        ],
+    },
+}
 
 
 from .translation_kind import translation_task, TRANSLATION
@@ -66,24 +92,56 @@ def parse_translation_response(output, lines, *, spoken_language=None, source=TR
 def classify_cli_failure(output: str) -> str:
     """실패 진단만 전달한다. 성공한 번역 텍스트는 한도 판정에 넣지 않는다."""
     lowered = output.lower()
-    if re.search(r"(?:model|reasoning.effort|effort).{0,100}(?:not found|not available|not supported|unsupported|invalid|does not exist|not have access)|"
-                 r"(?:unknown|invalid|unsupported|unavailable).{0,40}(?:model|effort)|model_not_found", lowered):
+    if re.search(r"(?:model|reasoning.effort|effort).{0,100}(?:not found|not available|not supported|unsupported|invalid|does not exist|not have access|not recognized|conflicts? with)|"
+                 r"(?:unknown|invalid|unsupported|unavailable).{0,40}(?:model|effort)|"
+                 r"has no [\"']?[a-z0-9_-]+[\"']? effort|model_not_found", lowered):
         return "configuration"
     subscription_limit = r"(?:usage|session|weekly|daily|monthly(?: spend)?|\d+[ -]hour|opus|sonnet|workspace credit)"
-    if re.search(r"usage[_ -]limit|rate[_ -]limit|quota[_ -](?:exceeded|exhausted)|"
+    if re.search(r"usage[_ -]limit|rate[_ -]limit|quota[_ -](?:exceeded|exhausted)|resource[_ -]exhausted|"
                  rf"(?:hit|reached|exceeded) (?:your |the )?{subscription_limit} limit\b|"
                  rf"\b{subscription_limit} limit (?:reached|exceeded)\b|"
                  # Claude의 알려진 짧은 계정 안내만 유지하고 일반적인 'the limit'는 받지 않는다.
                  r"\byou've hit your limit(?:[.!·\r\n]|$)|"
-                 r"\bout of (?:extra )?usage\b|exceeded (?:your |the )?(?:current )?quota\b|"
+                 r"\bout of (?:extra )?usage\b|\bout of (?:ai )?(?:quota|credits)\b|"
+                 r"exceeded (?:your |the )?(?:current )?quota\b|\bmodel quota\b.{0,20}\b(?:exceeded|exhausted)\b|"
                  r"\byour workspace is out of credits\b|too many requests|"
                  r"\b(?:http(?:/\d(?:\.\d)?)?|status(?: code)?|error(?: code)?)[\s:\"'=]*429\b|"
                  r"사용량.{0,12}한도|구독.{0,12}한도", lowered):
         return "usage_limit"
     if re.search(r"not (?:logged|signed) in|(?:login|log in|sign in|authenticate).{0,20}(?:required|first)|"
-                 r"authentication|unauthorized|invalid.{0,10}(?:api.?key|token)|\b401\b|로그인", lowered):
+                 r"authentication|unauthenticated|unauthorized|invalid.{0,10}(?:api.?key|token)|\b401\b|로그인", lowered):
         return "authentication"
     return "other"
+
+
+def _antigravity_results(output: str) -> list[dict]:
+    def extract(payload):
+        if not isinstance(payload, dict):
+            return None
+        if "event" in payload:
+            if payload.get("event") == "result" and isinstance(payload.get("result"), dict):
+                return payload["result"]
+            return None
+        if any(key in payload for key in ("status", "error", "structured_output")):
+            return payload
+        return None
+
+    results = []
+    for line in output.splitlines():
+        try:
+            item = extract(json.loads(line))
+        except ValueError:
+            continue
+        if item is not None:
+            results.append(item)
+    if not results:
+        try:
+            item = extract(json.loads(output))
+        except ValueError:
+            item = None
+        if item is not None:
+            results.append(item)
+    return results
 
 
 def cli_failure_detail(cli: str, output: str, error: str) -> str:
@@ -96,6 +154,10 @@ def cli_failure_detail(cli: str, output: str, error: str) -> str:
                 diagnostics.append(str(payload.get("result") or payload.get("errors") or payload))
         except ValueError:
             pass
+    elif cli == "antigravity":
+        for result in _antigravity_results(output):
+            if result.get("error") or (result.get("status") and result.get("status") != "SUCCESS"):
+                diagnostics.append(str(result.get("error") or result.get("status") or result))
     else:
         for line in output.splitlines():
             try:
@@ -120,13 +182,14 @@ class SubscriptionCLITranslator:
         cancellation = cancellation if cancellation is not None else Event()
         if cancellation.is_set():
             raise TranslationCancelled
-        if cli not in ("codex", "claude"):
+        if cli not in CLI_PROVIDERS:
             raise ValueError("지원하지 않는 번역 CLI입니다.")
         command = self.commands.get(cli) if self.commands is not None else None
         if command is None:
-            executable = shutil.which(cli)
+            executable_name = CLI_EXECUTABLES[cli]
+            executable = shutil.which(executable_name)
             if not executable:
-                raise TranslationError("missing_cli", f"{cli} 실행 파일을 PATH에서 찾을 수 없습니다.")
+                raise TranslationError("missing_cli", f"{executable_name} 실행 파일을 PATH에서 찾을 수 없습니다.")
             command = (executable,)
         self.directory.mkdir(parents=True, exist_ok=True)
         directory = self.directory / f"{cli}-{uuid4().hex}"
@@ -134,6 +197,8 @@ class SubscriptionCLITranslator:
         try:
             schema = translation_schema(lines)
             response = directory / "response.json"
+            prompt = translation_prompt(lines, spoken_language, context=context, glossary=glossary, source=source)
+            stdin_payload = prompt
             if cli == "codex":
                 schema_path = directory / "schema.json"
                 schema_path.write_text(json.dumps(schema, ensure_ascii=False), encoding="utf-8")
@@ -142,6 +207,15 @@ class SubscriptionCLITranslator:
                              "-c", "project_doc_max_bytes=0", "--ephemeral", "--skip-git-repo-check",
                              "--color", "never", "--json", "--output-schema", str(schema_path),
                              "--output-last-message", str(response), "-"]
+            elif cli == "antigravity":
+                schema_path = directory / "schema.json"
+                schema_path.write_text(json.dumps(schema, ensure_ascii=False), encoding="utf-8")
+                settings_path = directory / "settings.json"
+                settings_path.write_text(json.dumps(ANTIGRAVITY_SETTINGS, ensure_ascii=False), encoding="utf-8")
+                arguments = [*command, "--input-format", "stream-json", "--output-format", "stream-json",
+                             "--sandbox", "--disable-slash-commands", "--settings", str(settings_path),
+                             "--json-schema", str(schema_path)]
+                stdin_payload = json.dumps({"event": "user", "message": {"content": prompt}}, ensure_ascii=False) + "\n"
             else:
                 # .cmd 런처는 따옴표 안의 줄바꿈도 명령 경계로 해석할 수 있다.
                 instructions_path = directory / "system-prompt.txt"
@@ -161,8 +235,7 @@ class SubscriptionCLITranslator:
                     arguments[-1:-1] = ["-c", "model_reasoning_effort=" + effort]
                 else:
                     arguments.extend(["--effort", effort])
-            output, error, code = self._run(arguments, directory, translation_prompt(
-                lines, spoken_language, context=context, glossary=glossary, source=source), cancellation)
+            output, error, code = self._run(arguments, directory, stdin_payload, cancellation)
             if code:
                 detail = cli_failure_detail(cli, output, error)
                 raise TranslationError(classify_cli_failure(detail), detail)
@@ -170,6 +243,18 @@ class SubscriptionCLITranslator:
                 if not response.exists():
                     raise TranslationError("format", "codex의 최종 응답 파일이 없습니다.")
                 output = response.read_text(encoding="utf-8")
+            elif cli == "antigravity":
+                results = _antigravity_results(output)
+                if not results:
+                    raise TranslationError("format", "antigravity 응답에 결과 이벤트가 없습니다.")
+                envelope = results[-1]
+                if envelope.get("error") or envelope.get("status") != "SUCCESS":
+                    detail = str(envelope.get("error") or envelope.get("status") or envelope)
+                    raise TranslationError(classify_cli_failure(detail), detail)
+                structured = envelope.get("structured_output")
+                if not isinstance(structured, dict):
+                    raise TranslationError("format", "antigravity 응답에 structured_output 객체가 없습니다.")
+                output = json.dumps(structured, ensure_ascii=False)
             else:
                 try:
                     envelope = json.loads(output)
@@ -193,7 +278,7 @@ class SubscriptionCLITranslator:
                 flags = subprocess.CREATE_NO_WINDOW | subprocess.BELOW_NORMAL_PRIORITY_CLASS | 0x4
             environment = {**os.environ, "PYTHONIOENCODING": "utf-8"}
             # 별도 API 과금 대신 설치된 CLI의 구독 로그인을 사용한다.
-            for name in ("OPENAI_API_KEY", "ANTHROPIC_API_KEY"):
+            for name in ("OPENAI_API_KEY", "ANTHROPIC_API_KEY", "GEMINI_API_KEY", "GOOGLE_API_KEY"):
                 environment.pop(name, None)
             try:
                 process = subprocess.Popen(arguments, cwd=directory, stdin=subprocess.PIPE,
