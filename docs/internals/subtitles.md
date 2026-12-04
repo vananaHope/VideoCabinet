@@ -132,14 +132,24 @@ Vertex AI 등 Google 관련 환경변수를 그대로 유지하며, `antigravity
 `JETSKI_OAUTH_TOKEN` 및 `AGY_LLM_GATEWAY_*` 접두어 변수를 대소문자 무관하게 모두 제거합니다.
 이 설정은 API 키·ADC·게이트웨이 환경변수와 AI 크레딧 설정(`useG1Credits: false`)을
 차단하며, `agy`에 로그인된 계정의 요금제·과금 방식은 사용자가 확인합니다.
+전역 `~/.gemini/antigravity-cli/settings.json`에 `"useG1Credits": true`가 있어도 세션 `--settings`의
+`false`가 유효값임을 `agy 1.5.24`의 `/config`로 확인했습니다(세션에 키가 없으면 전역 `true`가 보임).
+`/config`가 보여 주는 병합 설정의 확인이며, 실제 크레딧 차감 여부를 잰 것은 아닙니다.
 응답은 UTF-8 BOM을 벗긴 뒤 LF(`\n`) 기준으로 줄을 나누어 `event == "result"`인 마지막 객체의
-`status`/`error`/`structured_output`만 읽으며, 비정상 종료 진단에서도 마지막 `result` 이벤트의
-오류·상태를 우선 사용하고 마지막 `result`가 비어 있을 때만 이전 `result`와 `stderr`를 보조로 봅니다.
+`status`/`error`/`structured_output`만 읽습니다. 비정상 종료 진단은 마지막 `result`부터 거슬러 올라가
+`error`나 `SUCCESS`가 아닌 `status`가 있는 첫 `result` 하나를 쓰고, `stderr`가 비어 있지 않으면 항상
+그 뒤에 덧붙여 함께 분류합니다. 그래서 `stderr`에 다른 종류의 오류 문구(예: 한도)가 있으면 분류에 반영됩니다.
 `step_update`의 `text_delta`나 `event`가 없는 줄, 응답 본문은 오류 판정에서 제외합니다.
-`antigravity` 전용 오류 분류(`RESOURCE_EXHAUSTED`·AI 크레딧/한도, 명시적 HTTP/status/code 503 용량
-부족의 이어받기 가능 `other` 분류, 모델/강도 충돌)는 `cli == "antigravity"`일 때만 적용하며,
-명시적 모델·강도 거부는 503 일시 오류보다 먼저 `configuration`으로 판정해 기존 공급자(`codex`·`claude`·`opencode_go`)
-분류 규칙에 영향을 주지 않습니다.
+`antigravity` 전용 오류 분류(`RESOURCE_EXHAUSTED`·AI 크레딧/한도, 503 일시 장애의 이어받기 가능 `other`
+분류, 모델/강도 충돌)는 `cli == "antigravity"`일 때만 적용해 기존 공급자(`codex`·`claude`·`opencode_go`)
+분류 규칙에 영향을 주지 않습니다. 판정 순서는 다음과 같습니다.
+1. 명시적 모델·강도 거부(`not recognized`, `not supported`, `conflicts with`, `has no "…" effort`,
+   `invalid model` 등)는 503 문맥이 있어도 `configuration`입니다.
+2. `No capacity available`이 있거나, 503 문맥과 일시 장애 문구(`unavailable`, `overloaded`, `not available`,
+   `temporarily`, `try again`)가 함께 있으면 `other`로 이어받습니다. 503 문맥은 `http`·`status`·`error`·`code`
+   뒤에 공백·콜론·따옴표·`=`·`(` 중 하나 이상을 두고 오는 `503`(`code 503`, `"code": 503`), `(503)`,
+   `503 Service Unavailable`입니다. 구분자가 없는 `http503`·`status503` 같은 모델 이름은 503 문맥이 아닙니다.
+3. 그 밖에는 공용 규칙(모델 `not available` 등은 `configuration`)을 따릅니다.
 `agy`의 대표 모델(`gemini-4-neon-high` 등)은 모델 ID 자체에 강도 접미사가 포함되어 다른 `--effort`와
 충돌하므로 강도 접미사가 붙은 모델(대소문자 무관)은 `--effort`를 생략하고, `기본(CLI 기본값)` 또는
 접미사 없는 직접 입력 모델에서만 `--effort`를 전달합니다.

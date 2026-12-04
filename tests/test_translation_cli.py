@@ -87,12 +87,44 @@ def test_failure_classifier(output, expected):
     ("unavailable model unavailable-503", "configuration"),
     ('Gemini 4 Neon has no "max" effort (available: low, medium, high, xhigh)', "configuration"),
     ('--effort is not supported for model "gemini-pro-orchestrator-neon"', "configuration"),
-    ("UNAVAILABLE (code 503): No capacity available for model gemini-4-neon-high", "other"),
-    ("HTTP 503 Service Unavailable: model gemini-4-neon-high overloaded", "other"),
     ("Executable agy.exe not found", "other"),
 ])
 def test_antigravity_failure_classifier(output, expected):
     assert classify_cli_failure(output, cli="antigravity") == expected
+
+
+ANTIGRAVITY_TRANSIENT_503 = (
+    "UNAVAILABLE (code 503): No capacity available for model gemini-4-neon-high",
+    "HTTP 503 Service Unavailable: model gemini-4-neon-high overloaded",
+    "UNAVAILABLE (code 503): model gemini-4-neon-high is temporarily not available",
+    "UNAVAILABLE (code 503): model gemini-4-neon-high is not available right now, try again",
+    '{"error": {"code": 503, "status": "UNAVAILABLE", "message": "The model is overloaded."}}',
+    '{"error": {"status": "UNAVAILABLE", "message": "The model is overloaded.", "code": 503}}',
+    '{"error": {"message": "The model is overloaded.", "code": 503, "status": "UNAVAILABLE"}}',
+    "{'code': 503, 'status': 'UNAVAILABLE', 'message': 'The model is overloaded.'}",
+    "UNAVAILABLE (503): model gemini-4-neon-high overloaded",
+    "503 Service Unavailable: model overloaded",
+    "HTTP 503 Service Unavailable: no capacity available for model unknown-model",
+    "UNAVAILABLE: The model is overloaded. Please try again later. (code 503)",
+)
+ANTIGRAVITY_MODEL_REJECTIONS = (
+    "UNAVAILABLE (code 503): model foo is not supported",
+    "UNAVAILABLE (code 503): invalid model selection: model foo is not recognized as a known model",
+    "unavailable model http503",
+    "unavailable model status503",
+    "model http503 is not available",
+)
+
+
+@pytest.mark.parametrize("output", ANTIGRAVITY_TRANSIENT_503)
+def test_antigravity_transient_503_is_other_even_with_not_available_wording(output):
+    assert classify_cli_failure(output, cli="antigravity") == "other"
+
+
+@pytest.mark.parametrize("output", ANTIGRAVITY_MODEL_REJECTIONS)
+def test_antigravity_model_rejection_stays_configuration_with_or_without_503(output):
+    # 503과 명시적 거부가 겹치면 거부가 이긴다. 숫자 앞 구분자가 없는 모델 이름은 503 문맥이 아니다.
+    assert classify_cli_failure(output, cli="antigravity") == "configuration"
 
 
 @pytest.mark.parametrize("cli", ["codex", "claude"])

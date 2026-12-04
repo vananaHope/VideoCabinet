@@ -18,7 +18,7 @@ from my_video_manager.translation import TranslationError, TranslationCancelled
 from my_video_manager.subtitles import TranscriberResult, TranscriptSegment
 from my_video_manager.translation_models import MODEL_CHOICES
 from test_translation import Media, Transcriber, Translator, source, finish
-from test_translation_cli import fake_cli
+from test_translation_cli import ANTIGRAVITY_MODEL_REJECTIONS, ANTIGRAVITY_TRANSIENT_503, fake_cli
 from test_opencode_go import server, LocalTransport, completion, LINES
 
 
@@ -183,19 +183,38 @@ def test_cli_configuration_error_is_failed_not_held(connected, tmp_path, identif
     assert not result.notice
 
 
+def _antigravity_error_cli(tmp_path, error):
+    script = f'import json, sys\nprint(json.dumps({{"event": "result", "result": {{"status": "ERROR", "error": {error!r}}}}}))\nsys.exit(1)'
+    return fake_cli(tmp_path, script, cli='antigravity', timeout=CHILD_READY_TIMEOUT)
+
+
 @pytest.mark.usefixtures('portable_dpapi')
-def test_antigravity_503_capacity_error_falls_back_instead_of_configuration_failure(connected, tmp_path):
+@pytest.mark.parametrize('error', [
+    *ANTIGRAVITY_TRANSIENT_503,
+    {'code': 503, 'status': 'UNAVAILABLE', 'message': 'The model is overloaded.'},
+])
+def test_antigravity_transient_503_stays_queued_and_hands_off_to_go(connected, tmp_path, error):
     *_, reopen = connected
-    message = 'UNAVAILABLE (code 503): No capacity available for model gemini-4-neon-high'
-    script = f'import json, sys\nprint(json.dumps({{"event": "result", "result": {{"status": "ERROR", "error": {message!r}}}}}))\nsys.exit(1)'
-    adapter = fake_cli(tmp_path, script, cli='antigravity', timeout=CHILD_READY_TIMEOUT)
-    core = reopen(adapter)
+    core = reopen(_antigravity_error_cli(tmp_path, error))
     save(core, 'antigravity', key_action='replace', key='test-key')
     source(core, core.videos()[0].id)
     result = core.process_next_translation()
-    assert result.completed_lines == 2
+    assert result.state == 'queued' and result.completed_lines == 2
     assert 'OpenCode Go로 이어서 번역' in result.notice
     assert len(connected[1].requests) == 1
+
+
+@pytest.mark.usefixtures('portable_dpapi')
+@pytest.mark.parametrize('error', ANTIGRAVITY_MODEL_REJECTIONS)
+def test_antigravity_model_rejection_fails_without_go_even_with_503(connected, tmp_path, error):
+    *_, reopen = connected
+    core = reopen(_antigravity_error_cli(tmp_path, error))
+    save(core, 'antigravity', key_action='replace', key='test-key')
+    source(core, core.videos()[0].id)
+    result = core.process_next_translation()
+    assert result.state == 'failed' and result.retry_at is None
+    assert '모델을 쓸 수 없음' in result.error
+    assert not connected[1].requests
 
 
 @pytest.mark.usefixtures('portable_dpapi')

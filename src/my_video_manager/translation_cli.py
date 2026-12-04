@@ -110,22 +110,20 @@ def classify_cli_failure(output: str, *, cli: str | None = None) -> str:
     """실패 진단만 전달한다. 성공한 번역 텍스트는 한도 판정에 넣지 않는다."""
     lowered = output.lower()
     if cli == "antigravity":
-        # 명시적 모델·강도 거부는 503 일시 오류보다 먼저 configuration으로 분류한다.
+        # 명시적 모델·강도 거부는 503 문맥이 있어도 configuration이다.
         if re.search(
-            r"(?:model|reasoning.effort|effort).{0,100}(?:not found|not available|not supported|unsupported|invalid|does not exist|not have access|not recognized|conflicts? with)|"
-            r"(?:unknown|invalid|unsupported).{0,40}(?:model|effort)|"
+            r"(?:model|reasoning.effort|effort).{0,100}(?:not found|not supported|unsupported|invalid|does not exist|not have access|not recognized|conflicts? with)|"
+            r"\b(?:unknown|invalid|unsupported)[ _](?:model|effort)\b|"
             r"has no [\"']?[a-z0-9_-]+[\"']? effort|model_not_found",
             lowered,
         ):
             return "configuration"
-        # 명시적 HTTP/status/code 503 문맥이 있는 일시적 용량 부족만 이어받기 가능한 other로 분류한다.
-        http_503 = r"\b(?:http(?:/\d(?:\.\d)?)?|status(?: code)?|error(?: code)?|code)\s*[:=]?\s*503\b"
-        if re.search(
-            rf"(?:\bunavailable\b.{{0,40}}{http_503}|"
-            rf"{http_503}.{{0,60}}\b(?:unavailable|no capacity|overloaded)\b|"
-            rf"\bno capacity available for model\b)",
-            lowered,
-        ):
+        # 503 상태가 명시된 진단의 일시 장애 문구(not available·overloaded 등)는 구성 오류가 아니라 이어받을 other다.
+        # 상태어와 숫자 사이 구분자를 요구해 http503·status503 같은 모델 이름은 503 문맥으로 읽지 않는다.
+        status_503 = (r"\b(?:http(?:/\d(?:\.\d)?)?|status(?: code)?|error(?: code)?|code)[\s:\"'=(]+503\b|"
+                      r"(?<![\w.-])\(\s*503\s*\)|(?<![\w.-])503 service unavailable\b")
+        if re.search(r"\bno capacity available\b", lowered) or (re.search(status_503, lowered) and re.search(
+                r"\b(?:unavailable|overloaded|no capacity|not available|temporarily|try again)\b", lowered)):
             return "other"
     if re.search(r"(?:model|reasoning.effort|effort).{0,100}(?:not found|not available|not supported|unsupported|invalid|does not exist|not have access)|"
                  r"(?:unknown|invalid|unsupported|unavailable).{0,40}(?:model|effort)|model_not_found", lowered):
