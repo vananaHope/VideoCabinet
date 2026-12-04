@@ -115,7 +115,8 @@ vstack 플러그인의 관리자와 맡기기(`v-mode`), 지휘(`orchestrate-iss
 
 ## 관리자 (선택)
 
-- 관리자 도구: antigravity
+- 관리자 도구: claude, antigravity
+- 관리자 배치: 여유 균형
 
 ## 확인 자료 (선택)
 
