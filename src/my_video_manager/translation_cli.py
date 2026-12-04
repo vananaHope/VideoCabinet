@@ -106,48 +106,88 @@ def parse_translation_response(output, lines, *, spoken_language=None, source=TR
         raise TranslationError("format", str(error)) from error
 
 
-def _status_code(code: int) -> str:
-    # 상태어와 숫자 사이 구분자를 요구해 http503·status503 같은 이름은 상태 문맥으로 읽지 않는다.
-    return (rf"\b(?:http(?:/\d(?:\.\d)?)?|status(?: code)?|error(?: code)?|code)[\s:\"'=(]+{code}\b|"
-            rf"(?<![\w.-])\(\s*{code}\s*\)")
-
-
-# `model` 뒤의 ID 토큰(숫자나 - _ . : / 를 품은 것)을 지워, 직접 입력한 모델 이름 속
-# `invalid`·`code:503` 같은 조각을 진단 구문으로 읽지 않는다.
-_MODEL_ID = re.compile(r"(\bmodel[\s:=]+[\"']?)[a-z0-9]*[-_.:/0-9][\w.:/-]*")
+# agy 진단의 gRPC 상태 이름. 대문자 그대로일 때만 상태로 읽는다.
+_ANTIGRAVITY_STATUS_NAMES = {
+    "UNAVAILABLE": 503, "RESOURCE_EXHAUSTED": 429, "QUOTA_EXCEEDED": 429, "INVALID_ARGUMENT": 400,
+    "NOT_FOUND": 404, "PERMISSION_DENIED": 403, "UNAUTHENTICATED": 401,
+}
+_ANTIGRAVITY_STATUS_LINE = (
+    # UNAVAILABLE (code 503): … / RESOURCE_EXHAUSTED (429): …
+    re.compile(r"[A-Z][A-Z_]{2,}\s*\(\s*(?:code\s*)?(\d{3})\s*\)"),
+    # UNAVAILABLE: … (code 503) — agy의 둘째 오류 형식
+    re.compile(r"[A-Z][A-Z_]{2,}:.*\(\s*code\s*(\d{3})\s*\)\W*$"),
+    # HTTP 503 … / HTTP/1.1 429: …
+    re.compile(r"(?i:http)(?:/\d(?:\.\d)?)?[\s:=]+(\d{3})\b"),
+    # 503 Service Unavailable …
+    re.compile(r"(\d{3}) [A-Z][a-z]"),
+)
 _ANTIGRAVITY_REJECTION = re.compile(
     r"(?:model|reasoning.effort|effort).{0,100}(?:not found|not supported|unsupported|invalid|does not exist|"
     r"not have access|not recognized|conflicts? with|not specified)|"
     r"\b(?:unknown|invalid|unsupported)[ _](?:model|effort)\b|\bnot a valid model\b|\bspecify a valid model\b|"
-    r"\bnot available (?:for|to|on|in) (?:your|this) (?:account|plan|tier|subscription|project|organization)\b|"
     r"has no [\"']?[a-z0-9_-]+[\"']? effort|model_not_found")
+_ANTIGRAVITY_ACCOUNT_REJECTION = re.compile(
+    r"(?:model|effort).{0,100}\bnot available (?:for|to|on|in) (?:your|this) "
+    r"(?:account|plan|tier|subscription|project|organization)\b")
+_ANTIGRAVITY_TEMPORARY = re.compile(r"temporar|try again|\blater\b|\bretry|\breset|\bquota|\bcredits?\b")
 _ANTIGRAVITY_USAGE = re.compile(
     r"resource[_ -]exhausted|your ai credits balance is too low|"
     r"exhausted (?:your |the )?quota\b|\bindividual quota reached\b|"
-    r"\bout of (?:ai )?(?:quota|credits)\b|\bmodel quota\b.{0,20}\b(?:exceeded|exhausted)\b|" + _status_code(429))
-_ANTIGRAVITY_TRANSIENT = re.compile(r"\b(?:unavailable|overloaded|no capacity|not available|temporarily|try again)\b")
+    r"\bout of (?:ai )?(?:quota|credits)\b|\bmodel quota\b.{0,20}\b(?:exceeded|exhausted)\b")
 
 
-def _antigravity_failure(lowered: str) -> str | None:
-    """판정 순서: 모델 거부 → 한도(429·크레딧) → 503 일시 장애. 어느 것도 아니면 공용 규칙으로 넘긴다."""
-    if _ANTIGRAVITY_REJECTION.search(lowered):
+def _mask_model(output: str, model: str) -> str:
+    """앱이 넘긴 모델 문자열과 정확히 같은 토큰만 판정용 사본에서 가린다(원문·상태어는 그대로)."""
+    if not isinstance(model, str) or not model.strip():
+        return output
+    return re.sub(rf"(?<![\w.:-]){re.escape(model)}(?![\w.:/-])", "<model>", output, flags=re.IGNORECASE)
+
+
+def _antigravity_status(text: str) -> int | None:
+    """구조화 필드 → 줄 머리 상태 표기 → 상태 필드·줄 머리의 gRPC 이름 순으로 HTTP 상태를 찾는다.
+    문장 중간이나 리소스 경로 속 숫자(models/custom-code:429)는 상태로 읽지 않는다."""
+    if match := re.search(r"[\"']code[\"']\s*:\s*(\d{3})\b", text):
+        return int(match[1])
+    lines = [re.sub(r"^(?:error|agy_error):\s*", "", line.strip(), flags=re.IGNORECASE) for line in text.split("\n")]
+    for line in lines:
+        for pattern in _ANTIGRAVITY_STATUS_LINE:
+            if match := pattern.match(line):
+                return int(match[1])
+    if (match := re.search(r"[\"']status[\"']\s*:\s*[\"']([A-Z_]+)[\"']", text)) and match[1] in _ANTIGRAVITY_STATUS_NAMES:
+        return _ANTIGRAVITY_STATUS_NAMES[match[1]]
+    for line in lines:
+        if (match := re.match(r"([A-Z][A-Z_]{2,})\b", line)) and match[1] in _ANTIGRAVITY_STATUS_NAMES:
+            return _ANTIGRAVITY_STATUS_NAMES[match[1]]
+    return None
+
+
+def _antigravity_failure(text: str) -> str | None:
+    """판정 순서: 무조건부 모델·강도 거부 → 상태 429·503 → (상태가 없을 때) 한도·용량 문구. 나머지는 공용 규칙."""
+    lowered = text.lower()
+    if _ANTIGRAVITY_REJECTION.search(lowered) or (
+            _ANTIGRAVITY_ACCOUNT_REJECTION.search(lowered) and not _ANTIGRAVITY_TEMPORARY.search(lowered)):
         return "configuration"
-    if _ANTIGRAVITY_USAGE.search(lowered):
+    status = _antigravity_status(text)
+    if status == 429:
         return "usage_limit"
-    if re.search(r"\bno capacity available\b", lowered) or (
-            re.search(_status_code(503) + r"|(?<![\w.-])503 service unavailable\b", lowered)
-            and _ANTIGRAVITY_TRANSIENT.search(lowered)):
+    if status == 503:
+        return "other"
+    if status is None and _ANTIGRAVITY_USAGE.search(lowered):
+        return "usage_limit"
+    if status is None and re.search(r"\bno capacity available\b", lowered):
         return "other"
     return None
 
 
-def classify_cli_failure(output: str, *, cli: str | None = None) -> str:
-    """실패 진단만 전달한다. 성공한 번역 텍스트는 한도 판정에 넣지 않는다."""
+def classify_cli_failure(output: str, *, cli: str | None = None, model: str = "") -> str:
+    """실패 진단만 전달한다. 성공한 번역 텍스트는 한도 판정에 넣지 않는다.
+    `model`은 antigravity에서만 판정용 사본의 모델 이름을 가리는 데 쓴다."""
     lowered = output.lower()
     if cli == "antigravity":
-        lowered = _MODEL_ID.sub(r"\1_id_", lowered)
-        if kind := _antigravity_failure(lowered):
+        masked = _mask_model(output, model)
+        if kind := _antigravity_failure(masked):
             return kind
+        lowered = masked.lower()
     if re.search(r"(?:model|reasoning.effort|effort).{0,100}(?:not found|not available|not supported|unsupported|invalid|does not exist|not have access)|"
                  r"(?:unknown|invalid|unsupported|unavailable).{0,40}(?:model|effort)|model_not_found", lowered):
         return "configuration"
@@ -288,7 +328,7 @@ class SubscriptionCLITranslator:
             output, error, code = self._run(arguments, directory, stdin_payload, cancellation, cli=cli)
             if code:
                 detail = cli_failure_detail(cli, output, error)
-                raise TranslationError(classify_cli_failure(detail, cli=cli), detail)
+                raise TranslationError(classify_cli_failure(detail, cli=cli, model=model), detail)
             if cli == "codex":
                 if not response.exists():
                     raise TranslationError("format", "codex의 최종 응답 파일이 없습니다.")
@@ -300,13 +340,13 @@ class SubscriptionCLITranslator:
                 envelope = results[-1]
                 if envelope.get("error"):
                     detail = str(envelope["error"])
-                    raise TranslationError(classify_cli_failure(detail, cli=cli), detail)
+                    raise TranslationError(classify_cli_failure(detail, cli=cli, model=model), detail)
                 status = envelope.get("status")
                 if not status:
                     raise TranslationError("format", "antigravity 응답에 status가 없습니다.")
                 if status != "SUCCESS":
                     detail = str(status)
-                    raise TranslationError(classify_cli_failure(detail, cli=cli), detail)
+                    raise TranslationError(classify_cli_failure(detail, cli=cli, model=model), detail)
                 structured = envelope.get("structured_output")
                 if not isinstance(structured, dict):
                     raise TranslationError("format", "antigravity 응답에 structured_output 객체가 없습니다.")
@@ -316,7 +356,7 @@ class SubscriptionCLITranslator:
                     envelope = json.loads(output)
                     if envelope.get("is_error"):
                         detail = str(envelope.get("result") or envelope.get("errors") or envelope)
-                        raise TranslationError(classify_cli_failure(detail, cli=cli), detail)
+                        raise TranslationError(classify_cli_failure(detail, cli=cli, model=model), detail)
                     output = json.dumps(envelope["structured_output"], ensure_ascii=False)
                 except (ValueError, TypeError, KeyError, AttributeError) as error:
                     raise TranslationError("format", f"claude 응답 형식: {error}") from error

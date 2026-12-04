@@ -16,6 +16,7 @@ from my_video_manager.translation_cli import (
 )
 from test_translation import setup, source
 from test_transcription import assert_processes_exited, wait_file
+from antigravity_failure_cases import CASES
 
 
 LINES = (TranscriptLine("one", 0, 1, "Hello"), TranscriptLine("two", 1, 2, "World"))
@@ -70,92 +71,25 @@ def test_failure_classifier(output, expected):
     assert classify_cli_failure(output) == expected
 
 
-@pytest.mark.parametrize("output,expected", [
-    ("RESOURCE_EXHAUSTED: Quota exceeded for quota metric", "usage_limit"),
-    ("Your AI credits balance is too low to continue.", "usage_limit"),
-    ("You have exhausted your quota on this model.", "usage_limit"),
-    ("Individual quota reached", "usage_limit"),
-    ("You are out of AI credits", "usage_limit"),
-    ("Model quota exhausted for gemini-4-neon-high", "usage_limit"),
-    ("authentication required", "authentication"),
-    ("UNAUTHENTICATED: please sign in", "authentication"),
-    ('invalid model selection (--model "gemini-4-neon-high" --effort "low"): --model gemini-4-neon-high conflicts with --effort=low', "configuration"),
-    ("--model gemini-4-neon-high conflicts with --effort=max", "configuration"),
-    ("model nonexistent-model-xyz is not recognized as a known model or custom model in settings", "configuration"),
-    ("model unavailable-503 is not recognized as a known model or custom model in settings", "configuration"),
-    ("UNAVAILABLE: model foo-503 is not supported", "configuration"),
-    ("unavailable model unavailable-503", "configuration"),
-    ('Gemini 4 Neon has no "max" effort (available: low, medium, high, xhigh)', "configuration"),
-    ('--effort is not supported for model "gemini-pro-orchestrator-neon"', "configuration"),
-    ("Executable agy.exe not found", "other"),
-])
-def test_antigravity_failure_classifier(output, expected):
-    assert classify_cli_failure(output, cli="antigravity") == expected
+@pytest.mark.parametrize("output,model,expected,_shared", CASES, ids=[f"{i:02d}" for i in range(len(CASES))])
+def test_antigravity_failure_classifier_table(output, model, expected, _shared):
+    assert classify_cli_failure(output, cli="antigravity", model=model) == expected
 
 
-# agy 1.5.24 실측(모델 없이 실행기를 만들 때, .local 실측 a-app.stdout.txt).
-ANTIGRAVITY_EXECUTOR_MODEL_ERROR = "failed to construct executor: plan model not specified; you must specify a valid model"
-ANTIGRAVITY_TRANSIENT_503 = (
-    "UNAVAILABLE (code 503): No capacity available for model gemini-4-neon-high",
-    "HTTP 503 Service Unavailable: model gemini-4-neon-high overloaded",
-    "UNAVAILABLE (code 503): model gemini-4-neon-high is temporarily not available",
-    "UNAVAILABLE (code 503): model gemini-4-neon-high is not available right now, try again",
-    '{"error": {"code": 503, "status": "UNAVAILABLE", "message": "The model is overloaded."}}',
-    '{"error": {"status": "UNAVAILABLE", "message": "The model is overloaded.", "code": 503}}',
-    '{"error": {"message": "The model is overloaded.", "code": 503, "status": "UNAVAILABLE"}}',
-    "{'code': 503, 'status': 'UNAVAILABLE', 'message': 'The model is overloaded.'}",
-    "UNAVAILABLE (503): model gemini-4-neon-high overloaded",
-    "503 Service Unavailable: model overloaded",
-    "HTTP 503 Service Unavailable: no capacity available for model unknown-model",
-    "UNAVAILABLE: The model is overloaded. Please try again later. (code 503)",
-    # 직접 입력한 모델 ID 속 invalid는 거부 문구가 아니다.
-    "UNAVAILABLE (code 503): No capacity available for model invalid-model",
-)
-ANTIGRAVITY_MODEL_REJECTIONS = (
-    "UNAVAILABLE (code 503): model foo is not supported",
-    "UNAVAILABLE (code 503): invalid model selection: model foo is not recognized as a known model",
-    "unavailable model http503",
-    "unavailable model status503",
-    "model http503 is not available",
-    # 모델 ID 속 code:503·status:503은 503 문맥이 아니다.
-    "unavailable model code:503",
-    "unavailable model gemini-status:503",
-    # 실행기의 모델 미지정과 계정에 대한 명시적 거부는 503이 있어도 구성 오류다.
-    ANTIGRAVITY_EXECUTOR_MODEL_ERROR,
-    "UNAVAILABLE (code 503): model gemini-4-neon-high is not available for your account",
-    "UNAVAILABLE (code 503): gemini-4-neon-high is not a valid model",
-)
-ANTIGRAVITY_CREDITS_EXHAUSTED = "RESOURCE_EXHAUSTED (code 429): Model is not available because your AI credits balance is too low"
+@pytest.mark.parametrize("cli", [None, "codex", "claude", "opencode_go"])
+def test_existing_providers_classify_table_inputs_like_base(cli):
+    # model 인자는 antigravity에서만 쓰이고, 다른 공급자는 base(72b3b2b)와 같은 분류를 유지한다.
+    got = [classify_cli_failure(output, cli=cli, model=model) for output, model, _, _ in CASES]
+    assert got == [shared for _, _, _, shared in CASES]
 
 
-@pytest.mark.parametrize("output", ANTIGRAVITY_TRANSIENT_503)
-def test_antigravity_transient_503_is_other_even_with_not_available_wording(output):
-    assert classify_cli_failure(output, cli="antigravity") == "other"
-
-
-@pytest.mark.parametrize("output", ANTIGRAVITY_MODEL_REJECTIONS)
-def test_antigravity_model_rejection_stays_configuration_with_or_without_503(output):
-    # 503과 명시적 거부가 겹치면 거부가 이긴다. 숫자 앞 구분자가 없는 모델 이름은 503 문맥이 아니다.
-    assert classify_cli_failure(output, cli="antigravity") == "configuration"
-
-
-@pytest.mark.parametrize("output", [
-    ANTIGRAVITY_CREDITS_EXHAUSTED,
-    "Model is not available because your AI credits balance is too low (code 429)",
-    "HTTP 429: model gemini-4-neon-high is not available right now",
-])
-def test_antigravity_explicit_limit_beats_ambiguous_model_not_available(output):
-    assert classify_cli_failure(output, cli="antigravity") == "usage_limit"
-
-
-@pytest.mark.parametrize("output,expected", [
-    # 한도 원인이 503 일시 문구보다 먼저다(이어받기와 함께 CLI 대기 시각을 남긴다).
-    ("UNAVAILABLE (code 503): your AI credits balance is too low, try again later", "usage_limit"),
-    # 계정에 대한 명시적 모델 거부는 429보다 먼저다(대기해도 풀리지 않는다).
-    ("HTTP 429: model gemini-4-neon-high is not available for your account", "configuration"),
-])
-def test_antigravity_classification_order_boundaries(output, expected):
-    assert classify_cli_failure(output, cli="antigravity") == expected
+def test_antigravity_masks_only_the_model_the_app_passed():
+    # 넘긴 모델 이름 속 'invalid'만 가린다. 가리지 않으면 같은 진단이 모델 거부로 읽힌다.
+    message = "UNAVAILABLE (code 503): No capacity available for model invalid-model"
+    assert classify_cli_failure(message, cli="antigravity", model="invalid-model") == "other"
+    assert classify_cli_failure(message, cli="antigravity", model="gemini-4-neon-high") == "configuration"
+    # 원문의 상태어는 모델 이름과 겹치지 않으면 그대로 남는다.
+    assert classify_cli_failure("Model: RESOURCE_EXHAUSTED", cli="antigravity", model="resource") == "usage_limit"
 
 
 @pytest.mark.parametrize("cli", ["codex", "claude"])

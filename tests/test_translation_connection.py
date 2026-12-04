@@ -18,9 +18,10 @@ from my_video_manager.translation import TranslationError, TranslationCancelled
 from my_video_manager.subtitles import TranscriberResult, TranscriptSegment
 from my_video_manager.translation_models import MODEL_CHOICES
 from test_translation import Media, Transcriber, Translator, source, finish
-from test_translation_cli import (
-    ANTIGRAVITY_CREDITS_EXHAUSTED, ANTIGRAVITY_EXECUTOR_MODEL_ERROR, ANTIGRAVITY_MODEL_REJECTIONS,
-    ANTIGRAVITY_TRANSIENT_503, fake_cli,
+from test_translation_cli import fake_cli
+from antigravity_failure_cases import (
+    ACCOUNT_CREDITS, ACCOUNT_TEMPORARY, CAPACITY_503, CREDITS_EXHAUSTED, EXECUTOR_MODEL_ERROR,
+    MODEL_RESOURCE_EXHAUSTED, MODEL_UNSUPPORTED,
 )
 from test_opencode_go import server, LocalTransport, completion, LINES
 
@@ -192,65 +193,49 @@ def _antigravity_error_cli(tmp_path, error, stderr='', code=1):
     return fake_cli(tmp_path, script, cli='antigravity', timeout=CHILD_READY_TIMEOUT)
 
 
-@pytest.mark.usefixtures('portable_dpapi')
-@pytest.mark.parametrize('error', [
-    *ANTIGRAVITY_TRANSIENT_503,
-    {'code': 503, 'status': 'UNAVAILABLE', 'message': 'The model is overloaded.'},
-])
-def test_antigravity_transient_503_stays_queued_and_hands_off_to_go(connected, tmp_path, error):
-    *_, reopen = connected
-    core = reopen(_antigravity_error_cli(tmp_path, error))
-    save(core, 'antigravity', key_action='replace', key='test-key')
-    source(core, core.videos()[0].id)
-    result = core.process_next_translation()
-    assert result.state == 'queued' and result.completed_lines == 2
-    assert 'OpenCode Go로 이어서 번역' in result.notice
-    assert len(connected[1].requests) == 1
+# agy 1.5.24 실측 stderr(종료 코드 3). 기본(CLI 기본값) 모델은 --model을 생략한다.
+EXECUTOR_STDERR = (f'error: {EXECUTOR_MODEL_ERROR}\nAGY_ERROR: {{"short_error":"{EXECUTOR_MODEL_ERROR}",'
+                   '"status":"UNKNOWN","error_code":2,"code_kind":"grpc","retryable":false}\n')
+NEON = 'gemini-4-neon-high'
+# (진단, 저장 모델, 이어받기, 기대 상태, Go 요청 수, 재시도 시각 있음, stderr, 종료 코드)
+ANTIGRAVITY_QUEUE_CASES = [
+    (CAPACITY_503, NEON, True, 'queued', 1, False, '', 1),
+    (CAPACITY_503, NEON, False, 'failed', 0, False, '', 1),
+    ({'code': 503, 'status': 'UNAVAILABLE', 'message': 'The model is overloaded.'}, NEON, True, 'queued', 1, False, '', 1),
+    (ACCOUNT_TEMPORARY, NEON, True, 'queued', 1, False, '', 1),
+    (ACCOUNT_TEMPORARY, NEON, False, 'failed', 0, False, '', 1),
+    ('UNAVAILABLE (code 503): No capacity available for model invalid-model', 'invalid-model', True, 'queued', 1, False, '', 1),
+    ('UNAVAILABLE (code 503): No capacity available for models/custom-code:429', 'custom-code:429', False, 'failed', 0, False, '', 1),
+    (CREDITS_EXHAUSTED, NEON, True, 'queued', 1, False, '', 1),
+    (CREDITS_EXHAUSTED, NEON, False, 'held', 0, True, '', 1),
+    (ACCOUNT_CREDITS, NEON, True, 'queued', 1, False, '', 1),
+    (ACCOUNT_CREDITS, NEON, False, 'held', 0, True, '', 1),
+    (MODEL_RESOURCE_EXHAUSTED, NEON, False, 'held', 0, True, '', 1),
+    (MODEL_UNSUPPORTED, NEON, True, 'failed', 0, False, '', 1),
+    ('UNAVAILABLE (code 503): model foo is not supported', 'foo', True, 'failed', 0, False, '', 1),
+    ('UNAVAILABLE (code 503): model gemini-4-neon-high is not available for your account', NEON, True, 'failed', 0, False, '', 1),
+    ('unavailable model code:503', 'code:503', True, 'failed', 0, False, '', 1),
+    (EXECUTOR_MODEL_ERROR, '', True, 'failed', 0, False, EXECUTOR_STDERR, 3),
+]
 
 
 @pytest.mark.usefixtures('portable_dpapi')
-@pytest.mark.parametrize('error', ANTIGRAVITY_MODEL_REJECTIONS)
-def test_antigravity_model_rejection_fails_without_go_even_with_503(connected, tmp_path, error):
+@pytest.mark.parametrize('error,model,fallback,state,go_requests,retry,stderr,code', ANTIGRAVITY_QUEUE_CASES,
+                         ids=[f'{i:02d}' for i in range(len(ANTIGRAVITY_QUEUE_CASES))])
+def test_antigravity_failure_queue_outcomes(connected, tmp_path, error, model, fallback, state, go_requests, retry,
+                                            stderr, code):
     *_, reopen = connected
-    core = reopen(_antigravity_error_cli(tmp_path, error))
-    save(core, 'antigravity', key_action='replace', key='test-key')
+    core = reopen(_antigravity_error_cli(tmp_path, error, stderr, code))
+    save(core, 'antigravity', model, '', fallback=fallback, key_action='replace', key='test-key')
     source(core, core.videos()[0].id)
     result = core.process_next_translation()
-    assert result.state == 'failed' and result.retry_at is None
-    assert '모델을 쓸 수 없음' in result.error
-    assert not connected[1].requests
-
-
-@pytest.mark.usefixtures('portable_dpapi')
-def test_antigravity_cli_default_model_executor_error_fails_without_go(connected, tmp_path):
-    # 기본(CLI 기본값)은 --model을 생략한다. agy 1.5.24의 실측 진단(종료 코드 3, stdout result·stderr)을 재생한다.
-    *_, reopen = connected
-    stderr = (f'error: {ANTIGRAVITY_EXECUTOR_MODEL_ERROR}\nAGY_ERROR: {{"short_error":"{ANTIGRAVITY_EXECUTOR_MODEL_ERROR}",'
-              '"status":"UNKNOWN","error_code":2,"code_kind":"grpc","retryable":false}\n')
-    core = reopen(_antigravity_error_cli(tmp_path, ANTIGRAVITY_EXECUTOR_MODEL_ERROR, stderr, code=3))
-    save(core, 'antigravity', '', '', key_action='replace', key='test-key')
-    source(core, core.videos()[0].id)
-    result = core.process_next_translation()
-    assert result.state == 'failed' and result.retry_at is None
-    assert '모델을 쓸 수 없음' in result.error
-    assert not connected[1].requests
-
-
-@pytest.mark.usefixtures('portable_dpapi')
-@pytest.mark.parametrize('fallback', [True, False])
-def test_antigravity_credit_exhaustion_is_usage_limit_not_configuration(connected, tmp_path, fallback):
-    *_, reopen = connected
-    core = reopen(_antigravity_error_cli(tmp_path, ANTIGRAVITY_CREDITS_EXHAUSTED))
-    save(core, 'antigravity', fallback=fallback, key_action='replace', key='test-key')
-    source(core, core.videos()[0].id)
-    result = core.process_next_translation()
-    if fallback:
-        assert result.state == 'queued' and result.completed_lines == 2
-        assert '사용량 한도' in result.notice and 'OpenCode Go로 이어서 번역' in result.notice
-        assert len(connected[1].requests) == 1
-    else:
-        assert result.state == 'held' and result.retry_at is not None
-        assert not connected[1].requests
+    assert result.state == state
+    assert len(connected[1].requests) == go_requests
+    assert (result.retry_at is not None) == retry
+    # 이어받기를 켰는데도 실패로 끝나는 것은 구성 오류뿐이다.
+    assert ('모델을 쓸 수 없음' in (result.error or '')) == (state == 'failed' and fallback)
+    if go_requests:
+        assert result.completed_lines == 2 and 'OpenCode Go로 이어서 번역' in result.notice
 
 
 @pytest.mark.usefixtures('portable_dpapi')
