@@ -133,7 +133,7 @@ PROVIDERS = (
         TranslationModelChoice("claude", "claude-sonnet-5-5", "Claude Sonnet 5.5", True, reasoning_efforts=CLI_EFFORTS),
     ), "Claude를 고르면 자막 텍스트가 Anthropic 서버로 전송됩니다. CLI 설치와 구독 로그인이 필요합니다.", 120),
     TranslationProvider("antigravity", "Antigravity (CLI)", ANTIGRAVITY_MODELS,
-        "Antigravity를 고르면 자막 텍스트가 Google Antigravity 서버로 전송됩니다. agy CLI 설치와 구독 로그인이 필요합니다.", 120),
+        "Antigravity를 고르면 자막 텍스트가 Google Antigravity 서버로 전송됩니다. agy CLI 설치와 로그인이 필요하며 계정 요금제·과금 방식은 사용자가 확인합니다.", 120),
     TranslationProvider(DIRECT_PROVIDER, "OpenCode Go (API)", MODEL_CHOICES,
         "OpenCode Go를 고르면 자막 텍스트가 OpenCode 서버로 전송됩니다. 자막 번역은 공식 허용이 확인되지 않아 계정 제한 위험이 있습니다.", 100),
 )

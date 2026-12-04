@@ -164,6 +164,8 @@ def test_antigravity_suffixed_model_clears_conflicting_effort_on_save(connected)
     ('codex', 'reasoning_effort is not supported'),
     ('antigravity', '--model gemini-4-neon-high conflicts with --effort=low'),
     ('antigravity', 'model nonexistent-model is not recognized'),
+    ('antigravity', 'model unavailable-503 is not recognized as a known model or custom model in settings'),
+    ('antigravity', 'UNAVAILABLE: model foo-503 is not supported'),
 ])
 def test_cli_configuration_error_is_failed_not_held(connected, tmp_path, identifier, message):
     *_, reopen = connected

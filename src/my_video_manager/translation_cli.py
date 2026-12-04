@@ -23,9 +23,11 @@ CLI_EXECUTABLES = {
     "claude": "claude",
     "antigravity": "agy",
 }
-BLOCKED_ENV_NAMES = frozenset((
+SHARED_BLOCKED_ENV_NAMES = frozenset((
     "OPENAI_API_KEY",
     "ANTHROPIC_API_KEY",
+))
+ANTIGRAVITY_BLOCKED_ENV_NAMES = frozenset((
     "GEMINI_API_KEY",
     "GOOGLE_API_KEY",
     "AGY_ADC_AUTH",
@@ -33,8 +35,11 @@ BLOCKED_ENV_NAMES = frozenset((
     "GOOGLE_CLOUD_PROJECT",
     "GOOGLE_CLOUD_QUOTA_PROJECT",
     "GOOGLE_GEMINI_BASE_URL",
+    "CLOUD_CODE_URL",
+    "JETSKI_SERVICE_ENDPOINT_URL",
+    "JETSKI_OAUTH_TOKEN",
 ))
-BLOCKED_ENV_PREFIXES = ("AGY_LLM_GATEWAY_",)
+ANTIGRAVITY_BLOCKED_ENV_PREFIXES = ("AGY_LLM_GATEWAY_",)
 ANTIGRAVITY_SETTINGS = {
     "agentMode": "",
     "toolPermission": "strict",
@@ -105,14 +110,23 @@ def classify_cli_failure(output: str, *, cli: str | None = None) -> str:
     """실패 진단만 전달한다. 성공한 번역 텍스트는 한도 판정에 넣지 않는다."""
     lowered = output.lower()
     if cli == "antigravity":
-        # 일시적 503/용량 부족은 모델 설정 오류가 아니므로 이어받기 가능한 일반 실패로 분류한다.
-        if re.search(r"\bunavailable\b.{0,40}\b(?:code\s*)?503\b|"
-                     r"\b(?:http(?:/\d(?:\.\d)?)?|status(?: code)?|error(?: code)?|code)?[\s:\"'=(]*503\b.{0,40}\b(?:unavailable|no capacity|overloaded)\b|"
-                     r"\bno capacity available for model\b", lowered):
-            return "other"
-        if re.search(r"(?:model|reasoning.effort|effort).{0,100}(?:not recognized|conflicts? with)|"
-                     r"has no [\"']?[a-z0-9_-]+[\"']? effort", lowered):
+        # 명시적 모델·강도 거부는 503 일시 오류보다 먼저 configuration으로 분류한다.
+        if re.search(
+            r"(?:model|reasoning.effort|effort).{0,100}(?:not found|not available|not supported|unsupported|invalid|does not exist|not have access|not recognized|conflicts? with)|"
+            r"(?:unknown|invalid|unsupported).{0,40}(?:model|effort)|"
+            r"has no [\"']?[a-z0-9_-]+[\"']? effort|model_not_found",
+            lowered,
+        ):
             return "configuration"
+        # 명시적 HTTP/status/code 503 문맥이 있는 일시적 용량 부족만 이어받기 가능한 other로 분류한다.
+        http_503 = r"\b(?:http(?:/\d(?:\.\d)?)?|status(?: code)?|error(?: code)?|code)\s*[:=]?\s*503\b"
+        if re.search(
+            rf"(?:\bunavailable\b.{{0,40}}{http_503}|"
+            rf"{http_503}.{{0,60}}\b(?:unavailable|no capacity|overloaded)\b|"
+            rf"\bno capacity available for model\b)",
+            lowered,
+        ):
+            return "other"
     if re.search(r"(?:model|reasoning.effort|effort).{0,100}(?:not found|not available|not supported|unsupported|invalid|does not exist|not have access)|"
                  r"(?:unknown|invalid|unsupported|unavailable).{0,40}(?:model|effort)|model_not_found", lowered):
         return "configuration"
@@ -168,11 +182,14 @@ def cli_failure_detail(cli: str, output: str, error: str) -> str:
         except ValueError:
             pass
     elif cli == "antigravity":
-        for result in _antigravity_results(output):
+        # 비정상 종료에서도 마지막 result 이벤트의 오류·상태를 우선 사용하고, 비어 있을 때만 이전 result를 보조로 본다.
+        for result in reversed(_antigravity_results(output)):
             if result.get("error"):
                 diagnostics.append(str(result["error"]))
-            elif result.get("status") and result.get("status") != "SUCCESS":
+                break
+            if result.get("status") and result.get("status") != "SUCCESS":
                 diagnostics.append(str(result["status"]))
+                break
     else:
         for line in output.splitlines():
             try:
@@ -199,6 +216,8 @@ class SubscriptionCLITranslator:
             raise TranslationCancelled
         if cli not in CLI_PROVIDERS:
             raise ValueError("지원하지 않는 번역 CLI입니다.")
+        model = model if isinstance(model, str) else ""
+        effort = effort if isinstance(effort, str) else ""
         command = self.commands.get(cli) if self.commands is not None else None
         if command is None:
             executable_name = CLI_EXECUTABLES[cli]
@@ -250,7 +269,7 @@ class SubscriptionCLITranslator:
                     arguments[-1:-1] = ["-c", "model_reasoning_effort=" + effort]
                 else:
                     arguments.extend(["--effort", effort])
-            output, error, code = self._run(arguments, directory, stdin_payload, cancellation)
+            output, error, code = self._run(arguments, directory, stdin_payload, cancellation, cli=cli)
             if code:
                 detail = cli_failure_detail(cli, output, error)
                 raise TranslationError(classify_cli_failure(detail, cli=cli), detail)
@@ -289,7 +308,7 @@ class SubscriptionCLITranslator:
         finally:
             shutil.rmtree(directory)
 
-    def _run(self, arguments, directory, prompt, cancellation):
+    def _run(self, arguments, directory, prompt, cancellation, *, cli="codex"):
         job, process = None, None
         try:
             flags = 0
@@ -298,10 +317,13 @@ class SubscriptionCLITranslator:
                 job = WindowsJob()
                 flags = subprocess.CREATE_NO_WINDOW | subprocess.BELOW_NORMAL_PRIORITY_CLASS | 0x4
             environment = {**os.environ, "PYTHONIOENCODING": "utf-8"}
-            # API 키·ADC·게이트웨이 환경변수를 제거해 의도치 않은 별도 API/게이트웨이 경로를 차단한다.
+            # 공급자별로 의도치 않은 API 키·ADC·게이트웨이 환경변수만 제거한다.
+            blocked_names = (SHARED_BLOCKED_ENV_NAMES | ANTIGRAVITY_BLOCKED_ENV_NAMES
+                             if cli == "antigravity" else SHARED_BLOCKED_ENV_NAMES)
+            blocked_prefixes = ANTIGRAVITY_BLOCKED_ENV_PREFIXES if cli == "antigravity" else ()
             for name in list(environment):
                 upper = name.upper()
-                if upper in BLOCKED_ENV_NAMES or upper.startswith(BLOCKED_ENV_PREFIXES):
+                if upper in blocked_names or (blocked_prefixes and upper.startswith(blocked_prefixes)):
                     environment.pop(name, None)
             try:
                 process = subprocess.Popen(arguments, cwd=directory, stdin=subprocess.PIPE,

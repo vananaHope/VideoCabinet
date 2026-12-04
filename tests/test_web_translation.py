@@ -233,14 +233,50 @@ def test_antigravity_cli_default_enables_effort_and_preset_resets_it(window_fact
         choose(window, '모델 목록', '')
         assert js(window, '!!document.querySelector("[aria-label=\'추론 강도\']")')
         choose(window, '추론 강도', 'low')
-        # 직접 입력으로 강도 접미사(대소문자 무관)를 넣으면 화면에서 즉시 추론 강도를 숨기고 기본으로 되돌린다.
-        input_text(window, '모델 직접 입력', 'gemini-3.8-flash-High')
+        # 직접 입력 도중 접미사를 지나쳐도(gemini-low → gemini-low-latency) 고른 강도를 보존한다.
+        input_text(window, '모델 직접 입력', 'gemini-low')
+        assert not js(window, '!!document.querySelector("[aria-label=\'추론 강도\']")')
+        input_text(window, '모델 직접 입력', 'gemini-low-latency')
+        assert js(window, '!!document.querySelector("[aria-label=\'추론 강도\']")')
+        assert js(window, 'document.querySelector("[aria-label=\'추론 강도\']").dataset.value') == 'low'
+        # 모델 목록에서 접미사 모델을 고르면 즉시 강도를 되돌리고 안내한다.
+        choose(window, '모델 목록', 'gemini-4-neon-high')
         assert not js(window, '!!document.querySelector("[aria-label=\'추론 강도\']")')
         assert '지원하지 않는 추론 강도를 기본으로 되돌렸습니다.' in js(window, 'document.querySelector("[role=dialog]").textContent')
-        choose(window, '모델 목록', 'gemini-4-neon-high')
+        # 다시 강도를 고른 뒤 접미사 직접 입력 모델로 저장하면 저장 시 강도가 비워진다.
+        choose(window, '모델 목록', '')
+        choose(window, '추론 강도', 'low')
+        input_text(window, '모델 직접 입력', 'gemini-3.8-flash-High')
         assert not js(window, '!!document.querySelector("[aria-label=\'추론 강도\']")')
         click(window, '확인')
     within(window.translations.settings, dialogs, check)
+    assert core.translation_cli == 'antigravity'
+    selected = next(s for s in core.translation_settings()['selections'] if s['provider'] == 'antigravity')
+    assert selected == {'provider': 'antigravity', 'model': 'gemini-3.8-flash-High', 'effort': ''}
+
+
+@pytest.mark.parametrize('stored_model', [None, 17, ['x'], True, False])
+def test_non_string_stored_antigravity_model_renders_and_saves_without_crash(window_factory, connected, stored_model):
+    core = connected[0]
+    core.settings.set('translation.model.antigravity', stored_model)
+    core.settings.set('translation.effort.antigravity', 123)
+    window = window_factory()
+    console_errors = []
+    original_console = window.web_host.engine_page.javaScriptConsoleMessage
+    def capture_console(level, message, line, source_id):
+        if int(level.value) >= 2:
+            console_errors.append(message)
+        return original_console(level, message, line, source_id)
+    window.web_host.engine_page.javaScriptConsoleMessage = capture_console
+    dialogs = window.web_host.dialogs
+    def check():
+        loaded(window)
+        assert js(window, 'document.querySelector("#root").innerHTML.length > 0')
+        choose(window, '번역 방식', 'antigravity')
+        assert js(window, 'document.querySelector("[aria-label=\'모델 직접 입력\']").value') == 'gemini-4-neon-high'
+        click(window, '확인')
+    within(window.translations.settings, dialogs, check)
+    assert not console_errors
     assert core.translation_cli == 'antigravity'
     selected = next(s for s in core.translation_settings()['selections'] if s['provider'] == 'antigravity')
     assert selected == {'provider': 'antigravity', 'model': 'gemini-4-neon-high', 'effort': ''}

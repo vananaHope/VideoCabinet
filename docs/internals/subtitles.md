@@ -125,27 +125,33 @@ Blackwell에는 CUDA 12.8 이상이 필요하므로 오래된 cuBLAS/cuDNN을 �
 `modelProvider=""`, `useG1Credits=false`, `permissions.allow=[]`, `permissions.ask=[]`,
 `permissions.deny=["command(*)", "read_file(*)", "write_file(*)", "read_url(*)",
 "execute_url(*)", "mcp(*)"]`을 적용합니다.
-하위 프로세스 환경변수에서는 `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `GEMINI_API_KEY`,
+하위 프로세스 환경변수에서 `codex`·`claude`는 기존처럼 `OPENAI_API_KEY`와 `ANTHROPIC_API_KEY`만 제거해
+Vertex AI 등 Google 관련 환경변수를 그대로 유지하며, `antigravity`는 이에 더해 `GEMINI_API_KEY`,
 `GOOGLE_API_KEY`, `AGY_ADC_AUTH`, `GOOGLE_APPLICATION_CREDENTIALS`, `GOOGLE_CLOUD_PROJECT`,
-`GOOGLE_CLOUD_QUOTA_PROJECT`, `GOOGLE_GEMINI_BASE_URL` 및 `AGY_LLM_GATEWAY_*` 접두어 변수를 모두
-제거합니다. 이 설정은 API 키·ADC·게이트웨이 환경변수와 AI 크레딧 설정(`useG1Credits: false`)을
+`GOOGLE_CLOUD_QUOTA_PROJECT`, `GOOGLE_GEMINI_BASE_URL`, `CLOUD_CODE_URL`, `JETSKI_SERVICE_ENDPOINT_URL`,
+`JETSKI_OAUTH_TOKEN` 및 `AGY_LLM_GATEWAY_*` 접두어 변수를 대소문자 무관하게 모두 제거합니다.
+이 설정은 API 키·ADC·게이트웨이 환경변수와 AI 크레딧 설정(`useG1Credits: false`)을
 차단하며, `agy`에 로그인된 계정의 요금제·과금 방식은 사용자가 확인합니다.
 응답은 UTF-8 BOM을 벗긴 뒤 LF(`\n`) 기준으로 줄을 나누어 `event == "result"`인 마지막 객체의
-`status`/`error`/`structured_output`만 읽으며, `step_update`의 `text_delta`나 `event`가 없는 줄,
-응답 본문은 오류 판정에서 제외합니다. `antigravity` 전용 오류 분류(`RESOURCE_EXHAUSTED`·AI 크레딧/한도,
-일시적 503 용량 부족의 이어받기 가능 `other` 분류, 모델/강도 충돌)는 `cli == "antigravity"`일 때만
-적용해 기존 공급자(`codex`·`claude`·`opencode_go`) 분류 규칙에 영향을 주지 않습니다.
+`status`/`error`/`structured_output`만 읽으며, 비정상 종료 진단에서도 마지막 `result` 이벤트의
+오류·상태를 우선 사용하고 마지막 `result`가 비어 있을 때만 이전 `result`와 `stderr`를 보조로 봅니다.
+`step_update`의 `text_delta`나 `event`가 없는 줄, 응답 본문은 오류 판정에서 제외합니다.
+`antigravity` 전용 오류 분류(`RESOURCE_EXHAUSTED`·AI 크레딧/한도, 명시적 HTTP/status/code 503 용량
+부족의 이어받기 가능 `other` 분류, 모델/강도 충돌)는 `cli == "antigravity"`일 때만 적용하며,
+명시적 모델·강도 거부는 503 일시 오류보다 먼저 `configuration`으로 판정해 기존 공급자(`codex`·`claude`·`opencode_go`)
+분류 규칙에 영향을 주지 않습니다.
 `agy`의 대표 모델(`gemini-4-neon-high` 등)은 모델 ID 자체에 강도 접미사가 포함되어 다른 `--effort`와
 충돌하므로 강도 접미사가 붙은 모델(대소문자 무관)은 `--effort`를 생략하고, `기본(CLI 기본값)` 또는
 접미사 없는 직접 입력 모델에서만 `--effort`를 전달합니다.
-다만 `agy 1.5.23`에는 전역 규칙·스킬·훅·MCP를 끄거나 대화 저장을 생략하는 전용 플래그(`--ignore-user-config`,
-`--no-session-persistence` 등)가 없어 다음 한계가 남습니다:
-- 전역 규칙(`~/.gemini/AGENTS.md`, `GEMINI.md`, `~/.gemini/config/`), 전역 스킬(`~/.agents/skills`),
-  전역 MCP 서버 구성이 로드될 수 있습니다.
+다만 `agy 1.5.23`에는 전역 규칙·스킬·플러그인·훅·MCP를 끄거나 대화 저장을 생략하는 전용 플래그
+(`--ignore-user-config`, `--no-session-persistence` 등)가 없어 다음 한계가 남습니다:
+- 전역 규칙(`~/.gemini/AGENTS.md`, `GEMINI.md`, `~/.gemini/config/`), 전역 스킬(`~/.agents/skills`,
+  `~/.gemini/config/skills/`, `~/.gemini/skills/`, `~/.gemini/antigravity-cli/skills/`),
+  전역 플러그인(`~/.gemini/config/plugins/`), 전역 MCP 서버 구성이 로드될 수 있습니다.
 - 전역 훅(`hooks.json`)이 등록돼 있으면 번역 호출 중에도 훅 명령을 실행할 수 있습니다.
-- 작업 폴더는 데이터 폴더 아래 빈 임시 폴더(`translation-temp/antigravity-<uuid>/`)지만,
-  상위 폴더를 거슬러 올라가며 탐색할 때 git 저장소나 `AGENTS.md`·`GEMINI.md`·`.agents/` 규칙 파일이
-  있으면 함께 로드될 수 있습니다.
+- 작업 폴더는 데이터 폴더 아래 빈 임시 폴더(`translation-temp/antigravity-<uuid>/`)입니다.
+  git 저장소 밖이면 작업 폴더만 보지만, 상위 경로가 git 저장소 안이면 저장소 루트까지 거슬러 올라가며
+  탐색해 `AGENTS.md`·`GEMINI.md`와 상위 `.agents/`의 규칙·훅·MCP·스킬·플러그인을 함께 읽을 수 있습니다.
 - 번역 요청과 자막 원문이 포함된 세션 대화 기록(`conversation_id`)이 사용자 PC의 로컬 대화 저장소
   (`agy conversations list`)에 남을 수 있습니다.
 - 인증은 Codex와 마찬가지로 기존 사용자 프로필과 OS 키링을 그대로 사용합니다.

@@ -25,8 +25,10 @@ class TranslationOptions:
     def selection(self, identifier):
         item = provider(identifier)
         model = self.settings.get('translation.model.' + identifier, item.default_model)
+        if not isinstance(model, str):
+            model = item.default_model
         effort = self.settings.get('translation.effort.' + identifier, '')
-        if effort not in (model_choice(identifier, model).reasoning_efforts or ()):
+        if not isinstance(effort, str) or effort not in (model_choice(identifier, model).reasoning_efforts or ()):
             effort = ''
         return dict(provider=identifier, model=model, effort=effort)
 
@@ -98,9 +100,10 @@ class TranslationOptions:
                 raise ValueError('모델 ID 형식이 올바르지 않습니다.')
             if name == 'opencode_go' and (not model or model in NON_CHAT_MODELS):
                 raise ValueError('OpenCode Go는 chat/completions 모델 이름이 필요합니다.')
-            if effort and effort not in (model_choice(name, model).reasoning_efforts or ()):
+            if not isinstance(effort, str) or (effort and effort not in (model_choice(name, model).reasoning_efforts or ())):
+                if effort:
+                    notices.append('지원하지 않는 추론 강도를 기본으로 되돌렸습니다.')
                 effort = ''
-                notices.append('지원하지 않는 추론 강도를 기본으로 되돌렸습니다.')
             changes['translation.model.' + name] = model
             changes['translation.effort.' + name] = effort
         secret = Secret(key) if key_action == 'replace' else None
