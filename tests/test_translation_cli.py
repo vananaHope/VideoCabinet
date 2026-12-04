@@ -93,6 +93,8 @@ def test_antigravity_failure_classifier(output, expected):
     assert classify_cli_failure(output, cli="antigravity") == expected
 
 
+# agy 1.5.24 실측(모델 없이 실행기를 만들 때, .local 실측 a-app.stdout.txt).
+ANTIGRAVITY_EXECUTOR_MODEL_ERROR = "failed to construct executor: plan model not specified; you must specify a valid model"
 ANTIGRAVITY_TRANSIENT_503 = (
     "UNAVAILABLE (code 503): No capacity available for model gemini-4-neon-high",
     "HTTP 503 Service Unavailable: model gemini-4-neon-high overloaded",
@@ -106,6 +108,8 @@ ANTIGRAVITY_TRANSIENT_503 = (
     "503 Service Unavailable: model overloaded",
     "HTTP 503 Service Unavailable: no capacity available for model unknown-model",
     "UNAVAILABLE: The model is overloaded. Please try again later. (code 503)",
+    # 직접 입력한 모델 ID 속 invalid는 거부 문구가 아니다.
+    "UNAVAILABLE (code 503): No capacity available for model invalid-model",
 )
 ANTIGRAVITY_MODEL_REJECTIONS = (
     "UNAVAILABLE (code 503): model foo is not supported",
@@ -113,7 +117,15 @@ ANTIGRAVITY_MODEL_REJECTIONS = (
     "unavailable model http503",
     "unavailable model status503",
     "model http503 is not available",
+    # 모델 ID 속 code:503·status:503은 503 문맥이 아니다.
+    "unavailable model code:503",
+    "unavailable model gemini-status:503",
+    # 실행기의 모델 미지정과 계정에 대한 명시적 거부는 503이 있어도 구성 오류다.
+    ANTIGRAVITY_EXECUTOR_MODEL_ERROR,
+    "UNAVAILABLE (code 503): model gemini-4-neon-high is not available for your account",
+    "UNAVAILABLE (code 503): gemini-4-neon-high is not a valid model",
 )
+ANTIGRAVITY_CREDITS_EXHAUSTED = "RESOURCE_EXHAUSTED (code 429): Model is not available because your AI credits balance is too low"
 
 
 @pytest.mark.parametrize("output", ANTIGRAVITY_TRANSIENT_503)
@@ -125,6 +137,25 @@ def test_antigravity_transient_503_is_other_even_with_not_available_wording(outp
 def test_antigravity_model_rejection_stays_configuration_with_or_without_503(output):
     # 503과 명시적 거부가 겹치면 거부가 이긴다. 숫자 앞 구분자가 없는 모델 이름은 503 문맥이 아니다.
     assert classify_cli_failure(output, cli="antigravity") == "configuration"
+
+
+@pytest.mark.parametrize("output", [
+    ANTIGRAVITY_CREDITS_EXHAUSTED,
+    "Model is not available because your AI credits balance is too low (code 429)",
+    "HTTP 429: model gemini-4-neon-high is not available right now",
+])
+def test_antigravity_explicit_limit_beats_ambiguous_model_not_available(output):
+    assert classify_cli_failure(output, cli="antigravity") == "usage_limit"
+
+
+@pytest.mark.parametrize("output,expected", [
+    # 한도 원인이 503 일시 문구보다 먼저다(이어받기와 함께 CLI 대기 시각을 남긴다).
+    ("UNAVAILABLE (code 503): your AI credits balance is too low, try again later", "usage_limit"),
+    # 계정에 대한 명시적 모델 거부는 429보다 먼저다(대기해도 풀리지 않는다).
+    ("HTTP 429: model gemini-4-neon-high is not available for your account", "configuration"),
+])
+def test_antigravity_classification_order_boundaries(output, expected):
+    assert classify_cli_failure(output, cli="antigravity") == expected
 
 
 @pytest.mark.parametrize("cli", ["codex", "claude"])

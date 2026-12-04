@@ -106,33 +106,51 @@ def parse_translation_response(output, lines, *, spoken_language=None, source=TR
         raise TranslationError("format", str(error)) from error
 
 
+def _status_code(code: int) -> str:
+    # 상태어와 숫자 사이 구분자를 요구해 http503·status503 같은 이름은 상태 문맥으로 읽지 않는다.
+    return (rf"\b(?:http(?:/\d(?:\.\d)?)?|status(?: code)?|error(?: code)?|code)[\s:\"'=(]+{code}\b|"
+            rf"(?<![\w.-])\(\s*{code}\s*\)")
+
+
+# `model` 뒤의 ID 토큰(숫자나 - _ . : / 를 품은 것)을 지워, 직접 입력한 모델 이름 속
+# `invalid`·`code:503` 같은 조각을 진단 구문으로 읽지 않는다.
+_MODEL_ID = re.compile(r"(\bmodel[\s:=]+[\"']?)[a-z0-9]*[-_.:/0-9][\w.:/-]*")
+_ANTIGRAVITY_REJECTION = re.compile(
+    r"(?:model|reasoning.effort|effort).{0,100}(?:not found|not supported|unsupported|invalid|does not exist|"
+    r"not have access|not recognized|conflicts? with|not specified)|"
+    r"\b(?:unknown|invalid|unsupported)[ _](?:model|effort)\b|\bnot a valid model\b|\bspecify a valid model\b|"
+    r"\bnot available (?:for|to|on|in) (?:your|this) (?:account|plan|tier|subscription|project|organization)\b|"
+    r"has no [\"']?[a-z0-9_-]+[\"']? effort|model_not_found")
+_ANTIGRAVITY_USAGE = re.compile(
+    r"resource[_ -]exhausted|your ai credits balance is too low|"
+    r"exhausted (?:your |the )?quota\b|\bindividual quota reached\b|"
+    r"\bout of (?:ai )?(?:quota|credits)\b|\bmodel quota\b.{0,20}\b(?:exceeded|exhausted)\b|" + _status_code(429))
+_ANTIGRAVITY_TRANSIENT = re.compile(r"\b(?:unavailable|overloaded|no capacity|not available|temporarily|try again)\b")
+
+
+def _antigravity_failure(lowered: str) -> str | None:
+    """판정 순서: 모델 거부 → 한도(429·크레딧) → 503 일시 장애. 어느 것도 아니면 공용 규칙으로 넘긴다."""
+    if _ANTIGRAVITY_REJECTION.search(lowered):
+        return "configuration"
+    if _ANTIGRAVITY_USAGE.search(lowered):
+        return "usage_limit"
+    if re.search(r"\bno capacity available\b", lowered) or (
+            re.search(_status_code(503) + r"|(?<![\w.-])503 service unavailable\b", lowered)
+            and _ANTIGRAVITY_TRANSIENT.search(lowered)):
+        return "other"
+    return None
+
+
 def classify_cli_failure(output: str, *, cli: str | None = None) -> str:
     """실패 진단만 전달한다. 성공한 번역 텍스트는 한도 판정에 넣지 않는다."""
     lowered = output.lower()
     if cli == "antigravity":
-        # 명시적 모델·강도 거부는 503 문맥이 있어도 configuration이다.
-        if re.search(
-            r"(?:model|reasoning.effort|effort).{0,100}(?:not found|not supported|unsupported|invalid|does not exist|not have access|not recognized|conflicts? with)|"
-            r"\b(?:unknown|invalid|unsupported)[ _](?:model|effort)\b|"
-            r"has no [\"']?[a-z0-9_-]+[\"']? effort|model_not_found",
-            lowered,
-        ):
-            return "configuration"
-        # 503 상태가 명시된 진단의 일시 장애 문구(not available·overloaded 등)는 구성 오류가 아니라 이어받을 other다.
-        # 상태어와 숫자 사이 구분자를 요구해 http503·status503 같은 모델 이름은 503 문맥으로 읽지 않는다.
-        status_503 = (r"\b(?:http(?:/\d(?:\.\d)?)?|status(?: code)?|error(?: code)?|code)[\s:\"'=(]+503\b|"
-                      r"(?<![\w.-])\(\s*503\s*\)|(?<![\w.-])503 service unavailable\b")
-        if re.search(r"\bno capacity available\b", lowered) or (re.search(status_503, lowered) and re.search(
-                r"\b(?:unavailable|overloaded|no capacity|not available|temporarily|try again)\b", lowered)):
-            return "other"
+        lowered = _MODEL_ID.sub(r"\1_id_", lowered)
+        if kind := _antigravity_failure(lowered):
+            return kind
     if re.search(r"(?:model|reasoning.effort|effort).{0,100}(?:not found|not available|not supported|unsupported|invalid|does not exist|not have access)|"
                  r"(?:unknown|invalid|unsupported|unavailable).{0,40}(?:model|effort)|model_not_found", lowered):
         return "configuration"
-    if cli == "antigravity" and re.search(
-            r"resource[_ -]exhausted|your ai credits balance is too low|"
-            r"exhausted (?:your |the )?quota\b|\bindividual quota reached\b|"
-            r"\bout of (?:ai )?(?:quota|credits)\b|\bmodel quota\b.{0,20}\b(?:exceeded|exhausted)\b", lowered):
-        return "usage_limit"
     subscription_limit = r"(?:usage|session|weekly|daily|monthly(?: spend)?|\d+[ -]hour|opus|sonnet|workspace credit)"
     if re.search(r"usage[_ -]limit|rate[_ -]limit|quota[_ -](?:exceeded|exhausted)|"
                  rf"(?:hit|reached|exceeded) (?:your |the )?{subscription_limit} limit\b|"

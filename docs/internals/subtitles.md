@@ -142,14 +142,20 @@ Vertex AI 등 Google 관련 환경변수를 그대로 유지하며, `antigravity
 `step_update`의 `text_delta`나 `event`가 없는 줄, 응답 본문은 오류 판정에서 제외합니다.
 `antigravity` 전용 오류 분류(`RESOURCE_EXHAUSTED`·AI 크레딧/한도, 503 일시 장애의 이어받기 가능 `other`
 분류, 모델/강도 충돌)는 `cli == "antigravity"`일 때만 적용해 기존 공급자(`codex`·`claude`·`opencode_go`)
-분류 규칙에 영향을 주지 않습니다. 판정 순서는 다음과 같습니다.
-1. 명시적 모델·강도 거부(`not recognized`, `not supported`, `conflicts with`, `has no "…" effort`,
-   `invalid model` 등)는 503 문맥이 있어도 `configuration`입니다.
-2. `No capacity available`이 있거나, 503 문맥과 일시 장애 문구(`unavailable`, `overloaded`, `not available`,
-   `temporarily`, `try again`)가 함께 있으면 `other`로 이어받습니다. 503 문맥은 `http`·`status`·`error`·`code`
-   뒤에 공백·콜론·따옴표·`=`·`(` 중 하나 이상을 두고 오는 `503`(`code 503`, `"code": 503`), `(503)`,
-   `503 Service Unavailable`입니다. 구분자가 없는 `http503`·`status503` 같은 모델 이름은 503 문맥이 아닙니다.
-3. 그 밖에는 공용 규칙(모델 `not available` 등은 `configuration`)을 따릅니다.
+분류 규칙에 영향을 주지 않습니다.
+판정 전에 `model` 뒤의 ID 토큰(숫자나 `-`·`_`·`.`·`:`·`/`를 품은 것, 예: `invalid-model`, `code:503`)을
+지워, 직접 입력한 모델 이름 조각을 진단 구문으로 읽지 않습니다. 위에서부터 처음 맞는 줄의 분류를 씁니다.
+
+| 순서 | 조건 | 분류 | 예 |
+|---|---|---|---|
+| 1 | 명시적 모델·강도 거부: `not recognized`, `not supported`, `conflicts with`, `has no "…" effort`, `invalid model`, `not a valid model`, 모델 `not specified`·`specify a valid model`(실행기의 모델 미지정), `not available for your account`(계정·요금제·프로젝트) | `configuration` (503·429가 있어도) | `failed to construct executor: plan model not specified; you must specify a valid model` |
+| 2 | 한도: `RESOURCE_EXHAUSTED`, AI 크레딧 잔액 부족, 할당량 소진, 상태 429(`code 429`, `HTTP 429`, `(429)`) | `usage_limit` | `RESOURCE_EXHAUSTED (code 429): Model is not available because your AI credits balance is too low` |
+| 3 | `No capacity available`, 또는 503 문맥 + 일시 장애 문구(`unavailable`, `overloaded`, `not available`, `temporarily`, `try again`) | `other`(이어받기) | `UNAVAILABLE (code 503): model … is temporarily not available` |
+| 4 | 그 밖: 공용 규칙(모델 `not available`·`unavailable model` 등 → `configuration`, 인증 등) | 공용 규칙 | `unavailable model http503` → `configuration` |
+
+503·429 문맥은 `http`·`status`·`error`·`code` 뒤에 공백·콜론·따옴표·`=`·`(` 중 하나 이상을 두고 오는 숫자
+(`code 503`, `"code": 503`), 괄호만 있는 `(503)`, `503 Service Unavailable`입니다. 구분자가 없는
+`http503`·`status503`은 상태 문맥이 아닙니다.
 `agy`의 대표 모델(`gemini-4-neon-high` 등)은 모델 ID 자체에 강도 접미사가 포함되어 다른 `--effort`와
 충돌하므로 강도 접미사가 붙은 모델(대소문자 무관)은 `--effort`를 생략하고, `기본(CLI 기본값)` 또는
 접미사 없는 직접 입력 모델에서만 `--effort`를 전달합니다.

@@ -18,7 +18,10 @@ from my_video_manager.translation import TranslationError, TranslationCancelled
 from my_video_manager.subtitles import TranscriberResult, TranscriptSegment
 from my_video_manager.translation_models import MODEL_CHOICES
 from test_translation import Media, Transcriber, Translator, source, finish
-from test_translation_cli import ANTIGRAVITY_MODEL_REJECTIONS, ANTIGRAVITY_TRANSIENT_503, fake_cli
+from test_translation_cli import (
+    ANTIGRAVITY_CREDITS_EXHAUSTED, ANTIGRAVITY_EXECUTOR_MODEL_ERROR, ANTIGRAVITY_MODEL_REJECTIONS,
+    ANTIGRAVITY_TRANSIENT_503, fake_cli,
+)
 from test_opencode_go import server, LocalTransport, completion, LINES
 
 
@@ -183,8 +186,9 @@ def test_cli_configuration_error_is_failed_not_held(connected, tmp_path, identif
     assert not result.notice
 
 
-def _antigravity_error_cli(tmp_path, error):
-    script = f'import json, sys\nprint(json.dumps({{"event": "result", "result": {{"status": "ERROR", "error": {error!r}}}}}))\nsys.exit(1)'
+def _antigravity_error_cli(tmp_path, error, stderr='', code=1):
+    script = (f'import json, sys\nprint(json.dumps({{"event": "result", "result": {{"status": "ERROR", "error": {error!r}}}}}))\n'
+              f'print({stderr!r}, file=sys.stderr, end="")\nsys.exit({code})')
     return fake_cli(tmp_path, script, cli='antigravity', timeout=CHILD_READY_TIMEOUT)
 
 
@@ -215,6 +219,38 @@ def test_antigravity_model_rejection_fails_without_go_even_with_503(connected, t
     assert result.state == 'failed' and result.retry_at is None
     assert '모델을 쓸 수 없음' in result.error
     assert not connected[1].requests
+
+
+@pytest.mark.usefixtures('portable_dpapi')
+def test_antigravity_cli_default_model_executor_error_fails_without_go(connected, tmp_path):
+    # 기본(CLI 기본값)은 --model을 생략한다. agy 1.5.24의 실측 진단(종료 코드 3, stdout result·stderr)을 재생한다.
+    *_, reopen = connected
+    stderr = (f'error: {ANTIGRAVITY_EXECUTOR_MODEL_ERROR}\nAGY_ERROR: {{"short_error":"{ANTIGRAVITY_EXECUTOR_MODEL_ERROR}",'
+              '"status":"UNKNOWN","error_code":2,"code_kind":"grpc","retryable":false}\n')
+    core = reopen(_antigravity_error_cli(tmp_path, ANTIGRAVITY_EXECUTOR_MODEL_ERROR, stderr, code=3))
+    save(core, 'antigravity', '', '', key_action='replace', key='test-key')
+    source(core, core.videos()[0].id)
+    result = core.process_next_translation()
+    assert result.state == 'failed' and result.retry_at is None
+    assert '모델을 쓸 수 없음' in result.error
+    assert not connected[1].requests
+
+
+@pytest.mark.usefixtures('portable_dpapi')
+@pytest.mark.parametrize('fallback', [True, False])
+def test_antigravity_credit_exhaustion_is_usage_limit_not_configuration(connected, tmp_path, fallback):
+    *_, reopen = connected
+    core = reopen(_antigravity_error_cli(tmp_path, ANTIGRAVITY_CREDITS_EXHAUSTED))
+    save(core, 'antigravity', fallback=fallback, key_action='replace', key='test-key')
+    source(core, core.videos()[0].id)
+    result = core.process_next_translation()
+    if fallback:
+        assert result.state == 'queued' and result.completed_lines == 2
+        assert '사용량 한도' in result.notice and 'OpenCode Go로 이어서 번역' in result.notice
+        assert len(connected[1].requests) == 1
+    else:
+        assert result.state == 'held' and result.retry_at is not None
+        assert not connected[1].requests
 
 
 @pytest.mark.usefixtures('portable_dpapi')
