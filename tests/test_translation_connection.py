@@ -157,16 +157,21 @@ def test_antigravity_suffixed_model_clears_conflicting_effort_on_save(connected)
 
 
 @pytest.mark.usefixtures('portable_dpapi')
-@pytest.mark.parametrize('message', ['The model does not exist', 'Unsupported model custom',
-                                    'Invalid value for --effort', 'reasoning_effort is not supported',
-                                    '--model gemini-4-neon-high conflicts with --effort=low',
-                                    'model nonexistent-model is not recognized'])
-def test_cli_configuration_error_is_failed_not_held(connected, tmp_path, message):
+@pytest.mark.parametrize('identifier,message', [
+    ('codex', 'The model does not exist'),
+    ('codex', 'Unsupported model custom'),
+    ('codex', 'Invalid value for --effort'),
+    ('codex', 'reasoning_effort is not supported'),
+    ('antigravity', '--model gemini-4-neon-high conflicts with --effort=low'),
+    ('antigravity', 'model nonexistent-model is not recognized'),
+])
+def test_cli_configuration_error_is_failed_not_held(connected, tmp_path, identifier, message):
     *_, reopen = connected
     # 시간 초과 대신 실제 구성 오류 응답을 판정하도록 xdist 자식 시작에 30초를 허용한다.
-    adapter = fake_cli(tmp_path, f'import sys\nprint({message!r}, file=sys.stderr)\nsys.exit(1)', timeout=CHILD_READY_TIMEOUT)
+    adapter = fake_cli(tmp_path, f'import sys\nprint({message!r}, file=sys.stderr)\nsys.exit(1)',
+                       cli=identifier, timeout=CHILD_READY_TIMEOUT)
     core = reopen(adapter)
-    save(core, key_action='replace', key='test-key')
+    save(core, identifier, key_action='replace', key='test-key')
     source(core, core.videos()[0].id)
     result = core.process_next_translation()
     assert result.state == 'failed' and result.retry_at is None
@@ -174,6 +179,21 @@ def test_cli_configuration_error_is_failed_not_held(connected, tmp_path, message
     assert message in result.error_detail
     assert not connected[1].requests
     assert not result.notice
+
+
+@pytest.mark.usefixtures('portable_dpapi')
+def test_antigravity_503_capacity_error_falls_back_instead_of_configuration_failure(connected, tmp_path):
+    *_, reopen = connected
+    message = 'UNAVAILABLE (code 503): No capacity available for model gemini-4-neon-high'
+    script = f'import json, sys\nprint(json.dumps({{"event": "result", "result": {{"status": "ERROR", "error": {message!r}}}}}))\nsys.exit(1)'
+    adapter = fake_cli(tmp_path, script, cli='antigravity', timeout=CHILD_READY_TIMEOUT)
+    core = reopen(adapter)
+    save(core, 'antigravity', key_action='replace', key='test-key')
+    source(core, core.videos()[0].id)
+    result = core.process_next_translation()
+    assert result.completed_lines == 2
+    assert 'OpenCode Go로 이어서 번역' in result.notice
+    assert len(connected[1].requests) == 1
 
 
 @pytest.mark.usefixtures('portable_dpapi')
@@ -383,7 +403,7 @@ def test_primary_go_error_preserves_safe_provider_specific_message(connected, st
 
 
 @pytest.mark.usefixtures('portable_dpapi')
-@pytest.mark.parametrize('identifier', ['codex', 'claude', 'opencode_go'])
+@pytest.mark.parametrize('identifier', ['codex', 'claude', 'antigravity', 'opencode_go'])
 def test_running_job_freezes_provider_model_effort_across_restart(connected, identifier):
     core, http, cli, store, _, reopen = connected
     store.save('key')

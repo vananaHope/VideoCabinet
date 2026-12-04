@@ -27,6 +27,7 @@ class TranslationProviderData(TypedDict):
     notice: str
     models: list[TranslationModelData]
     custom_efforts: list[str]
+    effort_suffixes: list[str]
     cli_default: bool
     unknown_model: TranslationModelData
     expensive_efforts: list[str]

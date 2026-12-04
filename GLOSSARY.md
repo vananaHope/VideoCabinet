@@ -275,11 +275,11 @@ _Avoid_: 숨기기, 차단
 ### 구독 번역
 
 **번역 주체 (Translation Provider)**:
-사용자가 번역을 맡긴 구독 방식. Codex·Claude 또는 OpenCode Go를 뜻하며, 이어받기가 발생하면 실제 번역한 방식은 줄마다 다를 수 있다.
+사용자가 번역을 맡긴 구독 방식. Codex·Claude·Antigravity 또는 OpenCode Go를 뜻하며, 이어받기가 발생하면 실제 번역한 방식은 줄마다 다를 수 있다.
 _Avoid_: 번역 엔진, CLI(OpenCode Go까지 묶어 부를 때)
 
 **번역 이어받기 (Translation Fallback)**:
-선택한 Codex·Claude가 한도나 오류로 멈추었을 때, 등록된 키와 사용자 설정에 따라 OpenCode Go가 남은 줄만 번역하는 일.
+선택한 Codex·Claude·Antigravity가 한도나 오류로 멈추었을 때, 등록된 키와 사용자 설정에 따라 OpenCode Go가 남은 줄만 번역하는 일.
 사용자가 직접 취소하거나 CLI가 모델·추론 강도를 거부한 번역은 이어받지 않는다. 이어받은 원인과 방식은 대기열·작업 안내에 남긴다.
 _Avoid_: 전체 다시 번역, 재생성
 
@@ -293,13 +293,13 @@ _Avoid_: 로그인 비밀번호, 모델 이름
 _Avoid_: 작업 전체 방식(한 작업의 줄마다 다를 수 있음)
 
 번역 방식·모델·추론 강도 목록은 `translation_models.py` 한 곳에서 관리한다.
-미설정 모델은 Codex `gpt-5.6-terra`, Claude `claude-sonnet-5-5`, OpenCode Go `deepseek-v4.1-flash`를 실제 호출에 넘긴다.
-Codex·Claude의 별도 **기본(CLI 기본값)** 선택은 모델 인자를 생략한다. 추론 강도의 **기본(모델 기본값)**도 인자를 생략한다.
+미설정 모델은 Codex `gpt-5.6-terra`, Claude `claude-sonnet-5-5`, Antigravity `gemini-4-neon-high`, OpenCode Go `deepseek-v4.1-flash`를 실제 호출에 넘긴다.
+Codex·Claude·Antigravity의 별도 **기본(CLI 기본값)** 선택은 모델 인자를 생략한다. 추론 강도의 **기본(모델 기본값)**도 인자를 생략한다. Antigravity의 강도 접미사가 포함된 모델은 모델 이름으로 강도를 고르며 별도 강도 인자를 보내지 않는다.
 작업을 시작할 때 방식·모델·강도를 고정하며 설정 변경은 다음 작업부터 적용한다. 명시적인 재시도는 새 설정으로 시작한다.
 모델과 강도는 방식마다 따로 저장하며, Go의 지원 미확인 모델은 강도 선택지를 숨기고 값을 보내지 않는다.
 
 이어받기는 키 등록과 **실패하면 OpenCode Go로 이어서** 설정이 필요하며 키가 있으면 기본으로 켠다.
-Codex·Claude의 한도·CLI 오류·형식 재시도 소진 뒤 해당 요청의 남은 묶음도 Go로 처리한다. 직접 취소는 이어받지 않는다.
+Codex·Claude·Antigravity의 한도·CLI 오류·형식 재시도 소진 뒤 해당 요청의 남은 묶음도 Go로 처리한다. 직접 취소는 이어받지 않는다.
 키 등록·교체·삭제와 설정 편집은 대화상자 확인 때 저장하고 취소하면 버린다. 키 확인과 모델 목록 조회는 사용자가 요청한 때만 실행한다.
 
 ### 업데이트

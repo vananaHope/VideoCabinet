@@ -149,19 +149,22 @@ def provider(identifier):
     raise ValueError("지원하지 않는 번역 방식입니다.")
 
 
-def _has_effort_suffix(model: str) -> bool:
-    return any(model.endswith(f"-{effort}") for effort in CLI_EFFORTS)
+def has_effort_suffix(model) -> bool:
+    if not isinstance(model, str) or not model:
+        return False
+    lowered = model.lower()
+    return any(lowered.endswith(f"-{effort}") for effort in CLI_EFFORTS)
 
 
 def model_choice(identifier, model):
     selected = provider(identifier)
     if identifier == DIRECT_PROVIDER:
         efforts = None
-    elif identifier == "antigravity" and model and _has_effort_suffix(model):
+    elif identifier == "antigravity" and has_effort_suffix(model):
         efforts = ()
     else:
         efforts = CLI_EFFORTS
     return next((m for m in selected.models if m.model_id == model), TranslationModelChoice(
-        identifier, model, model or "기본(CLI 기본값)",
+        identifier, model, model if isinstance(model, str) and model else "기본(CLI 기본값)",
         policy=ModelPolicy(model) if identifier == DIRECT_PROVIDER else None,
         reasoning_efforts=efforts))

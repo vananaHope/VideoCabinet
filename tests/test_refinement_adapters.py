@@ -11,14 +11,15 @@ from test_translation_cli import fake_cli
 from test_opencode_go import adapter, HTTPResponse
 
 
-@pytest.mark.parametrize('cli', ['codex', 'claude'])
+@pytest.mark.parametrize('cli', ['codex', 'claude', 'antigravity'])
 @pytest.mark.parametrize('blank', [False, True])
 def test_refinement_uses_shared_cli_arguments_and_system_instructions(tmp_path, cli, blank):
     script = '''
 import sys, json
 from pathlib import Path
 from my_video_manager.translation_kind import translation_task
-prompt = sys.stdin.read()
+raw_stdin = sys.stdin.read()
+prompt = json.loads(raw_stdin.splitlines()[0])['message']['content'] if '--input-format' in sys.argv else raw_stdin
 instructions, raw = prompt.split('\\nSUBTITLE_DATA_JSON:\\n')
 assert instructions == translation_task('ko').instructions
 data = json.loads(raw)
@@ -30,6 +31,10 @@ if 'exec' in sys.argv:
     assert sys.argv[sys.argv.index('-m')+1] == 'test-model'
     assert 'model_reasoning_effort=high' in sys.argv
     Path(sys.argv[sys.argv.index('--output-last-message')+1]).write_text(json.dumps(result),encoding='utf-8')
+elif '--input-format' in sys.argv:
+    assert sys.argv[sys.argv.index('--model')+1] == 'test-model'
+    assert sys.argv[sys.argv.index('--effort')+1] == 'high'
+    print(json.dumps({'event': 'result', 'result': {'status': 'SUCCESS', 'structured_output': result}}))
 else:
     assert Path(sys.argv[sys.argv.index('--system-prompt-file')+1]).read_text(encoding='utf-8') == instructions
     assert sys.argv[sys.argv.index('--model')+1] == 'test-model'

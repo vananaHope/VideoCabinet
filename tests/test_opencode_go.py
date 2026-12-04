@@ -116,6 +116,7 @@ def test_injected_timeout_is_safe_shrinkable_and_logged_once(failure, caplog):
     (429, {}, "usage_limit"), (401, {"error": KEY}, "authentication"),
     (403, {"error": "usage_limit " + KEY}, "authentication"),
     (402, {"error": {"code": "quota_exceeded"}}, "billing"),
+    (400, {"error": "Billing error: out of credits"}, "billing"),
     (503, {"error": KEY}, "server"), (400, {"error": "bad request " + KEY}, "request_rejected"),
     (302, {}, "other"),
 ])

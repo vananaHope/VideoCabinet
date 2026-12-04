@@ -15,7 +15,7 @@ from .translation import TranslatedLine, TranslationResponse, TranslationCancell
 from .translation_glossary import parse_glossary, prompt_glossary, GLOSSARY_LIMIT, GLOSSARY_TERM_LENGTH
 
 # 선택 화면은 이 목록을 표시한다. CLI가 늘어도 Qt/웹 화면을 고칠 필요가 없다.
-from .translation_models import CLI_PROVIDERS, TRANSLATION_CHOICES
+from .translation_models import CLI_PROVIDERS, TRANSLATION_CHOICES, has_effort_suffix
 
 TRANSLATION_CLI_CHOICES = TRANSLATION_CHOICES
 CLI_EXECUTABLES = {
@@ -23,6 +23,18 @@ CLI_EXECUTABLES = {
     "claude": "claude",
     "antigravity": "agy",
 }
+BLOCKED_ENV_NAMES = frozenset((
+    "OPENAI_API_KEY",
+    "ANTHROPIC_API_KEY",
+    "GEMINI_API_KEY",
+    "GOOGLE_API_KEY",
+    "AGY_ADC_AUTH",
+    "GOOGLE_APPLICATION_CREDENTIALS",
+    "GOOGLE_CLOUD_PROJECT",
+    "GOOGLE_CLOUD_QUOTA_PROJECT",
+    "GOOGLE_GEMINI_BASE_URL",
+))
+BLOCKED_ENV_PREFIXES = ("AGY_LLM_GATEWAY_",)
 ANTIGRAVITY_SETTINGS = {
     "agentMode": "",
     "toolPermission": "strict",
@@ -30,6 +42,7 @@ ANTIGRAVITY_SETTINGS = {
     "enableTerminalSandbox": True,
     "disableSlashCommands": True,
     "modelProvider": "",
+    "useG1Credits": False,
     "permissions": {
         "allow": [],
         "ask": [],
@@ -39,7 +52,6 @@ ANTIGRAVITY_SETTINGS = {
             "write_file(*)",
             "read_url(*)",
             "execute_url(*)",
-            "download_url(*)",
             "mcp(*)",
         ],
     },
@@ -89,58 +101,59 @@ def parse_translation_response(output, lines, *, spoken_language=None, source=TR
         raise TranslationError("format", str(error)) from error
 
 
-def classify_cli_failure(output: str) -> str:
+def classify_cli_failure(output: str, *, cli: str | None = None) -> str:
     """실패 진단만 전달한다. 성공한 번역 텍스트는 한도 판정에 넣지 않는다."""
     lowered = output.lower()
-    if re.search(r"(?:model|reasoning.effort|effort).{0,100}(?:not found|not available|not supported|unsupported|invalid|does not exist|not have access|not recognized|conflicts? with)|"
-                 r"(?:unknown|invalid|unsupported|unavailable).{0,40}(?:model|effort)|"
-                 r"has no [\"']?[a-z0-9_-]+[\"']? effort|model_not_found", lowered):
+    if cli == "antigravity":
+        # 일시적 503/용량 부족은 모델 설정 오류가 아니므로 이어받기 가능한 일반 실패로 분류한다.
+        if re.search(r"\bunavailable\b.{0,40}\b(?:code\s*)?503\b|"
+                     r"\b(?:http(?:/\d(?:\.\d)?)?|status(?: code)?|error(?: code)?|code)?[\s:\"'=(]*503\b.{0,40}\b(?:unavailable|no capacity|overloaded)\b|"
+                     r"\bno capacity available for model\b", lowered):
+            return "other"
+        if re.search(r"(?:model|reasoning.effort|effort).{0,100}(?:not recognized|conflicts? with)|"
+                     r"has no [\"']?[a-z0-9_-]+[\"']? effort", lowered):
+            return "configuration"
+    if re.search(r"(?:model|reasoning.effort|effort).{0,100}(?:not found|not available|not supported|unsupported|invalid|does not exist|not have access)|"
+                 r"(?:unknown|invalid|unsupported|unavailable).{0,40}(?:model|effort)|model_not_found", lowered):
         return "configuration"
+    if cli == "antigravity" and re.search(
+            r"resource[_ -]exhausted|your ai credits balance is too low|"
+            r"exhausted (?:your |the )?quota\b|\bindividual quota reached\b|"
+            r"\bout of (?:ai )?(?:quota|credits)\b|\bmodel quota\b.{0,20}\b(?:exceeded|exhausted)\b", lowered):
+        return "usage_limit"
     subscription_limit = r"(?:usage|session|weekly|daily|monthly(?: spend)?|\d+[ -]hour|opus|sonnet|workspace credit)"
-    if re.search(r"usage[_ -]limit|rate[_ -]limit|quota[_ -](?:exceeded|exhausted)|resource[_ -]exhausted|"
+    if re.search(r"usage[_ -]limit|rate[_ -]limit|quota[_ -](?:exceeded|exhausted)|"
                  rf"(?:hit|reached|exceeded) (?:your |the )?{subscription_limit} limit\b|"
                  rf"\b{subscription_limit} limit (?:reached|exceeded)\b|"
                  # Claude의 알려진 짧은 계정 안내만 유지하고 일반적인 'the limit'는 받지 않는다.
                  r"\byou've hit your limit(?:[.!·\r\n]|$)|"
-                 r"\bout of (?:extra )?usage\b|\bout of (?:ai )?(?:quota|credits)\b|"
-                 r"exceeded (?:your |the )?(?:current )?quota\b|\bmodel quota\b.{0,20}\b(?:exceeded|exhausted)\b|"
+                 r"\bout of (?:extra )?usage\b|exceeded (?:your |the )?(?:current )?quota\b|"
                  r"\byour workspace is out of credits\b|too many requests|"
                  r"\b(?:http(?:/\d(?:\.\d)?)?|status(?: code)?|error(?: code)?)[\s:\"'=]*429\b|"
                  r"사용량.{0,12}한도|구독.{0,12}한도", lowered):
         return "usage_limit"
+    if cli == "antigravity" and re.search(r"\bunauthenticated\b", lowered):
+        return "authentication"
     if re.search(r"not (?:logged|signed) in|(?:login|log in|sign in|authenticate).{0,20}(?:required|first)|"
-                 r"authentication|unauthenticated|unauthorized|invalid.{0,10}(?:api.?key|token)|\b401\b|로그인", lowered):
+                 r"authentication|unauthorized|invalid.{0,10}(?:api.?key|token)|\b401\b|로그인", lowered):
         return "authentication"
     return "other"
 
 
 def _antigravity_results(output: str) -> list[dict]:
-    def extract(payload):
-        if not isinstance(payload, dict):
-            return None
-        if "event" in payload:
-            if payload.get("event") == "result" and isinstance(payload.get("result"), dict):
-                return payload["result"]
-            return None
-        if any(key in payload for key in ("status", "error", "structured_output")):
-            return payload
-        return None
-
     results = []
-    for line in output.splitlines():
+    # splitlines()는 JSON 문자열 안의 U+0085/U+2028/U+2029까지 분리하므로 LF(\n) 기준으로만 나눈다.
+    for raw_line in output.lstrip("\ufeff").split("\n"):
+        line = raw_line.rstrip("\r")
+        if not line:
+            continue
         try:
-            item = extract(json.loads(line))
+            payload = json.loads(line)
         except ValueError:
             continue
-        if item is not None:
-            results.append(item)
-    if not results:
-        try:
-            item = extract(json.loads(output))
-        except ValueError:
-            item = None
-        if item is not None:
-            results.append(item)
+        if (isinstance(payload, dict) and payload.get("event") == "result"
+                and isinstance(payload.get("result"), dict)):
+            results.append(payload["result"])
     return results
 
 
@@ -156,8 +169,10 @@ def cli_failure_detail(cli: str, output: str, error: str) -> str:
             pass
     elif cli == "antigravity":
         for result in _antigravity_results(output):
-            if result.get("error") or (result.get("status") and result.get("status") != "SUCCESS"):
-                diagnostics.append(str(result.get("error") or result.get("status") or result))
+            if result.get("error"):
+                diagnostics.append(str(result["error"]))
+            elif result.get("status") and result.get("status") != "SUCCESS":
+                diagnostics.append(str(result["status"]))
     else:
         for line in output.splitlines():
             try:
@@ -230,7 +245,7 @@ class SubscriptionCLITranslator:
                     arguments[-1:-1] = ["-m", model]
                 else:
                     arguments.extend(["--model", model])
-            if effort:
+            if effort and not (cli == "antigravity" and has_effort_suffix(model)):
                 if cli == "codex":
                     arguments[-1:-1] = ["-c", "model_reasoning_effort=" + effort]
                 else:
@@ -238,7 +253,7 @@ class SubscriptionCLITranslator:
             output, error, code = self._run(arguments, directory, stdin_payload, cancellation)
             if code:
                 detail = cli_failure_detail(cli, output, error)
-                raise TranslationError(classify_cli_failure(detail), detail)
+                raise TranslationError(classify_cli_failure(detail, cli=cli), detail)
             if cli == "codex":
                 if not response.exists():
                     raise TranslationError("format", "codex의 최종 응답 파일이 없습니다.")
@@ -248,9 +263,15 @@ class SubscriptionCLITranslator:
                 if not results:
                     raise TranslationError("format", "antigravity 응답에 결과 이벤트가 없습니다.")
                 envelope = results[-1]
-                if envelope.get("error") or envelope.get("status") != "SUCCESS":
-                    detail = str(envelope.get("error") or envelope.get("status") or envelope)
-                    raise TranslationError(classify_cli_failure(detail), detail)
+                if envelope.get("error"):
+                    detail = str(envelope["error"])
+                    raise TranslationError(classify_cli_failure(detail, cli=cli), detail)
+                status = envelope.get("status")
+                if not status:
+                    raise TranslationError("format", "antigravity 응답에 status가 없습니다.")
+                if status != "SUCCESS":
+                    detail = str(status)
+                    raise TranslationError(classify_cli_failure(detail, cli=cli), detail)
                 structured = envelope.get("structured_output")
                 if not isinstance(structured, dict):
                     raise TranslationError("format", "antigravity 응답에 structured_output 객체가 없습니다.")
@@ -260,7 +281,7 @@ class SubscriptionCLITranslator:
                     envelope = json.loads(output)
                     if envelope.get("is_error"):
                         detail = str(envelope.get("result") or envelope.get("errors") or envelope)
-                        raise TranslationError(classify_cli_failure(detail), detail)
+                        raise TranslationError(classify_cli_failure(detail, cli=cli), detail)
                     output = json.dumps(envelope["structured_output"], ensure_ascii=False)
                 except (ValueError, TypeError, KeyError, AttributeError) as error:
                     raise TranslationError("format", f"claude 응답 형식: {error}") from error
@@ -277,9 +298,11 @@ class SubscriptionCLITranslator:
                 job = WindowsJob()
                 flags = subprocess.CREATE_NO_WINDOW | subprocess.BELOW_NORMAL_PRIORITY_CLASS | 0x4
             environment = {**os.environ, "PYTHONIOENCODING": "utf-8"}
-            # 별도 API 과금 대신 설치된 CLI의 구독 로그인을 사용한다.
-            for name in ("OPENAI_API_KEY", "ANTHROPIC_API_KEY", "GEMINI_API_KEY", "GOOGLE_API_KEY"):
-                environment.pop(name, None)
+            # API 키·ADC·게이트웨이 환경변수를 제거해 의도치 않은 별도 API/게이트웨이 경로를 차단한다.
+            for name in list(environment):
+                upper = name.upper()
+                if upper in BLOCKED_ENV_NAMES or upper.startswith(BLOCKED_ENV_PREFIXES):
+                    environment.pop(name, None)
             try:
                 process = subprocess.Popen(arguments, cwd=directory, stdin=subprocess.PIPE,
                                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,

@@ -779,7 +779,8 @@ CPU로 자동 전환하지 않습니다. 다른 요청의 처리는 계속하며
 같은 영상의 원어 자막을 다시 만드는 동안에는 기다립니다. 번역 완료 전에도 원어 자막을 볼 수 있습니다.
 
 **번역 방식 / 재시도**에서 Codex(CLI, 기본), Claude(CLI), Antigravity(CLI), OpenCode Go(API)를 고릅니다.
-Codex·Claude·Antigravity는 별도로 설치하고 구독 계정으로 로그인해야 하며 CLI는 `PATH`에서 찾습니다(`codex`, `claude`, `agy`).
+Codex·Claude·Antigravity는 별도로 설치하고 로그인해야 하며 CLI는 `PATH`에서 찾습니다(`codex`, `claude`, `agy`).
+앱은 API 키·ADC·게이트웨이 환경변수와 Antigravity AI 크레딧 설정(`useG1Credits: false`)을 차단하며, `agy`에 로그인된 계정의 요금제·과금 방식은 사용자가 확인합니다.
 OpenCode Go는 데이터 폴더의 `secrets/opencode-go.dpapi`에 Windows 사용자 범위로 암호화한 키를 사용합니다.
 모든 방식이 자막 텍스트를 외부 서버로 전송하고 **구독 사용량 한도를 공유**합니다.
 키 입력·교체·삭제와 설정 변경은 확인할 때 저장하며, 취소하면 초안을 버립니다.
@@ -835,7 +836,7 @@ OpenCode Go 전송 계층의 형식 오류(예: JSON 본문이 객체가 아님)
 검수 창에서 고친 원어 줄만 다시 번역할 수도 있습니다.
 검수한 번역 줄은 자동 재번역과 직접 재시도에서 보존합니다.
 
-Codex·Claude·Antigravity CLI는 도구·쓰기를 막은 상태로 부르지만, 전역 `$CODEX_HOME/AGENTS.md`나 `~/.gemini/config/` 규칙·훅이 있으면 번역 호출에도 적용될 수 있습니다.
+Codex·Claude·Antigravity CLI는 도구·쓰기를 막은 상태로 부르지만, 전역 `$CODEX_HOME/AGENTS.md`나 Antigravity의 전역 규칙(`~/.gemini/AGENTS.md`·`GEMINI.md`·`~/.gemini/config/`)·스킬(`~/.agents/skills`)·전역 MCP 서버 구성이 로드될 수 있고, 전역 훅(`hooks.json`)이 등록돼 있으면 명령을 실행할 수 있습니다. 작업 임시 폴더 상위 경로에 git 저장소나 규칙 파일이 있으면 Antigravity가 함께 읽을 수 있습니다. 또한 `agy` 호출 시 번역 요청과 자막 원문이 사용자 PC의 로컬 대화 저장소(`agy conversations list`)에 남을 수 있습니다.
 자세한 호출 방식은 [내부 동작: 번역 CLI 호출](internals/subtitles.md#번역-cli-호출)을 보세요.
 
 재생은 원어 자막으로 시작하고 **`.`**로 원어와 번역을 바꿉니다. 번역이 아직 없으면 기존 선택을

@@ -7,7 +7,7 @@
 - 실행 파일은 `agy`이며 기본 모델은 `gemini-4-neon-high`다.
 - `agy -p`는 프롬프트를 명령줄 인자로 요구하므로 Windows 명령줄 길이 제한을 피하기 위해 `--input-format stream-json --output-format stream-json`의 `stdin` NDJSON과 `--json-schema` 파일로 호출한다.
 - `agy`의 기본 제공 모델 ID(`gemini-4-neon-high` 등)는 추론 강도 접미사를 포함해 다른 `--effort`와 충돌하므로 강도 접미사가 붙은 모델에서는 `--effort`를 생략하고, `기본(CLI 기본값)` 및 접미사 없는 직접 입력 모델에서만 `--effort`를 허용한다.
-- API 키 환경변수(`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `GEMINI_API_KEY`, `GOOGLE_API_KEY`)를 제거하고 세션 전용 `--settings`에 `"modelProvider": ""`을 지정해 구독 로그인을 강제한다.
+- API 키·ADC·게이트웨이 환경변수(`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `GEMINI_API_KEY`, `GOOGLE_API_KEY`, `AGY_ADC_AUTH`, `GOOGLE_APPLICATION_CREDENTIALS`, `GOOGLE_CLOUD_PROJECT`, `GOOGLE_CLOUD_QUOTA_PROJECT`, `GOOGLE_GEMINI_BASE_URL`, `AGY_LLM_GATEWAY_*`)를 제거하고 세션 전용 `--settings`에 `"modelProvider": ""`, `"useG1Credits": false`를 지정해 별도 API·ADC·게이트웨이 및 AI 크레딧 경로를 차단한다. `agy`에 로그인된 계정의 요금제·과금 방식은 사용자가 확인한다.
 
 ## Consequences
 

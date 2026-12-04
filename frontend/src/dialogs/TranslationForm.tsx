@@ -1,6 +1,6 @@
 import { RotateCcw } from 'lucide-react'
 import { useState } from 'react'
-import type { DialogValues, TranslationModelData, TranslationSettingsData } from '@/bridge-types'
+import type { DialogValues, TranslationModelData, TranslationProviderData, TranslationSettingsData } from '@/bridge-types'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
 import { Input } from '@/components/ui/input'
@@ -11,6 +11,8 @@ import { Choice } from './dialog-parts'
 const rows = (items: { id: string; label: string }[]) => items.map(item => ({ id: item.id, title: item.label, detail: '', status: '', start: 0, end: null }))
 // OpenCode Go는 키로 직접 번역하므로 목록 조회만 쓰고, 이어받기는 구독 CLI 방식에만 있다.
 const DIRECT_PROVIDER = 'opencode_go'
+const modelEfforts = (provider: TranslationProviderData, value: string, item: TranslationModelData) =>
+  provider.effort_suffixes.some(suffix => value.toLowerCase().endsWith(`-${suffix}`)) ? [] : item.efforts
 const keyDraft = (form: Pick<DialogValues, 'key' | 'key_action'>) => `${form.key_action}:${form.key}`
 const policyText = (model: TranslationModelData) => [model.policy,
   model.valid_until && `무보존 계약 만료: ${formatDate(model.valid_until)} (매월 갱신 확인 필요)`, model.policy_warning].filter(Boolean).join(' · ')
@@ -27,11 +29,11 @@ export function TranslationForm({ data, form, update, act, busy, request }: {
   const selected = data.providers.find(p => p.id === form.choice)!
   const current = form.selections.find(s => s.provider === form.choice)!
   const model = selected.models.find(m => m.id === current.model) ?? selected.unknown_model
-  const efforts = model.efforts
+  const efforts = modelEfforts(selected, current.model, model)
   const direct = form.choice === DIRECT_PROVIDER
   function selectModel(value: string) {
     const next = selected.models.find(m => m.id === value) ?? selected.unknown_model
-    const effort = next.efforts.includes(current.effort) ? current.effort : ''
+    const effort = modelEfforts(selected, value, next).includes(current.effort) ? current.effort : ''
     setNotice(effort !== current.effort ? '지원하지 않는 추론 강도를 기본으로 되돌렸습니다.' : '')
     update({ selections: form.selections.map(s => s.provider === form.choice ? { ...s, model: value, effort } : s) })
   }

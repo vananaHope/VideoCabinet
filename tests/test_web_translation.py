@@ -225,14 +225,20 @@ def test_antigravity_cli_default_enables_effort_and_preset_resets_it(window_fact
     dialogs = window.web_host.dialogs
     def check():
         loaded(window)
+        # codex는 -high 접미사 직접 입력에서도 추론 강도를 유지한다.
+        input_text(window, '모델 직접 입력', 'x-high')
+        assert js(window, '!!document.querySelector("[aria-label=\'추론 강도\']")')
         choose(window, '번역 방식', 'antigravity')
         assert not js(window, '!!document.querySelector("[aria-label=\'추론 강도\']")')
         choose(window, '모델 목록', '')
         assert js(window, '!!document.querySelector("[aria-label=\'추론 강도\']")')
         choose(window, '추론 강도', 'low')
-        choose(window, '모델 목록', 'gemini-4-neon-high')
+        # 직접 입력으로 강도 접미사(대소문자 무관)를 넣으면 화면에서 즉시 추론 강도를 숨기고 기본으로 되돌린다.
+        input_text(window, '모델 직접 입력', 'gemini-3.8-flash-High')
         assert not js(window, '!!document.querySelector("[aria-label=\'추론 강도\']")')
         assert '지원하지 않는 추론 강도를 기본으로 되돌렸습니다.' in js(window, 'document.querySelector("[role=dialog]").textContent')
+        choose(window, '모델 목록', 'gemini-4-neon-high')
+        assert not js(window, '!!document.querySelector("[aria-label=\'추론 강도\']")')
         click(window, '확인')
     within(window.translations.settings, dialogs, check)
     assert core.translation_cli == 'antigravity'

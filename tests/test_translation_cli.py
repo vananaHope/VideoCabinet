@@ -43,20 +43,13 @@ LINES = (TranscriptLine("one", 0, 1, "Hello"), TranscriptLine("two", 1, 2, "Worl
     ("HTTP 429", "usage_limit"),
     ("Unexpected status code: 429", "usage_limit"),
     ("구독 사용량 한도에 도달했습니다", "usage_limit"),
-    ("RESOURCE_EXHAUSTED: Quota exceeded for quota metric", "usage_limit"),
-    ("You are out of AI credits", "usage_limit"),
-    ("Model quota exhausted for gemini-4-neon-high", "usage_limit"),
     ("Not logged in. Please run claude auth login", "authentication"),
     ("Authentication failed: token expired", "authentication"),
-    ("authentication required", "authentication"),
-    ("UNAUTHENTICATED: please sign in", "authentication"),
     ("HTTP 401 Unauthorized", "authentication"),
     ("Invalid API key", "authentication"),
-    ('invalid model selection (--model "gemini-4-neon-high" --effort "low"): --model gemini-4-neon-high conflicts with --effort=low', "configuration"),
-    ("--model gemini-4-neon-high conflicts with --effort=max", "configuration"),
-    ("model nonexistent-model-xyz is not recognized as a known model or custom model in settings", "configuration"),
-    ('Gemini 4 Neon has no "max" effort (available: low, medium, high, xhigh)', "configuration"),
-    ('--effort is not supported for model "gemini-pro-orchestrator-neon"', "configuration"),
+    # 기존 공급자(codex/claude/opencode_go) 공용 분류는 antigravity 전용 문구에 영향받지 않는다.
+    ("Billing error: out of credits", "other"),
+    ("The model schema is not recognized", "other"),
     ("Connection refused", "other"),
     ("maximum context length exceeded", "other"),
     ("The output did not match the schema", "other"),
@@ -77,22 +70,51 @@ def test_failure_classifier(output, expected):
     assert classify_cli_failure(output) == expected
 
 
+@pytest.mark.parametrize("output,expected", [
+    ("RESOURCE_EXHAUSTED: Quota exceeded for quota metric", "usage_limit"),
+    ("Your AI credits balance is too low to continue.", "usage_limit"),
+    ("You have exhausted your quota on this model.", "usage_limit"),
+    ("Individual quota reached", "usage_limit"),
+    ("You are out of AI credits", "usage_limit"),
+    ("Model quota exhausted for gemini-4-neon-high", "usage_limit"),
+    ("authentication required", "authentication"),
+    ("UNAUTHENTICATED: please sign in", "authentication"),
+    ('invalid model selection (--model "gemini-4-neon-high" --effort "low"): --model gemini-4-neon-high conflicts with --effort=low', "configuration"),
+    ("--model gemini-4-neon-high conflicts with --effort=max", "configuration"),
+    ("model nonexistent-model-xyz is not recognized as a known model or custom model in settings", "configuration"),
+    ('Gemini 4 Neon has no "max" effort (available: low, medium, high, xhigh)', "configuration"),
+    ('--effort is not supported for model "gemini-pro-orchestrator-neon"', "configuration"),
+    ("UNAVAILABLE (code 503): No capacity available for model gemini-4-neon-high", "other"),
+    ("Executable agy.exe not found", "other"),
+])
+def test_antigravity_failure_classifier(output, expected):
+    assert classify_cli_failure(output, cli="antigravity") == expected
+
+
 def test_failure_diagnostics_ignore_subtitle_text_and_read_structured_cli_errors():
     output = '\n'.join(json.dumps(e) for e in [
         {"type": "item.completed", "item": {"type": "agent_message", "text": "usage limit"}},
         {"type": "turn.failed", "error": {"message": "Not logged in"}},
     ])
-    assert classify_cli_failure(cli_failure_detail("codex", output, "warning")) == "authentication"
+    assert classify_cli_failure(cli_failure_detail("codex", output, "warning"), cli="codex") == "authentication"
     envelope = json.dumps({"is_error": True, "result": "You've hit your limit"})
-    assert classify_cli_failure(cli_failure_detail("claude", envelope, "safe mode enabled")) == "usage_limit"
-    assert classify_cli_failure(cli_failure_detail("codex", '{"type":"error","message":"usage_limit"}', "")) == "usage_limit"
+    assert classify_cli_failure(cli_failure_detail("claude", envelope, "safe mode enabled"), cli="claude") == "usage_limit"
+    assert classify_cli_failure(cli_failure_detail("codex", '{"type":"error","message":"usage_limit"}', ""), cli="codex") == "usage_limit"
     agy_stream = '\n'.join(json.dumps(e) for e in [
         {"event": "step_update", "step_update": {"step_type": "agent_response", "text_delta": "You've hit your usage limit"}},
         {"event": "result", "result": {"status": "ERROR", "error": "authentication required"}},
     ])
-    assert classify_cli_failure(cli_failure_detail("antigravity", agy_stream, "")) == "authentication"
-    agy_envelope = json.dumps({"status": "ERROR", "error": "RESOURCE_EXHAUSTED: quota exceeded"})
-    assert classify_cli_failure(cli_failure_detail("antigravity", agy_envelope, "")) == "usage_limit"
+    assert classify_cli_failure(cli_failure_detail("antigravity", agy_stream, ""), cli="antigravity") == "authentication"
+    # event 없는 JSON 줄은 antigravity 결과 이벤트로 취급하지 않는다.
+    no_event = json.dumps({"status": "ERROR", "error": "RESOURCE_EXHAUSTED: quota exceeded"})
+    assert cli_failure_detail("antigravity", no_event, "") == "CLI 실행 실패"
+    # error 없이 비-SUCCESS status만 있는 경우도 진단에 포함한다.
+    canceled = json.dumps({"event": "result", "result": {"status": "CANCELED"}})
+    assert cli_failure_detail("antigravity", canceled, "") == "CANCELED"
+    # status와 error가 모두 없는 result에서 자막 문구가 오류 상세/분류에 섞이지 않는다.
+    no_status = json.dumps({"event": "result", "result": {"response": "You've hit your usage limit"}})
+    detail = cli_failure_detail("antigravity", no_status, "")
+    assert "usage limit" not in detail and classify_cli_failure(detail, cli="antigravity") == "other"
 
 
 @pytest.mark.parametrize("output", [
@@ -130,7 +152,12 @@ import json, os, sys
 from pathlib import Path
 args = sys.argv
 assert Path.cwd().parent.name == 'translation-temp'
-assert all(k not in os.environ for k in ('OPENAI_API_KEY', 'ANTHROPIC_API_KEY', 'GEMINI_API_KEY', 'GOOGLE_API_KEY'))
+blocked = (
+    'OPENAI_API_KEY', 'ANTHROPIC_API_KEY', 'GEMINI_API_KEY', 'GOOGLE_API_KEY',
+    'AGY_ADC_AUTH', 'GOOGLE_APPLICATION_CREDENTIALS', 'GOOGLE_CLOUD_PROJECT',
+    'GOOGLE_CLOUD_QUOTA_PROJECT', 'GOOGLE_GEMINI_BASE_URL',
+)
+assert all(k.upper() not in blocked and not k.upper().startswith('AGY_LLM_GATEWAY_') for k in os.environ)
 raw_stdin = sys.stdin.read()
 if '--input-format' in args:
     assert args[args.index('--input-format') + 1] == 'stream-json'
@@ -140,9 +167,11 @@ if '--input-format' in args:
     assert settings['agentMode'] == '' and settings['toolPermission'] == 'strict'
     assert settings['allowNonWorkspaceAccess'] is False and settings['enableTerminalSandbox'] is True
     assert settings['disableSlashCommands'] is True and settings['modelProvider'] == ''
-    assert set(settings['permissions']['deny']) >= {
-        'command(*)', 'read_file(*)', 'write_file(*)', 'read_url(*)',
-        'execute_url(*)', 'download_url(*)', 'mcp(*)',
+    assert settings['useG1Credits'] is False
+    assert settings['permissions'] == {
+        'allow': [],
+        'ask': [],
+        'deny': ['command(*)', 'read_file(*)', 'write_file(*)', 'read_url(*)', 'execute_url(*)', 'mcp(*)'],
     }
     schema_path = Path(args[args.index('--json-schema') + 1])
     assert schema_path.parent == Path.cwd() and 'lines' in json.loads(schema_path.read_text(encoding='utf-8'))['properties']
@@ -184,10 +213,13 @@ else:
 @pytest.mark.parametrize("cli", ["codex", "claude", "antigravity"])
 def test_core_with_fake_cli_process_uses_safe_arguments_utf8_and_temp_directory(setup, tmp_path, cli, monkeypatch):
     core, _, _, _, reopen = setup
-    monkeypatch.setenv("OPENAI_API_KEY", "do-not-use-api-billing")
-    monkeypatch.setenv("ANTHROPIC_API_KEY", "do-not-use-api-billing")
-    monkeypatch.setenv("GEMINI_API_KEY", "do-not-use-api-billing")
-    monkeypatch.setenv("GOOGLE_API_KEY", "do-not-use-api-billing")
+    for name in (
+        "OPENAI_API_KEY", "ANTHROPIC_API_KEY", "GEMINI_API_KEY", "GOOGLE_API_KEY",
+        "AGY_ADC_AUTH", "GOOGLE_APPLICATION_CREDENTIALS", "GOOGLE_CLOUD_PROJECT",
+        "GOOGLE_CLOUD_QUOTA_PROJECT", "GOOGLE_GEMINI_BASE_URL",
+        "AGY_LLM_GATEWAY_URL", "AGY_LLM_GATEWAY_TOKEN",
+    ):
+        monkeypatch.setenv(name, "do-not-use-api-or-gateway")
     # CLI 자식은 Windows에서 낮은 우선순위로 실행된다. xdist 부하에서
     # 시작/import가 늦어져도 성공 계약을 검사하도록 공용 대기 한도를 쓴다.
     # 시간 초과 동작은 아래 별도 테스트의 timeout=0.2로 검증한다.
@@ -280,6 +312,107 @@ def test_antigravity_executable_lookup_uses_agy_name(tmp_path, monkeypatch):
     assert looked_up == ["agy"]
     assert error.value.kind == "missing_cli"
     assert "agy" in error.value.detail
+
+
+def test_antigravity_ignores_trailing_step_update_with_status_and_error(tmp_path):
+    script = '''
+import json
+result = {'lines': [{'id': 'one', 'text': '안녕'}, {'id': 'two', 'text': '세계'}], 'glossary': []}
+print(json.dumps({'event': 'result', 'result': {'status': 'SUCCESS', 'structured_output': result}}))
+print(json.dumps({'event': 'step_update', 'status': 'ERROR', 'error': 'RESOURCE_EXHAUSTED',
+                  'step_update': {'status': 'ERROR', 'error': 'RESOURCE_EXHAUSTED'}}))
+'''
+    translator = fake_cli(tmp_path, script, "antigravity")
+    translated = translator.translate(LINES, "en", cli="antigravity")
+    assert [line.text for line in translated] == ["안녕", "세계"]
+
+
+def test_antigravity_non_success_status_without_error_fails(setup, tmp_path):
+    core, _, _, _, reopen = setup
+    script = "import json; print(json.dumps({'event': 'result', 'result': {'status': 'CANCELED'}}))"
+    core = reopen(fake_cli(tmp_path, script, "antigravity"))
+    core.set_translation_cli("antigravity")
+    source(core, core.videos()[0].id)
+    result = core.process_next_translation()
+    assert result.state == "failed" and result.error_detail == "CANCELED"
+
+
+def test_antigravity_multiple_results_uses_last_event(tmp_path):
+    script_ok = '''
+import json
+first = {'lines': [{'id': 'one', 'text': '이전'}, {'id': 'two', 'text': '이전'}], 'glossary': []}
+second = {'lines': [{'id': 'one', 'text': '최종1'}, {'id': 'two', 'text': '최종2'}], 'glossary': []}
+print(json.dumps({'event': 'result', 'result': {'status': 'ERROR', 'error': 'old failure', 'structured_output': first}}))
+print(json.dumps({'event': 'result', 'result': {'status': 'SUCCESS', 'structured_output': second}}))
+'''
+    translated = fake_cli(tmp_path, script_ok, "antigravity").translate(LINES, "en", cli="antigravity")
+    assert [line.text for line in translated] == ["최종1", "최종2"]
+
+    script_err = '''
+import json
+first = {'lines': [{'id': 'one', 'text': '이전'}, {'id': 'two', 'text': '이전'}], 'glossary': []}
+print(json.dumps({'event': 'result', 'result': {'status': 'SUCCESS', 'structured_output': first}}))
+print(json.dumps({'event': 'result', 'result': {'status': 'ERROR', 'error': 'RESOURCE_EXHAUSTED'}}))
+'''
+    with pytest.raises(TranslationError) as error:
+        fake_cli(tmp_path, script_err, "antigravity").translate(LINES, "en", cli="antigravity")
+    assert error.value.kind == "usage_limit"
+
+
+def test_antigravity_result_without_status_or_error_never_leaks_subtitle_into_error(tmp_path):
+    script = '''
+import json
+payload = {'response': "You've hit your usage limit", 'structured_output': {'lines': [{'id': 'one', 'text': "You've hit your usage limit"}]}}
+print(json.dumps({'event': 'result', 'result': payload}))
+'''
+    with pytest.raises(TranslationError) as error:
+        fake_cli(tmp_path, script, "antigravity").translate(LINES, "en", cli="antigravity")
+    assert error.value.kind == "format"
+    assert "usage limit" not in error.value.detail
+
+
+def test_antigravity_direct_adapter_omits_effort_for_suffixed_model(tmp_path):
+    capture = tmp_path / "args.json"
+    script = '''
+import json, sys
+from pathlib import Path
+Path(CAPTURE).write_text(json.dumps(sys.argv[1:]), encoding='utf-8')
+result = {'lines': [{'id': 'one', 'text': '안녕'}, {'id': 'two', 'text': '세계'}], 'glossary': []}
+if 'exec' in sys.argv:
+    Path(sys.argv[sys.argv.index('--output-last-message') + 1]).write_text(json.dumps(result), encoding='utf-8')
+else:
+    print(json.dumps({'event': 'result', 'result': {'status': 'SUCCESS', 'structured_output': result}}))
+'''.replace("CAPTURE", repr(str(capture)))
+    translator = fake_cli(tmp_path, script, "antigravity")
+    translator.translate(LINES, "en", cli="antigravity", model="gemini-4-neon-high", effort="low")
+    assert "--effort" not in json.loads(capture.read_text(encoding="utf-8"))
+    translator.translate(LINES, "en", cli="antigravity", model="Gemini-3.8-Flash-HIGH", effort="max")
+    assert "--effort" not in json.loads(capture.read_text(encoding="utf-8"))
+    codex_translator = fake_cli(tmp_path, script, "codex")
+    codex_translator.translate(LINES, "en", cli="codex", model="x-high", effort="low")
+    assert "model_reasoning_effort=low" in json.loads(capture.read_text(encoding="utf-8"))
+
+
+def test_antigravity_ndjson_handles_bom_crlf_and_unicode_line_separators(tmp_path):
+    script = '''
+import json, sys
+result = {'lines': [{'id': 'one', 'text': '줄\\u2028구분\\u2029및\\u0085문자'}, {'id': 'two', 'text': '세계'}], 'glossary': []}
+line = json.dumps({'event': 'result', 'result': {'status': 'SUCCESS', 'structured_output': result}}, ensure_ascii=False)
+sys.stdout.buffer.write(('\\ufeff' + line + '\\r\\n').encode('utf-8'))
+'''
+    translated = fake_cli(tmp_path, script, "antigravity").translate(LINES, "en", cli="antigravity")
+    assert translated[0].text == "줄\u2028구분\u2029및\u0085문자" and translated[1].text == "세계"
+
+
+def test_antigravity_ignores_json_lines_without_event_key(tmp_path):
+    script = '''
+import json
+result = {'lines': [{'id': 'one', 'text': '안녕'}, {'id': 'two', 'text': '세계'}], 'glossary': []}
+print(json.dumps({'status': 'SUCCESS', 'structured_output': result}))
+'''
+    with pytest.raises(TranslationError) as error:
+        fake_cli(tmp_path, script, "antigravity").translate(LINES, "en", cli="antigravity")
+    assert error.value.kind == "format"
 
 
 def test_cli_timeout_fails_instead_of_hanging_queue(setup, tmp_path):

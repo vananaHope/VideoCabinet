@@ -677,6 +677,7 @@ export interface TranslationProviderData {
   notice: string
   models: Array<TranslationModelData>
   custom_efforts: Array<string>
+  effort_suffixes: Array<string>
   cli_default: boolean
   unknown_model: TranslationModelData
   expensive_efforts: Array<string>
