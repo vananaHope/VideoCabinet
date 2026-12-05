@@ -14,6 +14,16 @@ MODEL_UNSUPPORTED = "Model unsupported: select a different model."
 MODEL_RESOURCE_EXHAUSTED = "Model: RESOURCE_EXHAUSTED"
 CAPACITY_503 = "UNAVAILABLE (code 503): No capacity available for model gemini-4-neon-high"
 
+ACCOUNT_REJECTION = "UNAVAILABLE (code 503): model gemini-4-neon-high is not available for your account"
+# agy 1.5.24 실측 stderr 형태(error: 줄과 AGY_ERROR JSON 줄)에 계정 거부를 넣은 것.
+ACCOUNT_REJECTION_STDERR = (f"error: {ACCOUNT_REJECTION}\nAGY_ERROR: {{\"short_error\":\"{ACCOUNT_REJECTION}\","
+                            '"status":"UNAVAILABLE","error_code":14,"code_kind":"grpc","retryable":false}')
+CREDITS_503 = "UNAVAILABLE (code 503): Your AI credits balance is too low to continue."
+CREDITS_403 = "PERMISSION_DENIED: Your AI credits balance is too low to continue. (code 403)"
+INVALID_MODEL_PERIOD = "UNAVAILABLE (code 503): No capacity available for model invalid-model. Please try again later."
+INVALID_MODEL_COLON = "UNAVAILABLE (code 503): model invalid-model: temporarily overloaded."
+UNSUPPORTED_PREVIEW_DEFAULT = "UNAVAILABLE: No capacity available for model unsupported-preview (code 503)"
+
 NEON = "gemini-4-neon-high"
 
 CASES = (
@@ -79,6 +89,26 @@ CASES = (
     # 기존 한계로 남겨 둔 두 경우: 영문 단어 모델 이름과, 503 상태가 이기는 할당량 문구
     ("UNAVAILABLE (code 503): No capacity available for model invalid", "invalid", "other", "configuration"),
     ("UNAVAILABLE (code 503): quota exceeded, please try again later", NEON, "other", "usage_limit"),
-    # 상태가 문구보다 먼저다.
-    ("UNAVAILABLE (code 503): your AI credits balance is too low, try again later", NEON, "other", "other"),
+    # 이전에 상태 우선으로 other였으나, 크레딧 잔액 부족은 상태보다 먼저 한도다(교차 검토 3b36b5a Major 2).
+    ("UNAVAILABLE (code 503): your AI credits balance is too low, try again later", NEON, "usage_limit", "other"),
+    # 교차 검토 3b36b5a
+    # Major 1: 계정 거부에 붙은 구조화 stderr의 retryable:false나 'Do not retry.'는 일시성이 아니다.
+    (ACCOUNT_REJECTION, NEON, "configuration", "configuration"),
+    (ACCOUNT_REJECTION + "\n" + ACCOUNT_REJECTION_STDERR, NEON, "configuration", "configuration"),
+    (ACCOUNT_REJECTION + " Do not retry.", NEON, "configuration", "configuration"),
+    ("UNAVAILABLE (code 503): model gemini-4-neon-high is not available for your account. Not retryable.", NEON, "configuration", "configuration"),
+    ("UNAVAILABLE (code 503): model gemini-4-neon-high is not available for your account (retryable=false)", NEON, "configuration", "configuration"),
+    # Major 2: 크레딧 잔액 부족은 503·403 상태보다 먼저 한도다. 용량 부족·과부하 503은 그대로 other.
+    # 모델·강도 거부가 함께 있으면 거부가 먼저다.
+    ("UNAVAILABLE (code 503): model foo is not supported. Your AI credits balance is too low.", "foo", "configuration", "configuration"),
+    (CREDITS_503, NEON, "usage_limit", "other"),
+    (CREDITS_403, NEON, "usage_limit", "other"),
+    # Major 3: 이름 뒤 문장부호와 기본(CLI 기본값) 모델의 이름 속 조각. 같은 이름의 명시적 거부와 짝짓는다.
+    (INVALID_MODEL_PERIOD, "invalid-model", "other", "configuration"),
+    (INVALID_MODEL_COLON, "invalid-model", "other", "configuration"),
+    (UNSUPPORTED_PREVIEW_DEFAULT, "", "other", "configuration"),
+    ("model invalid-model is not supported.", "invalid-model", "configuration", "configuration"),
+    ("UNAVAILABLE (code 503): model invalid-model: not recognized as a known model.", "invalid-model", "configuration", "configuration"),
+    ("model unsupported-preview is not recognized as a known model or custom model in settings", "", "configuration", "configuration"),
+    ("UNAVAILABLE: unsupported model unsupported-preview (code 503)", "", "configuration", "configuration"),
 )

@@ -143,9 +143,14 @@ Vertex AI 등 Google 관련 환경변수를 그대로 유지하며, `antigravity
 `antigravity` 전용 오류 분류(`RESOURCE_EXHAUSTED`·AI 크레딧/한도, 503 일시 장애의 이어받기 가능 `other`
 분류, 모델/강도 충돌)는 `cli == "antigravity"`일 때만 적용해 기존 공급자(`codex`·`claude`·`opencode_go`)
 분류 규칙에 영향을 주지 않습니다.
-판정용 사본에서는 앱이 `--model`로 넘긴 모델 문자열과 정확히 같은 토큰만 `<model>`로 가립니다(대소문자 무관).
+판정용 사본에서는 앱이 `--model`로 넘긴 모델 문자열과 정확히 같은 토큰만 `<model>`로 가립니다(대소문자 무관,
+뒤에 붙은 `.`·`:`·`,` 같은 문장부호는 이름에 넣지 않음).
 직접 입력한 모델 이름 속 `invalid`·`code:429` 같은 조각을 진단으로 읽지 않기 위해서이며, 사용자에게 보이는 원문과
 상태어(`RESOURCE_EXHAUSTED`, `INVALID_ARGUMENT`, `QUOTA_EXCEEDED` 등)는 그대로 둡니다.
+거부어는 낱말일 때만 읽으므로, 앱이 모델을 넘기지 않은 기본(CLI 기본값)에서도 하이픈으로 이어진 이름 속 조각
+(`unsupported-preview`, `invalid-model`)은 거부어가 아닙니다.
+문구 판정은 사람이 읽는 진단에만 합니다. stderr의 `AGY_ERROR: {...}` 줄은 JSON으로 읽어 메시지만 쓰고,
+`retryable` 같은 필드는 일시성 근거로 쓰지 않습니다. `do not retry`·`not retryable` 같은 부정형도 일시성이 아닙니다.
 상태는 다음 순서로 하나만 뽑습니다. 문장 중간이나 리소스 경로 속 숫자(`models/custom-code:429`)는 상태가 아닙니다.
 1. 구조화 필드 `"code": 503`(JSON·Python 사전 표기)
 2. 줄 머리 상태 표기: `UNAVAILABLE (code 503):`, `RESOURCE_EXHAUSTED (429):`, `UNAVAILABLE: … (code 503)`,
@@ -158,13 +163,14 @@ Vertex AI 등 Google 관련 환경변수를 그대로 유지하며, `antigravity
 |---|---|---|---|
 | 1 | 무조건부 모델·강도 거부: `not recognized`, `not supported`·`unsupported`, `conflicts with`, `has no "…" effort`, `invalid model`, `not a valid model`, 모델 `not specified`·`specify a valid model`(실행기의 모델 미지정) | `configuration` (상태가 있어도) | `failed to construct executor: plan model not specified; you must specify a valid model` |
 | 1 | 모델·강도에 대한 계정·요금제·프로젝트 거부(`model … not available for your account`). 단 일시성(`temporarily`, `try again`, `later`, `retry`)이나 할당량 초기화(`reset`, `quota`, `credits`)가 함께 있으면 적용하지 않음 | `configuration` | `UNAVAILABLE (code 503): model … is not available for your account` |
-| 2 | 상태 429 | `usage_limit` | `RESOURCE_EXHAUSTED (code 429): AI credits are not available for your account until the quota resets.` |
-| 3 | 상태 503 | `other`(이어받기) | `UNAVAILABLE (code 503): The model is temporarily not available for your account. Please try again later.` |
-| 4 | 상태가 없을 때 한도 문구: `RESOURCE_EXHAUSTED`, AI 크레딧 잔액 부족, 할당량 소진·도달 | `usage_limit` | `Model: RESOURCE_EXHAUSTED` |
-| 5 | 상태가 없을 때 `No capacity available` | `other` | |
-| 6 | 그 밖(상태 400·401 등 포함): 공용 규칙(모델 `not available`·`invalid`·`unavailable model` → `configuration`, 인증 등) | 공용 규칙 | `unavailable model code:503` → `configuration` |
+| 2 | AI 크레딧 잔액 부족(`AI credits balance is too low`, `out of AI credits`) | `usage_limit` (503·403 등 상태가 있어도) | `UNAVAILABLE (code 503): Your AI credits balance is too low to continue.` |
+| 3 | 상태 429 | `usage_limit` | `RESOURCE_EXHAUSTED (code 429): AI credits are not available for your account until the quota resets.` |
+| 4 | 상태 503 | `other`(이어받기) | `UNAVAILABLE (code 503): The model is temporarily not available for your account. Please try again later.` |
+| 5 | 상태가 없을 때 한도 문구: `RESOURCE_EXHAUSTED`, AI 크레딧 잔액 부족, 할당량 소진·도달 | `usage_limit` | `Model: RESOURCE_EXHAUSTED` |
+| 6 | 상태가 없을 때 `No capacity available` | `other` | |
+| 7 | 그 밖(상태 400·401 등 포함): 공용 규칙(모델 `not available`·`invalid`·`unavailable model` → `configuration`, 인증 등) | 공용 규칙 | `unavailable model code:503` → `configuration` |
 
-상태가 문구보다 먼저이므로 `UNAVAILABLE (code 503): your AI credits balance is too low, try again later`는
+크레딧 잔액 부족 밖의 문구보다는 상태가 먼저이므로 `UNAVAILABLE (code 503): quota exceeded, please try again later`는
 `other`(이어받기, CLI 대기 시각 없음)입니다. 입력과 기대 분류는 `tests/antigravity_failure_cases.py`에 모아 둡니다.
 `agy`의 대표 모델(`gemini-4-neon-high` 등)은 모델 ID 자체에 강도 접미사가 포함되어 다른 `--effort`와
 충돌하므로 강도 접미사가 붙은 모델(대소문자 무관)은 `--effort`를 생략하고, `기본(CLI 기본값)` 또는

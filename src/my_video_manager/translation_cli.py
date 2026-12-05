@@ -121,15 +121,19 @@ _ANTIGRAVITY_STATUS_LINE = (
     # 503 Service Unavailable …
     re.compile(r"(\d{3}) [A-Z][a-z]"),
 )
+# 거부어는 낱말일 때만 읽는다. 하이픈으로 이어진 모델 이름 속 조각(invalid-model, unsupported-preview)은 거부어가 아니다.
 _ANTIGRAVITY_REJECTION = re.compile(
-    r"(?:model|reasoning.effort|effort).{0,100}(?:not found|not supported|unsupported|invalid|does not exist|"
-    r"not have access|not recognized|conflicts? with|not specified)|"
-    r"\b(?:unknown|invalid|unsupported)[ _](?:model|effort)\b|\bnot a valid model\b|\bspecify a valid model\b|"
+    r"(?:model|reasoning.effort|effort).{0,100}(?<![\w-])(?:not found|not supported|unsupported|invalid|does not exist|"
+    r"not have access|not recognized|conflicts? with|not specified)(?![\w-])|"
+    r"(?<![\w-])(?:unknown|invalid|unsupported)[ _](?:model|effort)\b|\bnot a valid model\b|\bspecify a valid model\b|"
     r"has no [\"']?[a-z0-9_-]+[\"']? effort|model_not_found")
 _ANTIGRAVITY_ACCOUNT_REJECTION = re.compile(
     r"(?:model|effort).{0,100}\bnot available (?:for|to|on|in) (?:your|this) "
     r"(?:account|plan|tier|subscription|project|organization)\b")
-_ANTIGRAVITY_TEMPORARY = re.compile(r"temporar|try again|\blater\b|\bretry|\breset|\bquota|\bcredits?\b")
+_ANTIGRAVITY_NOT_TEMPORARY = re.compile(r"\b(?:do not|don't|never) retry\b|\bnot retryable\b|\bno retry\b")
+_ANTIGRAVITY_TEMPORARY = re.compile(r"temporar|try again|\blater\b|\bretry\b|\breset|\bquota|\bcredits?\b")
+# 계정의 AI 크레딧 잔액 부족을 명시하는 문구는 상태 코드(503·403 등)보다 먼저 한도다.
+_ANTIGRAVITY_CREDITS = re.compile(r"\bai credits? balance is too low\b|\bout of ai credits\b")
 _ANTIGRAVITY_USAGE = re.compile(
     r"resource[_ -]exhausted|your ai credits balance is too low|"
     r"exhausted (?:your |the )?quota\b|\bindividual quota reached\b|"
@@ -140,7 +144,26 @@ def _mask_model(output: str, model: str) -> str:
     """앱이 넘긴 모델 문자열과 정확히 같은 토큰만 판정용 사본에서 가린다(원문·상태어는 그대로)."""
     if not isinstance(model, str) or not model.strip():
         return output
-    return re.sub(rf"(?<![\w.:-]){re.escape(model)}(?![\w.:/-])", "<model>", output, flags=re.IGNORECASE)
+    # 뒤에 붙은 문장부호(. : , 등)는 이름의 일부가 아니다. 문장부호 뒤에 글자가 이어질 때만 같은 토큰으로 본다.
+    return re.sub(rf"(?<![\w.:-]){re.escape(model)}(?![\w-]|[.:/][\w-])", "<model>", output, flags=re.IGNORECASE)
+
+
+def _antigravity_diagnosis(text: str) -> str:
+    """사람이 읽는 진단만 남긴다. stderr의 `AGY_ERROR: {...}` 줄은 JSON으로 읽어 메시지만 쓰고,
+    `retryable` 같은 필드 이름·값은 일시성 근거로 쓰지 않는다(상태는 `_antigravity_status`가 따로 읽는다)."""
+    lines = []
+    for line in text.split("\n"):
+        match = re.match(r"\s*agy_error:\s*(\{.*\})\s*$", line, flags=re.IGNORECASE)
+        if not match:
+            lines.append(line)
+            continue
+        try:
+            payload = json.loads(match[1])
+        except ValueError:
+            continue
+        if isinstance(payload, dict):
+            lines.append(str(payload.get("short_error") or payload.get("message") or ""))
+    return "\n".join(lines)
 
 
 def _antigravity_status(text: str) -> int | None:
@@ -162,11 +185,14 @@ def _antigravity_status(text: str) -> int | None:
 
 
 def _antigravity_failure(text: str) -> str | None:
-    """판정 순서: 무조건부 모델·강도 거부 → 상태 429·503 → (상태가 없을 때) 한도·용량 문구. 나머지는 공용 규칙."""
-    lowered = text.lower()
-    if _ANTIGRAVITY_REJECTION.search(lowered) or (
-            _ANTIGRAVITY_ACCOUNT_REJECTION.search(lowered) and not _ANTIGRAVITY_TEMPORARY.search(lowered)):
+    """판정 순서: 무조건부 모델·강도 거부 → AI 크레딧 잔액 부족 → 상태 429·503
+    → (상태가 없을 때) 한도·용량 문구. 나머지는 공용 규칙."""
+    lowered = _antigravity_diagnosis(text).lower()
+    temporary = _ANTIGRAVITY_TEMPORARY.search(_ANTIGRAVITY_NOT_TEMPORARY.sub(" ", lowered))
+    if _ANTIGRAVITY_REJECTION.search(lowered) or (_ANTIGRAVITY_ACCOUNT_REJECTION.search(lowered) and not temporary):
         return "configuration"
+    if _ANTIGRAVITY_CREDITS.search(lowered):
+        return "usage_limit"
     status = _antigravity_status(text)
     if status == 429:
         return "usage_limit"

@@ -4,6 +4,7 @@ from dataclasses import replace
 from datetime import datetime, timezone, timedelta
 import json
 from pathlib import Path
+import sqlite3
 import sys
 from threading import Event
 
@@ -20,8 +21,9 @@ from my_video_manager.translation_models import MODEL_CHOICES
 from test_translation import Media, Transcriber, Translator, source, finish
 from test_translation_cli import fake_cli
 from antigravity_failure_cases import (
-    ACCOUNT_CREDITS, ACCOUNT_TEMPORARY, CAPACITY_503, CREDITS_EXHAUSTED, EXECUTOR_MODEL_ERROR,
-    MODEL_RESOURCE_EXHAUSTED, MODEL_UNSUPPORTED,
+    ACCOUNT_CREDITS, ACCOUNT_REJECTION, ACCOUNT_REJECTION_STDERR, ACCOUNT_TEMPORARY, CAPACITY_503, CREDITS_403,
+    CREDITS_503, CREDITS_EXHAUSTED, EXECUTOR_MODEL_ERROR, INVALID_MODEL_COLON, INVALID_MODEL_PERIOD,
+    MODEL_RESOURCE_EXHAUSTED, MODEL_UNSUPPORTED, UNSUPPORTED_PREVIEW_DEFAULT,
 )
 from test_opencode_go import server, LocalTransport, completion, LINES
 
@@ -197,33 +199,47 @@ def _antigravity_error_cli(tmp_path, error, stderr='', code=1):
 EXECUTOR_STDERR = (f'error: {EXECUTOR_MODEL_ERROR}\nAGY_ERROR: {{"short_error":"{EXECUTOR_MODEL_ERROR}",'
                    '"status":"UNKNOWN","error_code":2,"code_kind":"grpc","retryable":false}\n')
 NEON = 'gemini-4-neon-high'
-# (진단, 저장 모델, 이어받기, 기대 상태, Go 요청 수, 재시도 시각 있음, stderr, 종료 코드)
+# (진단, 저장 모델, 이어받기, 기대 상태, Go 요청 수, 재시도 시각 있음, stderr, 종료 코드, antigravity CLI 대기 행 수)
 ANTIGRAVITY_QUEUE_CASES = [
-    (CAPACITY_503, NEON, True, 'queued', 1, False, '', 1),
-    (CAPACITY_503, NEON, False, 'failed', 0, False, '', 1),
-    ({'code': 503, 'status': 'UNAVAILABLE', 'message': 'The model is overloaded.'}, NEON, True, 'queued', 1, False, '', 1),
-    (ACCOUNT_TEMPORARY, NEON, True, 'queued', 1, False, '', 1),
-    (ACCOUNT_TEMPORARY, NEON, False, 'failed', 0, False, '', 1),
-    ('UNAVAILABLE (code 503): No capacity available for model invalid-model', 'invalid-model', True, 'queued', 1, False, '', 1),
-    ('UNAVAILABLE (code 503): No capacity available for models/custom-code:429', 'custom-code:429', False, 'failed', 0, False, '', 1),
-    (CREDITS_EXHAUSTED, NEON, True, 'queued', 1, False, '', 1),
-    (CREDITS_EXHAUSTED, NEON, False, 'held', 0, True, '', 1),
-    (ACCOUNT_CREDITS, NEON, True, 'queued', 1, False, '', 1),
-    (ACCOUNT_CREDITS, NEON, False, 'held', 0, True, '', 1),
-    (MODEL_RESOURCE_EXHAUSTED, NEON, False, 'held', 0, True, '', 1),
-    (MODEL_UNSUPPORTED, NEON, True, 'failed', 0, False, '', 1),
-    ('UNAVAILABLE (code 503): model foo is not supported', 'foo', True, 'failed', 0, False, '', 1),
-    ('UNAVAILABLE (code 503): model gemini-4-neon-high is not available for your account', NEON, True, 'failed', 0, False, '', 1),
-    ('unavailable model code:503', 'code:503', True, 'failed', 0, False, '', 1),
-    (EXECUTOR_MODEL_ERROR, '', True, 'failed', 0, False, EXECUTOR_STDERR, 3),
+    (CAPACITY_503, NEON, True, 'queued', 1, False, '', 1, 0),
+    (CAPACITY_503, NEON, False, 'failed', 0, False, '', 1, 0),
+    ({'code': 503, 'status': 'UNAVAILABLE', 'message': 'The model is overloaded.'}, NEON, True, 'queued', 1, False, '', 1, 0),
+    (ACCOUNT_TEMPORARY, NEON, True, 'queued', 1, False, '', 1, 0),
+    (ACCOUNT_TEMPORARY, NEON, False, 'failed', 0, False, '', 1, 0),
+    ('UNAVAILABLE (code 503): No capacity available for model invalid-model', 'invalid-model', True, 'queued', 1, False, '', 1, 0),
+    ('UNAVAILABLE (code 503): No capacity available for models/custom-code:429', 'custom-code:429', False, 'failed', 0, False, '', 1, 0),
+    (CREDITS_EXHAUSTED, NEON, True, 'queued', 1, False, '', 1, 1),
+    (CREDITS_EXHAUSTED, NEON, False, 'held', 0, True, '', 1, 1),
+    (ACCOUNT_CREDITS, NEON, True, 'queued', 1, False, '', 1, 1),
+    (ACCOUNT_CREDITS, NEON, False, 'held', 0, True, '', 1, 1),
+    (MODEL_RESOURCE_EXHAUSTED, NEON, False, 'held', 0, True, '', 1, 1),
+    (MODEL_UNSUPPORTED, NEON, True, 'failed', 0, False, '', 1, 0),
+    ('UNAVAILABLE (code 503): model foo is not supported', 'foo', True, 'failed', 0, False, '', 1, 0),
+    (ACCOUNT_REJECTION, NEON, True, 'failed', 0, False, '', 1, 0),
+    ('unavailable model code:503', 'code:503', True, 'failed', 0, False, '', 1, 0),
+    (EXECUTOR_MODEL_ERROR, '', True, 'failed', 0, False, EXECUTOR_STDERR, 3, 0),
+    # 교차 검토 3b36b5a Major 1: 계정 거부에 구조화 stderr(retryable:false)나 'Do not retry.'가 붙어도 구성 오류다.
+    (ACCOUNT_REJECTION, NEON, True, 'failed', 0, False, ACCOUNT_REJECTION_STDERR + '\n', 3, 0),
+    (ACCOUNT_REJECTION + ' Do not retry.', NEON, True, 'failed', 0, False, '', 1, 0),
+    # Major 2: 크레딧 잔액 부족은 503·403 상태가 있어도 한도(CLI 대기 행을 남긴다).
+    (CREDITS_503, NEON, True, 'queued', 1, False, '', 1, 1),
+    (CREDITS_503, NEON, False, 'held', 0, True, '', 1, 1),
+    (CREDITS_403, NEON, True, 'queued', 1, False, '', 1, 1),
+    (CREDITS_403, NEON, False, 'held', 0, True, '', 1, 1),
+    # Major 3: 이름 뒤 문장부호, 기본(CLI 기본값) 모델 이름 속 조각은 용량 부족 그대로 이어받는다. 같은 이름의 명시적 거부는 실패.
+    (INVALID_MODEL_PERIOD, 'invalid-model', True, 'queued', 1, False, '', 1, 0),
+    (INVALID_MODEL_COLON, 'invalid-model', True, 'queued', 1, False, '', 1, 0),
+    (UNSUPPORTED_PREVIEW_DEFAULT, '', True, 'queued', 1, False, '', 1, 0),
+    ('model invalid-model is not supported.', 'invalid-model', True, 'failed', 0, False, '', 1, 0),
+    ('model unsupported-preview is not recognized as a known model or custom model in settings', '', True, 'failed', 0, False, '', 1, 0),
 ]
 
 
 @pytest.mark.usefixtures('portable_dpapi')
-@pytest.mark.parametrize('error,model,fallback,state,go_requests,retry,stderr,code', ANTIGRAVITY_QUEUE_CASES,
+@pytest.mark.parametrize('error,model,fallback,state,go_requests,retry,stderr,code,backoff', ANTIGRAVITY_QUEUE_CASES,
                          ids=[f'{i:02d}' for i in range(len(ANTIGRAVITY_QUEUE_CASES))])
 def test_antigravity_failure_queue_outcomes(connected, tmp_path, error, model, fallback, state, go_requests, retry,
-                                            stderr, code):
+                                            stderr, code, backoff):
     *_, reopen = connected
     core = reopen(_antigravity_error_cli(tmp_path, error, stderr, code))
     save(core, 'antigravity', model, '', fallback=fallback, key_action='replace', key='test-key')
@@ -236,6 +252,9 @@ def test_antigravity_failure_queue_outcomes(connected, tmp_path, error, model, f
     assert ('모델을 쓸 수 없음' in (result.error or '')) == (state == 'failed' and fallback)
     if go_requests:
         assert result.completed_lines == 2 and 'OpenCode Go로 이어서 번역' in result.notice
+    with sqlite3.connect(tmp_path / 'data/library.sqlite3') as db:
+        rows = db.execute("SELECT COUNT(*) FROM translation_cli_backoff WHERE cli='antigravity'").fetchone()[0]
+    assert rows == backoff
 
 
 @pytest.mark.usefixtures('portable_dpapi')

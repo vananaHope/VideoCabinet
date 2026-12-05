@@ -84,9 +84,9 @@ def test_existing_providers_classify_table_inputs_like_base(cli):
 
 
 def test_antigravity_masks_only_the_model_the_app_passed():
-    # 넘긴 모델 이름 속 'invalid'만 가린다. 가리지 않으면 같은 진단이 모델 거부로 읽힌다.
-    message = "UNAVAILABLE (code 503): No capacity available for model invalid-model"
-    assert classify_cli_failure(message, cli="antigravity", model="invalid-model") == "other"
+    # 넘긴 모델 이름(뒤 문장부호 제외)만 가린다. 낱말 하나인 이름 'invalid'를 가리지 않으면 거부어로 읽힌다.
+    message = "UNAVAILABLE (code 503): No capacity available for model invalid. Please try again later."
+    assert classify_cli_failure(message, cli="antigravity", model="invalid") == "other"
     assert classify_cli_failure(message, cli="antigravity", model="gemini-4-neon-high") == "configuration"
     # 원문의 상태어는 모델 이름과 겹치지 않으면 그대로 남는다.
     assert classify_cli_failure("Model: RESOURCE_EXHAUSTED", cli="antigravity", model="resource") == "usage_limit"
