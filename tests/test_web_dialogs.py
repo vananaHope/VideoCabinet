@@ -54,6 +54,11 @@ def within(entry, dialogs, callback):
     QTimer.singleShot(50, run)
     entry()
     QTest.qWait(100)
+    # 재생 화면 위에서 연 대화상자는 sync_container의 스크립트 응답(detach)을 기다린다. 렌더러가 느리면
+    # 그 응답이 창 정리 뒤에 와 지운 창을 건드린다. 응답은 보낸 순서대로 오므로 빈 스크립트 응답까지 받는다.
+    flushed = []
+    dialogs.host.engine_page.runJavaScript('0', lambda _: flushed.append(True))
+    wait_for(lambda: flushed)
     if errors:
         raise errors[0]
 
