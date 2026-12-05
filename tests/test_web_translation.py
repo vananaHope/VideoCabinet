@@ -112,6 +112,7 @@ def capture(window, name):
 
 @pytest.mark.parametrize('provider,key,expired,long_model', [
     ('codex', False, False, False), ('claude', False, False, False),
+    ('antigravity', False, False, False), ('antigravity', True, False, True),
     ('opencode_go', False, False, False), ('opencode_go', True, False, False),
     ('opencode_go', True, True, False), ('codex', True, False, True),
 ])
@@ -123,6 +124,7 @@ def test_real_translation_layout_and_keyboard(window_factory, connected, provide
         clock[0] += timedelta(days=20)
     model = 'extremely-long-custom-model-' * 12 if long_model else None
     save(core, provider, model=model)
+    has_efforts = provider != 'opencode_go' and not (provider == 'antigravity' and not long_model)
     window = window_factory()
     for name in ('malgun.ttf', 'malgunbd.ttf'):
         QFontDatabase.addApplicationFont(str(Path(os.environ['WINDIR']) / 'Fonts' / name))
@@ -132,7 +134,7 @@ def test_real_translation_layout_and_keyboard(window_factory, connected, provide
         loaded(window)
         assert js(window, 'document.activeElement.getAttribute("aria-label")') == '번역 방식'
         assert js(window, 'document.querySelector("[data-dialog-frame]").scrollWidth <= document.querySelector("[data-dialog-frame]").clientWidth')
-        assert js(window, '!!document.querySelector("[aria-label=\'추론 강도\']")') == (provider != 'opencode_go')
+        assert js(window, '!!document.querySelector("[aria-label=\'추론 강도\']")') == has_efforts
         # 이어받기는 구독 CLI 방식에만, 모델 목록 조회는 OpenCode Go에만 있다(#135).
         assert js(window, '!!document.querySelector("[data-translation-form] [role=checkbox]")') == (provider != 'opencode_go')
         assert ('모델 목록 조회' in js(window, 'document.querySelector("[aria-label=\'OpenCode Go 키\']").textContent')) == (provider == 'opencode_go')
@@ -140,6 +142,8 @@ def test_real_translation_layout_and_keyboard(window_factory, connected, provide
         if provider == 'opencode_go':
             assert '무보존 계약 만료: 2026. 10. 31.' in text and 'OpenCode 서버' in text
             assert ('주의:' in text) == expired
+        elif provider == 'antigravity':
+            assert 'Google Antigravity 서버' in text
         assert ('등록됨 (****1234)' in text) == key
         if expired:
             assert js(window, f'{POLICY}.dataset.tone') == 'warning'
@@ -156,7 +160,7 @@ def test_real_translation_layout_and_keyboard(window_factory, connected, provide
         reset = json.loads(js(window, f"""JSON.stringify((() => {{
             const button = [...document.querySelectorAll('[role=dialog] button')].find(e => e.textContent === {json.dumps(RESET)}).getBoundingClientRect();
             const select = document.querySelector('[aria-label="모델 목록"]').getBoundingClientRect();
-            const last = document.querySelector('[aria-label="{'모델 직접 입력' if provider == 'opencode_go' else '추론 강도'}"]').getBoundingClientRect();
+            const last = document.querySelector('[aria-label="{'추론 강도' if has_efforts else '모델 직접 입력'}"]').getBoundingClientRect();
             const grid = document.querySelector('[aria-label="모델 목록"]').closest('.grid').getBoundingClientRect();
             return {{button: button.bottom, select: select.top, last: last.bottom, grid: grid.bottom}};
         }})())"""))
@@ -189,7 +193,11 @@ def test_real_translation_layout_and_keyboard(window_factory, connected, provide
 RESET = '모델·강도 기본값'
 
 
-@pytest.mark.parametrize('provider,changed,default', [('codex', 'my-codex', 'gpt-5.6-terra'), ('opencode_go', 'custom-model', 'deepseek-v4.1-flash')])
+@pytest.mark.parametrize('provider,changed,default', [
+    ('codex', 'my-codex', 'gpt-5.6-terra'),
+    ('antigravity', 'my-agy', 'gemini-4-neon-high'),
+    ('opencode_go', 'custom-model', 'deepseek-v4.1-flash'),
+])
 def test_reset_button_restores_provider_default_model_and_effort(window_factory, connected, provider, changed, default):
     window = window_factory()
     dialogs = window.web_host.dialogs
@@ -197,7 +205,7 @@ def test_reset_button_restores_provider_default_model_and_effort(window_factory,
         loaded(window)
         choose(window, '번역 방식', provider)
         input_text(window, '모델 직접 입력', changed)
-        if provider == 'codex':
+        if provider in ('codex', 'antigravity'):
             choose(window, '추론 강도', 'max')
         assert js(window, 'document.querySelector("[aria-label=\'모델 직접 입력\']").value') == changed
         click(window, RESET)
@@ -205,8 +213,73 @@ def test_reset_button_restores_provider_default_model_and_effort(window_factory,
         assert js(window, 'document.querySelector("[aria-label=\'모델 목록\']").dataset.value') == default
         if provider == 'codex':
             assert js(window, 'document.querySelector("[aria-label=\'추론 강도\']").dataset.value') == ''
+        elif provider == 'antigravity':
+            assert not js(window, '!!document.querySelector("[aria-label=\'추론 강도\']")')
         click(window, '취소')
     within(window.translations.settings, dialogs, check)
+
+
+def test_antigravity_cli_default_enables_effort_and_preset_resets_it(window_factory, connected):
+    core = connected[0]
+    window = window_factory()
+    dialogs = window.web_host.dialogs
+    def check():
+        loaded(window)
+        # codex는 -high 접미사 직접 입력에서도 추론 강도를 유지한다.
+        input_text(window, '모델 직접 입력', 'x-high')
+        assert js(window, '!!document.querySelector("[aria-label=\'추론 강도\']")')
+        choose(window, '번역 방식', 'antigravity')
+        assert not js(window, '!!document.querySelector("[aria-label=\'추론 강도\']")')
+        choose(window, '모델 목록', '')
+        assert js(window, '!!document.querySelector("[aria-label=\'추론 강도\']")')
+        choose(window, '추론 강도', 'low')
+        # 직접 입력 도중 접미사를 지나쳐도(gemini-low → gemini-low-latency) 고른 강도를 보존한다.
+        input_text(window, '모델 직접 입력', 'gemini-low')
+        assert not js(window, '!!document.querySelector("[aria-label=\'추론 강도\']")')
+        input_text(window, '모델 직접 입력', 'gemini-low-latency')
+        assert js(window, '!!document.querySelector("[aria-label=\'추론 강도\']")')
+        assert js(window, 'document.querySelector("[aria-label=\'추론 강도\']").dataset.value') == 'low'
+        # 모델 목록에서 접미사 모델을 고르면 즉시 강도를 되돌리고 안내한다.
+        choose(window, '모델 목록', 'gemini-4-neon-high')
+        assert not js(window, '!!document.querySelector("[aria-label=\'추론 강도\']")')
+        assert '지원하지 않는 추론 강도를 기본으로 되돌렸습니다.' in js(window, 'document.querySelector("[role=dialog]").textContent')
+        # 다시 강도를 고른 뒤 접미사 직접 입력 모델로 저장하면 저장 시 강도가 비워진다.
+        choose(window, '모델 목록', '')
+        choose(window, '추론 강도', 'low')
+        input_text(window, '모델 직접 입력', 'gemini-3.8-flash-High')
+        assert not js(window, '!!document.querySelector("[aria-label=\'추론 강도\']")')
+        click(window, '확인')
+    within(window.translations.settings, dialogs, check)
+    assert core.translation_cli == 'antigravity'
+    selected = next(s for s in core.translation_settings()['selections'] if s['provider'] == 'antigravity')
+    assert selected == {'provider': 'antigravity', 'model': 'gemini-3.8-flash-High', 'effort': ''}
+
+
+@pytest.mark.parametrize('stored_model', [None, 17, ['x'], True, False])
+def test_non_string_stored_antigravity_model_renders_and_saves_without_crash(window_factory, connected, stored_model):
+    core = connected[0]
+    core.settings.set('translation.model.antigravity', stored_model)
+    core.settings.set('translation.effort.antigravity', 123)
+    window = window_factory()
+    console_errors = []
+    original_console = window.web_host.engine_page.javaScriptConsoleMessage
+    def capture_console(level, message, line, source_id):
+        if int(level.value) >= 2:
+            console_errors.append(message)
+        return original_console(level, message, line, source_id)
+    window.web_host.engine_page.javaScriptConsoleMessage = capture_console
+    dialogs = window.web_host.dialogs
+    def check():
+        loaded(window)
+        assert js(window, 'document.querySelector("#root").innerHTML.length > 0')
+        choose(window, '번역 방식', 'antigravity')
+        assert js(window, 'document.querySelector("[aria-label=\'모델 직접 입력\']").value') == 'gemini-4-neon-high'
+        click(window, '확인')
+    within(window.translations.settings, dialogs, check)
+    assert not console_errors
+    assert core.translation_cli == 'antigravity'
+    selected = next(s for s in core.translation_settings()['selections'] if s['provider'] == 'antigravity')
+    assert selected == {'provider': 'antigravity', 'model': 'gemini-4-neon-high', 'effort': ''}
 
 
 def test_real_editor_preserves_each_provider_and_discards_key_on_cancel(window_factory, connected):

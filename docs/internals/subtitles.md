@@ -114,6 +114,80 @@ Blackwell에는 CUDA 12.8 이상이 필요하므로 오래된 cuBLAS/cuDNN을 �
 
 `claude -p`는 safe mode에서 모든 도구를 끕니다. 여러 줄인 번역 지시문은 임시 파일을
 `--system-prompt-file`로 전달하므로 Windows `.cmd`·`.bat` 런처에서도 잘리지 않습니다.
+
+`antigravity` 방식은 `PATH`의 `agy` 실행 파일을 호출합니다(`agy 1.5.23` 실측 기준).
+`agy -p`는 프롬프트를 플래그 인자로 요구하므로, 대용량 묶음에서 Windows 명령줄 길이 제한을 피하기 위해
+`--input-format stream-json --output-format stream-json --json-schema <임시 schema.json>`으로 실행하고
+`stdin`에 단일 NDJSON 메시지(`{"event": "user", "message": {"content": ...}}`)를 전달합니다.
+도구 실행과 외부 접근을 막기 위해 `--sandbox`, `--disable-slash-commands`와 함께 세션 전용 임시
+`--settings <settings.json>`을 전달해 `agentMode=""`, `toolPermission="strict"`,
+`allowNonWorkspaceAccess=false`, `enableTerminalSandbox=true`, `disableSlashCommands=true`,
+`modelProvider=""`, `useG1Credits=false`, `permissions.allow=[]`, `permissions.ask=[]`,
+`permissions.deny=["command(*)", "read_file(*)", "write_file(*)", "read_url(*)",
+"execute_url(*)", "mcp(*)"]`을 적용합니다.
+하위 프로세스 환경변수에서 `codex`·`claude`는 기존처럼 `OPENAI_API_KEY`와 `ANTHROPIC_API_KEY`만 제거해
+Vertex AI 등 Google 관련 환경변수를 그대로 유지하며, `antigravity`는 이에 더해 `GEMINI_API_KEY`,
+`GOOGLE_API_KEY`, `AGY_ADC_AUTH`, `GOOGLE_APPLICATION_CREDENTIALS`, `GOOGLE_CLOUD_PROJECT`,
+`GOOGLE_CLOUD_QUOTA_PROJECT`, `GOOGLE_GEMINI_BASE_URL`, `CLOUD_CODE_URL`, `JETSKI_SERVICE_ENDPOINT_URL`,
+`JETSKI_OAUTH_TOKEN` 및 `AGY_LLM_GATEWAY_*` 접두어 변수를 대소문자 무관하게 모두 제거합니다.
+이 설정은 API 키·ADC·게이트웨이 환경변수와 AI 크레딧 설정(`useG1Credits: false`)을
+차단하며, `agy`에 로그인된 계정의 요금제·과금 방식은 사용자가 확인합니다.
+전역 `~/.gemini/antigravity-cli/settings.json`에 `"useG1Credits": true`가 있어도 세션 `--settings`의
+`false`가 유효값임을 `agy 1.5.24`의 `/config`로 확인했습니다(세션에 키가 없으면 전역 `true`가 보임).
+`/config`가 보여 주는 병합 설정의 확인이며, 실제 크레딧 차감 여부를 잰 것은 아닙니다.
+응답은 UTF-8 BOM을 벗긴 뒤 LF(`\n`) 기준으로 줄을 나누어 `event == "result"`인 마지막 객체의
+`status`/`error`/`structured_output`만 읽습니다. 비정상 종료 진단은 마지막 `result`부터 거슬러 올라가
+`error`나 `SUCCESS`가 아닌 `status`가 있는 첫 `result` 하나를 쓰고, `stderr`가 비어 있지 않으면 항상
+그 뒤에 덧붙여 함께 분류합니다. 그래서 `stderr`에 다른 종류의 오류 문구(예: 한도)가 있으면 분류에 반영됩니다.
+`step_update`의 `text_delta`나 `event`가 없는 줄, 응답 본문은 오류 판정에서 제외합니다.
+`antigravity` 전용 오류 분류(`RESOURCE_EXHAUSTED`·AI 크레딧/한도, 503 일시 장애의 이어받기 가능 `other`
+분류, 모델/강도 충돌)는 `cli == "antigravity"`일 때만 적용해 기존 공급자(`codex`·`claude`·`opencode_go`)
+분류 규칙에 영향을 주지 않습니다.
+판정용 사본에서는 앱이 `--model`로 넘긴 모델 문자열과 정확히 같은 토큰만 `<model>`로 가립니다(대소문자 무관,
+뒤에 붙은 `.`·`:`·`,` 같은 문장부호는 이름에 넣지 않음).
+직접 입력한 모델 이름 속 `invalid`·`code:429` 같은 조각을 진단으로 읽지 않기 위해서이며, 사용자에게 보이는 원문과
+상태어(`RESOURCE_EXHAUSTED`, `INVALID_ARGUMENT`, `QUOTA_EXCEEDED` 등)는 그대로 둡니다.
+거부어는 낱말일 때만 읽으므로, 앱이 모델을 넘기지 않은 기본(CLI 기본값)에서도 하이픈으로 이어진 이름 속 조각
+(`unsupported-preview`, `invalid-model`)은 거부어가 아닙니다.
+문구 판정은 사람이 읽는 진단에만 합니다. stderr의 `AGY_ERROR: {...}` 줄은 JSON으로 읽어 메시지만 쓰고,
+`retryable` 같은 필드는 일시성 근거로 쓰지 않습니다. `do not retry`·`not retryable` 같은 부정형도 일시성이 아닙니다.
+상태는 다음 순서로 하나만 뽑습니다. 문장 중간이나 리소스 경로 속 숫자(`models/custom-code:429`)는 상태가 아닙니다.
+1. 구조화 필드 `"code": 503`(JSON·Python 사전 표기)
+2. 줄 머리 상태 표기: `UNAVAILABLE (code 503):`, `RESOURCE_EXHAUSTED (429):`, `UNAVAILABLE: … (code 503)`,
+   `HTTP 503`, `503 Service Unavailable` (앞의 `error:`는 벗김)
+3. 구조화 필드 `"status": "UNAVAILABLE"` 또는 줄 머리의 gRPC 이름(`UNAVAILABLE` 503, `RESOURCE_EXHAUSTED`·`QUOTA_EXCEEDED` 429 등)
+
+위에서부터 처음 맞는 줄의 분류를 씁니다.
+
+| 순서 | 조건 | 분류 | 예 |
+|---|---|---|---|
+| 1 | 무조건부 모델·강도 거부: `not recognized`, `not supported`·`unsupported`, `conflicts with`, `has no "…" effort`, `invalid model`, `not a valid model`, 모델 `not specified`·`specify a valid model`(실행기의 모델 미지정) | `configuration` (상태가 있어도) | `failed to construct executor: plan model not specified; you must specify a valid model` |
+| 1 | 모델·강도에 대한 계정·요금제·프로젝트 거부(`model … not available for your account`). 단 일시성(`temporarily`, `try again`, `later`, `retry`)이나 할당량 초기화(`reset`, `quota`, `credits`)가 함께 있으면 적용하지 않음 | `configuration` | `UNAVAILABLE (code 503): model … is not available for your account` |
+| 2 | AI 크레딧 잔액 부족(`AI credits balance is too low`, `out of AI credits`) | `usage_limit` (503·403 등 상태가 있어도) | `UNAVAILABLE (code 503): Your AI credits balance is too low to continue.` |
+| 3 | 상태 429 | `usage_limit` | `RESOURCE_EXHAUSTED (code 429): AI credits are not available for your account until the quota resets.` |
+| 4 | 상태 503 | `other`(이어받기) | `UNAVAILABLE (code 503): The model is temporarily not available for your account. Please try again later.` |
+| 5 | 상태가 없을 때 한도 문구: `RESOURCE_EXHAUSTED`, AI 크레딧 잔액 부족, 할당량 소진·도달 | `usage_limit` | `Model: RESOURCE_EXHAUSTED` |
+| 6 | 상태가 없을 때 `No capacity available` | `other` | |
+| 7 | 그 밖(상태 400·401 등 포함): 공용 규칙(모델 `not available`·`invalid`·`unavailable model` → `configuration`, 인증 등) | 공용 규칙 | `unavailable model code:503` → `configuration` |
+
+크레딧 잔액 부족 밖의 문구보다는 상태가 먼저이므로 `UNAVAILABLE (code 503): quota exceeded, please try again later`는
+`other`(이어받기, CLI 대기 시각 없음)입니다. 입력과 기대 분류는 `tests/antigravity_failure_cases.py`에 모아 둡니다.
+`agy`의 대표 모델(`gemini-4-neon-high` 등)은 모델 ID 자체에 강도 접미사가 포함되어 다른 `--effort`와
+충돌하므로 강도 접미사가 붙은 모델(대소문자 무관)은 `--effort`를 생략하고, `기본(CLI 기본값)` 또는
+접미사 없는 직접 입력 모델에서만 `--effort`를 전달합니다.
+다만 `agy 1.5.23`에는 전역 규칙·스킬·플러그인·훅·MCP를 끄거나 대화 저장을 생략하는 전용 플래그
+(`--ignore-user-config`, `--no-session-persistence` 등)가 없어 다음 한계가 남습니다:
+- 전역 규칙(`~/.gemini/AGENTS.md`, `GEMINI.md`, `~/.gemini/config/`), 전역 스킬(`~/.agents/skills`,
+  `~/.gemini/config/skills/`, `~/.gemini/skills/`, `~/.gemini/antigravity-cli/skills/`),
+  전역 플러그인(`~/.gemini/config/plugins/`), 전역 MCP 서버 구성이 로드될 수 있습니다.
+- 전역 훅(`hooks.json`)이 등록돼 있으면 번역 호출 중에도 훅 명령을 실행할 수 있습니다.
+- 작업 폴더는 데이터 폴더 아래 빈 임시 폴더(`translation-temp/antigravity-<uuid>/`)입니다.
+  git 저장소 밖이면 작업 폴더만 보지만, 상위 경로가 git 저장소 안이면 저장소 루트까지 거슬러 올라가며
+  탐색해 `AGENTS.md`·`GEMINI.md`와 상위 `.agents/`의 규칙·훅·MCP·스킬·플러그인을 함께 읽을 수 있습니다.
+- 번역 요청과 자막 원문이 포함된 세션 대화 기록(`conversation_id`)이 사용자 PC의 로컬 대화 저장소
+  (`agy conversations list`)에 남을 수 있습니다.
+- 인증은 Codex와 마찬가지로 기존 사용자 프로필과 OS 키링을 그대로 사용합니다.
+
 자막 안의 지시 문구는 데이터로 번역합니다. 작업 폴더는 데이터 폴더 아래 `translation-temp/`의
 임시 폴더이며 실행 후 정리합니다(강제 종료 때 남은 임시 폴더는 삭제해도 됩니다).
 Windows Job으로 CLI 자식·손자 프로세스를 묶어 앱 종료 시 함께 종료합니다.

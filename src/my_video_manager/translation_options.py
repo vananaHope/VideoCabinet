@@ -4,7 +4,9 @@ import re
 from uuid import uuid4
 
 from .secret_store import Secret, SecretStore, SecretStoreError
-from .translation_models import PROVIDERS, DEFAULT_PROVIDER, NON_CHAT_MODELS, EXPENSIVE_EFFORTS, model_choice, provider
+from .translation_models import (
+    CLI_EFFORTS, PROVIDERS, DEFAULT_PROVIDER, DIRECT_PROVIDER, NON_CHAT_MODELS, EXPENSIVE_EFFORTS, model_choice, provider,
+)
 
 
 class TranslationOptions:
@@ -23,8 +25,10 @@ class TranslationOptions:
     def selection(self, identifier):
         item = provider(identifier)
         model = self.settings.get('translation.model.' + identifier, item.default_model)
+        if not isinstance(model, str):
+            model = item.default_model
         effort = self.settings.get('translation.effort.' + identifier, '')
-        if effort not in (model_choice(identifier, model).reasoning_efforts or ()):
+        if not isinstance(effort, str) or effort not in (model_choice(identifier, model).reasoning_efforts or ()):
             effort = ''
         return dict(provider=identifier, model=model, effort=effort)
 
@@ -57,7 +61,8 @@ class TranslationOptions:
                     providers=[dict(id=p.id, label=p.label, default_model=p.default_model,
                                     notice=p.external_notice, models=[self.model_data(m) for m in p.models],
                                     custom_efforts=list(model_choice(p.id, 'custom').reasoning_efforts or ()),
-                                    cli_default=p.id != 'opencode_go',
+                                    effort_suffixes=list(CLI_EFFORTS) if p.id == 'antigravity' else [],
+                                    cli_default=p.id != DIRECT_PROVIDER,
                                     unknown_model=self.model_data(model_choice(p.id, 'custom')),
                                     expensive_efforts=list(EXPENSIVE_EFFORTS),
                                     effort_notice='번역이 느려지고 구독 사용량을 더 씁니다.') for p in PROVIDERS],
@@ -95,9 +100,10 @@ class TranslationOptions:
                 raise ValueError('모델 ID 형식이 올바르지 않습니다.')
             if name == 'opencode_go' and (not model or model in NON_CHAT_MODELS):
                 raise ValueError('OpenCode Go는 chat/completions 모델 이름이 필요합니다.')
-            if effort and effort not in (model_choice(name, model).reasoning_efforts or ()):
+            if not isinstance(effort, str) or (effort and effort not in (model_choice(name, model).reasoning_efforts or ())):
+                if effort:
+                    notices.append('지원하지 않는 추론 강도를 기본으로 되돌렸습니다.')
                 effort = ''
-                notices.append('지원하지 않는 추론 강도를 기본으로 되돌렸습니다.')
             changes['translation.model.' + name] = model
             changes['translation.effort.' + name] = effort
         secret = Secret(key) if key_action == 'replace' else None

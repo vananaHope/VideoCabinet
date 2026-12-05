@@ -94,6 +94,37 @@ class TranslationProvider:
 
 EXPENSIVE_EFFORTS = ("xhigh", "max")
 CLI_EFFORTS = ("low", "medium", "high", "xhigh", "max")
+DIRECT_PROVIDER = "opencode_go"
+# agy models 실측(1.5.23) 기준 대표 모델. 강도 접미사가 모델 ID에 포함되므로 --effort와 중복 지정하지 않는다.
+ANTIGRAVITY_DEFAULT_MODEL = "gemini-4-neon-high"
+ANTIGRAVITY_MODELS = tuple(
+    TranslationModelChoice(
+        "antigravity",
+        model_id,
+        label,
+        is_default=model_id == ANTIGRAVITY_DEFAULT_MODEL,
+        reasoning_efforts=(),
+    )
+    for model_id, label in (
+        ("gemini-4-neon-high", "Gemini 4 Neon (High)"),
+        ("gemini-4-neon-xhigh", "Gemini 4 Neon (XHigh)"),
+        ("gemini-4-neon-medium", "Gemini 4 Neon (Medium)"),
+        ("gemini-4-neon-low", "Gemini 4 Neon (Low)"),
+        ("gemini-4-carbon-high", "Gemini 4 Carbon (High)"),
+        ("gemini-4-carbon-medium", "Gemini 4 Carbon (Medium)"),
+        ("gemini-4-carbon-low", "Gemini 4 Carbon (Low)"),
+        ("gemini-4-hydrogen-high", "Gemini 4 Hydrogen (High)"),
+        ("gemini-4-hydrogen-xhigh", "Gemini 4 Hydrogen (XHigh)"),
+        ("gemini-4-hydrogen-medium", "Gemini 4 Hydrogen (Medium)"),
+        ("gemini-4-hydrogen-low", "Gemini 4 Hydrogen (Low)"),
+        ("claude-sonnet-5-5-high", "Claude Sonnet 5.5 (High)"),
+        ("claude-sonnet-5-5-medium", "Claude Sonnet 5.5 (Medium)"),
+        ("claude-sonnet-5-5-low", "Claude Sonnet 5.5 (Low)"),
+        ("claude-opus-5-5-high", "Claude Opus 5.5 (High)"),
+        ("claude-opus-5-5-medium", "Claude Opus 5.5 (Medium)"),
+        ("claude-opus-5-5-low", "Claude Opus 5.5 (Low)"),
+    )
+)
 PROVIDERS = (
     TranslationProvider("codex", "Codex (CLI)", (
         TranslationModelChoice("codex", "gpt-5.6-terra", "GPT-5.6 Terra", True, reasoning_efforts=CLI_EFFORTS),
@@ -101,9 +132,12 @@ PROVIDERS = (
     TranslationProvider("claude", "Claude (CLI)", (
         TranslationModelChoice("claude", "claude-sonnet-5-5", "Claude Sonnet 5.5", True, reasoning_efforts=CLI_EFFORTS),
     ), "Claude를 고르면 자막 텍스트가 Anthropic 서버로 전송됩니다. CLI 설치와 구독 로그인이 필요합니다.", 120),
-    TranslationProvider("opencode_go", "OpenCode Go (API)", MODEL_CHOICES,
+    TranslationProvider("antigravity", "Antigravity (CLI)", ANTIGRAVITY_MODELS,
+        "Antigravity를 고르면 자막 텍스트가 Google Antigravity 서버로 전송됩니다. agy CLI 설치와 로그인이 필요하며 계정 요금제·과금 방식은 사용자가 확인합니다.", 120),
+    TranslationProvider(DIRECT_PROVIDER, "OpenCode Go (API)", MODEL_CHOICES,
         "OpenCode Go를 고르면 자막 텍스트가 OpenCode 서버로 전송됩니다. 자막 번역은 공식 허용이 확인되지 않아 계정 제한 위험이 있습니다.", 100),
 )
+CLI_PROVIDERS = tuple(p.id for p in PROVIDERS if p.id != DIRECT_PROVIDER)
 DEFAULT_PROVIDER = PROVIDERS[0].id
 TRANSLATION_CHOICES = tuple((p.id, p.label) for p in PROVIDERS)
 
@@ -115,9 +149,22 @@ def provider(identifier):
     raise ValueError("지원하지 않는 번역 방식입니다.")
 
 
+def has_effort_suffix(model) -> bool:
+    if not isinstance(model, str) or not model:
+        return False
+    lowered = model.lower()
+    return any(lowered.endswith(f"-{effort}") for effort in CLI_EFFORTS)
+
+
 def model_choice(identifier, model):
     selected = provider(identifier)
+    if identifier == DIRECT_PROVIDER:
+        efforts = None
+    elif identifier == "antigravity" and has_effort_suffix(model):
+        efforts = ()
+    else:
+        efforts = CLI_EFFORTS
     return next((m for m in selected.models if m.model_id == model), TranslationModelChoice(
-        identifier, model, model or "기본(CLI 기본값)",
-        policy=ModelPolicy(model) if identifier == "opencode_go" else None,
-        reasoning_efforts=None if identifier == "opencode_go" else CLI_EFFORTS))
+        identifier, model, model if isinstance(model, str) and model else "기본(CLI 기본값)",
+        policy=ModelPolicy(model) if identifier == DIRECT_PROVIDER else None,
+        reasoning_efforts=efforts))

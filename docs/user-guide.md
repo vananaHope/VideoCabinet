@@ -778,20 +778,27 @@ CPU로 자동 전환하지 않습니다. 다른 요청의 처리는 계속하며
 처리하지 않습니다. 번역은 GPU를 사용하지 않으므로 다른 영상의 받아쓰기와 함께 진행되며,
 같은 영상의 원어 자막을 다시 만드는 동안에는 기다립니다. 번역 완료 전에도 원어 자막을 볼 수 있습니다.
 
-**번역 방식 / 재시도**에서 Codex(CLI, 기본), Claude(CLI), OpenCode Go(API)를 고릅니다.
-Codex·Claude는 별도로 설치하고 구독 계정으로 로그인해야 하며 CLI는 `PATH`에서 찾습니다.
-OpenCode Go는 데이터 폴더의 `secrets/opencode-go.dpapi`에 Windows 사용자 범위로 암호화한 키를 사용합니다.
-세 방식 모두 자막 텍스트를 외부 서버로 전송하고 **구독 사용량 한도를 공유**합니다.
+**번역 방식 / 재시도**에서 Codex(CLI, 기본), Claude(CLI), Antigravity(CLI), OpenCode Go(API)를 고릅니다.
+Codex·Claude·Antigravity는 별도로 설치하고 로그인해야 하며 CLI는 `PATH`에서 찾습니다(`codex`, `claude`, `agy`).
+앱이 CLI에 넘기지 않는 과금 경로는 방식마다 다릅니다.
+- Codex·Claude: 환경변수 중 `OPENAI_API_KEY`·`ANTHROPIC_API_KEY`만 지웁니다. Vertex AI·게이트웨이 설정(`CLAUDE_CODE_USE_VERTEX`, `GOOGLE_APPLICATION_CREDENTIALS`, `ANTHROPIC_BASE_URL`, `OPENAI_BASE_URL` 등)은 그대로 넘기므로, 이런 변수가 있으면 CLI가 그 경로로 과금될 수 있습니다.
+- Antigravity: 위 두 키에 더해 Google API 키·ADC·게이트웨이 환경변수(`GEMINI_API_KEY`, `GOOGLE_APPLICATION_CREDENTIALS`, `AGY_LLM_GATEWAY_*` 등)를 지우고, 세션 설정에 `useG1Credits: false`를 넣어 AI 크레딧 사용을 끕니다. 전역 설정에 `useG1Credits: true`가 있어도 세션 값이 우선합니다(`agy 1.5.24`의 `/config` 유효값으로 확인).
+- OpenCode Go: 데이터 폴더의 `secrets/opencode-go.dpapi`에 Windows 사용자 범위로 암호화해 저장한 API 키로 요청하며, 그 키의 요금제 한도를 씁니다.
+
+모든 방식이 자막 텍스트를 외부 서버로 전송합니다. CLI 방식은 로그인된 계정·요금제의 사용량 한도를 코딩 작업과 함께 쓰며, 로그인된 계정의 요금제·과금 방식은 사용자가 확인합니다.
 키 입력·교체·삭제와 설정 변경은 확인할 때 저장하며, 취소하면 초안을 버립니다.
 키 확인은 사용자가 요청할 때만 유료 기본 모델에 최대 출력 1토큰 요청을 보냅니다. 모델 목록 조회 성공은 키 확인이 아닙니다.
 
-미설정 모델은 Codex `gpt-5.6-terra`, Claude `claude-sonnet-5-5`, OpenCode Go `deepseek-v4.1-flash`입니다.
-Codex·Claude의 별도 **기본(CLI 기본값)** 선택은 모델 인자를 생략합니다. 추론 강도의 **기본(모델 기본값)**도 인자를 생략합니다.
+미설정 모델은 Codex `gpt-5.6-terra`, Claude `claude-sonnet-5-5`, Antigravity `gemini-4-neon-high`, OpenCode Go `deepseek-v4.1-flash`입니다.
+Codex·Claude·Antigravity의 별도 **기본(CLI 기본값)** 선택은 모델 인자를 생략합니다. 추론 강도의 **기본(모델 기본값)**도 인자를 생략합니다.
+Antigravity의 기본 제공 모델(`gemini-4-neon-high` 등)은 모델 이름에 강도가 포함되어 있어 모델 목록에서 강도별 모델을 고르며, **기본(CLI 기본값)**이나 강도 접미사가 없는 직접 입력 모델에서만 추론 강도를 따로 고릅니다.
+Antigravity에 직접 입력한 모델 이름이 강도 접미사(`-low`, `-medium`, `-high`, `-xhigh`, `-max`, 대소문자 무관)로 끝나면 따로 고른 추론 강도는 쓰지 않습니다.
+입력하는 도중에는 고른 강도를 그대로 두고(`gemini-low`를 거쳐 `gemini-low-latency`를 칠 때 지워지지 않게), **확인**으로 저장할 때 **기본**으로 비운 뒤 상태 표시줄에 "지원하지 않는 추론 강도를 기본으로 되돌렸습니다."를 잠깐 보여 줍니다.
 모든 방식에서 모델 이름을 직접 입력할 수 있습니다.
 OpenCode Go의 강도 지원은 아직 실제 키로 확인하지 못했으므로 선택지를 숨기고 인자를 보내지 않습니다.
 모델·강도를 CLI가 거부하면 **모델을 쓸 수 없음** 실패로 안내하며 한도 보류와 구분합니다.
 
-**실패하면 OpenCode Go로 이어서**는 키가 있으면 기본으로 켭니다. Codex·Claude의 한도·오류·형식 재시도 소진 뒤
+**실패하면 OpenCode Go로 이어서**는 키가 있으면 기본으로 켭니다. Codex·Claude·Antigravity의 한도·오류·형식 재시도 소진 뒤
 남은 줄만 Go로 번역하고, 작업의 나머지 묶음과 재시작 뒤에도 이어받기를 유지합니다. 직접 취소는 이어받지 않습니다.
 줄마다 실제 방식을 기록해 검수 화면에 표시하며, 이전 버전의 출처 없는 줄은 추측하지 않습니다.
 Go도 한도에 걸리면 보류하고 서버가 알려준 재시도 시각을 따릅니다. 시각이 없으면 기존 15분 대기를 사용합니다.
@@ -800,7 +807,7 @@ Go도 한도에 걸리면 보류하고 서버가 알려준 재시도 시각을 �
 
 아래 CLI 보류·실패 규칙은 이어받기를 사용할 수 없는 경우에 적용합니다.
 
-한 번에 Codex·Claude는 기본 **120줄**, OpenCode Go는 **100줄**을 한국어로 번역합니다.
+한 번에 Codex·Claude·Antigravity는 기본 **120줄**, OpenCode Go는 **100줄**을 한국어로 번역합니다.
 각 묶음과 한 줄 재번역에는 바로 앞 **10줄**을 읽기 전용 맥락으로 붙입니다.
 떨어진 여러 줄은 각 대상 앞 10줄을 합치고 중복·대상 줄을 뺍니다. 총 100줄까지 가까운 앞 줄부터 모읍니다.
 번역된 맥락 줄은 원문과 번역을, 미번역 줄은 원문만 보내며 맥락 ID가 응답에 섞이면 형식 오류입니다.
@@ -834,7 +841,7 @@ OpenCode Go 전송 계층의 형식 오류(예: JSON 본문이 객체가 아님)
 검수 창에서 고친 원어 줄만 다시 번역할 수도 있습니다.
 검수한 번역 줄은 자동 재번역과 직접 재시도에서 보존합니다.
 
-Codex·Claude CLI는 도구·쓰기를 막은 상태로 부르지만, 전역 `$CODEX_HOME/AGENTS.md`가 있으면 그 지시는 번역 호출에도 적용됩니다.
+Codex·Claude·Antigravity CLI는 도구·쓰기를 막은 상태로 부르지만, 전역 `$CODEX_HOME/AGENTS.md`나 Antigravity의 전역 규칙(`~/.gemini/AGENTS.md`·`GEMINI.md`·`~/.gemini/config/`)·전역 스킬(`~/.agents/skills`·`~/.gemini/config/skills/`·`~/.gemini/skills/`·`~/.gemini/antigravity-cli/skills/`)·전역 플러그인(`~/.gemini/config/plugins/`)·전역 MCP 서버 구성이 로드될 수 있고, 전역 훅(`hooks.json`)이 등록돼 있으면 명령을 실행할 수 있습니다. 작업 임시 폴더가 git 저장소 안에 있으면 저장소 루트까지 올라가며 `AGENTS.md`·`GEMINI.md`와 상위 `.agents/`의 규칙·훅·MCP·스킬·플러그인도 읽을 수 있습니다(저장소 밖이면 작업 폴더만 봅니다). 또한 `agy` 호출 시 번역 요청과 자막 원문이 사용자 PC의 로컬 대화 저장소(`agy conversations list`)에 남을 수 있습니다.
 자세한 호출 방식은 [내부 동작: 번역 CLI 호출](internals/subtitles.md#번역-cli-호출)을 보세요.
 
 재생은 원어 자막으로 시작하고 **`.`**로 원어와 번역을 바꿉니다. 번역이 아직 없으면 기존 선택을
