@@ -1,11 +1,13 @@
 """단일 웹 셸(ADR-0004) 경계: Qt 위젯 클래스를 직접 정의·생성하는 모듈은 허용 목록뿐이다."""
 import ast
+import importlib
 from pathlib import Path
+from textwrap import dedent
 
-from PySide6 import QtWidgets
+from PySide6.QtWidgets import QWidget
 
 SOURCE = Path(__file__).resolve().parents[1] / "src" / "my_video_manager"
-WIDGET_MODULES = {"PySide6.QtWidgets", "PySide6.QtWebEngineWidgets", "PySide6.QtQuickWidgets"}
+WIDGET_MODULES = ("PySide6.QtWidgets", "PySide6.QtWebEngineWidgets", "PySide6.QtQuickWidgets")
 
 ALLOWED = {
     "ui.py": "셸 창",
@@ -29,48 +31,87 @@ ALLOWED = {
 }
 
 
-def is_widget(module, name):
-    if module != "PySide6.QtWidgets":
-        return True
-    value = getattr(QtWidgets, name, None)
-    return isinstance(value, type) and issubclass(value, QtWidgets.QWidget)
+def widget_class(dotted):
+    """`PySide6.QtWidgets.QDialog.exec` 같은 완전 수식 이름이 가리키는 Qt 위젯 클래스 이름. 위젯이 아니면 None."""
+    for module in WIDGET_MODULES:
+        if dotted.startswith(module + "."):
+            name = dotted[len(module) + 1:].split(".")[0]
+            value = getattr(importlib.import_module(module), name, None)
+            return name if isinstance(value, type) and issubclass(value, QWidget) else None
+    return None
 
 
 def widget_uses(tree):
-    names, modules = set(), set()
+    bindings = {}
     for node in ast.walk(tree):
-        if isinstance(node, ast.ImportFrom) and node.module in WIDGET_MODULES:
-            names |= {alias.asname or alias.name for alias in node.names if is_widget(node.module, alias.name)}
-        elif isinstance(node, ast.ImportFrom) and node.module == "PySide6":
-            modules |= {alias.asname or alias.name for alias in node.names if f"PySide6.{alias.name}" in WIDGET_MODULES}
-        elif isinstance(node, ast.Import):
-            modules |= {alias.asname or alias.name for alias in node.names if alias.name in WIDGET_MODULES}
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                if alias.asname:
+                    bindings[alias.asname] = alias.name
+                else:
+                    root = alias.name.split(".")[0]
+                    bindings[root] = root
+        elif isinstance(node, ast.ImportFrom) and node.module and node.level == 0:
+            for alias in node.names:
+                bindings[alias.asname or alias.name] = f"{node.module}.{alias.name}"
 
-    def widget(expression):
-        if isinstance(expression, ast.Name) and expression.id in names:
-            return expression.id
+    def dotted(expression):
+        if isinstance(expression, ast.Name):
+            return bindings.get(expression.id)
         if isinstance(expression, ast.Attribute):
-            owner = expression.value
-            if isinstance(owner, ast.Name) and owner.id in modules:
-                return expression.attr
-            return widget(owner)
+            owner = dotted(expression.value)
+            return owner and f"{owner}.{expression.attr}"
         return None
 
     for node in ast.walk(tree):
-        bases = node.bases if isinstance(node, ast.ClassDef) else [node.func] if isinstance(node, ast.Call) else []
-        for base in bases:
-            name = widget(base)
+        targets = node.bases if isinstance(node, ast.ClassDef) else [node.func] if isinstance(node, ast.Call) else []
+        for target in targets:
+            name = widget_class(dotted(target) or "")
             if name:
                 yield node.lineno, name
+
+
+def uses(source):
+    return list(widget_uses(ast.parse(dedent(source))))
+
+
+def test_fully_qualified_and_aliased_widgets_are_found():
+    assert uses("""
+        import PySide6.QtWidgets
+        class Search(PySide6.QtWidgets.QDialog): pass
+        PySide6.QtWidgets.QDialog()
+        """) == [(3, "QDialog"), (4, "QDialog")]
+    assert uses("""
+        from PySide6.QtWidgets import QDialog as D
+        class Search(D): pass
+        """) == [(3, "QDialog")]
+    assert uses("""
+        import PySide6.QtWidgets as qtw
+        from PySide6 import QtWidgets as widgets
+        qtw.QMessageBox.warning(None, "x", "y")
+        widgets.QLabel()
+        """) == [(4, "QMessageBox"), (5, "QLabel")]
+
+
+def test_non_widget_qt_classes_and_checks_are_not_widget_uses():
+    assert uses("""
+        from PySide6 import QtWidgets
+        from PySide6 import QtWidgets as qtw
+        from PySide6.QtWidgets import QApplication, QWidget
+        QtWidgets.QVBoxLayout()
+        qtw.QVBoxLayout()
+        QApplication.instance()
+        isinstance(object(), QWidget)
+        """) == []
 
 
 def test_qt_widgets_are_confined_to_allowed_modules():
     found = {}
     for source in sorted(SOURCE.rglob("*.py")):
-        uses = list(widget_uses(ast.parse(source.read_text(encoding="utf-8-sig"))))
-        if uses:
-            found[source.relative_to(SOURCE).as_posix()] = uses
-    unexpected = {module: uses for module, uses in found.items() if module not in ALLOWED}
+        module_uses = list(widget_uses(ast.parse(source.read_text(encoding="utf-8-sig"))))
+        if module_uses:
+            found[source.relative_to(SOURCE).as_posix()] = module_uses
+    unexpected = {module: module_uses for module, module_uses in found.items() if module not in ALLOWED}
     assert not unexpected, (
         "화면은 단일 웹 셸(ADR-0004)이다. 아래 모듈이 Qt 위젯 클래스를 직접 정의·생성한다(모듈: [(줄, 클래스)]): "
         f"{unexpected}. 화면이면 frontend/의 React 페이지·웹 대화상자로 만든다. 재생·트레이·공용 경고·파일 선택이라면 "

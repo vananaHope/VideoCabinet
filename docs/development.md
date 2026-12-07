@@ -107,6 +107,7 @@ Qt는 주 창이 숨거나 최소화된 동안에도 모달 열림·닫힘을 �
 ## CI
 
 PR과 `main` push마다 **Windows tests**(`.github/workflows/windows-tests.yml`, 전체 pytest)와 **Frontend checks**(`.github/workflows/frontend.yml`)가 돕니다. 필수 체크는 아닙니다.
+Windows tests는 `docs/**`, `**/*.md`, `LICENSE*`, `.github/ISSUE_TEMPLATE/**`만 바뀐 변경에서는 돌지 않고, Frontend checks는 `frontend/`나 그 워크플로가 바뀐 변경에서만 돕니다. 그래서 문서만 고친 PR에는 테스트 결과가 없습니다.
 실창 검사(`MVM_REAL_WINDOW_TESTS`)와 CUDA는 러너에서 확인할 수 없어 로컬 Windows에서 확인합니다.
 Windows tests의 한 조각은 로컬에서도 같은 `MVM_TEST_SHARD=i/n`(예: `3/10`) 값으로 재현할 수 있습니다.
 

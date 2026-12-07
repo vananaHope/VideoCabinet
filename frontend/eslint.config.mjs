@@ -1,24 +1,87 @@
-import { readdirSync } from "node:fs"
+import { basename } from "node:path"
 import { plugin as shadcn } from "@shadcn/lint"
 import tsParser from "@typescript-eslint/parser"
 import { defineConfig } from "eslint/config"
 
-const pageFiles = readdirSync(new URL("./src/pages/", import.meta.url)).filter(name => name.endsWith("Page.tsx"))
-const channel = file => file.slice(0, -"Page.tsx".length).toLowerCase()
-const pageBridgeRules = pageFiles.map(file => {
-  const others = pageFiles.map(channel).filter(name => name !== channel(file))
-  const property = `Property[key.name=/^(${others.join("|")})$/]`
-  const message = `페이지는 자기 채널(${channel(file)})과 공통 shell 브리지만 쓴다. 다른 페이지 채널(${others.join(", ")})을 받지 말고 탭 이동 같은 페이지 사이 일은 shell(예: shell.navigate)로 한다.`
-  return {
-    files: [`src/pages/${file}`],
-    rules: {
-      "no-restricted-syntax": ["error",
-        { selector: `CallExpression[callee.object.callee.name='connectBridge'] > :function > ObjectPattern > ${property}`, message },
-        { selector: `VariableDeclarator[init.argument.callee.name='connectBridge'] > ObjectPattern > ${property}`, message },
-        { selector: `MemberExpression[object.argument.callee.name='connectBridge'][property.name=/^(${others.join("|")})$/]`, message }]
+const BRIDGE_MODULE = /(^|\/)bridge$/
+
+// 페이지 파일(src/pages/<Name>Page.tsx)이 connectBridge()로 받은 브리지 묶음에서 자기 채널과 shell만 꺼내는지 본다.
+const pageBridgeChannels = {
+  meta: { type: "problem", schema: [] },
+  create(context) {
+    const own = basename(context.filename).replace(/Page\.tsx$/, "").toLowerCase()
+    const allowed = new Set([own, "shell"])
+    const { sourceCode } = context
+
+    const findVariable = (node, name) => {
+      for (let scope = sourceCode.getScope(node); scope; scope = scope.upper) {
+        const variable = scope.set.get(name)
+        if (variable) return variable
+      }
+      return null
+    }
+    const bridgeImport = (variable, kind) => variable?.defs.some(def => def.type === "ImportBinding"
+      && BRIDGE_MODULE.test(def.parent.source.value) && def.node.type === kind
+      && (kind !== "ImportSpecifier" || (def.node.imported.name ?? def.node.imported.value) === "connectBridge"))
+    const isConnectBridgeCall = node => {
+      const callee = node.callee
+      if (callee.type === "Identifier") return bridgeImport(findVariable(node, callee.name), "ImportSpecifier")
+      return callee.type === "MemberExpression" && !callee.computed && callee.property.name === "connectBridge"
+        && callee.object.type === "Identifier" && bridgeImport(findVariable(node, callee.object.name), "ImportNamespaceSpecifier")
+    }
+
+    const report = (node, name) => context.report({
+      node,
+      message: `페이지는 자기 채널(${own})과 공통 shell 브리지만 쓴다. ${name}은(는) 쓸 수 없다. 다른 페이지나 대화상자 일은 shell(예: shell.navigate) 또는 자기 채널 계약으로 한다.`
+    })
+    const checkName = (node, name) => { if (!allowed.has(name)) report(node, name) }
+    const propertyName = (key, computed) => !computed && key.type === "Identifier" ? key.name
+      : key.type === "Literal" && typeof key.value === "string" ? key.value : null
+    const checkPattern = pattern => {
+      if (pattern.type === "Identifier") {
+        const variable = sourceCode.getDeclaredVariables(pattern.parent).find(item => item.name === pattern.name)
+          ?? findVariable(pattern, pattern.name)
+        for (const reference of variable?.references ?? []) {
+          if (reference.identifier !== pattern && reference.isRead()) checkBundle(reference.identifier)
+        }
+      } else if (pattern.type === "ObjectPattern") {
+        for (const property of pattern.properties) {
+          if (property.type === "RestElement") report(property, "나머지 채널(...)")
+          else checkName(property.key, propertyName(property.key, property.computed) ?? "계산된 채널 이름")
+        }
+      } else if (pattern.type === "AssignmentPattern") {
+        checkPattern(pattern.left)
+      }
+    }
+    // node는 브리지 묶음 값 자체(await connectBridge(), 그 값을 받은 변수, then 콜백 매개변수)다.
+    function checkBundle(node) {
+      const parent = node.parent
+      if (parent.type === "MemberExpression" && parent.object === node) {
+        checkName(parent.property, propertyName(parent.property, parent.computed) ?? "계산된 채널 이름")
+      } else if (parent.type === "VariableDeclarator" && parent.init === node) {
+        checkPattern(parent.id)
+      } else if (parent.type === "AssignmentExpression" && parent.right === node) {
+        checkPattern(parent.left)
+      } else if (parent.type === "TSAsExpression" || parent.type === "TSNonNullExpression" || parent.type === "ChainExpression") {
+        checkBundle(parent)
+      }
+    }
+
+    return {
+      CallExpression(node) {
+        if (!isConnectBridgeCall(node)) return
+        const parent = node.parent
+        if (parent.type === "AwaitExpression") checkBundle(parent)
+        const call = parent.parent
+        if (parent.type === "MemberExpression" && parent.object === node && !parent.computed && parent.property.name === "then"
+          && call.type === "CallExpression" && call.callee === parent) {
+          const callback = call.arguments[0]
+          if (callback && /Function/.test(callback.type) && callback.params[0]) checkPattern(callback.params[0])
+        }
+      }
     }
   }
-})
+}
 
 export default defineConfig([
   { ignores: ["node_modules/**"] },
@@ -37,5 +100,9 @@ export default defineConfig([
       "shadcn/require-static-classes": "error"
     }
   },
-  ...pageBridgeRules
+  {
+    files: ["src/pages/*Page.tsx"],
+    plugins: { local: { rules: { "page-bridge-channels": pageBridgeChannels } } },
+    rules: { "local/page-bridge-channels": "error" }
+  }
 ])

@@ -3,6 +3,7 @@ import importlib
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -87,37 +88,92 @@ def test_parallel_new_pages_merge_without_conflict(tmp_path):
 UNION_FILES = sorted(line.split()[0] for line in (ROOT / '.gitattributes').read_text(encoding='utf-8').splitlines()
                      if 'merge=union' in line.split())
 ONE_ENTRY = ('merge=union은 양쪽 브랜치의 줄을 그대로 합치므로 등록 항목은 한 줄에 하나만 둔다. '
-             '여러 줄 항목은 한 줄로 합치고, 중복 키가 조용히 덮어써지는 dict는 튜플로 바꾼다.')
+             '여러 줄 항목은 한 줄로 합치고, 한 줄에 모인 항목은 줄을 나누고, 중복 키가 조용히 덮어써지는 dict는 튜플로 바꾼다.')
+
+
+def entry_violations(entries, opening, closing):
+    """괄호 안 항목들(각 항목은 줄 번호 집합)이 한 줄씩 자기 줄에 있는지 본다."""
+    for lines in entries:
+        others = [line for other in entries if other is not lines for line in other]
+        if len(lines) > 1:
+            yield min(lines), '항목이 여러 줄이다'
+        elif lines & {opening, closing}:
+            yield min(lines), '항목이 괄호와 같은 줄에 있다'
+        elif lines & set(others):
+            yield min(lines), '한 줄에 항목이 둘 이상이다'
 
 
 def python_union_violations(source):
     import ast
-    tree = ast.parse(source)
-    for node in tree.body:
+    for node in ast.parse(source).body:
         if isinstance(node, (ast.Import, ast.ImportFrom)) and node.lineno != node.end_lineno:
             yield node.lineno, 'import가 여러 줄이다'
-        if isinstance(node, ast.Assign) and isinstance(node.value, ast.Dict):
+        value = node.value if isinstance(node, (ast.Assign, ast.AnnAssign)) else None
+        if isinstance(value, ast.Dict):
             yield node.lineno, 'dict 등록부다'
-        if isinstance(node, ast.Assign) and isinstance(node.value, (ast.Tuple, ast.List)):
-            lines = [element.lineno for element in node.value.elts]
-            for element in node.value.elts:
-                if element.lineno != element.end_lineno or lines.count(element.lineno) > 1 \
-                        or element.lineno in (node.value.lineno, node.value.end_lineno):
-                    yield element.lineno, '항목이 자기 줄 하나에 있지 않다'
+        if isinstance(value, (ast.Tuple, ast.List, ast.Set)):
+            entries = [set(range(element.lineno, element.end_lineno + 1)) for element in value.elts]
+            yield from entry_violations(entries, value.lineno, value.end_lineno)
+
+
+TS_TOKEN = re.compile(r"""(?P<space>\s+)|(?P<comment>//[^\n]*|/\*.*?\*/)
+    |(?P<string>"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|`(?:\\.|[^`\\])*`)
+    |(?P<word>[A-Za-z_$][\w$]*|\d[\w.]*)|(?P<punct>.)""", re.S | re.X)
+
+
+def typescript_tokens(source):
+    line = 1
+    for match in TS_TOKEN.finditer(source):
+        if match.lastgroup not in ('space', 'comment'):
+            yield match.group(), match.lastgroup, line
+        line += match.group().count('\n')
 
 
 def typescript_union_violations(source):
-    import re
-    inside = False
-    for number, line in enumerate(source.splitlines(), 1):
-        if line.startswith('import') and not re.fullmatch(r'import .+ from ["\'][^"\']+["\']', line):
-            yield number, 'import가 여러 줄이다'
-        if inside and line.startswith('}'):
-            inside = False
-        elif inside and not re.fullmatch(r'\s+[\w$]+: [\w$.]+,', line):
-            yield number, '항목이 `이름: 값,` 한 줄이 아니다'
-        if re.search(r'= \{$', line):
-            inside = True
+    tokens = list(typescript_tokens(source))
+    index = 0
+    while index < len(tokens):
+        text, _, line = tokens[index]
+        if text == 'import':
+            end = index + 1
+            while end < len(tokens) and tokens[end][1] != 'string':
+                end += 1
+            if end + 1 < len(tokens) and tokens[end + 1][0] == ';':
+                end += 1
+            if {token[2] for token in tokens[index:end + 1]} != {line}:
+                yield line, 'import가 여러 줄이다'
+            index = end + 1
+            continue
+        if text in ('{', '[') and index and tokens[index - 1][0] in ('=', 'default'):
+            closing, depth, entries, entry = {'{': '}', '[': ']'}[text], 0, [], set()
+            for end in range(index + 1, len(tokens)):
+                inner, _, inner_line = tokens[end]
+                if depth == 0 and inner == closing:
+                    break
+                if depth == 0 and inner == ',':
+                    entries.append(entry)
+                    entry = set()
+                    continue
+                depth += (inner in ('{', '[', '(')) - (inner in ('}', ']', ')'))
+                entry.add(inner_line)
+            entries += [entry] if entry else []
+            yield from entry_violations(entries, line, tokens[end][2])
+            index = end + 1
+            continue
+        index += 1
+
+
+def test_union_parsers_catch_entries_sharing_a_line_and_allow_normal_syntax():
+    assert list(python_union_violations("TABS: tuple = (A, B)\n"))
+    assert list(python_union_violations("TABS: tuple = (\n    A,\n    B,\n)\n")) == []
+    assert list(python_union_violations("TABS = (\n    ('a',\n     'A'),\n)\n"))
+    assert list(typescript_union_violations('export const pages = { a: A, b: B }\n'))
+    assert list(typescript_union_violations('export const pages = {\n  a: A, b: B,\n}\n'))
+    assert list(typescript_union_violations('export const pages = {\n  a:\n    A,\n}\n'))
+    assert list(typescript_union_violations('import {\n  a,\n} from "./a"\n'))
+    assert list(typescript_union_violations(
+        'import A from "./A";\nimport { keyGuide as aKeys } from "./A";\nimport type { T } from "@/t"\n'
+        '// 주석 { a: 1, b: 2 }\nexport const pages = {\n  a: A, // 꼬리 주석\n  b: { c: 1, d: 2 },\n} satisfies T\n')) == []
 
 
 def test_union_registries_keep_one_entry_per_line():
