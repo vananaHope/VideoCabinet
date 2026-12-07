@@ -4,7 +4,6 @@ import json
 import os
 from pathlib import Path
 import re
-from types import SimpleNamespace
 import shutil
 import subprocess
 import sys
@@ -89,8 +88,9 @@ def test_parallel_new_pages_merge_without_conflict(tmp_path):
 UNION_FILES = sorted(line.split()[0] for line in (ROOT / '.gitattributes').read_text(encoding='utf-8').splitlines()
                      if 'merge=union' in line.split())
 ONE_ENTRY = ('merge=union은 양쪽 브랜치의 줄을 그대로 합치므로 등록 항목은 한 줄에 하나만 둔다. '
-             '여러 줄 항목은 한 줄로 합치고, 한 줄에 모인 항목은 줄을 나누고, 마지막 항목 뒤에도 쉼표를 두고(없으면 양쪽 추가가 '
-             '합쳐질 때 구분자가 빠진다), 중복 키가 조용히 덮어써지는 dict는 튜플로 바꾼다.')
+             '여러 줄 항목은 한 줄로 합치고, 한 줄에 모인 항목은 줄을 나누고, 마지막 항목까지 항목마다 같은 줄 끝에 쉼표를 두고'
+             '(쉼표가 없거나 다음 줄로 떨어지면 양쪽 추가가 합쳐질 때 구분자가 빠진다), 중복 키가 조용히 덮어써지는 dict는 '
+             '튜플로 바꾼다.')
 
 
 def entry_violations(entries, opening, closing):
@@ -107,6 +107,15 @@ def entry_violations(entries, opening, closing):
 
 def python_union_violations(source):
     import ast
+    import io
+    import tokenize
+    lines = source.splitlines()
+    commas = [token.start for token in tokenize.generate_tokens(io.StringIO(source).readline)
+              if token.type == tokenize.OP and token.string == ',']
+
+    def position(lineno, byte_offset):
+        return lineno, len(lines[lineno - 1].encode('utf-8')[:byte_offset].decode('utf-8'))
+
     for node in ast.parse(source).body:
         if isinstance(node, (ast.Import, ast.ImportFrom)) and node.lineno != node.end_lineno:
             yield node.lineno, 'import가 여러 줄이다'
@@ -116,13 +125,14 @@ def python_union_violations(source):
         if isinstance(value, (ast.Tuple, ast.List, ast.Set)):
             entries = [set(range(element.lineno, element.end_lineno + 1)) for element in value.elts]
             yield from entry_violations(entries, value.lineno, value.end_lineno)
-            if value.elts:
-                last = value.elts[-1]
-                tail = ast.get_source_segment(source, SimpleNamespace(
-                    lineno=last.end_lineno, col_offset=last.end_col_offset,
-                    end_lineno=value.end_lineno, end_col_offset=value.end_col_offset))
-                if ',' not in re.sub(r'#[^\n]*', '', tail):
-                    yield last.lineno, '마지막 항목 뒤 쉼표가 없다'
+            container_end = position(value.end_lineno, value.end_col_offset)
+            for element in value.elts:
+                end = position(element.end_lineno, element.end_col_offset)
+                comma = next((comma for comma in commas if end <= comma < container_end), None)
+                if comma is None:
+                    yield element.lineno, '마지막 항목 뒤 쉼표가 없다'
+                elif comma[0] != element.end_lineno:
+                    yield comma[0], '항목을 닫는 쉼표가 항목과 다른 줄에 있다'
 
 
 TS_TOKEN = re.compile(r"""(?P<space>\s+)|(?P<comment>//[^\n]*|/\*.*?\*/)
@@ -163,6 +173,8 @@ def typescript_union_violations(source):
                 if depth == 0 and inner == closing:
                     break
                 if depth == 0 and inner == ',':
+                    if entry and max(entry) != inner_line:
+                        yield inner_line, '항목을 닫는 쉼표가 항목과 다른 줄에 있다'
                     entries.append(entry)
                     entry = set()
                     continue
@@ -191,6 +203,12 @@ def test_union_parsers_catch_entries_sharing_a_line_and_allow_normal_syntax():
     assert list(python_union_violations("TABS = (\n    A,\n    B  # 쉼표, 주석\n)\n"))
     assert list(python_union_violations("TABS: list = [\n    A,\n    B\n]\n"))
     assert list(python_union_violations("TABS = ()\nPAGES: list = []\n")) == []
+    assert list(python_union_violations("TABS = (\n    A\n    ,\n    B,\n)\n"))
+    assert list(python_union_violations("TABS = (\n    A,\n    ('b', '나')\n    ,\n)\n"))
+    assert list(python_union_violations("TABS = (\n    A  # 주석\n    ,\n)\n"))
+    assert list(python_union_violations("TABS = (\n    ('a', '가'),  # 주석, 쉼표\n    (B),\n)\n")) == []
+    assert list(typescript_union_violations('export const pages = {\n  a: A\n  ,\n  b: B,\n}\n'))
+    assert list(typescript_union_violations('export const pages = {\n  a: A,\n  b: B // 주석\n  ,\n}\n'))
     assert list(typescript_union_violations('export const pages = {}\nexport const keys = ({\n  a: A,\n})\n')) == []
     assert list(typescript_union_violations(
         'import A from "./A";\nimport { keyGuide as aKeys } from "./A";\nimport type { T } from "@/t"\n'

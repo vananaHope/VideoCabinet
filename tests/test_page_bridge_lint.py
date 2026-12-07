@@ -29,6 +29,15 @@ VIOLATIONS = {
     "const 문자열 키": HEADER + "export async function f() { const key = 'queue'; const b = await connectBridge(); return b[key] }\n",
     "순환 대입 뒤 다른 채널": HEADER + "export async function f() { let b = await connectBridge(); const c = b; b = c; return c.queue }\n",
     "모르는 계산 키": HEADER + "export async function f(key: string) { const b = await connectBridge(); return b[key] }\n",
+    "Promise 변수에 await 재대입": HEADER + "export async function f() { let b: any = connectBridge(); b = await b; return b.queue }\n",
+    "분기 한쪽의 묶음": HEADER + "export async function f(c: boolean) { let b: any = {}; if (c) b = await connectBridge(); return b.queue }\n",
+    "반복의 다음 바퀴": HEADER + "export async function f(xs: number[]) {\n"
+                     "  let b: any = {}; for (const x of xs) { void x; void b.queue; b = await connectBridge() } return xs\n}\n",
+    "try 도중의 묶음": HEADER + "export async function f(g: () => void) {\n"
+                    "  let b: any = {}\n  try { b = await connectBridge(); g(); b = {} } catch { return b.queue }\n  return b\n}\n",
+    "논리 대입": HEADER + "export async function f() { let b: any; b ??= await connectBridge(); return b.queue }\n",
+    "안쪽 함수의 대입": HEADER + "export async function f() {\n"
+                     "  let b: any = connectBridge(); const load = async () => { b = await b }; await load(); return b.queue\n}\n",
 }
 ALLOWED = {
     "자기 채널과 shell": HEADER + "export async function f() {\n"
@@ -42,6 +51,13 @@ ALLOWED = {
     "순환 대입": HEADER + "export async function f() { let b = await connectBridge(); const c = b; b = c; return [b.search, c.shell] }\n",
     "const 문자열 키(허용 채널)": HEADER + "export async function f() { const queue = 'shell'; const b = await connectBridge(); return b[queue] }\n",
     "Promise 변수의 자기 채널": HEADER + "export async function f() { const p = connectBridge(); return [(await p).search, await p.then(b => b.shell)] }\n",
+    "묶음을 일반 객체로 덮음": HEADER + "export async function f() { let b: any = await connectBridge(); b = { queue: 1 }; return b.queue }\n",
+    "두 분기 모두 덮음": HEADER + "export async function f(c: boolean) {\n"
+                     "  let b: any = await connectBridge(); if (c) b = { queue: 1 }; else b = { queue: 2 }; return b.queue\n}\n",
+    "catch 안에서 덮음": HEADER + "export async function f(g: () => void) {\n"
+                      "  let b: any = await connectBridge()\n  try { g() } catch { b = { queue: 1 }; return b.queue }\n  return b.shell\n}\n",
+    "try 앞에서 덮음": HEADER + "export async function f(g: () => void) {\n"
+                    "  let b: any = await connectBridge(); b = { queue: 1 }\n  try { g() } catch { return b.queue }\n  return b\n}\n",
 }
 
 
