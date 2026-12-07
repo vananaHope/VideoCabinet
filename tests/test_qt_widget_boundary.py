@@ -8,6 +8,8 @@ from PySide6.QtWidgets import QWidget
 
 SOURCE = Path(__file__).resolve().parents[1] / "src" / "my_video_manager"
 WIDGET_MODULES = ("PySide6.QtWidgets", "PySide6.QtWebEngineWidgets", "PySide6.QtQuickWidgets")
+WIDGET_PATH_DEPTH = 3
+LOOP_PASS_LIMIT = 100
 
 ALLOWED = {
     "ui.py": "셸 창",
@@ -29,6 +31,13 @@ ALLOWED = {
     "library_controls.py": "파일 선택",
     "web_backup.py": "파일 선택",
 }
+
+
+def attribute_path(owner, attr):
+    """`owner.attr`를 Qt 경로로 넓힌다. PySide6 밖이면 None, 위젯 클래스 이름 뒤로는 더 늘리지 않는다."""
+    if owner != "PySide6" and not owner.startswith("PySide6."):
+        return None
+    return owner if owner.count(".") + 1 >= WIDGET_PATH_DEPTH else f"{owner}.{attr}"
 
 
 def widget_class(dotted):
@@ -93,7 +102,8 @@ class WidgetUses(ast.NodeVisitor):
         if isinstance(expression, ast.Name):
             return self.scope.get(expression.id, NOTHING)
         if isinstance(expression, ast.Attribute):
-            return frozenset(f"{owner}.{expression.attr}" for owner in self.dotted(expression.value))
+            paths = (attribute_path(owner, expression.attr) for owner in self.dotted(expression.value))
+            return frozenset(path for path in paths if path)
         if isinstance(expression, ast.IfExp):
             return self.dotted(expression.body) | self.dotted(expression.orelse)
         if isinstance(expression, ast.BoolOp):
@@ -222,12 +232,14 @@ class WidgetUses(ast.NodeVisitor):
     def loop(self, start, node):
         """반복 본문은 0번 이상 돈다: 본문 어디서 묶인 대상이든 다음 바퀴의 시작에 닿을 때까지 넓힌다."""
         entry = dict(self.scope)
-        while True:
+        for _ in range(LOOP_PASS_LIMIT):
             _, seen = self.branch(entry, lambda: (start(), self.visit_all(node.body)))
             widened = merged(entry, seen)
             if widened == entry:
                 break
             entry = widened
+        else:
+            raise AssertionError(f"반복문 분석이 {LOOP_PASS_LIMIT}바퀴 안에 고정점에 닿지 않았다(줄 {node.lineno}).")
         orelse, _ = self.branch(entry, lambda: self.visit_all(node.orelse))
         self.commit(merged(entry, orelse))
 
@@ -412,6 +424,16 @@ def test_a_name_bound_differently_on_branches_keeps_every_target():
     assert uses(header + "factory = QDialog\nfactory = int\nfactory()\n") == []
     assert uses(header + "try:\n    load()\nexcept OSError:\n    factory = int\n    factory()\n") == []
     assert uses(header + "for factory in items:\n    factory()\n") == []
+
+
+def test_attribute_chains_walked_in_a_loop_stay_finite():
+    assert uses("from logging import root as logger\nwhile logger:\n    logger = logger.parent\n") == []
+    assert uses("""
+        from PySide6.QtWidgets import QDialog as node
+        while node:
+            node = node.parent.parent
+        node()
+        """) == [(5, "QDialog")]
 
 
 def test_functions_and_comprehensions_in_a_class_body_skip_class_names():
