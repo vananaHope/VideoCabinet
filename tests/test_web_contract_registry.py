@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import re
+from types import SimpleNamespace
 import shutil
 import subprocess
 import sys
@@ -114,6 +115,13 @@ def python_union_violations(source):
         if isinstance(value, (ast.Tuple, ast.List, ast.Set)):
             entries = [set(range(element.lineno, element.end_lineno + 1)) for element in value.elts]
             yield from entry_violations(entries, value.lineno, value.end_lineno)
+            if value.elts:
+                last = value.elts[-1]
+                tail = ast.get_source_segment(source, SimpleNamespace(
+                    lineno=last.end_lineno, col_offset=last.end_col_offset,
+                    end_lineno=value.end_lineno, end_col_offset=value.end_col_offset))
+                if ',' not in re.sub(r'#[^\n]*', '', tail):
+                    yield last.lineno, '마지막 항목 뒤 쉼표가 없다'
 
 
 TS_TOKEN = re.compile(r"""(?P<space>\s+)|(?P<comment>//[^\n]*|/\*.*?\*/)
@@ -144,7 +152,10 @@ def typescript_union_violations(source):
                 yield line, 'import가 여러 줄이다'
             index = end + 1
             continue
-        if text in ('{', '[') and index and tokens[index - 1][0] in ('=', 'default'):
+        before = index - 1
+        while before >= 0 and tokens[before][0] == '(':
+            before -= 1
+        if text in ('{', '[') and before >= 0 and tokens[before][0] in ('=', 'default'):
             closing, depth, entries, entry = {'{': '}', '[': ']'}[text], 0, [], set()
             for end in range(index + 1, len(tokens)):
                 inner, _, inner_line = tokens[end]
@@ -156,7 +167,9 @@ def typescript_union_violations(source):
                     continue
                 depth += (inner in ('{', '[', '(')) - (inner in ('}', ']', ')'))
                 entry.add(inner_line)
-            entries += [entry] if entry else []
+            if entry:
+                entries.append(entry)
+                yield min(entry), '마지막 항목 뒤 쉼표가 없다'
             yield from entry_violations(entries, line, tokens[end][2])
             index = end + 1
             continue
@@ -171,6 +184,13 @@ def test_union_parsers_catch_entries_sharing_a_line_and_allow_normal_syntax():
     assert list(typescript_union_violations('export const pages = {\n  a: A, b: B,\n}\n'))
     assert list(typescript_union_violations('export const pages = {\n  a:\n    A,\n}\n'))
     assert list(typescript_union_violations('import {\n  a,\n} from "./a"\n'))
+    assert list(typescript_union_violations('export const pages = ({ a: 1, b: 2 })\n'))
+    assert list(typescript_union_violations('export const pages = (\n  {\n    a: A,\n    b: B\n  }\n)\n'))
+    assert list(typescript_union_violations('export const pages = {\n  a: A,\n  b: B\n}\n'))
+    assert list(python_union_violations("TABS = (\n    A,\n    B  # 쉼표, 주석\n)\n"))
+    assert list(python_union_violations("TABS: list = [\n    A,\n    B\n]\n"))
+    assert list(python_union_violations("TABS = ()\nPAGES: list = []\n")) == []
+    assert list(typescript_union_violations('export const pages = {}\nexport const keys = ({\n  a: A,\n})\n')) == []
     assert list(typescript_union_violations(
         'import A from "./A";\nimport { keyGuide as aKeys } from "./A";\nimport type { T } from "@/t"\n'
         '// 주석 { a: 1, b: 2 }\nexport const pages = {\n  a: A, // 꼬리 주석\n  b: { c: 1, d: 2 },\n} satisfies T\n')) == []
