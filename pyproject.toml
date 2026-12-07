@@ -37,6 +37,7 @@ my_video_manager = ["web_tokens.json", "app.ico", "tray.ico", "web/*", "web/asse
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+empty_parameter_set_mark = "fail_at_collect"
 
 [tool.uv]
 # check_bundle.py(PyAV 17.1.0/FFmpeg 8.1.1)·bundle_licenses.py(tokenizers 0.23.3)와

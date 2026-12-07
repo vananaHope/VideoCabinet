@@ -82,3 +82,49 @@ def test_parallel_new_pages_merge_without_conflict(tmp_path):
     assert Path(module).is_relative_to(repo)
     assert names == [contract.name for contract in CONTRACTS] + ['alpha', 'beta']
     assert tabs == [tab for tab, _ in TABS] + ['alpha', 'beta']
+
+
+UNION_FILES = sorted(line.split()[0] for line in (ROOT / '.gitattributes').read_text(encoding='utf-8').splitlines()
+                     if 'merge=union' in line.split())
+ONE_ENTRY = ('merge=union은 양쪽 브랜치의 줄을 그대로 합치므로 등록 항목은 한 줄에 하나만 둔다. '
+             '여러 줄 항목은 한 줄로 합치고, 중복 키가 조용히 덮어써지는 dict는 튜플로 바꾼다.')
+
+
+def python_union_violations(source):
+    import ast
+    tree = ast.parse(source)
+    for node in tree.body:
+        if isinstance(node, (ast.Import, ast.ImportFrom)) and node.lineno != node.end_lineno:
+            yield node.lineno, 'import가 여러 줄이다'
+        if isinstance(node, ast.Assign) and isinstance(node.value, ast.Dict):
+            yield node.lineno, 'dict 등록부다'
+        if isinstance(node, ast.Assign) and isinstance(node.value, (ast.Tuple, ast.List)):
+            lines = [element.lineno for element in node.value.elts]
+            for element in node.value.elts:
+                if element.lineno != element.end_lineno or lines.count(element.lineno) > 1 \
+                        or element.lineno in (node.value.lineno, node.value.end_lineno):
+                    yield element.lineno, '항목이 자기 줄 하나에 있지 않다'
+
+
+def typescript_union_violations(source):
+    import re
+    inside = False
+    for number, line in enumerate(source.splitlines(), 1):
+        if line.startswith('import') and not re.fullmatch(r'import .+ from ["\'][^"\']+["\']', line):
+            yield number, 'import가 여러 줄이다'
+        if inside and line.startswith('}'):
+            inside = False
+        elif inside and not re.fullmatch(r'\s+[\w$]+: [\w$.]+,', line):
+            yield number, '항목이 `이름: 값,` 한 줄이 아니다'
+        if re.search(r'= \{$', line):
+            inside = True
+
+
+def test_union_registries_keep_one_entry_per_line():
+    assert UNION_FILES
+    violations = []
+    for name in UNION_FILES:
+        source = (ROOT / name).read_text(encoding='utf-8')
+        found = python_union_violations(source) if name.endswith('.py') else typescript_union_violations(source)
+        violations += [f'{name}:{line} {reason}' for line, reason in found]
+    assert not violations, f'{violations}. {ONE_ENTRY}'
