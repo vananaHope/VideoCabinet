@@ -30,11 +30,10 @@ vstack 플러그인의 관리자와 맡기기(`v-mode`), 지휘(`orchestrate-iss
 
 ## 구현 제약
 
-- 기술 스택은 ADR-0001 그대로(Python + PySide6 + mpv). 화면은 ADR-0004의 단일 웹 셸이고, 재생·트레이·공용 네이티브 경고만 Qt로 남긴다.
+- 기술 스택은 ADR-0001 그대로(Python + PySide6 + mpv). 화면은 ADR-0004의 단일 웹 셸이다.
 - 도메인 규칙은 앱 코어에, 외부 세계(미디어 정보, 받아쓰기, 번역, 시계)는 주입 가능한 어댑터로 둔다.
 - 코드의 도메인 이름은 `GLOSSARY.md` 용어의 영어 표기를 쓴다. 용어집에 없는 도메인 개념을 새로 만들어야 하면 완료 보고에 적는다.
 - 테스트는 앱 코어의 공개 동작(또는 떼어낸 순수 함수)만 검증한다. 내부 테이블이나 private 함수에 묶지 않는다.
-- 브리지 계약을 바꾸면 `scripts/generate_web_types.py`로 타입을 생성한다.
 
 ## 환경 준비
 
@@ -43,9 +42,8 @@ vstack 플러그인의 관리자와 맡기기(`v-mode`), 지휘(`orchestrate-iss
 ## 테스트
 
 - 관련 테스트만 `pytest -n auto`로 돌린다. 예: `pytest -n auto tests/test_<영역>*.py -q`
-- `frontend/`를 바꿨으면 그 폴더에서 `npm run lint`, `npm run typecheck`, `npm run build`
 - 전체 테스트(관리자가 Release 직전 `main`에서 한 번): `pytest -n auto`
-- PR마다 GitHub Actions **Windows tests**(Windows 러너에서 전체 pytest를 10개 조각으로 실행, 문서만 바뀐 PR은 건너뜀)와 **Frontend checks**(`frontend/` 변경 시 `npm run lint`·`typecheck`)가 돈다(모두 필수 체크 아님). 실창 검사와 CUDA는 여기서 확인되지 않는다(`docs/development.md`의 CI 절).
+- PR CI(**Windows tests**, **Frontend checks**)는 필수 체크가 아니다. 실창 검사와 CUDA는 CI에서 확인되지 않는다.
 
 ## UI 작업
 
@@ -97,7 +95,6 @@ vstack 플러그인의 관리자와 맡기기(`v-mode`), 지휘(`orchestrate-iss
 ## 추가 완료 조건
 
 웹 UI 이슈(ADR-0004):
-- `npm run lint`(@shadcn/lint 6규칙, 인라인 비활성 금지), `typecheck`, `build`가 통과해야 한다.
 - 기본 창 1100×720의 웹 화면 스크린샷을 남긴다(`scripts/check_web_*.py --offscreen`). 이전 명세나 이슈 본문에 "Qt 대비 스크린샷"이 있어도 #55 병합 뒤로는 비교할 Qt 화면이 없으므로 웹 화면만 찍으면 충족이다.
 - 데이터 개수별(0·적음·최대·긴 텍스트) 배치를 확인한다. lint는 배치와 정보 밀도를 막지 못한다(#43에서 확인).
 

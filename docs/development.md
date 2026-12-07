@@ -10,24 +10,6 @@
 | [사용 설명서](user-guide.md) | 사용자가 보는 기능과 동작 |
 | [GLOSSARY.md](../GLOSSARY.md) · [docs/adr/](adr/) | 도메인 용어 · 설계 결정 기록 |
 
-## 자주 쓰는 명령
-
-| 할 일 | 명령 |
-|---|---|
-| 실행 | `.venv/Scripts/python -m my_video_manager` |
-| 웹 개발 서버로 실행 | `npm --prefix frontend run dev` 뒤 `$env:MVM_WEB_DEV_URL='http://127.0.0.1:5173/'`로 실행 |
-| 테스트 | `.venv/Scripts/python -m pytest -n auto` |
-| 웹 검사 | `npm --prefix frontend run lint` · `typecheck` · `build` |
-| 브리지 타입 생성 | `.venv/Scripts/python scripts/generate_web_types.py`(검사만: `--check`) |
-| 설치 파일 빌드 | `powershell -ExecutionPolicy Bypass -File scripts/build.ps1` |
-| Release 발행 | 버전 범프 PR 머지 후 `vX.Y.Z` 태그 푸시(GitHub Actions `Release` 워크플로우, 비상 로컬: `scripts/release.ps1 -Version x.y.z`) |
-
-## 완료 조건
-
-- `frontend/`를 바꾸면 lint·typecheck·build가 모두 통과해야 합니다.
-- 브리지 계약을 바꾸면 타입을 생성하고 pytest를 돌립니다.
-- 화면은 `scripts/check_web_*.py --offscreen`으로 1100×720을 확인합니다.
-
 ## 환경 준비
 
 Windows x64, **64비트 Python 3.10 이상**(고정 기준: `.python-version`의 `3.10.11`), **Node.js 22.12 이상**, `winget`, 인터넷 연결이 필요합니다.
@@ -40,22 +22,13 @@ Node는 [공식 다운로드](https://nodejs.org/en/download)에서 22 LTS 이�
 powershell -ExecutionPolicy Bypass -File scripts/setup.ps1
 ```
 
-스크립트는 `.python-version`(`3.10.11`)을 기준으로 `uv venv`로 worktree별 `.venv`를 만들고
-`uv sync --frozen --inexact --python 3.10.11 --link-mode hardlink --extra dev --extra cuda`로 `uv.lock`에 잠긴 패키지를 사용자 uv 캐시에서 하드링크합니다.
-`uv`는 기본 설정에서 uv 관리 `3.10.11` 배포본을 우선 내려받아 개발·테스트 환경을 맞춥니다. 비상 로컬 릴리스에서 CI와 동일한 `runtime_fingerprint`를 내려면 공식 python.org `3.10.11`을 설치한 뒤 `--python-preference only-system` 또는 해당 `python.exe` 경로를 명시해 `.venv`를 준비해야 합니다([릴리스 문서](release.md#비상용-로컬-scriptsreleaseps1) 참고).
-이미 `3.10.11` `.venv`가 있는 상태에서 `setup.ps1`을 다시 실행하면 `--inexact` 덕분에 별도로 추가한 `build` extra 등이 유지되지만, 기존 `.venv`가 다른 Python 버전(예: `3.10.6`)이었다면 `uv sync`가 `.venv`를 `3.10.11`로 교체하므로 필요 시 `uv sync --frozen --inexact --python 3.10.11 --link-mode hardlink --extra build`로 `build` extra를 다시 설치합니다.
 의존성이나 버전을 바꿨으면 `uv lock`으로 `uv.lock`을 함께 갱신합니다.
-`uv`가 없으면 winget의 `astral-sh.uv` **0.8.15**(2025-09-03 출시)를 설치합니다.
-이미 설치된 uv는 그대로 사용합니다. 캐시와 worktree가 다른 드라이브에 있는 등 하드링크가
-불가능하면 uv가 경고를 출력하고 복사로 전환합니다. 하드링크된 `.venv` 패키지 파일을
-직접 수정하지 마세요. 의존성 변경은 각 worktree에서 uv로 설치합니다. 이어서 `frontend/`에서
-`npm ci`, lint, 타입 검사, 빌드를 실행합니다. PySide6 6.10.2에 WebEngine과 WebChannel이 포함돼 있습니다.
-FFmpeg가 없으면 winget의 `Gyan.FFmpeg` **9.0.2**를 설치하며,
-7-Zip이 없으면 `7zip.7zip` **26.04**를 설치합니다(관리자 권한 확인이 표시될 수 있습니다).
+하드링크된 `.venv` 패키지 파일을 직접 수정하지 말고, 의존성 변경은 각 worktree에서 uv로 설치합니다.
+기존 `.venv`가 다른 Python 버전(예: `3.10.6`)이었다면 `uv sync`가 `.venv`를 `3.10.11`로 교체하므로 필요 시 `uv sync --frozen --inexact --python 3.10.11 --link-mode hardlink --extra build`로 `build` extra를 다시 설치합니다.
+비상 로컬 릴리스에서 CI와 동일한 `runtime_fingerprint`를 내려면 공식 python.org `3.10.11`을 설치한 뒤 `--python-preference only-system` 또는 해당 `python.exe` 경로를 명시해 `.venv`를 준비해야 합니다([릴리스 문서](release.md#비상용-로컬-scriptsreleaseps1) 참고).
 FFmpeg를 이미 별도로 설치했다면 `-SkipFFmpeg`를 붙일 수 있습니다.
 winget 설치 후 기존 bash에서 `uv: command not found`가 나오면 IDE와 터미널을 다시 열어
 사용자 PATH를 반영하세요. PowerShell의 `Get-Command uv`로 위치를 확인할 수 있습니다.
-마지막으로 libmpv를 준비하고 FFmpeg·CUDA를 확인한 뒤 `pytest -n auto`로 테스트를 병렬 실행합니다.
 
 화면 자막은 Windows 내장 OCR을 사용합니다. Windows에만 설치되는 pywinrt 3.2.1의
 `winrt-runtime` 및 `Windows.Media.Ocr`, `Windows.Graphics.Imaging`,
@@ -133,35 +106,15 @@ Qt는 주 창이 숨거나 최소화된 동안에도 모달 열림·닫힘을 �
 
 ## CI
 
-`.github/workflows/windows-tests.yml`(**Windows tests**)은 PR과 `main` push마다 GitHub 호스팅 Windows 러너(Python `3.10.11`, `uv.lock` 기반 `uv sync --frozen`)에서
-Windows 전용 테스트를 포함한 전체 pytest를 돌립니다. 수동 실행(`workflow_dispatch`)과 릴리스 워크플로우의 재사용 호출(`workflow_call`)도 지원합니다.
-`docs/`, `*.md`, `LICENSE*`만 바꾼 변경은 건너뛰며, 같은 PR에 새 커밋이 오면 이전 실행을 취소합니다. 필수 체크는 아닙니다.
-
-- 전체를 한 러너에서 돌리면 오래 걸려 10개 조각으로 나눠 동시에 돌립니다. 조각은 `MVM_TEST_SHARD=i/n`
-  (예: `3/10`)으로 고르며, `tests/conftest.py`의 수집 훅이 수집한 테스트 가운데 i번째 조각만 남깁니다.
-  하위 pytest에는 물려주지 않습니다. 로컬에서도 같은 값으로 한 조각만 재현할 수 있습니다.
-- 러너(4 vCPU)에서 작업자를 4개 띄우면 Qt 대기 시간이 초과돼 조각마다 `-n 2`로 돌립니다.
-- CI에서만 `pytest-timeout`을 설치해 5분(`--timeout=300`) 넘게 멈춘 테스트를 이름과 스택과 함께 실패로 남깁니다.
-- FFmpeg는 choco로 설치하되 shim이 아닌 패키지 안의 실제 `ffmpeg.exe` 폴더를 PATH 맨 앞에 둡니다.
-  shim만 종료되면 자식 ffmpeg가 파이프를 쥔 채 남아 프로세스 정리 테스트가 멈춥니다.
-- 실창 검사(`MVM_REAL_WINDOW_TESTS`)와 CUDA는 러너에서 확인할 수 없어 로컬 Windows에서 확인합니다.
-- 조각별 JUnit 결과(`pytest-results-<조각>`)를 7일 동안 Actions 산출물로 남깁니다.
-
-`.github/workflows/frontend.yml`(**Frontend checks**)은 `frontend/`가 바뀐 PR과 `main` push 때 Linux 러너에서 `npm run lint`와 `npm run typecheck`를 돌립니다(빌드는 Windows tests가 테스트 준비로 합니다).
-
-`.github/workflows/release.yml`(**Release**)은 `v*.*.*` 태그 푸시와 수동 `workflow_dispatch`(`dry_run` 기본 `true`)를 지원하며, 사전 검증·`frontend` 검사·`Windows tests`(`workflow_call`)·Windows 설치 파일 빌드·`test_patch_installer.py` 실설치 회귀 검증·Ed25519 서명·Draft GitHub Release 생성을 수행합니다. 자세한 절차와 `release` Environment/Secrets 설정은 [릴리스 문서](release.md#새-버전-올리기)를 보세요.
-
-테스트는 `tests/conftest.py`의 autouse 픽스처가 테스트에서 여는 SQLite 연결에 `PRAGMA synchronous = OFF`를 걸어
-디스크 동기화를 끕니다. 잠금 중이거나 DB가 아닌 파일이면 그 연결만 기본 동기화로 둡니다. 앱 코드의 설정은 바꾸지 않습니다.
+PR과 `main` push마다 **Windows tests**(`.github/workflows/windows-tests.yml`, 전체 pytest)와 **Frontend checks**(`.github/workflows/frontend.yml`)가 돕니다. 필수 체크는 아닙니다.
+실창 검사(`MVM_REAL_WINDOW_TESTS`)와 CUDA는 러너에서 확인할 수 없어 로컬 Windows에서 확인합니다.
+Windows tests의 한 조각은 로컬에서도 같은 `MVM_TEST_SHARD=i/n`(예: `3/10`) 값으로 재현할 수 있습니다.
 
 Claude Code 클라우드(Linux) 세션은 `.claude/hooks/session-start.sh`가 Qt 시스템 라이브러리, Python 3.10 `.venv`,
 웹 빌드를 준비하므로 바로 `pytest -n auto`와 `frontend/` 검사를 돌릴 수 있습니다.
 Linux에서도 DPAPI·폴더 순회 순서 등은 `tests/conftest.py`의 대체 픽스처(`portable_dpapi`, `name_ordered_scandir`)로 돌지만,
 웹 셸(Linux offscreen에서 PySide6가 세그폴트), 실제 Windows ACL·DPAPI·파일 잠금·DLL 탐색, Windows OCR 등을 쓰는 테스트는 건너뜁니다.
 그 테스트는 위 Windows tests 체크나 로컬 Windows에서 확인합니다.
-
-GitHub Actions에는 이 밖에 Claude 워크플로 두 개가 있습니다. `claude.yml`은 저장소 소유자·멤버·협업자가 쓴 글의
-`@claude` 멘션에만 반응하고, `claude-code-review.yml`은 외부 포크에서 온 PR을 건너뜁니다.
 
 ## 웹 빌드와 개발 서버
 
@@ -245,7 +198,6 @@ TanStack Virtual은 행 단위 가상화·overscan·scrollToIndex를 제공하�
    새 탭이면 `web_tabs.py`의 `TABS`에도 `('search', '검색'),` 한 줄을 추가합니다. 모든 탭은 웹 컨트롤러로 등록합니다.
 4. 새 `frontend/src/pages/SearchPage.tsx`를 작성합니다. `connectBridge()`에서
    `{ search, shell }`을 받아 생성된 공개 메서드만 사용하고, 효과를 정리할 때 신호 구독을 해제합니다.
-   페이지 사이 브리지 호출은 공통 `shell` 외에는 하지 않습니다.
    페이지는 숨겨져도 마운트를 유지하므로 선택·검색어·스크롤을 보존할 수 있습니다. 숨긴 페이지가 잃는 안쪽 스크롤 위치는
    셸이 탭을 떠날 때 저장했다가 다시 보일 때 되살립니다. 상태 메시지는 `useGenerationGuard()`(`@/lib/generation`)가 돌려주는
    함수로 거르고(반영할 메시지면 참), 밀어 보내는 신호와 요청 응답에 같은 가드를 씁니다. 세대는 메시지가 담은 상태마다
@@ -260,16 +212,7 @@ TanStack Virtual은 행 단위 가상화·overscan·scrollToIndex를 제공하�
    스크린샷은 `--offscreen`으로 찍고, 실창 입력 검사는 `--no-screenshots`로 캡처 없이 실행할 수 있습니다.
 
 호스트·생성기·`App.tsx`·`bridge.ts`·`ui.py`는 새 페이지 때문에 고칠 필요가 없습니다.
-채널 이름은 `TABS`의 `library`, `recommend`, `reel`, `search`, `queue`, `statistics`, `folders`, `settings`와 같고,
-공통 객체만 `shell`입니다. 통계 페이지도 같은 등록부를 사용합니다.
-`tests/test_web_generator.py`는 예시 계약을 앞·중간·뒤에 추가해도 기존 페이지 출력이 그대로인지,
-`tests/test_web_pages.py`는 새 컨트롤러의 브리지·갱신·포커스 연결과 양쪽 등록부 일치를 확인합니다.
-탭 누락·중복은 Qt 시작 또는 테스트에서 실패합니다. 웹 등록부 오타는 typecheck가, Python 등록부와의 누락·불일치는 계약 테스트가 검출합니다.
-추가만 하는 네 파일, 곧 Python·웹 페이지 등록부(`web_page_registry.py`, `pages/index.ts`)와
-계약 조립 지점(`web_contract.py`)·탭 목록(`web_tabs.py`)에는 `.gitattributes`의 `merge=union`을 적용해
-양쪽 추가 줄을 합칩니다. `tests/test_web_contract_registry.py`가 임시 저장소에서 두 브랜치의 새 계약을 병합해 이를 확인합니다.
-union 병합은 충돌 없이 양쪽 줄을 모두 남기므로 이 네 파일에서는 등록 항목을 한 줄에 하나만 두고,
-dict처럼 중복 키가 조용히 덮어써지거나 여러 줄 항목이 섞일 수 있는 구조를 두지 않습니다.
+추가만 하는 네 등록부(`web_page_registry.py`, `pages/index.ts`, `web_contract.py`, `web_tabs.py`)는 `.gitattributes`의 `merge=union`으로 양쪽 추가 줄을 합칩니다.
 union은 서로 다른 항목을 추가할 때 쓰는 규칙입니다.
 두 브랜치가 같은 기존 줄을 고치거나 한쪽이 기존 줄을 지우거나 순서를 바꾸면 Git이 충돌 표시 없이 양쪽 줄을 남겨 삭제가 되살아나거나 중복이 생길 수 있으므로, 병합 뒤 해당 파일의 최종 목록을 직접 확인해 하나로 정리하고 생성기·관련 테스트를 다시 실행합니다.
 새 항목끼리의 순서는 병합 순서에 따라 정해지므로 탭 순서(`Ctrl+숫자` 단축키)가 중요하면 병합 뒤 확인합니다.

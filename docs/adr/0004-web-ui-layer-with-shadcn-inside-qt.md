@@ -7,10 +7,8 @@
 - 웹 UI는 `QWebChannel`로 앱 코어의 공개 메서드만 호출한다.
 - 재생 화면은 HEVC·AC3·DTS를 재생해야 하므로 지금처럼 네이티브 mpv 위젯을 쓰고, 웹 화면과 바꿔 보여 준다.
 
-디자인이 깨지는 것을 막기 위해 `@shadcn/lint`의 규칙 6개를 모두 오류로 켠다.
+디자인이 깨지는 것을 막기 위해 `@shadcn/lint`의 규칙 6개를 모두 오류로 켠다(`frontend/eslint.config.mjs`).
 
-- `no-restyle`, `no-raw-colors`, `no-arbitrary-values`, `no-inline-styles`, `no-unknown-classes`, `require-static-classes`
-- 웹 UI 변경은 lint·타입 검사·빌드를 통과해야 완료로 본다.
 - 색·간격·둥글기는 테마 토큰으로만 정한다. 특별한 모양은 사용하는 곳에서 덮어쓰지 않고, 변형(variant)을 가진 전용 컴포넌트로 만든다.
 
 빌드한 웹 파일은 앱과 함께 배포하며, 실행 중 네트워크나 CDN에 기대지 않는다. 독립 실행 파일 빌드는 이 결정을 전제로 따로 정한다.
