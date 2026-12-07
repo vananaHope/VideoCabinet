@@ -89,7 +89,8 @@ def test_parallel_new_pages_merge_without_conflict(tmp_path):
 UNION_FILES = sorted(line.split()[0] for line in (ROOT / '.gitattributes').read_text(encoding='utf-8').splitlines()
                      if 'merge=union' in line.split())
 ONE_ENTRY = ('merge=union은 양쪽 브랜치의 줄을 그대로 합치므로 등록 항목은 한 줄에 하나만 둔다. '
-             '여러 줄 항목은 한 줄로 합치고, 한 줄에 모인 항목은 줄을 나누고, 중복 키가 조용히 덮어써지는 dict는 튜플로 바꾼다.')
+             '여러 줄 항목은 한 줄로 합치고, 한 줄에 모인 항목은 줄을 나누고, 마지막 항목 뒤에도 쉼표를 두고(없으면 양쪽 추가가 '
+             '합쳐질 때 구분자가 빠진다), 중복 키가 조용히 덮어써지는 dict는 튜플로 바꾼다.')
 
 
 def entry_violations(entries, opening, closing):
