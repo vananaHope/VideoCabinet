@@ -16,7 +16,9 @@ from my_video_manager.translation_cli import (
 )
 from test_translation import setup, source
 from test_transcription import assert_processes_exited, wait_file
-from antigravity_failure_cases import CASES
+from antigravity_failure_cases import (
+    CASES, EXECUTOR_MODEL_ERROR, OBSERVED, SAMPLE_ORIGINS, SYNTHETIC, validate_case_origins,
+)
 
 
 LINES = (TranscriptLine("one", 0, 1, "Hello"), TranscriptLine("two", 1, 2, "World"))
@@ -71,16 +73,41 @@ def test_failure_classifier(output, expected):
     assert classify_cli_failure(output) == expected
 
 
-@pytest.mark.parametrize("output,model,expected,_shared", CASES, ids=[f"{i:02d}" for i in range(len(CASES))])
-def test_antigravity_failure_classifier_table(output, model, expected, _shared):
+def test_antigravity_failure_cases_have_valid_origins():
+    validate_case_origins(CASES)
+    observed = [(output, model) for output, model, _, _, origin in CASES if origin == OBSERVED]
+    assert (EXECUTOR_MODEL_ERROR, "") in observed
+    assert any(origin == SYNTHETIC for _, _, _, _, origin in CASES)
+
+
+@pytest.mark.parametrize("bad_cases", [
+    (),
+    (("UNAVAILABLE (code 503): overloaded", "gemini-4-neon-high", "other", "configuration"),),
+    (("UNAVAILABLE (code 503): overloaded", "gemini-4-neon-high", "other", "configuration", ""),),
+    (("UNAVAILABLE (code 503): overloaded", "gemini-4-neon-high", "other", "configuration", None),),
+    (("UNAVAILABLE (code 503): overloaded", "gemini-4-neon-high", "other", "configuration", "   "),),
+    (("UNAVAILABLE (code 503): overloaded", "gemini-4-neon-high", "other", "configuration", "unknown"),),
+    (("UNAVAILABLE (code 503): overloaded", "gemini-4-neon-high", "other", "configuration", "OBSERVED"),),
+    (("UNAVAILABLE (code 503): overloaded", "gemini-4-neon-high", "other", "configuration", True),),
+    (("UNAVAILABLE (code 503): overloaded", "gemini-4-neon-high", "other", "configuration", OBSERVED, "extra"),),
+    (["UNAVAILABLE (code 503): overloaded", "gemini-4-neon-high", "other", "configuration", OBSERVED],),
+])
+def test_antigravity_failure_case_validator_rejects_missing_or_invalid_origin(bad_cases):
+    with pytest.raises(ValueError):
+        validate_case_origins(bad_cases)
+
+
+@pytest.mark.parametrize("output,model,expected,_shared,origin", CASES, ids=[f"{i:02d}" for i in range(len(CASES))])
+def test_antigravity_failure_classifier_table(output, model, expected, _shared, origin):
+    assert isinstance(origin, str) and origin in SAMPLE_ORIGINS
     assert classify_cli_failure(output, cli="antigravity", model=model) == expected
 
 
 @pytest.mark.parametrize("cli", [None, "codex", "claude", "opencode_go"])
 def test_existing_providers_classify_table_inputs_like_base(cli):
     # model 인자는 antigravity에서만 쓰이고, 다른 공급자는 base(72b3b2b)와 같은 분류를 유지한다.
-    got = [classify_cli_failure(output, cli=cli, model=model) for output, model, _, _ in CASES]
-    assert got == [shared for _, _, _, shared in CASES]
+    got = [classify_cli_failure(output, cli=cli, model=model) for output, model, _, _, _ in CASES]
+    assert got == [shared for _, _, _, shared, _ in CASES]
 
 
 def test_antigravity_masks_only_the_model_the_app_passed():
