@@ -135,7 +135,10 @@ class PreviewCache:
                     archive.writestr(f'{index}.jpg', images[times[index]])
             _replace(temporary, target)
         finally:
-            temporary.unlink(missing_ok=True)
+            try:
+                temporary.unlink(missing_ok=True)
+            except OSError:
+                pass  # 지우지 못한 임시 파일이 원래 저장 오류(시도 횟수 포함)를 덮지 않게 한다.
         kept = keep()
         if kept is not None:
             self.prune(keep={target, *(self.path(fingerprint) for fingerprint in kept)})
@@ -295,22 +298,21 @@ class SeekPreviews:
             missing = [seconds for seconds in coarse_first(times) if seconds not in images]
             if not missing:
                 return
-            # since_save: 지난 저장 시도 뒤 새 장면 수(저장 주기). saved: 메모리의 장면이 모두 저장분에 들어 있는가.
-            # 저장이 실패해도 주기는 다시 세고, 빠진 장면은 다음 저장이나 마지막 저장에 함께 들어간다.
-            since_save, saved = 0, True
+            # attempted: 마지막으로 저장을 시도한(또는 읽어 온) 장면 수. 장면은 늘기만 하므로 수가 같으면 같은 묶음이다.
+            # 저장이 실패해도 같은 묶음을 곧바로 다시 쓰지 않고, 빠진 장면은 다음 저장이나 마지막 저장에 함께 들어간다.
+            attempted = len(images)
             try:
                 for seconds, image in capture(path, missing, size=PREVIEW_SIZE, cancellation=cancellation):
                     if cancellation.is_set() or not self._add(preparation, {seconds: image}):
                         return
                     images[seconds] = image
-                    since_save += 1
-                    saved = False
-                    if since_save >= PREVIEW_SAVE_EVERY:
-                        saved = self._save(fingerprint, times, images)
-                        since_save = 0
+                    # 모두 모인 묶음은 아래 마지막 저장이 한 번만 쓴다.
+                    if len(images) - attempted >= PREVIEW_SAVE_EVERY and len(images) < len(times):
+                        self._save(fingerprint, times, images)
+                        attempted = len(images)
             finally:
-                # 취소·실패로 멈춰도 만든 만큼 남겨 다음에 이어서 채운다.
-                if not saved:
+                # 마치거나 취소·실패로 멈춰도 만든 만큼 남겨 다음에 이어서 채운다.
+                if len(images) != attempted:
                     self._save(fingerprint, times, images)
         except (OSError, ValueError, RuntimeError) as error:
             if not cancellation.is_set():

@@ -484,6 +484,16 @@ def temporary_files(core):
     return list((core.database.parent / 'previews').glob('*.tmp'))
 
 
+def preparing():
+    """살아 있는 장면 준비 스레드. 마지막 저장까지 끝나야 사라진다."""
+    import threading
+    return {thread for thread in threading.enumerate() if thread.name == 'seek-preview'}
+
+
+def save_failures(caplog):
+    return [record.getMessage() for record in caplog.records if '저장분을 쓰지 못함' in record.getMessage()]
+
+
 def test_briefly_locked_saved_file_still_keeps_every_frame(core, media, monkeypatch):
     """대상 파일이 저장할 때마다 처음 몇 번은 접근 거부를 내다가 풀려도, 마지막 저장까지 남아 다음 재생에 모두 쓴다."""
     attempts = []
@@ -511,19 +521,24 @@ def test_long_lock_gives_up_saving_but_preparation_and_playback_finish(core, med
     lock_saved_file(monkeypatch, lambda target: True)
     caplog.set_level(logging.INFO, logger='my_video_manager.seek_preview')
     video = ids(core)['a.mkv']
+    running = preparing()
     core.switch_to(video)
     wait_until(lambda: complete(core, video))
+    wait_until(lambda: not preparing() - running)
     assert image(core, video, 49.9) == 'a.mkv@49.5'
-    wait_until(lambda: any(re.search(r'\d+번 시도', record.getMessage()) for record in caplog.records)
-               and not temporary_files(core))
+    # 장면이 늘어난 묶음(20·40·60·80장, 마지막 100장)마다 한 번씩 포기하고, 같은 묶음을 거듭 쓰지 않는다.
+    failures = save_failures(caplog)
+    assert len(failures) == 5 and all(re.search(r'\d+번 시도', message) for message in failures), failures
+    assert not temporary_files(core)
     core.end_playback()
     assert not saved_path(core, video).exists()
     assert not temporary_files(core)
 
 
-def test_other_save_errors_are_not_retried(core, media, monkeypatch):
+def test_other_save_errors_are_not_retried(core, media, monkeypatch, caplog):
     """디스크 부족 같은 오류는 기다리지 않고 바로 포기한다. 다시 시도하면 첫 저장에서 장면 준비가 한참 멈춘다."""
     import errno
+    import logging
     from my_video_manager import seek_preview
     monkeypatch.setattr(seek_preview, 'PREVIEW_SAVE_RETRY_DELAY', 30)
     original = Path.replace
@@ -533,12 +548,16 @@ def test_other_save_errors_are_not_retried(core, media, monkeypatch):
             raise OSError(errno.ENOSPC, 'No space left on device')
         return original(self, target)
     monkeypatch.setattr(Path, 'replace', full_disk)
+    caplog.set_level(logging.INFO, logger='my_video_manager.seek_preview')
     video = ids(core)['a.mkv']
+    running = preparing()
     core.switch_to(video)
     wait_until(lambda: complete(core, video))
-    core.end_playback()
-    wait_until(lambda: not temporary_files(core))
+    wait_until(lambda: not preparing() - running)
+    assert len(save_failures(caplog)) == 5
+    assert not temporary_files(core)
     assert not saved_path(core, video).exists()
+    core.end_playback()
 
 
 def test_waiting_for_a_lock_on_stop_never_holds_up_playback(core, media, monkeypatch):
@@ -568,15 +587,21 @@ def test_waiting_for_a_lock_on_stop_never_holds_up_playback(core, media, monkeyp
             return True
         return False
     lock_saved_file(monkeypatch, locked_on_final_save)
-    core.switch_to(a)
-    wait_until(lambda: sum(image(core, a, t) is not None for t in preview_times(100)) >= 30
-               and saved_ready(core, a) == 20)
+    running = preparing()
+    try:
+        core.switch_to(a)
+        wait_until(lambda: sum(image(core, a, t) == f'a.mkv@{t:g}' for t in preview_times(100)) == 30
+                   and saved_ready(core, a) == 20)
+        core.end_playback()
+        assert entered.wait(5)
+        started = time.monotonic()
+        core.switch_to(b)
+        wait_until(lambda: complete(core, b))
+        assert image(core, b, 10.2) == 'b.mkv@10.5'
+        assert time.monotonic() - started < 4
+    finally:
+        release.set()
+    wait_until(lambda: not preparing() - running)
+    assert saved_ready(core, a) == 30
+    assert saved_ready(core, b) == 100
     core.end_playback()
-    assert entered.wait(5)
-    started = time.monotonic()
-    core.switch_to(b)
-    wait_until(lambda: complete(core, b))
-    assert image(core, b, 10.2) == 'b.mkv@10.5'
-    assert time.monotonic() - started < 4
-    release.set()
-    wait_until(lambda: saved_ready(core, a) == 30)
