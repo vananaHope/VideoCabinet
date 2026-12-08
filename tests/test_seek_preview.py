@@ -463,3 +463,244 @@ def test_video_still_checking_its_file_keeps_its_saved_frames(core, media, monke
     checked.set()
     wait_until(lambda: complete(core, b))
     assert media.calls == ['b.mkv', 'a.mkv']
+
+
+def saved_path(core, video):
+    return core.database.parent / 'previews' / (core.video(video).fingerprint.split(':')[-1] + '.preview.zip')
+
+
+def lock_saved_file(monkeypatch, decide):
+    """저장분으로 바꿔치기할 때 대상 파일을 다른 핸들이 잡고 있는 상황의 대역. decide(대상)가 참이면 접근 거부를 낸다."""
+    original = Path.replace
+
+    def replace(self, target):
+        if self.suffix == '.tmp' and decide(Path(target)):
+            raise PermissionError(13, 'The process cannot access the file because it is being used by another process')
+        return original(self, target)
+    monkeypatch.setattr(Path, 'replace', replace)
+
+
+def temporary_files(core):
+    return list((core.database.parent / 'previews').glob('*.tmp'))
+
+
+def preparing():
+    """살아 있는 장면 준비 스레드. 마지막 저장까지 끝나야 사라진다."""
+    import threading
+    return {thread for thread in threading.enumerate() if thread.name == 'seek-preview'}
+
+
+def save_failures(caplog):
+    return [record.getMessage() for record in caplog.records if '저장분을 쓰지 못함' in record.getMessage()]
+
+
+def test_briefly_locked_saved_file_still_keeps_every_frame(core, media, monkeypatch):
+    """대상 파일이 저장할 때마다 처음 몇 번은 접근 거부를 내다가 풀려도, 마지막 저장까지 남아 다음 재생에 모두 쓴다."""
+    attempts = []
+
+    def locked_three_times(target):
+        attempts.append(target)
+        if len(attempts) % 4:
+            return True
+        return False
+    lock_saved_file(monkeypatch, locked_three_times)
+    video = ids(core)['a.mkv']
+    prepared(core, video)
+    assert not temporary_files(core)
+    reopened = AppCore(media=media, clock=lambda: NOW, database=core.database)
+    reopened.switch_to(video)
+    wait_until(lambda: complete(reopened, video))
+    assert media.calls == ['a.mkv']
+
+
+def test_long_lock_gives_up_saving_but_preparation_and_playback_finish(core, media, monkeypatch, caplog):
+    import logging
+    import re
+    from my_video_manager import seek_preview
+    monkeypatch.setattr(seek_preview, 'PREVIEW_SAVE_RETRY_DELAY', 0.001)
+    lock_saved_file(monkeypatch, lambda target: True)
+    caplog.set_level(logging.INFO, logger='my_video_manager.seek_preview')
+    video = ids(core)['a.mkv']
+    running = preparing()
+    core.switch_to(video)
+    wait_until(lambda: complete(core, video))
+    wait_until(lambda: not preparing() - running)
+    assert image(core, video, 49.9) == 'a.mkv@49.5'
+    # 장면이 늘어난 묶음(20·40·60·80장, 마지막 100장)마다 한 번씩 포기하고, 같은 묶음을 거듭 쓰지 않는다.
+    failures = save_failures(caplog)
+    assert len(failures) == 5 and all(re.search(r'\d+번 시도', message) for message in failures), failures
+    assert not temporary_files(core)
+    core.end_playback()
+    assert not saved_path(core, video).exists()
+    assert not temporary_files(core)
+
+
+def test_other_save_errors_are_not_retried(core, media, monkeypatch, caplog):
+    """디스크 부족 같은 오류는 기다리지 않고 바로 포기한다. 다시 시도하면 첫 저장에서 장면 준비가 한참 멈춘다."""
+    import errno
+    import logging
+    from my_video_manager import seek_preview
+    monkeypatch.setattr(seek_preview, 'PREVIEW_SAVE_RETRY_DELAY', 30)
+    original = Path.replace
+
+    def full_disk(self, target):
+        if self.suffix == '.tmp':
+            raise OSError(errno.ENOSPC, 'No space left on device')
+        return original(self, target)
+    monkeypatch.setattr(Path, 'replace', full_disk)
+    caplog.set_level(logging.INFO, logger='my_video_manager.seek_preview')
+    video = ids(core)['a.mkv']
+    running = preparing()
+    core.switch_to(video)
+    wait_until(lambda: complete(core, video))
+    wait_until(lambda: not preparing() - running)
+    assert len(save_failures(caplog)) == 5
+    assert not temporary_files(core)
+    assert not saved_path(core, video).exists()
+    core.end_playback()
+
+
+def test_waiting_for_a_lock_on_stop_never_holds_up_playback(core, media, monkeypatch):
+    """멈출 때의 마지막 저장이 잠긴 파일을 기다리는 동안에도 다른 영상의 재생과 장면 준비는 바로 진행되고,
+    잠금이 풀리면 그때까지 만든 장면이 남는다."""
+    a, b = ids(core)['a.mkv'], ids(core)['b.mkv']
+    original = media.capture_frames
+
+    def thirty_then_wait(path, times, *, size, cancellation):
+        if path.name != 'a.mkv':
+            yield from original(path, times, size=size, cancellation=cancellation)
+            return
+        yield from list(original(path, list(times)[:30], size=size, cancellation=cancellation))
+        cancellation.wait()
+    media.capture_frames = thirty_then_wait
+    target = saved_path(core, a)
+    entered, release = Event(), Event()
+    calls = []
+
+    def locked_on_final_save(path):
+        if path != target:
+            return False
+        calls.append(path)
+        if len(calls) == 2:  # 첫 저장(20장)은 그대로, 마지막 저장의 첫 시도는 잠금이 풀릴 때까지 붙잡는다.
+            entered.set()
+            release.wait(5)
+            return True
+        return False
+    lock_saved_file(monkeypatch, locked_on_final_save)
+    running = preparing()
+    try:
+        core.switch_to(a)
+        wait_until(lambda: sum(image(core, a, t) == f'a.mkv@{t:g}' for t in preview_times(100)) == 30
+                   and saved_ready(core, a) == 20)
+        core.end_playback()
+        assert entered.wait(5)
+        started = time.monotonic()
+        core.switch_to(b)
+        wait_until(lambda: complete(core, b))
+        assert image(core, b, 10.2) == 'b.mkv@10.5'
+        assert time.monotonic() - started < 4
+    finally:
+        release.set()
+    wait_until(lambda: not preparing() - running)
+    assert saved_ready(core, a) == 30
+    assert saved_ready(core, b) == 100
+    core.end_playback()
+
+
+def test_older_retry_never_overwrites_a_newer_save_of_the_same_video(core, media, monkeypatch):
+    """20장 저장이 잠긴 파일을 다시 시도하는 동안 재생을 끝내고 같은 영상을 다시 열어 100장을 저장하면,
+    이전 준비의 재시도는 잠금이 풀려도 최신 저장분을 20장으로 되돌리지 않는다."""
+    import threading
+    from my_video_manager import seek_preview
+    monkeypatch.setattr(seek_preview, 'PREVIEW_SAVE_ATTEMPTS', 100_000)
+    monkeypatch.setattr(seek_preview, 'PREVIEW_SAVE_RETRY_DELAY', 0.005)
+    a = ids(core)['a.mkv']
+    original = media.capture_frames
+    first = []
+
+    def twenty_then_wait_once(path, times, *, size, cancellation):
+        if first:
+            yield from original(path, times, size=size, cancellation=cancellation)
+            return
+        first.append(threading.current_thread())
+        yield from list(original(path, list(times)[:20], size=size, cancellation=cancellation))
+        cancellation.wait()
+    media.capture_frames = twenty_then_wait_once
+    target = saved_path(core, a)
+    retrying, release = Event(), Event()
+
+    def lock_older_save(path):
+        if path != target or threading.current_thread() is not first[0] or release.is_set():
+            return False
+        retrying.set()
+        return True
+    lock_saved_file(monkeypatch, lock_older_save)
+
+    def saved_while_older_retries():
+        # 이전 준비의 임시 파일이 남아 있어 saved_ready는 읽지 않으므로 저장분을 직접 읽는다.
+        import json
+        import zipfile
+        try:
+            with saved_archive(target) as archive:
+                return len(json.loads(archive.read('manifest.json'))['ready'])
+        except (OSError, zipfile.BadZipFile, KeyError, ValueError):
+            return 0
+    running = preparing()
+    try:
+        core.switch_to(a)
+        assert retrying.wait(5)
+        core.end_playback()
+        core.switch_to(a)
+        wait_until(lambda: complete(core, a))
+        wait_until(lambda: saved_while_older_retries() == 100)
+    finally:
+        release.set()
+    core.end_playback()
+    wait_until(lambda: not preparing() - running)
+    assert saved_ready(core, a) == 100
+    assert not temporary_files(core)
+
+
+def test_cancelled_preparation_still_checking_its_file_never_takes_over_saving(core, media, monkeypatch):
+    """이전 준비가 파일 지문을 확인하는 동안 재생을 끝내고 같은 영상을 다시 열면, 새 준비가 먼저 저장을 시작해도
+    뒤늦게 확인을 마친 이전 준비가 새 준비의 저장을 막지 않아 100장이 모두 저장분에 남는다."""
+    import threading
+    from my_video_manager import seek_preview
+    a = ids(core)['a.mkv']
+    fingerprint = seek_preview._fingerprint
+    checking, resume, older = Event(), Event(), []
+
+    def slow_first_check(path):
+        if not older:
+            older.append(threading.current_thread())
+            checking.set()
+            resume.wait(5)
+        return fingerprint(path)
+    monkeypatch.setattr(seek_preview, '_fingerprint', slow_first_check)
+    original = media.capture_frames
+    continued = Event()
+
+    def twenty_then_wait(path, times, *, size, cancellation):
+        times = list(times)
+        yield from original(path, times[:20], size=size, cancellation=cancellation)
+        continued.wait(5)
+        yield from original(path, times[20:], size=size, cancellation=cancellation)
+    media.capture_frames = twenty_then_wait
+    running = preparing()
+    try:
+        core.switch_to(a)
+        assert checking.wait(5)
+        core.end_playback()
+        core.switch_to(a)
+        wait_until(lambda: saved_ready(core, a) == 20)
+        resume.set()
+        older[0].join(5)
+        assert not older[0].is_alive()
+    finally:
+        resume.set()
+        continued.set()
+    wait_until(lambda: complete(core, a))
+    core.end_playback()
+    wait_until(lambda: not preparing() - running)
+    assert saved_ready(core, a) == 100
+    assert not temporary_files(core)
