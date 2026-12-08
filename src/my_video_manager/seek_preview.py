@@ -318,6 +318,10 @@ class SeekPreviews:
                 logger.info('미리보기 장면을 만들지 않음: 지문이 다른 파일 (영상 %s)', preparation.video_id)
                 return
             with self._lock:
+                # 지문을 확인하는 사이 멈추거나 바뀐 준비는 차례를 올리지 않는다. 올리면 그 사이 같은 영상으로
+                # 다시 시작한 새 준비의 저장이 모두 낡은 것으로 건너뛰어진다.
+                if cancellation.is_set() or self._current is not preparation:
+                    return
                 preparation.generation = self._generations.get(fingerprint, 0) + 1
                 self._generations[fingerprint] = preparation.generation
                 preparation.fingerprint = fingerprint

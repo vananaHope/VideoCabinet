@@ -659,3 +659,48 @@ def test_older_retry_never_overwrites_a_newer_save_of_the_same_video(core, media
     wait_until(lambda: not preparing() - running)
     assert saved_ready(core, a) == 100
     assert not temporary_files(core)
+
+
+def test_cancelled_preparation_still_checking_its_file_never_takes_over_saving(core, media, monkeypatch):
+    """이전 준비가 파일 지문을 확인하는 동안 재생을 끝내고 같은 영상을 다시 열면, 새 준비가 먼저 저장을 시작해도
+    뒤늦게 확인을 마친 이전 준비가 새 준비의 저장을 막지 않아 100장이 모두 저장분에 남는다."""
+    import threading
+    from my_video_manager import seek_preview
+    a = ids(core)['a.mkv']
+    fingerprint = seek_preview._fingerprint
+    checking, resume, older = Event(), Event(), []
+
+    def slow_first_check(path):
+        if not older:
+            older.append(threading.current_thread())
+            checking.set()
+            resume.wait(5)
+        return fingerprint(path)
+    monkeypatch.setattr(seek_preview, '_fingerprint', slow_first_check)
+    original = media.capture_frames
+    continued = Event()
+
+    def twenty_then_wait(path, times, *, size, cancellation):
+        times = list(times)
+        yield from original(path, times[:20], size=size, cancellation=cancellation)
+        continued.wait(5)
+        yield from original(path, times[20:], size=size, cancellation=cancellation)
+    media.capture_frames = twenty_then_wait
+    running = preparing()
+    try:
+        core.switch_to(a)
+        assert checking.wait(5)
+        core.end_playback()
+        core.switch_to(a)
+        wait_until(lambda: saved_ready(core, a) == 20)
+        resume.set()
+        older[0].join(5)
+        assert not older[0].is_alive()
+    finally:
+        resume.set()
+        continued.set()
+    wait_until(lambda: complete(core, a))
+    core.end_playback()
+    wait_until(lambda: not preparing() - running)
+    assert saved_ready(core, a) == 100
+    assert not temporary_files(core)
