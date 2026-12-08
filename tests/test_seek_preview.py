@@ -212,14 +212,27 @@ def prepared(core, video):
     wait_until(lambda: saved_ready(core, video) == 100)
 
 
+def saved_archive(path):
+    """저장분을 메모리로 읽은 뒤 해석해 파일을 잡고 있는 시간을 읽는 순간으로 줄인다."""
+    import io
+    import zipfile
+    return zipfile.ZipFile(io.BytesIO(path.read_bytes()))
+
+
 def saved_ready(core, video):
+    """저장분에 담긴 장면 수. 앱이 쓰는 중(.tmp가 있음)이면 읽지 않는다.
+
+    Windows에서는 읽는 순간이 앱의 바꿔치기(.tmp → 저장분)와 겹치기만 해도 그 저장이 접근 거부로 실패한다.
+    """
     import json
     import zipfile
+    path = core.database.parent / 'previews' / (core.video(video).fingerprint.split(':')[-1] + '.preview.zip')
+    if any(path.parent.glob('*.tmp')):
+        return 0
     try:
-        with zipfile.ZipFile(core.database.parent / 'previews' / (core.video(video).fingerprint.split(':')[-1]
-                                                                   + '.preview.zip')) as archive:
+        with saved_archive(path) as archive:
             return len(json.loads(archive.read('manifest.json'))['ready'])
-    except (OSError, zipfile.BadZipFile):
+    except (OSError, zipfile.BadZipFile, KeyError, ValueError):  # 아직 없거나 덜 쓰인 파일
         return 0
 
 
@@ -362,10 +375,9 @@ def three(tmp_path, media):
 
 
 def saved_names(core):
-    import zipfile
     names = []
     for path in sorted((core.database.parent / 'previews').glob('*.preview.zip')):  # 쓰는 중인 .tmp는 뺀다.
-        with zipfile.ZipFile(path) as archive:
+        with saved_archive(path) as archive:
             names.append(archive.read('0.jpg').decode().split('@')[0])
     return sorted(names)
 
