@@ -13,6 +13,7 @@ import math
 import os
 from pathlib import Path
 from threading import Event, Lock, Thread
+import time
 from typing import Protocol
 from uuid import uuid4
 import zipfile
@@ -32,6 +33,10 @@ PREVIEW_CACHE_SUFFIX = '.preview.zip'
 PREVIEW_CACHE_LIMIT = 500 * 1024 * 1024
 # 준비 도중 이만큼 새 장면이 쌓이면 저장해, 중간에 멈춰도 다음에 이어서 채운다.
 PREVIEW_SAVE_EVERY = 20
+# 다른 프로세스(백신·색인기)나 저장분 읽기가 대상 파일을 잠깐 잡아 바꿔치기가 접근 거부로 실패하면, 이 간격으로
+# 이 횟수까지 다시 시도한다(총 1초 안팎). 넘기면 그 저장만 포기한다.
+PREVIEW_SAVE_ATTEMPTS = 20
+PREVIEW_SAVE_RETRY_DELAY = 0.05
 
 logger = logging.getLogger(__name__)
 
@@ -128,7 +133,7 @@ class PreviewCache:
                 archive.writestr('manifest.json', json.dumps({**self._manifest(times), 'ready': ready}))
                 for index in ready:
                     archive.writestr(f'{index}.jpg', images[times[index]])
-            temporary.replace(target)
+            _replace(temporary, target)
         finally:
             temporary.unlink(missing_ok=True)
         kept = keep()
@@ -155,6 +160,21 @@ class PreviewCache:
                 total -= size
             except OSError:
                 pass  # 다른 곳에서 열린 저장분은 다음 정리에 맡긴다.
+
+
+def _replace(temporary: Path, target: Path) -> None:
+    """임시 파일을 대상으로 바꿔치기한다. 접근 거부만 짧게 다시 시도하고, 그 밖의 OSError(디스크 부족 등)는 바로 낸다.
+
+    부르는 스레드(장면 준비 스레드)에서 기다린다. 포기하면 시도 횟수를 담은 PermissionError를 낸다.
+    """
+    for attempt in range(1, PREVIEW_SAVE_ATTEMPTS + 1):
+        try:
+            temporary.replace(target)
+            return
+        except PermissionError as error:
+            if attempt == PREVIEW_SAVE_ATTEMPTS:
+                raise PermissionError(f'{attempt}번 시도 뒤 포기: {error}') from error
+        time.sleep(PREVIEW_SAVE_RETRY_DELAY)
 
 
 class _Preparation:
@@ -249,12 +269,14 @@ class SeekPreviews:
                 logger.exception('미리보기 장면 알림 실패')
         return True
 
-    def _save(self, fingerprint: str, times: tuple[float, ...], images: dict[float, bytes]) -> None:
-        """저장 실패(디스크 부족·권한)는 캐시만 포기하고 메모리의 장면 준비는 계속한다."""
+    def _save(self, fingerprint: str, times: tuple[float, ...], images: dict[float, bytes]) -> bool:
+        """저장 실패(디스크 부족·권한)는 캐시만 포기하고 메모리의 장면 준비는 계속한다. 저장했으면 True."""
         try:
             self._cache.save(fingerprint, times, images, keep=self._playing)
+            return True
         except OSError as error:
             logger.info('미리보기 저장분을 쓰지 못함: %s', error)
+            return False
 
     def _run(self, preparation: _Preparation, capture) -> None:
         cancellation = preparation.cancellation
@@ -273,19 +295,22 @@ class SeekPreviews:
             missing = [seconds for seconds in coarse_first(times) if seconds not in images]
             if not missing:
                 return
-            unsaved = 0
+            # since_save: 지난 저장 시도 뒤 새 장면 수(저장 주기). saved: 메모리의 장면이 모두 저장분에 들어 있는가.
+            # 저장이 실패해도 주기는 다시 세고, 빠진 장면은 다음 저장이나 마지막 저장에 함께 들어간다.
+            since_save, saved = 0, True
             try:
                 for seconds, image in capture(path, missing, size=PREVIEW_SIZE, cancellation=cancellation):
                     if cancellation.is_set() or not self._add(preparation, {seconds: image}):
                         return
                     images[seconds] = image
-                    unsaved += 1
-                    if unsaved >= PREVIEW_SAVE_EVERY:
-                        self._save(fingerprint, times, images)
-                        unsaved = 0
+                    since_save += 1
+                    saved = False
+                    if since_save >= PREVIEW_SAVE_EVERY:
+                        saved = self._save(fingerprint, times, images)
+                        since_save = 0
             finally:
                 # 취소·실패로 멈춰도 만든 만큼 남겨 다음에 이어서 채운다.
-                if unsaved:
+                if not saved:
                     self._save(fingerprint, times, images)
         except (OSError, ValueError, RuntimeError) as error:
             if not cancellation.is_set():
