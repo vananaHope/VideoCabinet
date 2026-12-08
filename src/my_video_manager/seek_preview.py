@@ -88,6 +88,8 @@ class PreviewCache:
 
     def __init__(self, directory: Path):
         self.directory = directory
+        self._locks: dict[Path, Lock] = {}  # 저장분마다 "최신인지 확인 → 바꿔치기"를 한 번에 하나만 한다.
+        self._locks_lock = Lock()
 
     def path(self, fingerprint: str) -> Path:
         return self.directory / (fingerprint.split(':')[-1] + PREVIEW_CACHE_SUFFIX)
@@ -118,11 +120,16 @@ class PreviewCache:
                 pass  # 지우지 못해도 새로 만든 저장분이 덮어쓴다.
             return {}
 
+    def _lock(self, target: Path) -> Lock:
+        with self._locks_lock:
+            return self._locks.setdefault(target, Lock())
+
     def save(self, fingerprint: str, times: tuple[float, ...], images: dict[float, bytes], *,
-             keep: Callable[[], Iterable[str] | None] = tuple) -> None:
+             keep: Callable[[], Iterable[str] | None] = tuple, latest: Callable[[], bool] = lambda: True) -> bool:
         """저장한 뒤 상한을 넘으면 정리한다. keep()은 지금 재생 중이라 지우면 안 되는 지문들이다.
 
         keep()이 None이면 지울 수 없는 영상이 아직 정해지지 않은 것이라 정리를 다음 저장으로 미룬다.
+        latest()가 거짓이면 같은 영상의 더 새 준비가 생긴 것이라, 그 저장분을 덮지 않고 이 저장을 건너뛰어 False를 낸다.
         """
         self.directory.mkdir(parents=True, exist_ok=True)
         target = self.path(fingerprint)
@@ -133,7 +140,8 @@ class PreviewCache:
                 archive.writestr('manifest.json', json.dumps({**self._manifest(times), 'ready': ready}))
                 for index in ready:
                     archive.writestr(f'{index}.jpg', images[times[index]])
-            _replace(temporary, target)
+            if not _replace(temporary, target, self._lock(target), latest):
+                return False
         finally:
             try:
                 temporary.unlink(missing_ok=True)
@@ -142,6 +150,7 @@ class PreviewCache:
         kept = keep()
         if kept is not None:
             self.prune(keep={target, *(self.path(fingerprint) for fingerprint in kept)})
+        return True
 
     def prune(self, *, keep: set[Path]) -> None:
         """폴더 전체가 상한을 넘으면 가장 오래 쓰지 않은 저장분부터 지운다. keep(재생 중인 영상)은 남긴다."""
@@ -165,19 +174,25 @@ class PreviewCache:
                 pass  # 다른 곳에서 열린 저장분은 다음 정리에 맡긴다.
 
 
-def _replace(temporary: Path, target: Path) -> None:
+def _replace(temporary: Path, target: Path, lock: Lock, latest: Callable[[], bool]) -> bool:
     """임시 파일을 대상으로 바꿔치기한다. 접근 거부만 짧게 다시 시도하고, 그 밖의 OSError(디스크 부족 등)는 바로 낸다.
 
-    부르는 스레드(장면 준비 스레드)에서 기다린다. 포기하면 시도 횟수를 담은 PermissionError를 낸다.
+    시도마다 대상의 락 안에서 latest()를 다시 확인해, 기다리는 사이 같은 영상의 더 새 준비가 생겼으면 바꾸지 않고
+    False를 낸다. 기다림은 락 밖에서 하므로 새 준비의 저장을 막지 않는다. 부르는 스레드(장면 준비 스레드)에서
+    기다리고, 포기하면 시도 횟수를 담은 PermissionError를 낸다.
     """
     for attempt in range(1, PREVIEW_SAVE_ATTEMPTS + 1):
-        try:
-            temporary.replace(target)
-            return
-        except PermissionError as error:
-            if attempt == PREVIEW_SAVE_ATTEMPTS:
-                raise PermissionError(f'{attempt}번 시도 뒤 포기: {error}') from error
+        with lock:
+            if not latest():
+                return False
+            try:
+                temporary.replace(target)
+                return True
+            except PermissionError as error:
+                if attempt == PREVIEW_SAVE_ATTEMPTS:
+                    raise PermissionError(f'{attempt}번 시도 뒤 포기: {error}') from error
         time.sleep(PREVIEW_SAVE_RETRY_DELAY)
+    return False
 
 
 class _Preparation:
@@ -185,6 +200,7 @@ class _Preparation:
         self.video_id = video_id
         self.cancellation = Event()
         self.fingerprint: str | None = None  # 지문을 확인한 뒤 채운다.
+        self.generation = 0  # 같은 지문을 준비하기 시작한 차례. 더 새 차례가 생기면 이 준비는 저장분을 덮지 않는다.
         self.times: list[float] = []  # 준비된 장면 시각(정렬)
         self.images: dict[float, bytes] = {}
 
@@ -199,6 +215,7 @@ class SeekPreviews:
         self._cache = PreviewCache(directory)
         self._lock = Lock()
         self._current: _Preparation | None = None
+        self._generations: dict[str, int] = {}  # 지문마다 마지막으로 준비를 시작한 차례
         self._listeners: list[Callable[[int], None]] = []
 
     def subscribe(self, listener: Callable[[int], None]) -> None:
@@ -272,11 +289,21 @@ class SeekPreviews:
                 logger.exception('미리보기 장면 알림 실패')
         return True
 
-    def _save(self, fingerprint: str, times: tuple[float, ...], images: dict[float, bytes]) -> bool:
-        """저장 실패(디스크 부족·권한)는 캐시만 포기하고 메모리의 장면 준비는 계속한다. 저장했으면 True."""
+    def _latest(self, preparation: _Preparation) -> bool:
+        with self._lock:
+            return self._generations.get(preparation.fingerprint) == preparation.generation
+
+    def _save(self, preparation: _Preparation, times: tuple[float, ...], images: dict[float, bytes]) -> bool:
+        """저장 실패(디스크 부족·권한)는 캐시만 포기하고 메모리의 장면 준비는 계속한다. 저장했으면 True.
+
+        같은 영상을 다시 열어 더 새 준비가 생겼으면 그 준비의 저장분을 덮지 않도록 이 저장을 건너뛴다.
+        """
         try:
-            self._cache.save(fingerprint, times, images, keep=self._playing)
-            return True
+            saved = self._cache.save(preparation.fingerprint, times, images, keep=self._playing,
+                                     latest=lambda: self._latest(preparation))
+            if not saved:
+                logger.info('미리보기 저장을 건너뜀: 같은 영상의 더 새 준비가 있음 (영상 %s)', preparation.video_id)
+            return saved
         except OSError as error:
             logger.info('미리보기 저장분을 쓰지 못함: %s', error)
             return False
@@ -290,7 +317,10 @@ class SeekPreviews:
             if _fingerprint(path) != fingerprint:
                 logger.info('미리보기 장면을 만들지 않음: 지문이 다른 파일 (영상 %s)', preparation.video_id)
                 return
-            preparation.fingerprint = fingerprint
+            with self._lock:
+                preparation.generation = self._generations.get(fingerprint, 0) + 1
+                self._generations[fingerprint] = preparation.generation
+                preparation.fingerprint = fingerprint
             times = preview_times(duration)
             images = self._cache.load(fingerprint, times)
             if images and not self._add(preparation, images):
@@ -308,12 +338,12 @@ class SeekPreviews:
                     images[seconds] = image
                     # 모두 모인 묶음은 아래 마지막 저장이 한 번만 쓴다.
                     if len(images) - attempted >= PREVIEW_SAVE_EVERY and len(images) < len(times):
-                        self._save(fingerprint, times, images)
+                        self._save(preparation, times, images)
                         attempted = len(images)
             finally:
                 # 마치거나 취소·실패로 멈춰도 만든 만큼 남겨 다음에 이어서 채운다.
                 if len(images) != attempted:
-                    self._save(fingerprint, times, images)
+                    self._save(preparation, times, images)
         except (OSError, ValueError, RuntimeError) as error:
             if not cancellation.is_set():
                 logger.info('미리보기 장면 준비를 멈춤 (영상 %s): %s', preparation.video_id, error)

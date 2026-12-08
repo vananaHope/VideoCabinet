@@ -605,3 +605,57 @@ def test_waiting_for_a_lock_on_stop_never_holds_up_playback(core, media, monkeyp
     assert saved_ready(core, a) == 30
     assert saved_ready(core, b) == 100
     core.end_playback()
+
+
+def test_older_retry_never_overwrites_a_newer_save_of_the_same_video(core, media, monkeypatch):
+    """20장 저장이 잠긴 파일을 다시 시도하는 동안 재생을 끝내고 같은 영상을 다시 열어 100장을 저장하면,
+    이전 준비의 재시도는 잠금이 풀려도 최신 저장분을 20장으로 되돌리지 않는다."""
+    import threading
+    from my_video_manager import seek_preview
+    monkeypatch.setattr(seek_preview, 'PREVIEW_SAVE_ATTEMPTS', 100_000)
+    monkeypatch.setattr(seek_preview, 'PREVIEW_SAVE_RETRY_DELAY', 0.005)
+    a = ids(core)['a.mkv']
+    original = media.capture_frames
+    first = []
+
+    def twenty_then_wait_once(path, times, *, size, cancellation):
+        if first:
+            yield from original(path, times, size=size, cancellation=cancellation)
+            return
+        first.append(threading.current_thread())
+        yield from list(original(path, list(times)[:20], size=size, cancellation=cancellation))
+        cancellation.wait()
+    media.capture_frames = twenty_then_wait_once
+    target = saved_path(core, a)
+    retrying, release = Event(), Event()
+
+    def lock_older_save(path):
+        if path != target or threading.current_thread() is not first[0] or release.is_set():
+            return False
+        retrying.set()
+        return True
+    lock_saved_file(monkeypatch, lock_older_save)
+
+    def saved_while_older_retries():
+        # 이전 준비의 임시 파일이 남아 있어 saved_ready는 읽지 않으므로 저장분을 직접 읽는다.
+        import json
+        import zipfile
+        try:
+            with saved_archive(target) as archive:
+                return len(json.loads(archive.read('manifest.json'))['ready'])
+        except (OSError, zipfile.BadZipFile, KeyError, ValueError):
+            return 0
+    running = preparing()
+    try:
+        core.switch_to(a)
+        assert retrying.wait(5)
+        core.end_playback()
+        core.switch_to(a)
+        wait_until(lambda: complete(core, a))
+        wait_until(lambda: saved_while_older_retries() == 100)
+    finally:
+        release.set()
+    core.end_playback()
+    wait_until(lambda: not preparing() - running)
+    assert saved_ready(core, a) == 100
+    assert not temporary_files(core)
