@@ -1137,6 +1137,7 @@ def test_damaged_database_restore_failure_keeps_original_and_pending(core, tmp_p
 def test_readonly_database_defers_without_accumulating_backups(core, tmp_path):
     import stat
     core.request_backup_restore(core.create_backup(tmp_path / "healthy.zip").path)
+    core.close()
     original = core.database.read_bytes()
     core.database.chmod(stat.S_IREAD)
     try:

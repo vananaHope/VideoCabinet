@@ -158,6 +158,17 @@ v17은 자동 건너뛰기 설정 `series_segment_auto_skip(series_id)`·`video_
 v18은 장(챕터)에서 알아본 구간 `chapter_segments(video_id, kind, start, end)`(영상 시작 기준 초)와 장을 읽은 영상 `chapter_checks(video_id)`를
 더합니다. 기존 영상은 읽지 않은 상태라 해상도와 같은 백그라운드 채우기(`ResolutionBackfill`)가 한 번 읽습니다.
 
+## 시청 요약
+
+라이브러리 목록·추천·통계는 `ViewingStore`의 요약(`summary`, `read_rows`)으로 영상별 시청 상태와 수치를 읽습니다.
+저장소는 DB에 저장된 시청 기록을 영상별로 읽어 두고, 시청이 바뀐 영상만 다시 읽습니다. 바뀐 영상은 `viewing_changes(video_id, mark)`
+표로 압니다. `viewings` 표의 트리거가 행이 더해지거나 바뀌거나 지워질 때마다 그 영상의 표식(`mark`)을 새 난수로 쓰므로,
+어떤 연결이나 다른 코어가 써도 표식이 남고 되돌린 트랜잭션의 표식은 함께 되돌아갑니다. 요약은 읽어 둔 표식과 다른 영상만 다시 읽습니다.
+표와 트리거는 `ViewingStore`가 시작할 때 `IF NOT EXISTS`로 만들며 DB 버전을 올리지 않습니다. 표식이 없던 라이브러리나 백업은 처음 한 번 전체를 읽습니다.
+
+재생 중인 시청은 저장 전 진행분이 메모리에 있으므로, 그 영상의 상태와 수치는 요약할 때마다 읽어 둔 기록에 진행분을 덮어 다시 계산합니다.
+켠 뒤 첫 요약은 시청 기록 전체를 읽고, 그 뒤로는 비용이 시청 기록 수가 아니라 바뀐 영상 수를 따릅니다.
+
 ## DB 연결과 저널 방식
 
 코어의 모든 저장소는 `AppCore._connect`로 DB에 닿습니다. `database.ThreadConnections`가 스레드마다 연결 하나를 열어 두고

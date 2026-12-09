@@ -117,6 +117,23 @@ Linux에서도 DPAPI·폴더 순회 순서 등은 `tests/conftest.py`의 대체 
 웹 셸(Linux offscreen에서 PySide6가 세그폴트), 실제 Windows ACL·DPAPI·파일 잠금·DLL 탐색, Windows OCR 등을 쓰는 테스트는 건너뜁니다.
 그 테스트는 위 Windows tests 체크나 로컬 Windows에서 확인합니다.
 
+## 속도 재기와 작업량 예산
+
+자주 하는 조작이 코어에서 얼마나 걸리는지는 `scripts/measure_core_latency.py`로 잽니다(#488).
+가짜 미디어로 합성 라이브러리를 만들고 첫 검사, 코어 준비, 목록 갱신, 추천, 통계, 작은 조회·저장마다
+걸린 시간과 새로 연 DB 연결 수를 찍습니다. ffprobe·썸네일 캡처와 화면(Qt·웹 셸)은 재지 않습니다.
+
+```powershell
+.venv/Scripts/python scripts/measure_core_latency.py --videos 5000 --viewings 50000
+```
+
+디스크에 따라 수치가 크게 달라지므로 바꾸기 전과 후를 같은 PC에서 재서 견줍니다.
+`--root`로 영상과 DB를 둘 디스크를 고를 수 있습니다.
+
+`tests/test_work_budgets.py`는 같은 조작의 작업량 예산입니다. 시간 대신 새로 연 DB 연결 수와 시청 표에서 읽은 행 수를 세고,
+시청 기록이 10배로 늘어도 그대로인지 확인합니다. 조작마다 연결을 새로 열거나 시청 기록 전체를 다시 읽는 변경은 여기서 실패합니다.
+새 조작이 목록 갱신 경로에 들어가면 이 파일에 예산을 더합니다.
+
 ## 웹 빌드와 개발 서버
 
 배포용 빌드는 `src/my_video_manager/web/`에 생성되며 package-data로 포함됩니다.
