@@ -1,6 +1,7 @@
 """공개 번역 작업과 실제 가짜 CLI/HTTP 어댑터로 품질·묶음 계약을 검증한다."""
 from datetime import datetime, timedelta, timezone
 import json
+import logging
 import sys
 
 from wait_helpers import CHILD_READY_TIMEOUT
@@ -153,7 +154,8 @@ def test_shrinking_discards_stale_responses_and_stops_new_calls(quality, mode):
 
 @pytest.mark.usefixtures('portable_dpapi')
 @pytest.mark.parametrize('identifier,default', [('codex', 120), ('claude', 120), ('antigravity', 120), ('opencode_go', 100)])
-def test_real_adapters_shrink_recover_and_share_context_glossary(quality, tmp_path, server, identifier, default):
+def test_real_adapters_shrink_recover_and_share_context_glossary(quality, tmp_path, server, identifier, default, caplog):
+    caplog.set_level(logging.INFO)
     create, _, _ = quality
     capture = tmp_path / 'calls.jsonl'
     script = '''
@@ -206,6 +208,10 @@ else:
     assert len(calls[2]['context']) == 10
     assert all(l['translation'] == '존' for l in calls[2]['context'])
     assert all(c['glossary'] == [{'source': 'Jon', 'target': '존'}] for c in calls[2:])
+    failures = [json.loads(msg.removeprefix('subscription_cli_failure ')) for msg in caplog.messages
+                if msg.startswith('subscription_cli_failure ')]
+    assert [(r['cli'], r['classification'], r['fallback']) for r in failures] == (
+        [] if identifier == 'opencode_go' else [(identifier, 'format', False)])
     assert len(core.translation(video).lines) == 500
 
 

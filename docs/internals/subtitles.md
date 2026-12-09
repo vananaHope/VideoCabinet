@@ -192,6 +192,30 @@ Vertex AI 등 Google 관련 환경변수를 그대로 유지하며, `antigravity
 임시 폴더이며 실행 후 정리합니다(강제 종료 때 남은 임시 폴더는 삭제해도 됩니다).
 Windows Job으로 CLI 자식·손자 프로세스를 묶어 앱 종료 시 함께 종료합니다.
 
+### 구독 CLI 실패 표본 수집
+
+1. PowerShell에서 실패 시각(분 단위)과 공급자를 지정해 마지막 표본 하나를 읽습니다. `--data-dir`을 바꿨다면 그 폴더의 `logs/app.log`를 사용합니다. 로그가 교체됐으면 `app.log.1`, `app.log.2`도 확인합니다.
+
+   ```powershell
+   $minute = '2026-12-09 15:04'
+   $cli = 'antigravity'
+   $marker = 'subscription_cli_failure '
+   $provider = 'subscription_cli_failure \{\s*"cli"\s*:\s*"' + [regex]::Escape($cli) + '"'
+   $sample = Select-String -LiteralPath "$HOME/.my-video-manager/logs/app.log" -Encoding UTF8 -SimpleMatch $marker |
+       Where-Object { $_.Line.StartsWith($minute) -and $_.Line -match $provider } |
+       ForEach-Object { try { ($_.Line -split $marker, 2)[1] | ConvertFrom-Json -ErrorAction Stop } catch {} } |
+       Select-Object -Last 1
+   $sample | ConvertTo-Json -Depth 3
+   ```
+
+2. 모델·오류·stderr 전체·분류 입력을 읽고 자막·프롬프트·번역문, 환경 값, 인증 정보, 개인 경로를 확인합니다. `($sample | ConvertTo-Json -Depth 3) -split '\n' | Select-String 'key|token|authorization|password|cookie|secret|sk-|/(?:home|Users)/|\\\\Users\\\\|\\\\\\\\'`로 의심 줄을 찾습니다. 남은 비밀은 펼친 필드에서 가립니다(예: `$sample.stderr[4] = '[가림]'`). 같은 값이 있는 다른 필드도 고친 뒤, 기본 인코딩이 cp949인 파이프에서도 읽을 수 있도록 아래 한 줄만 보관합니다.
+
+   ```powershell
+   $json = $sample | ConvertTo-Json -Compress -Depth 3
+   $marker + [regex]::Replace($json, '[^\u0000-\u007F]', { param($m) '\u{0:x4}' -f [int][char]$m.Value })
+   ```
+3. [VideoCabinet 이슈](https://github.com/vananaHope/VideoCabinet/issues)에 확인한 한 줄을 코드 블록으로 붙이고 이어받기 설정과 작업 결과를 적습니다. `fallback`은 OpenCode Go로 경로를 전환했는지 나타냅니다. Go 대기 중에는 전환해도 요청 수가 0입니다. 저장소 루트에서 `.venv/Scripts/python tests/antigravity_failure_cases.py`에 그 줄을 입력하고 출력된 튜플을 [분류 입력표](../../tests/antigravity_failure_cases.py)의 `CASES`에 추가합니다. 도우미는 두 열을 가림 전의 `input_classifications`와 대조합니다. 이 필드가 없는 이전 기록, 판정이 달라진 기록, 분류 입력이 빈 기록은 행으로 옮길 수 없습니다. 시간 초과는 종료 코드·실패 종류와 남은 stderr로 대기열에서 재생합니다.
+
 ## 한국어 다듬기
 
 DB v4의 기존 번역 자막 자리에 `ko` 영상에서는 **다듬은 자막**을 저장합니다.

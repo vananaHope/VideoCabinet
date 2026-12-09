@@ -5,9 +5,61 @@
 표본 출처는 OBSERVED("observed", 실측) 또는 SYNTHETIC("synthetic", 합성)만 허용한다.
 """
 
+import json
+import re
+
+from my_video_manager.translation_cli import classify_cli_failure
+
+
 OBSERVED = "observed"
 SYNTHETIC = "synthetic"
 SAMPLE_ORIGINS = frozenset({OBSERVED, SYNTHETIC})
+
+
+def parse_failure_log(line: str) -> dict:
+    """앱 파일 로그 또는 머리말부터 복사한 실패 한 줄을 읽는다."""
+    line = line.lstrip(" \t\ufeff").removesuffix("\n").removesuffix("\r")
+    match = re.fullmatch(
+        r"(?:\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}(?:[,.]\d+)? (?:(?!subscription_cli_failure )[\w.-]+ )?INFO (?:(?!subscription_cli_failure )[\w.-]+ )?)?"
+        r"subscription_cli_failure ([^\r\n]+)", line)
+    if not match:
+        raise ValueError("subscription_cli_failure 머리말이 있는 앱 로그 한 줄이 필요합니다.")
+    record = json.loads(match[1])
+    if not isinstance(record, dict):
+        raise ValueError("실패 기록 본문은 JSON 객체여야 합니다.")
+    field_types = dict(cli=str, model=str, status=str, error=str, stderr=list, classification_input=str,
+                       classification=str, fallback=bool, exit_code=(int, type(None)))
+    for field, types in field_types.items():
+        if field not in record:
+            raise ValueError(f"실패 기록에 {field} 필드가 없습니다.")
+        if not isinstance(record[field], types) or (field == "exit_code" and isinstance(record[field], bool)):
+            raise ValueError(f"실패 기록의 {field} 값 형식이 올바르지 않습니다.")
+    if not all(isinstance(item, str) for item in record["stderr"]):
+        raise ValueError("stderr에는 문자열만 담을 수 있습니다.")
+    if record["cli"] not in ("antigravity", "codex", "claude"):
+        raise ValueError("cli는 구독 CLI 공급자여야 합니다.")
+    if record["classification"] not in {
+        "configuration", "usage_limit", "authentication", "other", "format", "missing_cli", "timeout",
+    }:
+        raise ValueError("classification에 알 수 없는 CLI 실패 분류가 있습니다.")
+    return record
+
+
+def observed_case_from_log(line: str) -> tuple[str, str, str, str, str]:
+    """기록한 공급자의 판정은 관측값, 나머지 열은 같은 입력에 해당 규칙을 적용한 값이다."""
+    record = parse_failure_log(line)
+    detail = record["classification_input"]
+    model = "" if record["model"] == "[가림]" else record["model"]
+    if not detail.strip():
+        raise ValueError("classification_input이 비어 있어 문구 분류 행을 만들 수 없습니다.")
+    antigravity = classify_cli_failure(detail, cli="antigravity", model=model)
+    shared = classify_cli_failure(detail)
+    replay = antigravity if record["cli"] == "antigravity" else shared
+    if replay != record["classification"]:
+        raise ValueError(f"가림·절단 후 재생 분류({replay})와 로그의 관측 분류({record['classification']})가 다릅니다.")
+    if record.get("input_classifications") != {"antigravity": antigravity, "shared": shared}:
+        raise ValueError("input_classifications의 원문 판정과 재생한 두 공급자 열이 일치해야 합니다.")
+    return detail, model, antigravity, shared, OBSERVED
 
 
 def validate_case_origins(cases):
@@ -135,3 +187,7 @@ CASES = (
     ("model unsupported-preview is not recognized as a known model or custom model in settings", "", "configuration", "configuration", SYNTHETIC),
     ("UNAVAILABLE: unsupported model unsupported-preview (code 503)", "", "configuration", "configuration", SYNTHETIC),
 )
+
+
+if __name__ == "__main__":
+    print(ascii(observed_case_from_log(input())) + ",")

@@ -8,6 +8,7 @@ from threading import Event, Lock
 from typing import Protocol
 from uuid import uuid4
 
+from .translation_cli_diagnostic import CliFailureDiagnostic, capture_failure
 from .translation_source import ONSCREEN, TRANSCRIPT, TranslationSources
 from .translation_schema import create_source_tables, install_transcript_references, install_onscreen_references
 from .subtitles import TranscriptLine, TranscriptSummary
@@ -30,6 +31,18 @@ class TranslationCancelled(Exception):
 
 
 class TranslationError(RuntimeError):
+    cli_diagnostic: CliFailureDiagnostic | None = None
+
+    cli_model = ''
+
+    def log_cli_failure(self, cli, fallback):
+        try:
+            diagnostic = self.cli_diagnostic or capture_failure(self.cli_model)
+            diagnostic.log(cli, self.kind, fallback)
+        except Exception:
+            # 디스크·핸들러·직렬화 오류는 실패 처리에 관여하지 않는다.
+            pass
+
     def __init__(self, kind: str, detail: str, *, shrinkable=True):
         self.shrinkable = shrinkable
         self.kind, self.detail = kind, detail
@@ -594,7 +607,10 @@ class Translations:
         if source == ONSCREEN:
             kwargs['source'] = source
         if adapter is None:
-            raise TranslationError('missing_cli', '번역 어댑터가 설정되지 않았습니다.')
+            error = TranslationError('missing_cli', '번역 어댑터가 설정되지 않았습니다.')
+            if cli in CLI_PROVIDERS:
+                error.cli_model = selected.get('model', '')
+            raise error
         ceiling = self._batch_size or provider(cli).batch_size
         if source == ONSCREEN:
             # 대상마다 문맥 한 줄을 배분할 수 있도록 큰 사용자 지정 묶음도 나눈다.
@@ -633,12 +649,16 @@ class Translations:
                 return TranslationResponse(validate_translation(lines, response, spoken_language=language, source=source),
                                            response.glossary if isinstance(response, TranslationResponse) else ())
             except TranslationError as error:
+                if cli in CLI_PROVIDERS:
+                    error.cli_model = selected.get('model', '')
                 progress.successes = 0
                 if error.kind not in ('format', 'response_timeout'):
                     raise
                 if cancellation.is_set():
                     raise TranslationCancelled
                 if error.shrinkable and progress.shrink(len(lines)):
+                    if cli in CLI_PROVIDERS:
+                        error.log_cli_failure(cli, False)
                     attempt = 0
                     continue
                 if error.kind == 'response_timeout':
@@ -646,11 +666,16 @@ class Translations:
                 attempt += 1
                 if attempt >= self._format_attempts:
                     raise
+                if cli in CLI_PROVIDERS:
+                    error.log_cli_failure(cli, False)
             except TranslationCancelled:
                 raise
             except Exception as error:
                 progress.successes = 0
-                raise TranslationError('other', str(error)) from error
+                failure = TranslationError('other', str(error))
+                if cli in CLI_PROVIDERS:
+                    failure.cli_model = selected.get('model', '')
+                raise failure from error
 
     def _context(self, db, transcript, targets, queue_id, source):
         if source == ONSCREEN:
@@ -774,6 +799,8 @@ class Translations:
                     if cancellation.is_set():
                         raise TranslationCancelled
                     if error.kind not in ('usage_limit', 'other', 'authentication', 'missing_cli', 'timeout', 'format') or not self._can_fallback(cli):
+                        if cli in CLI_PROVIDERS:
+                            error.log_cli_failure(cli, False)
                         raise
                     with self._connect() as db:
                         db.execute('BEGIN IMMEDIATE')
@@ -784,6 +811,7 @@ class Translations:
                         if current:
                             self._fallback(db, pending.id, cli, error.kind)
                         backoff = self._backoff(db, 'opencode_go')
+                    error.log_cli_failure(cli, bool(current))
                     if not current:
                         raise TranslationCancelled
                     cli = 'opencode_go'
