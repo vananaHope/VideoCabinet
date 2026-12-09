@@ -1,7 +1,9 @@
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
+import gc
 from pathlib import Path
 import sqlite3
+from threading import Thread
 
 import pytest
 
@@ -141,6 +143,19 @@ def test_close_also_closes_connections_other_threads_opened(connect):
         connect.close()
         assert not Path(str(connect.database) + "-wal").exists()
         assert worker.submit(notes, connect).result(10) == []
+
+
+def test_connection_of_a_finished_thread_is_closed_without_waiting_for_gc(connect):
+    connect.enable_wal()
+    gc.disable()
+    try:
+        worker = Thread(target=notes, args=(connect,))
+        worker.start()
+        worker.join(10)
+        connect.close()
+    finally:
+        gc.enable()
+    assert not Path(str(connect.database) + "-wal").exists()
 
 
 def test_close_connections_releases_every_owner_of_that_database(tmp_path):

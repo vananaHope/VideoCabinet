@@ -43,6 +43,10 @@ class _Scope:
         self.closed = True
         self.connection.close()
 
+    def __del__(self):
+        # 스레드가 끝나면 바로 닫는다. 연결 객체가 GC를 기다리는 동안 DB 파일을 붙잡지 않게 한다.
+        self.connection.close()
+
 
 class ThreadConnections:
     """부를 때마다 지금 스레드의 연결을 돌려준다. 연결은 `close()`나 스레드 종료 때까지 열려 있다."""
