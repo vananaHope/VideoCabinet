@@ -45,7 +45,7 @@ runs:
         $ErrorActionPreference = 'Stop'
         & scripts/build.ps1 -Version $env:RELEASE_VERSION -InnoCompiler $env:INNO_COMPILER
         if ($LASTEXITCODE -ne 0) { throw "build.ps1 실패 ($LASTEXITCODE)" }
-        $Installer = "dist/installer/MyVideoManager-Setup-$($env:RELEASE_VERSION).exe"
+        $Installer = "dist/installer/VideoCabinet-Setup-$($env:RELEASE_VERSION).exe"
         if (-not (Test-Path -LiteralPath $Installer -PathType Leaf)) {
             throw "설치 파일이 없습니다: $Installer"
         }
@@ -82,7 +82,7 @@ runs:
         if ($Plan.patch_available) {
             & scripts/build.ps1 -Version $env:RELEASE_VERSION -SkipPyInstaller -PatchOnly -InnoCompiler $env:INNO_COMPILER
             if ($LASTEXITCODE -ne 0) { throw "패치 빌드 실패 ($LASTEXITCODE)" }
-            $PatchPath = "dist/installer/MyVideoManager-Patch-$($env:RELEASE_VERSION).exe"
+            $PatchPath = "dist/installer/VideoCabinet-Patch-$($env:RELEASE_VERSION).exe"
             if (-not (Test-Path -LiteralPath $PatchPath -PathType Leaf)) {
                 throw "패치 설치 파일이 없습니다: $PatchPath"
             }
@@ -101,7 +101,7 @@ runs:
         PATCH_AVAILABLE: ${{ steps.patch.outputs.patch_available }}
       run: |
         $ErrorActionPreference = 'Stop'
-        $Installer = "dist/installer/MyVideoManager-Setup-$($env:RELEASE_VERSION).exe"
+        $Installer = "dist/installer/VideoCabinet-Setup-$($env:RELEASE_VERSION).exe"
         $Checksum = "$Installer.sha256"
         $NotesPath = "dist/installer/release-notes-$($env:RELEASE_VERSION).md"
         $FingerprintPath = 'dist/my-video-manager/runtime-fingerprint.json'

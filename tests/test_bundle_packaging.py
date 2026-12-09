@@ -356,8 +356,8 @@ def test_product_identifiers_stay_fixed_after_rename():
     assert specs.count("name='my-video-manager'") == 2
     assert "name='my-video-manager'," in specs and "name='my-video-manager')" in specs
     assert 'my-video-manager.exe' in iss
-    assert 'OutputBaseFilename=MyVideoManager-Setup-{#AppVersion}' in iss
-    assert 'OutputBaseFilename=MyVideoManager-Patch-{#AppVersion}' in iss
+    assert 'OutputBaseFilename=VideoCabinet-Setup-{#AppVersion}' in iss
+    assert 'OutputBaseFilename=VideoCabinet-Patch-{#AppVersion}' in iss
 
 
 def test_bundle_rejects_size_regression(bundle, monkeypatch):

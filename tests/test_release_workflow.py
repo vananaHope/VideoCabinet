@@ -910,13 +910,13 @@ def test_notes_skips_current_tag_on_tag_push_and_includes_rename_note(release_to
 
 def test_write_sha256_checksum_format(release_tools, tmp_path):
     meta, _, _ = release_tools
-    target = tmp_path / 'MyVideoManager-Setup-0.10.0.exe'
+    target = tmp_path / 'VideoCabinet-Setup-0.10.0.exe'
     payload = b'synthetic installer payload'
     target.write_bytes(payload)
     result = meta.write_sha256_checksum(target)
     expected_digest = hashlib.sha256(payload).hexdigest()
     assert result['sha256'] == expected_digest
-    checksum_path = tmp_path / 'MyVideoManager-Setup-0.10.0.exe.sha256'
+    checksum_path = tmp_path / 'VideoCabinet-Setup-0.10.0.exe.sha256'
     assert checksum_path.read_bytes() == f'{expected_digest}  {target.name}\n'.encode('utf-8')
 
 
