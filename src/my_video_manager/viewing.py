@@ -421,15 +421,19 @@ class ViewingStore:
                     video_id INTEGER PRIMARY KEY,
                     mark INTEGER NOT NULL
                 );
+                -- 지우고 다시 넣는다. OR REPLACE는 바깥 문장이 OR IGNORE면 무시되어 표식이 남지 않는다.
                 CREATE TRIGGER IF NOT EXISTS viewings_inserted AFTER INSERT ON viewings BEGIN
-                    INSERT OR REPLACE INTO viewing_changes VALUES (NEW.video_id, random());
+                    DELETE FROM viewing_changes WHERE video_id = NEW.video_id;
+                    INSERT INTO viewing_changes VALUES (NEW.video_id, random());
                 END;
                 CREATE TRIGGER IF NOT EXISTS viewings_updated AFTER UPDATE ON viewings BEGIN
-                    INSERT OR REPLACE INTO viewing_changes VALUES (OLD.video_id, random());
-                    INSERT OR REPLACE INTO viewing_changes VALUES (NEW.video_id, random());
+                    DELETE FROM viewing_changes WHERE video_id IN (OLD.video_id, NEW.video_id);
+                    INSERT INTO viewing_changes VALUES (OLD.video_id, random());
+                    INSERT INTO viewing_changes SELECT NEW.video_id, random() WHERE NEW.video_id != OLD.video_id;
                 END;
                 CREATE TRIGGER IF NOT EXISTS viewings_deleted AFTER DELETE ON viewings BEGIN
-                    INSERT OR REPLACE INTO viewing_changes VALUES (OLD.video_id, random());
+                    DELETE FROM viewing_changes WHERE video_id = OLD.video_id;
+                    INSERT INTO viewing_changes VALUES (OLD.video_id, random());
                 END;
                 UPDATE viewings SET ended_at = updated_at WHERE ended_at IS NULL;
             """)

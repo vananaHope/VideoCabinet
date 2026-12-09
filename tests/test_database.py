@@ -80,6 +80,19 @@ def test_failed_block_rolls_back_and_the_connection_stays_usable(connect):
     assert notes(connect) == ["kept"]
 
 
+def test_failed_commit_does_not_leave_its_writes_for_the_next_call(connect):
+    with connect() as db:
+        db.execute("CREATE TABLE owners (id INTEGER PRIMARY KEY)")
+        db.execute("CREATE TABLE pets (owner REFERENCES owners(id) DEFERRABLE INITIALLY DEFERRED)")
+    with pytest.raises(sqlite3.IntegrityError):
+        with connect() as db:
+            db.execute("INSERT INTO notes VALUES ('lost')")
+            db.execute("INSERT INTO pets VALUES (1)")  # 커밋할 때 외래 키 검사에 걸린다.
+    with connect() as db:
+        db.execute("INSERT INTO notes VALUES ('kept')")
+    assert notes(connect) == ["kept"]
+
+
 def test_nested_block_joins_the_outer_transaction(connect):
     def inner():
         with connect() as db:

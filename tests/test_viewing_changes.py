@@ -185,3 +185,17 @@ def test_rolled_back_viewing_change_is_not_remembered(library):
             raise RuntimeError("되돌리기")
     assert not core.library_snapshot().statuses[a].finished
     assert_matches_full_recalculation(core)
+
+
+def test_changes_made_with_a_conflict_clause_are_still_noticed(library):
+    core, clock, (a, b, *_) = library
+    watch(core, clock, a, 20)
+    core.library_snapshot()
+    with closing(sqlite3.connect(core.database)) as db, db:
+        db.execute("UPDATE OR IGNORE viewings SET intervals='[[0, 99]]', last_position=99")
+        db.execute("INSERT OR IGNORE INTO viewings (video_id, duration, started_at, updated_at, ended_at, intervals, "
+                   "last_position) SELECT ?, duration, started_at, updated_at, ended_at, intervals, last_position "
+                   "FROM viewings", (b,))
+    snapshot = core.library_snapshot()
+    assert snapshot.statuses[a].finished and snapshot.statuses[b].finished
+    assert_matches_full_recalculation(core)
