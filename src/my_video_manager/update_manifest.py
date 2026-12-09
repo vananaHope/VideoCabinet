@@ -11,7 +11,7 @@ FILENAME = 'update-manifest.json'
 SCHEMA_VERSION = 1
 # Ed25519 public key of the release signing key (scripts/generate_update_key.py).
 # The private key stays outside the repository; replacing this breaks updates for installed apps.
-UPDATE_PUBLIC_KEY = bytes.fromhex('dab3990e35b9fbb3eb78245d95d137d19e255ca71102747bd50b001fb6f30934')
+UPDATE_PUBLIC_KEY = bytes.fromhex('0e66fbfbb1334e25c2ee2cf1b9604d544d1536d0c5a9aafbf61718ce2a7f6577')
 
 
 class ManifestError(ValueError):

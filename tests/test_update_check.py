@@ -336,9 +336,9 @@ def test_installation_read_failure_is_recorded(core, http):
 
 
 def test_stale_uses_injected_installation_not_running_app(core, http):
-    # The fixture's installed version differs from the source checkout's version.
+    fixture_version = '1.0.1' if current_version() == '1.0.0' else '1.0.0'
+    result = check(core, http, version=fixture_version)
     assert core.installed_update_info().version != current_version()
-    result = check(core, http)
     assert not result.stale and not core.last_update_check().stale
     assert not core.should_check_for_update()
     core.update_installation = installed('1.2.3')
