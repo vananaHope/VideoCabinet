@@ -2,7 +2,7 @@
 
 python scripts/check_web_library.py --prepare --count 24 --source <읽기 전용 폴더>
 python scripts/check_web_library.py --count 24 --verify --stay
-python scripts/check_web_library.py --verify-contrast --offscreen
+python scripts/check_web_library.py --count 24 --verify-contrast
 python scripts/check_web_library.py --prepare --count 5000
 python scripts/check_web_library.py --count 5000 --profile-search --no-screenshots
 python scripts/check_web_library.py --count 5000 --profile-search --search-push details --no-screenshots
@@ -35,7 +35,7 @@ parser.add_argument('--search-push', choices=('details', 'refresh'),
                     help='--profile-search 입력 중간(3번째 글자 뒤)에 갱신 push를 겹친다. details: 자막 완료, refresh: 검사 완료 같은 전체 갱신')
 parser.add_argument('--long-content', action='store_true')
 parser.add_argument('--output', type=Path, default=ROOT / '.local/screens-46')
-parser.add_argument('--verify-contrast', action='store_true', help='제외 버튼·메뉴 글자 대비 검증')
+parser.add_argument('--verify-contrast', action='store_true', help='다른 작업 메뉴와 카드 오른쪽 클릭 메뉴의 제외 항목 글자 대비 검증')
 parser.add_argument('--stay', action='store_true')
 args = parser.parse_args()
 os.environ['QT_QPA_PLATFORM'] = 'offscreen' if args.offscreen else 'windows'
@@ -121,14 +121,14 @@ page = window.library_page
 host = window.home_page
 
 
-def wait_until(predicate, timeout=20):
+def wait_until(predicate, timeout=20, *, on_timeout=None):
     deadline = time.perf_counter() + timeout
     while time.perf_counter() < deadline:
         app.processEvents()
         if predicate():
             return
         QTest.qWait(20)
-    raise AssertionError('조건 대기 시간 초과')
+    raise AssertionError(on_timeout() if on_timeout else '조건 대기 시간 초과')
 
 
 def js(code):
@@ -329,7 +329,8 @@ def verify_detail_access(layout):
     for index, expected in enumerate(DETAIL_BUTTONS):
         if index:
             QTest.keyClick(target, Qt.Key.Key_Tab)
-        wait_until(lambda: library_layout()['focusedAction'] == expected)
+        wait_until(lambda: library_layout()['focusedAction'] == expected,
+                   on_timeout=lambda: f"작업 단추 Tab 순서: 기대 {expected}, 실제 {library_layout()['focusedAction']}")
         reached.append(library_layout()['focusedAction'])
     layout['keyboardAccessibleActions'] = reached
 
@@ -343,7 +344,8 @@ def verify_detail_access(layout):
     for index, name in enumerate(items):
         if index or js("document.activeElement.matches('[role=menu]')"):
             QTest.keyClick(target, Qt.Key.Key_Down)
-        wait_until(lambda: js(f'{focused}?.textContent.trim()') == name)
+        wait_until(lambda: js(f'{focused}?.textContent.trim()') == name,
+                   on_timeout=lambda: f"메뉴 방향키 순서: 기대 {name}, 실제 {js(f'{focused}?.textContent.trim()')}")
         visited.append(js(f'{focused}.textContent.trim()'))
         if name == '제외':
             assert js(f'{focused}.dataset.variant') == 'destructive', '제외 항목에 destructive 표시가 없음'
@@ -372,17 +374,25 @@ def contrast(selector):
 
 
 if args.verify_contrast:
-    button_selector = 'aside button[data-variant="destructive-outline"]'
-    contrasts = {'button': contrast(button_selector)}
-    point = js_json(f"(() => {{const r = document.querySelector({json.dumps(button_selector)}).getBoundingClientRect(); return [r.x+r.width/2,r.y+r.height/2];}})()")
-    QTest.mouseMove(host.view.focusProxy(), QPoint(*map(int, point)))
+    target = host.view.focusProxy()
+    QTest.mouseMove(target, QPoint(1, 1))
+    js("""document.querySelector('aside button[aria-label="다른 작업"]').focus()""")
+    QTest.keyClick(target, Qt.Key.Key_Return)
+    dropdown_item = '[data-slot="dropdown-menu-item"][data-variant="destructive"]'
+    wait_until(lambda: js(f"document.querySelector('{dropdown_item}')?.textContent") == '제외')
+    settle()
+    contrasts = {'dropdownItem': contrast(dropdown_item)}
+    point = js_json(f"(() => {{const r = document.querySelector('{dropdown_item}').getBoundingClientRect(); return [r.x+r.width/2,r.y+r.height/2];}})()")
+    QTest.mouseMove(target, QPoint(*map(int, point)))
     settle(250)
-    contrasts['buttonHover'] = contrast(button_selector)
-    page.focus_content()
-    settle(100)
-    QTest.keyClick(host.view.focusProxy(), Qt.Key.Key_F10, Qt.KeyboardModifier.ShiftModifier)
-    wait_until(lambda: js("!!document.querySelector('[role=menu]')"))
+    contrasts['dropdownItemHover'] = contrast(dropdown_item)
+    assert contrasts['dropdownItemHover']['hovered'], '다른 작업 메뉴의 제외 항목에 포인터가 닿지 않음'
+    QTest.keyClick(target, Qt.Key.Key_Escape)
+    wait_until(lambda: not open_menu_items())
+    js("document.getElementById('library-grid').focus()")
+    QTest.keyClick(target, Qt.Key.Key_F10, Qt.KeyboardModifier.ShiftModifier)
     menu_selector = '[data-slot="context-menu-item"][data-variant="destructive"]'
+    wait_until(lambda: js(f"document.querySelector('{menu_selector}')?.textContent") == '제외')
     contrasts['menu'] = contrast(menu_selector)
     js(f'document.querySelector({json.dumps(menu_selector)}).focus()')
     settle(100)
@@ -406,7 +416,7 @@ if args.verify:
     verify_detail_access(layout)
     assert not layout['recommendationArea'], layout
     metrics['layout'] = layout
-    metrics['checks'].append('1100×720 작업 단추 3개 동시 노출·Tab 접근, 추천 영역 없음')
+    metrics['checks'].append(f'1100×720 작업 단추 {len(DETAIL_BUTTONS)}개 동시 노출·Tab 접근, 추천 영역 없음')
     js("document.getElementById('library-grid').dispatchEvent(new KeyboardEvent('keydown', {key:'Enter', bubbles:true, isComposing:true}))")
     settle(100)
     assert core.playback.session is None
@@ -416,12 +426,12 @@ if args.verify:
     wait_until(lambda: page.selected_video_id() != initial_id)
     metrics['checks'].append('Chromium 방향키 선택')
     QTest.keyClick(host.view.focusProxy(), Qt.Key.Key_F10, Qt.KeyboardModifier.ShiftModifier)
-    wait_until(lambda: bool(js("!!document.querySelector('[role=menu]')")))
+    wait_until(open_menu_items)
     card_items = open_menu_items()
     expected_card = DETAIL_BUTTONS[:2] + layout['detailMenuItems']
     assert card_items == expected_card, f'Shift+F10 카드 메뉴 순서: 기대 {expected_card}, 실제 {card_items}'
     layout['cardMenuItems'] = card_items
-    metrics['checks'].append('다른 작업 메뉴 6항목 방향키 접근·제외 위험 표시·Esc 초점 복귀·Shift+F10 카드 메뉴 순서 일치')
+    metrics['checks'].append(f'다른 작업 메뉴 {len(DETAIL_MENU_ITEMS)}항목 방향키 접근·제외 위험 표시·Esc 초점 복귀·Shift+F10 카드 메뉴 순서 일치')
     QTest.keyClick(host.view.focusProxy(), Qt.Key.Key_Escape)
     QTest.qWait(100)
     page.focus_content()
@@ -642,7 +652,7 @@ if args.verify_library:
     if args.long_content:
         assert '+3' in card or '+2' in card, card
         assert js("""[...document.querySelectorAll('[role=gridcell] [aria-label="태그"] span')].some(el => getComputedStyle(el).textOverflow === 'ellipsis' && el.scrollWidth > el.clientWidth)"""), '긴 태그 말줄임'
-    metrics['checks'].append('통계 카드·긴 태그 말줄임과 +N·작업 단추 3개 동시 노출')
+    metrics['checks'].append(f'통계 카드·긴 태그 말줄임과 +N·작업 단추 {len(DETAIL_BUTTONS)}개 동시 노출')
     first = page.selected_id
     for highlight in core.highlights(first):
         core.delete_highlight(highlight.id)
