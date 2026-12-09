@@ -285,14 +285,25 @@ if args.verify_shell:
     metrics['checks'].append('여덟 탭 클릭·Ctrl+1~8·Alt+S')
 
 
+DETAIL_BUTTONS = ['재생', '태그 편집', '다른 작업']
+DETAIL_MENU_ITEMS = ['자막 만들기 / 원어 지정', '자막 검수 / SRT 내보내기', '시리즈 편집', '제목 변경', '파일 다시 연결', '제외']
+
+
 def library_layout():
     return js_json("""(() => {
       const panel = document.querySelector('aside').getBoundingClientRect();
       const buttons = [...document.querySelectorAll('[aria-label="영상 작업"] button')];
+      const name = el => (el.getAttribute('aria-label') || el.textContent).trim();
+      const visible = buttons.filter(el => {
+        const r = el.getBoundingClientRect();
+        return el.checkVisibility({checkOpacity: true, checkVisibilityCSS: true}) && r.width > 0 && r.height > 0
+          && r.left >= panel.left && r.right <= panel.right && r.top >= panel.top && r.bottom <= panel.bottom
+          && el.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2));
+      });
       return {headerHeight: document.querySelector('header').getBoundingClientRect().height,
-      buttons: buttons.length, visibleButtons: buttons.filter(el => {
-        const r = el.getBoundingClientRect(); return r.top >= panel.top && r.bottom <= panel.bottom;
-      }).length, recommendationArea: !!document.querySelector('[data-page="library"] [aria-label="숨겨진 보석"], [data-page="library"] [role=listbox][aria-label*="추천"]'),
+      buttons: buttons.map(name), visibleButtons: visible.map(name),
+      focusedAction: visible.includes(document.activeElement) ? name(document.activeElement) : null,
+      recommendationArea: !!document.querySelector('[data-page="library"] [aria-label="숨겨진 보석"], [data-page="library"] [role=listbox][aria-label*="추천"]'),
       gridTop: document.getElementById('library-grid').getBoundingClientRect().top,
       gridHeight: document.getElementById('library-grid').clientHeight,
       visibleGridRows: (document.getElementById('library-grid').clientHeight - 8) /
@@ -306,26 +317,42 @@ if core.videos():
     metrics['layout'] = library_layout()
 
 
-def verify_detail_access():
-    """작업 8개가 스크롤 없이 보이고 Tab으로 모두 닿아야 한다."""
-    js("document.querySelector('[aria-label=\"영상 작업\"] button').focus()")
+def open_menu_items():
+    return js_json("""[...document.querySelectorAll('[role="menu"][data-state="open"] [role="menuitem"]')]
+      .map(el => el.textContent.trim())""")
+
+
+def verify_detail_access(layout):
+    target = host.view.focusProxy()
+    js("""document.querySelector('[aria-label="영상 작업"] button').focus()""")
     reached = []
-    for index in range(8):
-        settle(40)
-        state = js_json("""(() => {
-          const button = document.activeElement; const panel = document.querySelector('aside');
-          const b = button.getBoundingClientRect(), p = panel.getBoundingClientRect();
-          return {text: button.textContent, inPanel: panel.contains(button), visible: b.top >= p.top && b.bottom <= p.bottom};
-        })()""")
-        assert state['inPanel'] and state['visible'], state
-        reached.append(state['text'])
-        if index < 7:
-            QTest.keyClick(host.view.focusProxy(), Qt.Key.Key_Tab)
-    assert len(set(reached)) == 8, reached
-    js("document.querySelector('aside').scrollTop = 0")
-    page.focus_content()
-    settle()
-    return reached
+    for index, expected in enumerate(DETAIL_BUTTONS):
+        if index:
+            QTest.keyClick(target, Qt.Key.Key_Tab)
+        wait_until(lambda: library_layout()['focusedAction'] == expected)
+        reached.append(library_layout()['focusedAction'])
+    layout['keyboardAccessibleActions'] = reached
+
+    QTest.keyClick(target, Qt.Key.Key_Return)
+    wait_until(open_menu_items)
+    items = open_menu_items()
+    assert items == DETAIL_MENU_ITEMS, f'다른 작업 메뉴 순서: 기대 {DETAIL_MENU_ITEMS}, 실제 {items}'
+    visited = []
+    focused = """document.activeElement.closest('[role="menuitem"]')"""
+    wait_until(lambda: js("document.activeElement.matches('[role=menu], [role=menuitem]')"))
+    for index, name in enumerate(items):
+        if index or js("document.activeElement.matches('[role=menu]')"):
+            QTest.keyClick(target, Qt.Key.Key_Down)
+        wait_until(lambda: js(f'{focused}?.textContent.trim()') == name)
+        visited.append(js(f'{focused}.textContent.trim()'))
+        if name == '제외':
+            assert js(f'{focused}.dataset.variant') == 'destructive', '제외 항목에 destructive 표시가 없음'
+    layout['detailMenuItems'] = visited
+    layout['detailMenuItemCount'] = len(visited)
+    QTest.keyClick(target, Qt.Key.Key_Escape)
+    wait_until(lambda: not open_menu_items() and library_layout()['focusedAction'] == DETAIL_BUTTONS[-1])
+    js("document.getElementById('library-grid').focus()")
+    wait_until(lambda: js('document.activeElement.id') == 'library-grid')
 
 
 def contrast(selector):
@@ -375,11 +402,11 @@ if args.verify:
     wait_until(lambda: js('document.activeElement.id') == 'library-grid')
     metrics['checks'].append('시작 직후 격자 포커스 (명시적 focus_content 호출 없음)')
     layout = library_layout()
-    assert layout['buttons'] == layout['visibleButtons'] == 8, layout
-    layout['keyboardAccessibleActions'] = verify_detail_access()
+    assert layout['buttons'] == layout['visibleButtons'] == DETAIL_BUTTONS, layout
+    verify_detail_access(layout)
     assert not layout['recommendationArea'], layout
     metrics['layout'] = layout
-    metrics['checks'].append('1100×720 작업 버튼 8개 동시 노출·Tab 접근, 추천 영역 없음')
+    metrics['checks'].append('1100×720 작업 단추 3개 동시 노출·Tab 접근, 추천 영역 없음')
     js("document.getElementById('library-grid').dispatchEvent(new KeyboardEvent('keydown', {key:'Enter', bubbles:true, isComposing:true}))")
     settle(100)
     assert core.playback.session is None
@@ -390,7 +417,11 @@ if args.verify:
     metrics['checks'].append('Chromium 방향키 선택')
     QTest.keyClick(host.view.focusProxy(), Qt.Key.Key_F10, Qt.KeyboardModifier.ShiftModifier)
     wait_until(lambda: bool(js("!!document.querySelector('[role=menu]')")))
-    metrics['checks'].append('Shift+F10 메뉴')
+    card_items = open_menu_items()
+    expected_card = DETAIL_BUTTONS[:2] + layout['detailMenuItems']
+    assert card_items == expected_card, f'Shift+F10 카드 메뉴 순서: 기대 {expected_card}, 실제 {card_items}'
+    layout['cardMenuItems'] = card_items
+    metrics['checks'].append('다른 작업 메뉴 6항목 방향키 접근·제외 위험 표시·Esc 초점 복귀·Shift+F10 카드 메뉴 순서 일치')
     QTest.keyClick(host.view.focusProxy(), Qt.Key.Key_Escape)
     QTest.qWait(100)
     page.focus_content()
@@ -404,11 +435,13 @@ if args.verify:
     page.refresh()
     js("[...document.querySelectorAll('button')].find(b => b.textContent === '필터').click()")
     wait_until(lambda: js("!!document.querySelector('[aria-label=\"라이브러리 필터 패널\"]')"))
-    js("[...document.querySelectorAll('button')].find(b => b.textContent === '검증용 임시 태그').click()")
+    tag_option = """document.querySelector('[role="option"][title="검증용 임시 태그"]')"""
+    wait_until(lambda: js(f'!!{tag_option}'))
+    js(f'{tag_option}.click()')
     wait_until(lambda: temporary_tag.id in page.options['tags'])
     core.delete_tag(temporary_tag.id)
     page.refresh()
-    wait_until(lambda: not js("[...document.querySelectorAll('button')].some(b => b.textContent === '검증용 임시 태그')"))
+    wait_until(lambda: not js(f'!!{tag_option}'))
     QTest.keyClick(host.view.focusProxy(), Qt.Key.Key_Escape)
     wait_until(lambda: page.tag_id is None and len(page.visible_video_ids()) == args.count)
     metrics['checks'].append('선택 태그 삭제 뒤 필터 해제·다음 검색 전체 태그 적용')
@@ -495,8 +528,12 @@ if args.verify:
     wait_until(lambda: not js(panel_open) and js('document.activeElement.textContent') == '필터')
     metrics['checks'].append('필터 패널 Select Esc는 목록만 닫음·방향키·글자 입력 이동·Enter 변경·Home 복원·닫힌 트리거 Esc로 패널 닫음')
     QTest.keyClick(host.view.focusProxy(), Qt.Key.Key_Tab)
+    wait_until(lambda: js('document.activeElement.textContent') == '무작위 재생')
+    QTest.keyClick(host.view.focusProxy(), Qt.Key.Key_Tab)
+    wait_until(lambda: js('document.activeElement.getAttribute("aria-label")') == '무작위 재생 범위')
+    QTest.keyClick(host.view.focusProxy(), Qt.Key.Key_Tab)
     wait_until(lambda: js('document.activeElement.id') == 'library-grid')
-    metrics['checks'].append('Tab 검색 → 필터 → 격자')
+    metrics['checks'].append('Tab 검색 → 필터 → 무작위 재생·범위 → 격자')
     from my_video_manager.web_contract import TABS
     for index, (tab, _) in enumerate(TABS):
         window.raise_()
@@ -591,17 +628,21 @@ if args.verify:
 
 if args.verify_library:
     layout = library_layout()
-    assert layout['buttons'] == layout['visibleButtons'] == 8, layout
-    metrics['layout'] = layout
+    assert layout['buttons'] == layout['visibleButtons'] == DETAIL_BUTTONS, layout
+    metrics['layout'].update(layout)
     stats = core.video_viewing_statistics()[page.selected_id]
     card = js(f"document.getElementById('video-{page.selected_id}').textContent")
+    stat_title = js(f"""document.querySelector('#video-{page.selected_id} [aria-label="시청 통계"]').title""")
     last_view_label = '마지막 틀어보기' if stats.viewing_count == 0 and stats.last_viewed_at else '마지막 시청'
-    assert f'{stats.viewing_count}회' in card and '횟수 · 시간' in card and last_view_label in card
+    minutes, seconds = divmod(int(stats.watched_seconds), 60)
+    hours, minutes = divmod(minutes, 60)
+    duration = f'{hours}:{minutes:02}:{seconds:02}' if hours else f'{minutes}:{seconds:02}'
+    assert f'{stats.viewing_count}회 · {duration}' in card and last_view_label in stat_title, stat_title
     assert layout['visibleGridRows'] >= 1.5, layout
     if args.long_content:
         assert '+3' in card or '+2' in card, card
         assert js("""[...document.querySelectorAll('[role=gridcell] [aria-label="태그"] span')].some(el => getComputedStyle(el).textOverflow === 'ellipsis' && el.scrollWidth > el.clientWidth)"""), '긴 태그 말줄임'
-    metrics['checks'].append('통계 카드·긴 태그 말줄임과 +N·작업 8개')
+    metrics['checks'].append('통계 카드·긴 태그 말줄임과 +N·작업 단추 3개 동시 노출')
     first = page.selected_id
     for highlight in core.highlights(first):
         core.delete_highlight(highlight.id)
