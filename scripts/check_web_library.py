@@ -125,8 +125,8 @@ def wait_until(predicate, timeout=20, *, on_timeout=None):
     deadline = time.perf_counter() + timeout
     while time.perf_counter() < deadline:
         app.processEvents()
-        if predicate():
-            return
+        if result := predicate():
+            return result
         QTest.qWait(20)
     raise AssertionError(on_timeout() if on_timeout else '조건 대기 시간 초과')
 
@@ -439,16 +439,29 @@ if args.verify:
     QTest.keyClick(host.view.focusProxy(), Qt.Key.Key_Menu)
     wait_until(lambda: bool(js("!!document.querySelector('[role=menu]')")))
     QTest.keyClick(host.view.focusProxy(), Qt.Key.Key_Escape)
+    # 메뉴의 닫기 전환이 끝나면 격자로 초점이 돌아간다. 그 전에 연 필터는 이 초점 이동으로 닫힌다.
+    wait_until(lambda: js("""!document.querySelector('[role=menu]') && document.activeElement.id === 'library-grid'"""))
     metrics['checks'].append('메뉴 키')
     # 태그 삭제 후 UI 값과 다음 검색이 모두 전체 태그를 사용해야 한다.
     temporary_tag = core.add_video_tag(page.selected_video_id(), '검증용 임시 태그')
     page.refresh()
     js("[...document.querySelectorAll('button')].find(b => b.textContent === '필터').click()")
     wait_until(lambda: js("!!document.querySelector('[aria-label=\"라이브러리 필터 패널\"]')"))
-    tag_option = """document.querySelector('[role="option"][title="검증용 임시 태그"]')"""
+    tag_option = """document.querySelector('[aria-label="라이브러리 필터 패널"] [role="listbox"] [role="option"][title="검증용 임시 태그"]')"""
     wait_until(lambda: js(f'!!{tag_option}'))
-    js(f'{tag_option}.click()')
-    wait_until(lambda: temporary_tag.id in page.options['tags'])
+    js(f"{tag_option}.scrollIntoView({{block: 'nearest'}})")
+    # 옵션의 가운데를 실제로 누른다. 스크롤이나 겹친 요소 때문에 다른 곳을 누르면 여기서 드러난다.
+    hit_point = f"""(() => {{
+      const option = {tag_option};
+      if (!option || option.getAttribute('aria-selected') !== 'false') return null;
+      const r = option.getBoundingClientRect();
+      const x = Math.floor(r.x + r.width / 2), y = Math.floor(r.y + r.height / 2);
+      return option.contains(document.elementFromPoint(x, y)) ? [x, y] : null;
+    }})()"""
+    point = wait_until(lambda: js_json(hit_point), on_timeout=lambda: '필터 패널의 임시 태그를 클릭할 수 없음')
+    QTest.mouseClick(host.view.focusProxy(), Qt.MouseButton.LeftButton, pos=QPoint(*point))
+    wait_until(lambda: temporary_tag.id in page.options['tags'] and js(f"{tag_option}?.getAttribute('aria-selected')") == 'true',
+               on_timeout=lambda: f"임시 태그 {temporary_tag.id} 선택 실패: aria-selected={js(f'{tag_option}?.ariaSelected')}, tags={page.options['tags']}")
     core.delete_tag(temporary_tag.id)
     page.refresh()
     wait_until(lambda: not js(f'!!{tag_option}'))
