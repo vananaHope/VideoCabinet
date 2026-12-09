@@ -3,7 +3,6 @@
 import json
 import os
 from pathlib import Path
-import re
 import shutil
 import subprocess
 import sys
@@ -12,6 +11,8 @@ from threading import Event
 import time
 
 from .translation import TranslatedLine, TranslationResponse, TranslationCancelled, TranslationError, validate_translation
+from .translation_cli_diagnostic import CANDIDATE_LIMIT, capture_failure
+from .translation_cli_failure import classify_cli_failure
 from .translation_glossary import parse_glossary, prompt_glossary, GLOSSARY_LIMIT, GLOSSARY_TERM_LENGTH
 
 # 선택 화면은 이 목록을 표시한다. CLI가 늘어도 Qt/웹 화면을 고칠 필요가 없다.
@@ -106,136 +107,6 @@ def parse_translation_response(output, lines, *, spoken_language=None, source=TR
         raise TranslationError("format", str(error)) from error
 
 
-# agy 진단의 gRPC 상태 이름. 대문자 그대로일 때만 상태로 읽는다.
-_ANTIGRAVITY_STATUS_NAMES = {
-    "UNAVAILABLE": 503, "RESOURCE_EXHAUSTED": 429, "QUOTA_EXCEEDED": 429, "INVALID_ARGUMENT": 400,
-    "NOT_FOUND": 404, "PERMISSION_DENIED": 403, "UNAUTHENTICATED": 401,
-}
-_ANTIGRAVITY_STATUS_LINE = (
-    # UNAVAILABLE (code 503): … / RESOURCE_EXHAUSTED (429): …
-    re.compile(r"[A-Z][A-Z_]{2,}\s*\(\s*(?:code\s*)?(\d{3})\s*\)"),
-    # UNAVAILABLE: … (code 503) — agy의 둘째 오류 형식
-    re.compile(r"[A-Z][A-Z_]{2,}:.*\(\s*code\s*(\d{3})\s*\)\W*$"),
-    # HTTP 503 … / HTTP/1.1 429: …
-    re.compile(r"(?i:http)(?:/\d(?:\.\d)?)?[\s:=]+(\d{3})\b"),
-    # 503 Service Unavailable …
-    re.compile(r"(\d{3}) [A-Z][a-z]"),
-)
-# 거부어는 낱말일 때만 읽는다. 하이픈으로 이어진 모델 이름 속 조각(invalid-model, unsupported-preview)은 거부어가 아니다.
-_ANTIGRAVITY_REJECTION = re.compile(
-    r"(?:model|reasoning.effort|effort).{0,100}(?<![\w-])(?:not found|not supported|unsupported|invalid|does not exist|"
-    r"not have access|not recognized|conflicts? with|not specified)(?![\w-])|"
-    r"(?<![\w-])(?:unknown|invalid|unsupported)[ _](?:model|effort)\b|\bnot a valid model\b|\bspecify a valid model\b|"
-    r"has no [\"']?[a-z0-9_-]+[\"']? effort|model_not_found")
-_ANTIGRAVITY_ACCOUNT_REJECTION = re.compile(
-    r"(?:model|effort).{0,100}\bnot available (?:for|to|on|in) (?:your|this) "
-    r"(?:account|plan|tier|subscription|project|organization)\b")
-_ANTIGRAVITY_NOT_TEMPORARY = re.compile(r"\b(?:do not|don't|never) retry\b|\bnot retryable\b|\bno retry\b")
-_ANTIGRAVITY_TEMPORARY = re.compile(r"temporar|try again|\blater\b|\bretry\b|\breset|\bquota|\bcredits?\b")
-# 계정의 AI 크레딧 잔액 부족을 명시하는 문구는 상태 코드(503·403 등)보다 먼저 한도다.
-_ANTIGRAVITY_CREDITS = re.compile(r"\bai credits? balance is too low\b|\bout of ai credits\b")
-_ANTIGRAVITY_USAGE = re.compile(
-    r"resource[_ -]exhausted|your ai credits balance is too low|"
-    r"exhausted (?:your |the )?quota\b|\bindividual quota reached\b|"
-    r"\bout of (?:ai )?(?:quota|credits)\b|\bmodel quota\b.{0,20}\b(?:exceeded|exhausted)\b")
-
-
-def _mask_model(output: str, model: str) -> str:
-    """앱이 넘긴 모델 문자열과 정확히 같은 토큰만 판정용 사본에서 가린다(원문·상태어는 그대로)."""
-    if not isinstance(model, str) or not model.strip():
-        return output
-    # 뒤에 붙은 문장부호(. : , 등)는 이름의 일부가 아니다. 문장부호 뒤에 글자가 이어질 때만 같은 토큰으로 본다.
-    return re.sub(rf"(?<![\w.:-]){re.escape(model)}(?![\w-]|[.:/][\w-])", "<model>", output, flags=re.IGNORECASE)
-
-
-def _antigravity_diagnosis(text: str) -> str:
-    """사람이 읽는 진단만 남긴다. stderr의 `AGY_ERROR: {...}` 줄은 JSON으로 읽어 메시지만 쓰고,
-    `retryable` 같은 필드 이름·값은 일시성 근거로 쓰지 않는다(상태는 `_antigravity_status`가 따로 읽는다)."""
-    lines = []
-    for line in text.split("\n"):
-        match = re.match(r"\s*agy_error:\s*(\{.*\})\s*$", line, flags=re.IGNORECASE)
-        if not match:
-            lines.append(line)
-            continue
-        try:
-            payload = json.loads(match[1])
-        except ValueError:
-            continue
-        if isinstance(payload, dict):
-            lines.append(str(payload.get("short_error") or payload.get("message") or ""))
-    return "\n".join(lines)
-
-
-def _antigravity_status(text: str) -> int | None:
-    """구조화 필드 → 줄 머리 상태 표기 → 상태 필드·줄 머리의 gRPC 이름 순으로 HTTP 상태를 찾는다.
-    문장 중간이나 리소스 경로 속 숫자(models/custom-code:429)는 상태로 읽지 않는다."""
-    if match := re.search(r"[\"']code[\"']\s*:\s*(\d{3})\b", text):
-        return int(match[1])
-    lines = [re.sub(r"^(?:error|agy_error):\s*", "", line.strip(), flags=re.IGNORECASE) for line in text.split("\n")]
-    for line in lines:
-        for pattern in _ANTIGRAVITY_STATUS_LINE:
-            if match := pattern.match(line):
-                return int(match[1])
-    if (match := re.search(r"[\"']status[\"']\s*:\s*[\"']([A-Z_]+)[\"']", text)) and match[1] in _ANTIGRAVITY_STATUS_NAMES:
-        return _ANTIGRAVITY_STATUS_NAMES[match[1]]
-    for line in lines:
-        if (match := re.match(r"([A-Z][A-Z_]{2,})\b", line)) and match[1] in _ANTIGRAVITY_STATUS_NAMES:
-            return _ANTIGRAVITY_STATUS_NAMES[match[1]]
-    return None
-
-
-def _antigravity_failure(text: str) -> str | None:
-    """판정 순서: 무조건부 모델·강도 거부 → AI 크레딧 잔액 부족 → 상태 429·503
-    → (상태가 없을 때) 한도·용량 문구. 나머지는 공용 규칙."""
-    lowered = _antigravity_diagnosis(text).lower()
-    temporary = _ANTIGRAVITY_TEMPORARY.search(_ANTIGRAVITY_NOT_TEMPORARY.sub(" ", lowered))
-    if _ANTIGRAVITY_REJECTION.search(lowered) or (_ANTIGRAVITY_ACCOUNT_REJECTION.search(lowered) and not temporary):
-        return "configuration"
-    if _ANTIGRAVITY_CREDITS.search(lowered):
-        return "usage_limit"
-    status = _antigravity_status(text)
-    if status == 429:
-        return "usage_limit"
-    if status == 503:
-        return "other"
-    if status is None and _ANTIGRAVITY_USAGE.search(lowered):
-        return "usage_limit"
-    if status is None and re.search(r"\bno capacity available\b", lowered):
-        return "other"
-    return None
-
-
-def classify_cli_failure(output: str, *, cli: str | None = None, model: str = "") -> str:
-    """실패 진단만 전달한다. 성공한 번역 텍스트는 한도 판정에 넣지 않는다.
-    `model`은 antigravity에서만 판정용 사본의 모델 이름을 가리는 데 쓴다."""
-    lowered = output.lower()
-    if cli == "antigravity":
-        masked = _mask_model(output, model)
-        if kind := _antigravity_failure(masked):
-            return kind
-        lowered = masked.lower()
-    if re.search(r"(?:model|reasoning.effort|effort).{0,100}(?:not found|not available|not supported|unsupported|invalid|does not exist|not have access)|"
-                 r"(?:unknown|invalid|unsupported|unavailable).{0,40}(?:model|effort)|model_not_found", lowered):
-        return "configuration"
-    subscription_limit = r"(?:usage|session|weekly|daily|monthly(?: spend)?|\d+[ -]hour|opus|sonnet|workspace credit)"
-    if re.search(r"usage[_ -]limit|rate[_ -]limit|quota[_ -](?:exceeded|exhausted)|"
-                 rf"(?:hit|reached|exceeded) (?:your |the )?{subscription_limit} limit\b|"
-                 rf"\b{subscription_limit} limit (?:reached|exceeded)\b|"
-                 # Claude의 알려진 짧은 계정 안내만 유지하고 일반적인 'the limit'는 받지 않는다.
-                 r"\byou've hit your limit(?:[.!·\r\n]|$)|"
-                 r"\bout of (?:extra )?usage\b|exceeded (?:your |the )?(?:current )?quota\b|"
-                 r"\byour workspace is out of credits\b|too many requests|"
-                 r"\b(?:http(?:/\d(?:\.\d)?)?|status(?: code)?|error(?: code)?)[\s:\"'=]*429\b|"
-                 r"사용량.{0,12}한도|구독.{0,12}한도", lowered):
-        return "usage_limit"
-    if cli == "antigravity" and re.search(r"\bunauthenticated\b", lowered):
-        return "authentication"
-    if re.search(r"not (?:logged|signed) in|(?:login|log in|sign in|authenticate).{0,20}(?:required|first)|"
-                 r"authentication|unauthorized|invalid.{0,10}(?:api.?key|token)|\b401\b|로그인", lowered):
-        return "authentication"
-    return "other"
-
-
 def _antigravity_results(output: str) -> list[dict]:
     results = []
     # splitlines()는 JSON 문자열 안의 U+0085/U+2028/U+2029까지 분리하므로 LF(\n) 기준으로만 나눈다.
@@ -284,6 +155,53 @@ def cli_failure_detail(cli: str, output: str, error: str) -> str:
     return "\n".join(diagnostics + ([error.strip()] if error.strip() else [])) or "CLI 실행 실패"
 
 
+def _failure_diagnostic(cli, model, code, stdout, stderr, prompt, classification_input, response):
+    status = message = ""
+    response_content = []
+    if cli == "codex" and response.is_file():
+        with response.open("rb") as stream:
+            content = stream.read(CANDIDATE_LIMIT).decode("utf-8", errors="replace")
+        try:
+            response_content.append(json.loads(content))
+        except (ValueError, RecursionError):
+            response_content.append(content)
+    records = (stdout,) if cli == "claude" else stdout.lstrip("\ufeff").split("\n")
+    for raw in records:
+        try:
+            event = json.loads(raw)
+        except (ValueError, RecursionError):
+            continue
+        if not isinstance(event, dict):
+            continue
+        if cli == "antigravity" and event.get("event") == "result":
+            result = event.get("result")
+            if isinstance(result, dict):
+                status, message = result.get("status"), result.get("error")
+                response_content.extend(v for k, v in result.items() if k not in ("status", "error"))
+        elif cli == "claude":
+            status = event.get("subtype") or ("error" if event.get("is_error") else "")
+            if event.get("is_error"):
+                message = event.get("result") or event.get("errors")
+                if isinstance(message, list):
+                    message = "\n".join(item for item in message if isinstance(item, str))
+            else:
+                response_content.append(event.get("result"))
+            response_content.extend(v for k, v in event.items() if k not in ("type", "subtype", "is_error", "result", "errors"))
+        elif cli == "codex" and event.get("type") in ("error", "turn.failed", "turn.completed"):
+            status = event["type"]
+            message = event.get("message") or event.get("error")
+            if isinstance(message, dict) and set(message) == {"message"}:
+                message = message["message"]
+        else:
+            item = event.get("item")
+            if cli == "codex" and isinstance(item, dict) and item.get("type") == item.get("message") == "error":
+                # 이벤트 종류를 되풀이한 값만 뺀다. 같은 item의 text 등은 계속 되비침 검사에 쓴다.
+                event = {**event, "item": {k: v for k, v in item.items() if k != "message"}}
+            response_content.extend(v for k, v in event.items() if k not in ("event", "type"))
+    return capture_failure(model, code, status, message, stderr, prompt, response_content=response_content,
+                           classification_input=classification_input)
+
+
 class SubscriptionCLITranslator:
     def __init__(self, data_directory: Path, *, commands=None, timeout=180):
         self.directory = Path(data_directory).resolve() / "translation-temp"
@@ -310,6 +228,8 @@ class SubscriptionCLITranslator:
         self.directory.mkdir(parents=True, exist_ok=True)
         directory = self.directory / f"{cli}-{uuid4().hex}"
         directory.mkdir()
+        stdout, stderr, code = "", "", None
+        prompt = detail = ""
         try:
             schema = translation_schema(lines)
             response = directory / "response.json"
@@ -351,9 +271,12 @@ class SubscriptionCLITranslator:
                     arguments[-1:-1] = ["-c", "model_reasoning_effort=" + effort]
                 else:
                     arguments.extend(["--effort", effort])
-            output, error, code = self._run(arguments, directory, stdin_payload, cancellation, cli=cli)
+            stdout, stderr, code = self._run(arguments, directory, stdin_payload, cancellation, cli=cli)
+            output = stdout
+            if code is None:
+                raise TranslationError("timeout", "CLI 제한 시간 초과")
             if code:
-                detail = cli_failure_detail(cli, output, error)
+                detail = cli_failure_detail(cli, output, stderr)
                 raise TranslationError(classify_cli_failure(detail, cli=cli, model=model), detail)
             if cli == "codex":
                 if not response.exists():
@@ -387,6 +310,13 @@ class SubscriptionCLITranslator:
                 except (ValueError, TypeError, KeyError, AttributeError) as error:
                     raise TranslationError("format", f"claude 응답 형식: {error}") from error
             return parse_translation_response(output, lines, spoken_language=spoken_language, source=source)
+        except TranslationError as failure:
+            try:
+                failure.cli_diagnostic = _failure_diagnostic(cli, model, code, stdout, stderr, prompt, detail, response)
+            except Exception:
+                # 공유 로그 생성을 실패해도 원래 예외와 대기열 판정은 보존한다.
+                pass
+            raise
         finally:
             shutil.rmtree(directory)
 
@@ -421,7 +351,7 @@ class SubscriptionCLITranslator:
                 if cancellation.is_set():
                     raise TranslationCancelled
                 if time.monotonic() >= deadline:
-                    raise TranslationError("timeout", "CLI 제한 시간 초과")
+                    break  # 종료 전까지의 출력은 아래에서 회수한다.
                 try:
                     output, error = process.communicate(input=prompt if first else None, timeout=0.1)
                     if cancellation.is_set():
@@ -435,7 +365,8 @@ class SubscriptionCLITranslator:
             if process:
                 if process.poll() is None:
                     process.kill()
-                process.communicate()
+                output, error = process.communicate()
                 for stream in (process.stdin, process.stdout, process.stderr):
                     if stream:
                         stream.close()
+        return output, error, None  # 제한 시간 초과에는 CLI 자체의 종료 코드가 없다.

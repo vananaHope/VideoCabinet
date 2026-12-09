@@ -1,8 +1,11 @@
 from concurrent.futures import ThreadPoolExecutor
+import ast
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
+import time
 
 from wait_helpers import CHILD_READY_TIMEOUT
 
@@ -10,6 +13,7 @@ import pytest
 
 from my_video_manager.subtitles import TranscriptLine
 from my_video_manager.translation import TranslationError
+from my_video_manager.translation_cli_diagnostic import capture_failure
 from my_video_manager.translation_cli import (
     SubscriptionCLITranslator, classify_cli_failure, cli_failure_detail,
     parse_translation_response, translation_prompt,
@@ -17,7 +21,7 @@ from my_video_manager.translation_cli import (
 from test_translation import setup, source
 from test_transcription import assert_processes_exited, wait_file
 from antigravity_failure_cases import (
-    CASES, EXECUTOR_MODEL_ERROR, OBSERVED, SAMPLE_ORIGINS, SYNTHETIC, validate_case_origins,
+    CASES, EXECUTOR_MODEL_ERROR, OBSERVED, SAMPLE_ORIGINS, SYNTHETIC, observed_case_from_log, validate_case_origins,
 )
 
 
@@ -69,8 +73,10 @@ LINES = (TranscriptLine("one", 0, 1, "Hello"), TranscriptLine("two", 1, 2, "Worl
     ("Error: stream disconnected: line 429 of file", "other"),
     ("Request exceeded your limit of 1048576 bytes", "other"),
 ])
-def test_failure_classifier(output, expected):
+def test_failure_classifier(output, expected, monkeypatch):
+    monkeypatch.setattr(os, 'environ', {})
     assert classify_cli_failure(output) == expected
+    assert classify_cli_failure(capture_failure('', classification_input=output).classification_input) == expected
 
 
 def test_antigravity_failure_cases_have_valid_origins():
@@ -78,6 +84,96 @@ def test_antigravity_failure_cases_have_valid_origins():
     observed = [(output, model) for output, model, _, _, origin in CASES if origin == OBSERVED]
     assert (EXECUTOR_MODEL_ERROR, "") in observed
     assert any(origin == SYNTHETIC for _, _, _, _, origin in CASES)
+
+
+@pytest.fixture
+def logged_failure():
+    return dict(cli="antigravity", model="", exit_code=1, status="ERROR", error="original",
+                input_classifications={"antigravity": "usage_limit", "shared": "other"},
+                stderr=[], classification_input="new provider wording", classification="usage_limit", fallback=False)
+
+
+@pytest.mark.parametrize("cli,observed", [("antigravity", "usage_limit"), ("codex", "other")])
+def test_observed_case_checks_provider_verdict(logged_failure, cli, observed):
+    detail = "Your AI credits balance is too low"
+    logged_failure.update(cli=cli, classification_input=detail, classification=observed)
+    assert observed_case_from_log("subscription_cli_failure " + json.dumps(logged_failure)) == (
+        detail, "", "usage_limit", "other", OBSERVED)
+    logged_failure["classification"] = "other" if observed == "usage_limit" else "usage_limit"
+    with pytest.raises(ValueError, match="재생 분류.*관측 분류"):
+        observed_case_from_log("subscription_cli_failure " + json.dumps(logged_failure))
+
+
+def test_observed_case_rejects_empty_timeout(logged_failure):
+    logged_failure.update(exit_code=None, classification="timeout", status="", error="", classification_input="")
+    with pytest.raises(ValueError, match="classification_input이 비어"):
+        observed_case_from_log("subscription_cli_failure " + json.dumps(logged_failure))
+
+
+def test_sample_helper_paste_and_cp949_pipe(logged_failure):
+    logged_failure.update(classification_input="HTTP 429 ∙ 요청", input_classifications=dict(antigravity='usage_limit', shared='usage_limit'))
+    line = 'subscription_cli_failure ' + json.dumps(logged_failure)
+    expected = observed_case_from_log(' \ufeff\t' + line)
+    with pytest.raises(ValueError, match='머리말'):
+        observed_case_from_log('2026-12-09 10:11:12 subscription_cli_failure INFO ' + line)
+    command = Path(__file__).with_name('antigravity_failure_cases.py')
+    process = subprocess.run([sys.executable, str(command)], input=line + '\n', capture_output=True,
+                             encoding='cp949', env={**os.environ, 'PYTHONIOENCODING': 'cp949'}, check=True)
+    assert ast.literal_eval(process.stdout) == (expected,)
+
+
+def test_diagnostic_bounds_candidates_and_preserves_nested_errors(monkeypatch):
+    monkeypatch.setattr(os, 'environ', {'NODE_TLS_REJECT_UNAUTHORIZED': '0', 'CLAUDE_EFFORT': 'high'})
+    payload = {'error': {'code': 503, 'status': 'UNAVAILABLE', 'message': 'backend busy. ' * 480}}
+    long_line = '/a' * 20_000 + ': HTTP 429 quota exceeded'
+    started = time.monotonic()
+    record = capture_failure('', error=payload, stderr='Google error: ' + json.dumps(payload),
+                             classification_input=long_line)
+    elapsed = time.monotonic() - started
+    assert elapsed < 0.5
+    assert 'HTTP 429 quota exceeded' in record.classification_input
+    for line in (record.error, record.stderr[0]):
+        assert len(line) <= 1024
+        nested = json.loads(line.removeprefix('Google error: '))['error']
+        assert nested['code'] == 503 and nested['status'] == 'UNAVAILABLE'
+        assert 0 < len(nested['message']) < len(payload['error']['message'])
+
+
+@pytest.mark.parametrize('detail,expected', [
+    (r'Failed reading C:\Users\Jane Doe\app: HTTP 429 quota exceeded while loading schema.json', 'usage_limit'),
+    ('{"error":{"type":"rate_limit_error"}}', 'usage_limit'),
+    ('Invalid bearer token', 'authentication'), ('Session: 5-hour limit reached', 'usage_limit'),
+])
+def test_shareable_diagnostic_keeps_classifier_evidence(detail, expected):
+    actual = capture_failure('', classification_input=detail).classification_input
+    assert classify_cli_failure(actual) == expected
+    if 'Jane' in detail:
+        assert 'HTTP 429 quota exceeded' in actual and 'Jane' not in actual and 'Doe' not in actual
+    else:
+        assert actual == detail
+
+
+@pytest.mark.parametrize("field", ["cli", "model", "exit_code", "status", "error", "stderr",
+                                   "classification_input", "classification", "fallback"])
+def test_observed_case_requires_log_fields(logged_failure, field):
+    del logged_failure[field]
+    with pytest.raises(ValueError, match=field):
+        observed_case_from_log("subscription_cli_failure " + json.dumps(logged_failure))
+
+
+@pytest.mark.parametrize("field,value", [("cli", "opencode_go"), ("exit_code", True), ("fallback", 0),
+                                        ("classification", "unknown"), ("stderr", [None]), ("classification_input", {})])
+def test_observed_case_rejects_invalid_values(logged_failure, field, value):
+    logged_failure[field] = value
+    with pytest.raises(ValueError, match=field):
+        observed_case_from_log("subscription_cli_failure " + json.dumps(logged_failure))
+
+
+@pytest.mark.parametrize("line", ["{}", "subscription_cli_failure {", "subscription_cli_failure []",
+                                 "subscription_cli_failure {}\nsubscription_cli_failure {}"])
+def test_observed_case_requires_one_json_log_line(line):
+    with pytest.raises(ValueError):
+        observed_case_from_log(line)
 
 
 @pytest.mark.parametrize("bad_cases", [
@@ -98,9 +194,13 @@ def test_antigravity_failure_case_validator_rejects_missing_or_invalid_origin(ba
 
 
 @pytest.mark.parametrize("output,model,expected,_shared,origin", CASES, ids=[f"{i:02d}" for i in range(len(CASES))])
-def test_antigravity_failure_classifier_table(output, model, expected, _shared, origin):
+def test_antigravity_failure_classifier_table(output, model, expected, _shared, origin, monkeypatch):
+    monkeypatch.setattr(os, 'environ', {})
     assert isinstance(origin, str) and origin in SAMPLE_ORIGINS
     assert classify_cli_failure(output, cli="antigravity", model=model) == expected
+    sample = capture_failure(model, classification_input=output).classification_input
+    assert classify_cli_failure(sample, cli="antigravity", model=model) == expected
+    assert classify_cli_failure(sample) == _shared
 
 
 @pytest.mark.parametrize("cli", [None, "codex", "claude", "opencode_go"])

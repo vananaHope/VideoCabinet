@@ -30,10 +30,21 @@ def safe_detail(detail):
     return detail
 
 
+class SanitizedJsonMessage(str):
+    """호출자가 모든 값을 가린 뒤 직렬화한 한 줄. JSON 이스케이프는 그대로 기록한다."""
+
+
 class _SafeFormatter(logging.Formatter):
     def format(self, record):
         # 예외 체인과 traceback 파일명까지 포맷한 뒤 가린다. 다른 핸들러의 레코드는 보존한다.
-        text = safe_detail(super().format(copy(record)))
+        record = copy(record)
+        message = record.msg
+        if isinstance(message, SanitizedJsonMessage) and not record.args:
+            marker = '\x00json\x00'
+            record.msg = marker
+            text = safe_detail(super().format(record)).replace(marker, message, 1)
+        else:
+            text = safe_detail(super().format(record))
         data = text.encode('utf-8')
         if len(data) > LOG_MAX_BYTES - 128:
             text = data[:LOG_MAX_BYTES - 128].decode('utf-8', errors='ignore') + ' [생략]'
