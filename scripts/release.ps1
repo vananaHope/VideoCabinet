@@ -197,9 +197,9 @@ try {
     $CurrentVersion = $VersionMatch.Groups['version'].Value
     if ([version]$Version -le [version]$CurrentVersion) { throw '현재 버전보다 큰 새 버전을 지정하세요.' }
     $CommitMessage = "버전 $Version 릴리스 준비"
-    $Installer = Join-Path (Get-Location) "dist/installer/MyVideoManager-Setup-$Version.exe"
+    $Installer = Join-Path (Get-Location) "dist/installer/VideoCabinet-Setup-$Version.exe"
     $Checksum = "$Installer.sha256"
-    $PatchInstaller = Join-Path (Split-Path $Installer) "MyVideoManager-Patch-$Version.exe"
+    $PatchInstaller = Join-Path (Split-Path $Installer) "VideoCabinet-Patch-$Version.exe"
     $Manifest = Join-Path (Split-Path $Installer) "$Version/update-manifest.json"
     $Signature = "$Manifest.sig"
     $AppDirectory = Join-Path (Get-Location) 'dist/my-video-manager'

@@ -154,9 +154,9 @@ if ($env:RELEASE_TEST_BUILD_FAIL -eq '1') { throw '가짜 빌드 실패' }
 if ($env:MVM_UPDATE_SIGNING_PASSWORD) { throw '빌드에 암호가 유출됨' }
 New-Item -ItemType Directory -Force dist/installer | Out-Null
 if ($PatchOnly) {
-    [IO.File]::WriteAllText((Join-Path (Get-Location) "dist/installer/MyVideoManager-Patch-$Version.exe"), "patch $Version")
+    [IO.File]::WriteAllText((Join-Path (Get-Location) "dist/installer/VideoCabinet-Patch-$Version.exe"), "patch $Version")
 } else {
-    [IO.File]::WriteAllText((Join-Path (Get-Location) "dist/installer/MyVideoManager-Setup-$Version.exe"), $Version)
+    [IO.File]::WriteAllText((Join-Path (Get-Location) "dist/installer/VideoCabinet-Setup-$Version.exe"), $Version)
     Copy-Item -Recurse -Force scripts/synthetic-bundle dist/my-video-manager
 }
 $global:LASTEXITCODE = 0
@@ -424,7 +424,7 @@ def test_dry_run_does_not_change_version_commits_refs_or_remote(repository, buil
     if os.name == "nt":
         assert "POWERSHELL_MAJOR=5" in result.stdout
     assert "0.1.0 -> 0.2.0" in result.stdout
-    installer = repo / "dist/installer/MyVideoManager-Setup-0.2.0.exe"
+    installer = repo / "dist/installer/VideoCabinet-Setup-0.2.0.exe"
     assert installer.exists() == build
     if build:
         assert installer.read_text() == "0.2.0"
@@ -599,7 +599,7 @@ def test_dry_run_asset_plan_and_conditional_patch(repository, previous, build):
     assert snapshot(repository) == before
     assert '패치 가능: ' + ('True' if previous == 'same' else 'False') in result.stdout
     assert '실제 발행 시 서명 키 필요' in result.stdout
-    for name in ('MyVideoManager-Setup-0.2.0.exe', 'update-manifest.json', 'update-manifest.json.sig'):
+    for name in ('VideoCabinet-Setup-0.2.0.exe', 'update-manifest.json', 'update-manifest.json.sig'):
         assert name in result.stdout
     fingerprint = json.loads((repo / 'scripts/synthetic-bundle/runtime-fingerprint.json').read_text())['fingerprint']
     assert f'새 지문: {fingerprint}' in result.stdout
@@ -609,7 +609,7 @@ def test_dry_run_asset_plan_and_conditional_patch(repository, previous, build):
     else:
         assert '패치 생성·업로드 제외' in result.stdout
         assert '전체 설치 파일로 한 번 설치해야' in result.stdout
-    assert (repo / 'dist/installer/MyVideoManager-Patch-0.2.0.exe').exists() == (build and previous == 'same')
+    assert (repo / 'dist/installer/VideoCabinet-Patch-0.2.0.exe').exists() == (build and previous == 'same')
     assert not (repo / 'dist/installer/0.2.0/update-manifest.json').exists()
     assert not (repo / 'dist/upload-arguments.json').exists()
 
@@ -632,7 +632,7 @@ def test_publication_uploads_only_eligible_assets_with_verified_manifest(reposit
     # A leftover patch must never be picked up by a glob on a changed runtime release.
     installer = repo / 'dist/installer'
     installer.mkdir(parents=True)
-    patch = installer / 'MyVideoManager-Patch-0.2.0.exe'
+    patch = installer / 'VideoCabinet-Patch-0.2.0.exe'
     patch.write_bytes(b'stale patch')
     result = run_release(repository, dry_run=False, previous=previous, publish=True)
     assert result.returncode == 0, result.stdout + result.stderr
@@ -647,7 +647,7 @@ def test_publication_uploads_only_eligible_assets_with_verified_manifest(reposit
         assert ('서명 없음' if previous == 'unsigned' else '검증 실패') in result.stdout
     arguments = json.loads((repo / 'dist/upload-arguments.json').read_text(encoding='utf-8-sig'))
     assets = {Path(arg).name for arg in arguments[3:arguments.index('--repo')]}
-    expected = {'MyVideoManager-Setup-0.2.0.exe', 'MyVideoManager-Setup-0.2.0.exe.sha256',
+    expected = {'VideoCabinet-Setup-0.2.0.exe', 'VideoCabinet-Setup-0.2.0.exe.sha256',
                 'update-manifest.json', 'update-manifest.json.sig'}
     if previous == 'same':
         expected.add(patch.name)
@@ -1002,11 +1002,11 @@ def test_non_ci_python_build_rejected_by_default_and_disables_patch_when_opted_i
     )
     assert opted_in.returncode == 0, opted_in.stdout + opted_in.stderr
     assert '전체 설치 전용으로 발행됩니다' in ' '.join((opted_in.stdout + opted_in.stderr).split())
-    assert not (repo / 'dist/installer/MyVideoManager-Patch-0.2.0.exe').exists()
+    assert not (repo / 'dist/installer/VideoCabinet-Patch-0.2.0.exe').exists()
     arguments = json.loads((repo / 'dist/upload-arguments.json').read_text(encoding='utf-8-sig'))
     assets = {Path(arg).name for arg in arguments[3:arguments.index('--repo')]}
     assert assets == {
-        'MyVideoManager-Setup-0.2.0.exe', 'MyVideoManager-Setup-0.2.0.exe.sha256',
+        'VideoCabinet-Setup-0.2.0.exe', 'VideoCabinet-Setup-0.2.0.exe.sha256',
         'update-manifest.json', 'update-manifest.json.sig',
     }
     output = repo / 'dist/installer/0.2.0/update-manifest.json'
@@ -1062,7 +1062,7 @@ def test_patch_assets_are_in_failure_recovery_instructions(repository):
     result = run_release(repository, dry_run=False, previous='same')
     assert result.returncode != 0
     upload = result.stdout.split('gh release upload v0.2.0', 1)[1]
-    for name in ('MyVideoManager-Patch-0.2.0.exe', 'update-manifest.json', 'update-manifest.json.sig'):
+    for name in ('VideoCabinet-Patch-0.2.0.exe', 'update-manifest.json', 'update-manifest.json.sig'):
         assert name in upload
 
 
@@ -1133,7 +1133,7 @@ def test_patch_only_build_validates_bundle_and_never_rebuilds_full_installer(rep
 [IO.File]::WriteAllText((Join-Path (Get-Location) 'dist/compiler-arguments.json'), (ConvertTo-Json @($args)))
 $global:LASTEXITCODE = 0
 ''', encoding='utf-8-sig')
-    full = repo / 'dist/installer/MyVideoManager-Setup-0.2.0.exe'
+    full = repo / 'dist/installer/VideoCabinet-Setup-0.2.0.exe'
     full.parent.mkdir()
     full.write_bytes(b'preserve full installer')
     env = {key: value for key, value in os.environ.items() if key.lower() != 'psmodulepath'}

@@ -107,7 +107,7 @@ Confirm-Exit 'Installer display name'
 if (-not $PatchOnly) {
     & $InnoCompiler "/DAppVersion=$Version" "/DAppDirectory=$AppDirectory" "/DInstallerOutput=$OutputDirectory" "/DDisplayNameInclude=$DisplayNameInclude" installer/my-video-manager.iss
     Confirm-Exit 'Inno Setup'
-    Write-Host "Created: $OutputDirectory/MyVideoManager-Setup-$Version.exe"
+    Write-Host "Created: $OutputDirectory/VideoCabinet-Setup-$Version.exe"
 }
 if ($Patch -or $PatchOnly) {
     $PatchInclude = Join-Path (Get-Location) 'build/patch-payload.iss'
@@ -115,5 +115,5 @@ if ($Patch -or $PatchOnly) {
     Confirm-Exit 'Patch payload'
     & $InnoCompiler "/DAppVersion=$Version" "/DAppDirectory=$AppDirectory" "/DInstallerOutput=$OutputDirectory" "/DPatchInclude=$PatchInclude" "/DDisplayNameInclude=$DisplayNameInclude" installer/my-video-manager.iss
     Confirm-Exit 'Inno Setup patch'
-    Write-Host "Created: $OutputDirectory/MyVideoManager-Patch-$Version.exe"
+    Write-Host "Created: $OutputDirectory/VideoCabinet-Patch-$Version.exe"
 }

@@ -45,10 +45,10 @@ class FakeHttp:
         self.document = {
             'schema_version': 1, 'version': version, 'runtime_fingerprint': FINGERPRINT,
             'previous_runtime_fingerprint': FINGERPRINT if patch else None, 'patch_available': patch,
-            'patch': asset('MyVideoManager-Patch-1.2.3.exe', PATCH) if patch else None,
-            'full': asset('MyVideoManager-Setup-1.2.3.exe', FULL),
+            'patch': asset('VideoCabinet-Patch-1.2.3.exe', PATCH) if patch else None,
+            'full': asset('VideoCabinet-Setup-1.2.3.exe', FULL),
         }
-        self.bodies = {'MyVideoManager-Patch-1.2.3.exe': PATCH, 'MyVideoManager-Setup-1.2.3.exe': FULL}
+        self.bodies = {'VideoCabinet-Patch-1.2.3.exe': PATCH, 'VideoCabinet-Setup-1.2.3.exe': FULL}
         self.key = key
         self.sign()
         self.failure = None
@@ -115,16 +115,16 @@ def test_patch_is_ready_only_after_size_and_hash_match(core, http):
     assert result.status == 'ready' and result.failure_reason is None
     update = result.update
     assert (update.version, update.kind, update.size) == ('1.2.3', 'patch', len(PATCH))
-    assert update.path == downloads(core) / 'MyVideoManager-Patch-1.2.3.exe'
+    assert update.path == downloads(core) / 'VideoCabinet-Patch-1.2.3.exe'
     assert update.path.read_bytes() == PATCH
     assert progress[-1] == (len(PATCH), len(PATCH)) and len(progress) == 2
-    assert files(core) == ['MyVideoManager-Patch-1.2.3.exe']
+    assert files(core) == ['VideoCabinet-Patch-1.2.3.exe']
 
 
 def test_urls_come_from_signed_filename_and_the_same_tag(core, http):
     core.download_update(checked(), http=http)
     assert http.calls == [f'{BASE}/update-manifest.json', f'{BASE}/update-manifest.json.sig',
-                          f'{BASE}/MyVideoManager-Patch-1.2.3.exe']
+                          f'{BASE}/VideoCabinet-Patch-1.2.3.exe']
 
 
 @pytest.mark.parametrize('fingerprint,full,expected', [
@@ -197,9 +197,9 @@ def test_cancel_or_failure_mid_download_removes_partial_file(core, http, failure
 def test_new_download_replaces_leftovers(core, http):
     downloads(core).mkdir(parents=True)
     (downloads(core) / 'old.exe.partial').write_bytes(b'x')
-    (downloads(core) / 'MyVideoManager-Patch-1.2.2.exe').write_bytes(b'x')
+    (downloads(core) / 'VideoCabinet-Patch-1.2.2.exe').write_bytes(b'x')
     core.download_update(checked(), http=http)
-    assert files(core) == ['MyVideoManager-Patch-1.2.3.exe']
+    assert files(core) == ['VideoCabinet-Patch-1.2.3.exe']
 
 
 class FakeOpener:
@@ -489,7 +489,7 @@ else:
 def stand_ins(core, tmp_path, installer_body='@exit /b 0'):
     order = tmp_path / 'order.log'
     downloads(core).mkdir(parents=True, exist_ok=True)
-    installer = downloads(core) / 'MyVideoManager-Patch-1.2.3.exe.cmd'
+    installer = downloads(core) / 'VideoCabinet-Patch-1.2.3.exe.cmd'
     installer.write_text(f'@echo install %*>>"{order}"\r\n{installer_body}\r\n')
     relaunch = core.database.parent / 'relaunch.cmd'
     relaunch.write_text(f'@echo relaunch %*>>"{order}"\r\n')

@@ -170,7 +170,7 @@ def patch_exe(bundle, tmp_path):
     include = tmp_path / 'payload.iss'
     payload.write_patch_include(bundle, include, '0.4.2')
     compile_isolated_installer(bundle, tmp_path, tmp_path / 'shortcuts', patch_include=include)
-    return tmp_path / 'MyVideoManager-Patch-0.4.2.exe'
+    return tmp_path / 'VideoCabinet-Patch-0.4.2.exe'
 
 
 @pytest.mark.parametrize('scenario', [
@@ -259,7 +259,7 @@ def test_overwrite_install_replaces_old_shortcuts_with_one_display_name(
     write_test_icon(bundle)
     shortcuts = tmp_path / 'shortcuts'
     compile_isolated_installer(bundle, tmp_path, shortcuts)
-    installer = tmp_path / 'MyVideoManager-Setup-0.4.2.exe'
+    installer = tmp_path / 'VideoCabinet-Setup-0.4.2.exe'
     installed = tmp_path / 'installed'
     shutil.copytree(bundle, installed)
     (installed / 'my-video-manager.exe').write_bytes(b'old exe')

@@ -58,9 +58,9 @@ UninstallDisplayIcon={app}\my_video_manager\app.ico
 SetupIconFile={#AppDirectory}\my_video_manager\app.ico
 OutputDir={#InstallerOutput}
 #ifdef PatchInclude
-OutputBaseFilename=MyVideoManager-Patch-{#AppVersion}
+OutputBaseFilename=VideoCabinet-Patch-{#AppVersion}
 #else
-OutputBaseFilename=MyVideoManager-Setup-{#AppVersion}
+OutputBaseFilename=VideoCabinet-Setup-{#AppVersion}
 #endif
 CloseApplications=yes
 Compression=lzma2

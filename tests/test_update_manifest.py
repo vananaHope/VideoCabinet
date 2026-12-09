@@ -19,7 +19,7 @@ def key():
 def document():
     return {'schema_version': 1, 'version': '1.2.3', 'runtime_fingerprint': 'a' * 64,
             'previous_runtime_fingerprint': None, 'patch_available': False, 'patch': None,
-            'full': {'filename': 'MyVideoManager-Setup-1.2.3.exe', 'size': 1234, 'sha256': 'b' * 64}}
+            'full': {'filename': 'VideoCabinet-Setup-1.2.3.exe', 'size': 1234, 'sha256': 'b' * 64}}
 
 
 def verify(data, key, signature=None):

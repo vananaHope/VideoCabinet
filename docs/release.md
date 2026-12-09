@@ -19,7 +19,7 @@ powershell -ExecutionPolicy Bypass -File scripts/build.ps1
 `setup.ps1`이 만든 `.venv`에는 pip이 없어도 됩니다. 위 명령은 `uv.lock`에 잠긴 버전 그대로 해당 환경에 빌드 도구를 추가합니다.
 (CI에서는 `scripts/install_inno_setup.py`가 공식 GitHub 릴리스에서 Inno Setup 6.5.4 설치 파일을 SHA-256 검증 후 무인 설치·캐시합니다.)
 웹 빌드 → 생성 검사 → PyInstaller 6.16.0 onedir → Inno Setup 순서입니다.
-버전은 `pyproject.toml`에서 읽고 `dist/installer/MyVideoManager-Setup-<version>.exe`로 만듭니다.
+버전은 `pyproject.toml`에서 읽고 `dist/installer/VideoCabinet-Setup-<version>.exe`로 만듭니다.
 실행 폴더는 `dist/my-video-manager/`이며 웹·디자인 토큰·아이콘·Qt WebEngine 리소스와 로캘,
 libmpv·FFmpeg·ffprobe를 포함합니다. CUDA·Whisper 모델은 넣지 않습니다.
 Windows OCR의 함수 내부 지연 import도 PyInstaller가 분석합니다. 별도 OCR 어댑터만
@@ -49,7 +49,7 @@ Windows OCR의 함수 내부 지연 import도 PyInstaller가 분석합니다. �
 같은 이름과 앱 버전으로 `prepare_bundle.py`가 만든 `build/bundle-assets/version-info.txt`에서 들어갑니다.
 `installer/my-video-manager.iss`는 옛 바로 가기 이름(`상영실.lnk`)이 한글이라 UTF-8(BOM)으로 저장합니다(BOM이 없으면 ISCC가 ANSI로 읽어 한글 경로가 깨집니다). `tests/test_bundle_packaging.py`가 BOM을 확인합니다.
 
-앱 부분만 담은 패치도 만들려면 `scripts/build.ps1 -Patch`를 사용합니다. 전체 설치 파일과 함께 `dist/installer/MyVideoManager-Patch-<version>.exe`를 만듭니다.
+앱 부분만 담은 패치도 만들려면 `scripts/build.ps1 -Patch`를 사용합니다. 전체 설치 파일과 함께 `dist/installer/VideoCabinet-Patch-<version>.exe`를 만듭니다.
 기본 빌드는 패치를 추가 압축하지 않습니다. 기존 번들에서는 `-SkipPyInstaller -Patch`를 함께 쓰며,
 `-Version`은 번들의 `my_video_manager/build-version.txt`와 같아야 합니다.
 `release.ps1`은 전체 빌드 후 이전 Release와 지문을 비교하고, 같을 때만
@@ -110,7 +110,7 @@ GPLv3 원문은 FFmpeg와 독립적인 `licenses/GPL-3.0.txt`에도 있습니다
 
 기본 릴리스 경로는 **GitHub Actions(`.github/workflows/release.yml`)**입니다.
 로컬 스크립트(`scripts/release.ps1`)는 GitHub Actions 장애 시 비상 수동 발행과 로컬 `-DryRun -Build` 리허설용으로 유지합니다.
-`build.ps1`, `release_metadata.py`, `install_inno_setup.py`, `install_libmpv.py`를 단일 원본으로 공유하며, 설치 파일명(`MyVideoManager-Setup-<ver>.exe`, `MyVideoManager-Patch-<ver>.exe`)과 설치 경로·AppId는 `PRODUCT.md`의 식별자 불변 원칙에 따라 유지합니다.
+`build.ps1`, `release_metadata.py`, `install_inno_setup.py`, `install_libmpv.py`를 단일 원본으로 공유합니다. 배포 파일명은 `VideoCabinet-Setup-<ver>.exe`, `VideoCabinet-Patch-<ver>.exe`입니다. 설치 경로·AppId는 `PRODUCT.md`의 식별자 불변 원칙에 따라 유지합니다.
 
 ### GitHub Actions 기본 릴리스 절차
 
@@ -135,7 +135,7 @@ GPLv3 원문은 FFmpeg와 독립적인 `licenses/GPL-3.0.txt`에도 있습니다
      - 빌드 완료 후 서명 직전에 임시 키를 다시 준비해 `release_metadata.py sign`으로 `update-manifest.json`·`.sig`를 생성하고, `if: always()` 정리 스텝에서 `$env:RUNNER_TEMP\mvm-keys`를 무조건 삭제합니다.
      - 산출물을 Actions Artifact로 14일 백업한 뒤 `gh release create ... --draft --verify-tag`로 Draft Release를 생성합니다.
 4. **수동 검수 및 Publish**
-   - GitHub Releases 화면에서 생성된 Draft의 릴리스 노트와 첨부 에셋(`MyVideoManager-Setup-<ver>.exe`, `.sha256`, `update-manifest.json`, `update-manifest.json.sig`, 조건부 `MyVideoManager-Patch-<ver>.exe`)을 확인합니다.
+   - GitHub Releases 화면에서 생성된 Draft의 릴리스 노트와 첨부 에셋(`VideoCabinet-Setup-<ver>.exe`, `.sha256`, `update-manifest.json`, `update-manifest.json.sig`, 조건부 `VideoCabinet-Patch-<ver>.exe`)을 확인합니다.
    - 필요하면 설치 파일을 내려받아 로컬에서 스모크 테스트한 뒤 **Publish release**를 클릭합니다. 공개되는 순간 `/releases/latest`와 인앱 업데이터에 원자적으로 노출됩니다.
 
 ### GitHub `release` Environment 및 Secrets 1회 수동 등록
@@ -240,8 +240,8 @@ Release에서 읽습니다. 태그는 `vX.Y.Z`여야 하며 새 버전 이상이
 전체 설치 파일·체크섬·매니페스트·서명과 해당하는 패치를 게시합니다.
 노트는 현재 main에 포함된 가장 높은 버전 태그 이후의 커밋 제목입니다(태그가 없으면 전체).
 이름이 바뀐 첫 Release에는 노트 맨 앞에 "앱 이름이 My Video Manager에서 VideoCabinet으로 바뀌었고 라이브러리·설정 데이터와 설치 위치는 그대로"라는 안내를 넣습니다(`scripts/release_metadata.py`의 `RENAME_NOTE`·`INCLUDE_RENAME_NOTE`를 `release.yml`과 `release.ps1`이 공유). 이 Release를 발행한 뒤 `RENAME_NOTE`·`INCLUDE_RENAME_NOTE` 선언, 이를 쓰는 notes·DryRun 분기, `tests/test_release_script.py`·`tests/test_release_workflow.py`의 이름 안내 단언, 이 문서 문단을 함께 지웁니다.
-설치 파일은 `dist/installer/MyVideoManager-Setup-<version>.exe`, 체크섬은 그 옆의 `.exe.sha256`입니다.
-패치는 `dist/installer/MyVideoManager-Patch-<version>.exe`, 메타데이터는
+설치 파일은 `dist/installer/VideoCabinet-Setup-<version>.exe`, 체크섬은 그 옆의 `.exe.sha256`입니다.
+패치는 `dist/installer/VideoCabinet-Patch-<version>.exe`, 메타데이터는
 `dist/installer/<version>/update-manifest.json`과 `update-manifest.json.sig`에 보존합니다.
 GitHub Release 자산 이름에는 버전 하위 폴더가 붙지 않습니다. 기존 메타데이터가 있으면
 덮어쓰지 않고 중단하므로 실패 후 재시도 전 해당 버전 파일을 확인·보관하세요.
@@ -342,10 +342,10 @@ icacls $keyFile
 
 ```powershell
 # 최초 릴리스: 이전 지문·패치 인수를 생략합니다.
-.venv/Scripts/python.exe scripts/generate_update_manifest.py --version 0.5.0 --runtime-fingerprint dist/my-video-manager/runtime-fingerprint.json --full dist/installer/MyVideoManager-Setup-0.5.0.exe
+.venv/Scripts/python.exe scripts/generate_update_manifest.py --version 0.5.0 --runtime-fingerprint dist/my-video-manager/runtime-fingerprint.json --full dist/installer/VideoCabinet-Setup-0.5.0.exe
 
 # 이전 릴리스와 지문이 같은 경우: 패치 파일이 필수입니다.
-.venv/Scripts/python.exe scripts/generate_update_manifest.py --version 0.5.1 --runtime-fingerprint dist/my-video-manager/runtime-fingerprint.json --previous-runtime-fingerprint C:/release-archive/0.5.0/runtime-fingerprint.json --full dist/installer/MyVideoManager-Setup-0.5.1.exe --patch dist/installer/MyVideoManager-Patch-0.5.1.exe
+.venv/Scripts/python.exe scripts/generate_update_manifest.py --version 0.5.1 --runtime-fingerprint dist/my-video-manager/runtime-fingerprint.json --previous-runtime-fingerprint C:/release-archive/0.5.0/runtime-fingerprint.json --full dist/installer/VideoCabinet-Setup-0.5.1.exe --patch dist/installer/VideoCabinet-Patch-0.5.1.exe
 ```
 
 런타임이 바뀐 경우에는 이전 지문 인수를 주되 `--patch`는 생략합니다.

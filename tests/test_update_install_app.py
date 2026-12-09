@@ -146,11 +146,11 @@ def test_update_choice_downloads_on_worker_then_hands_off_and_quits_once(app):
     assert (install['version'], install['kind']) == ('1.2.3', 'patch')
     app.http.gate.set()
     wait_for(lambda: app.quits)
-    assert app.http.downloads == ['MyVideoManager-Patch-1.2.3.exe'] and len(threads) == 1
+    assert app.http.downloads == ['VideoCabinet-Patch-1.2.3.exe'] and len(threads) == 1
     # 막는 작업이 없으면 묻지 않고 넘긴다. 보조 프로세스는 한 번, 앱 종료도 한 번.
     assert len(app.launcher.commands) == 1 and app.quits == [True]
     assert phase(window) == 'preparing' and window.updates.install.handed
-    assert app.launcher.plan['installer'].endswith('MyVideoManager-Patch-1.2.3.exe')
+    assert app.launcher.plan['installer'].endswith('VideoCabinet-Patch-1.2.3.exe')
     assert changes and changes[-1]['received'] == changes[-1]['total'] == len(PATCH)
     # 넘긴 뒤에는 이번 실행에서 다시 받지 않는다.
     assert not window.updates.install.start(window.updates.core.last_update_check())
@@ -199,7 +199,7 @@ def test_cancel_removes_partial_file_and_announces_again(app):
     app.http.gate.clear()
     choose(window, 'update')
     wait_for(lambda: downloads(app.core))
-    assert downloads(app.core) == ['MyVideoManager-Patch-1.2.3.exe.partial']
+    assert downloads(app.core) == ['VideoCabinet-Patch-1.2.3.exe.partial']
     assert act(window, 'cancel')['install']['phase'] == 'cancelling'
     assert 'error' in act(window, 'cancel')  # 취소 중에는 다시 받지 않는다
     app.http.gate.set()
@@ -213,16 +213,16 @@ def test_cancel_removes_partial_file_and_announces_again(app):
 def test_verification_failure_is_reported_and_retry_downloads_again(app):
     window = app.create()
     offer(app.core)
-    app.http.bodies['MyVideoManager-Patch-1.2.3.exe'] = b'x' * len(PATCH)
+    app.http.bodies['VideoCabinet-Patch-1.2.3.exe'] = b'x' * len(PATCH)
     choose(window, 'update')
     wait_for(lambda: phase(window) == 'failed')
     install = shell(window)['install']
     assert install['failureMessage'] == DOWNLOAD_FAILURE_MESSAGES['hash_mismatch'] and install['canRetry']
     assert shell(window)['notice'] is None and downloads(app.core) == [] and app.launcher.commands == []
-    app.http.bodies['MyVideoManager-Patch-1.2.3.exe'] = PATCH
+    app.http.bodies['VideoCabinet-Patch-1.2.3.exe'] = PATCH
     act(window, 'retry')
     wait_for(lambda: app.quits)
-    assert app.http.downloads == ['MyVideoManager-Patch-1.2.3.exe'] * 2
+    assert app.http.downloads == ['VideoCabinet-Patch-1.2.3.exe'] * 2
 
 
 def test_dismissed_failure_brings_the_notice_back(app):
@@ -263,7 +263,7 @@ def test_running_work_is_confirmed_before_install(app, monkeypatch, busy, expect
         assert '대기 중인 받아쓰기' in text and '번역·다듬기 1개' in text and '이어서 처리합니다' in text
         # 나중에: 받은 파일은 남고, 지금 설치를 다시 고르면 다시 묻는다.
         assert act(window, 'later')['install']['phase'] == 'ready'
-        assert downloads(app.core) == ['MyVideoManager-Patch-1.2.3.exe'] and app.launcher.commands == []
+        assert downloads(app.core) == ['VideoCabinet-Patch-1.2.3.exe'] and app.launcher.commands == []
         assert act(window, 'install')['install']['phase'] == 'confirm'
         act(window, 'install')
         wait_for(lambda: app.quits)
@@ -288,11 +288,11 @@ def test_unreadable_running_work_is_a_failure_not_a_silent_install(app, monkeypa
     choose(window, 'update')
     wait_for(lambda: phase(window) == 'failed')
     assert shell(window)['install']['failureMessage'] == DOWNLOAD_FAILURE_MESSAGES['busy_check_failed']
-    assert app.launcher.commands == [] and downloads(app.core) == ['MyVideoManager-Patch-1.2.3.exe']
+    assert app.launcher.commands == [] and downloads(app.core) == ['VideoCabinet-Patch-1.2.3.exe']
     monkeypatch.undo()
     act(window, 'retry')  # 받은 파일로 확인부터 다시 한다
     wait_for(lambda: app.quits)
-    assert app.http.downloads == ['MyVideoManager-Patch-1.2.3.exe']
+    assert app.http.downloads == ['VideoCabinet-Patch-1.2.3.exe']
 
 
 def test_work_that_blocks_quitting_stops_before_the_helper(app):
@@ -414,7 +414,7 @@ def test_ready_notice_can_be_dismissed_from_shell_and_newer_version_is_announced
     install = act(window, 'dismiss')['install']
     # 셸에서만 내린다: 받은 파일과 준비됨 단계(설정의 지금 설치)는 남는다.
     assert (install['phase'], install['readyDismissed']) == ('ready', True)
-    assert downloads(app.core) == ['MyVideoManager-Patch-1.2.3.exe']
+    assert downloads(app.core) == ['VideoCabinet-Patch-1.2.3.exe']
     assert shell(window)['notice'] is None
     assert choose(window, 'update') == {'error': update_install_controls.ALREADY_READY}
     # 더 새 버전이 확인되면 셸 새 버전 알림이 다시 보이고, 받기 시작하면 받아 둔 파일은 정리한다.
@@ -422,7 +422,7 @@ def test_ready_notice_can_be_dismissed_from_shell_and_newer_version_is_announced
     assert shell(window)['notice']['version'] == '1.3.0'
     assert window.web_host.controllers['settings'].payload()['update']['updateAllowed'] is True
     newer = GatedHttp(key, version='1.3.0')
-    newer.bodies = {'MyVideoManager-Patch-1.2.3.exe': PATCH, 'MyVideoManager-Setup-1.2.3.exe': FULL}
+    newer.bodies = {'VideoCabinet-Patch-1.2.3.exe': PATCH, 'VideoCabinet-Setup-1.2.3.exe': FULL}
     newer.gate.clear()
     window.updates.install._http = newer
     assert 'error' not in choose(window, 'update', '1.3.0')
@@ -489,7 +489,7 @@ def test_full_quit_skips_second_transcription_question(app, monkeypatch):
 def write_outcome(core, record, result=None, log=True):
     folder = core.database.parent / 'updates'
     (folder / 'download').mkdir(parents=True, exist_ok=True)
-    (folder / 'download' / 'MyVideoManager-Patch-1.2.3.exe').write_bytes(PATCH)
+    (folder / 'download' / 'VideoCabinet-Patch-1.2.3.exe').write_bytes(PATCH)
     (folder / 'install.json').write_text(json.dumps({'started_at': NOW.isoformat(), **record}))
     if result is not None:
         (folder / 'install-result.json').write_text(json.dumps(result))
@@ -538,7 +538,7 @@ def test_failed_install_is_explained_with_log_kept_until_success(app, result, re
         return
     act(window, 'retry')
     wait_for(lambda: app.quits)
-    expected = 'MyVideoManager-Setup-1.2.3.exe' if retry == 'full' else 'MyVideoManager-Patch-1.2.3.exe'
+    expected = 'VideoCabinet-Setup-1.2.3.exe' if retry == 'full' else 'VideoCabinet-Patch-1.2.3.exe'
     assert app.http.downloads == [expected]
 
 
@@ -548,7 +548,7 @@ def test_full_install_failure_retries_full(app):
     assert shell(window)['install']['result']['retry'] == 'same'
     act(window, 'retry')
     wait_for(lambda: app.quits)
-    assert app.http.downloads == ['MyVideoManager-Setup-1.2.3.exe']
+    assert app.http.downloads == ['VideoCabinet-Setup-1.2.3.exe']
 
 
 def test_failed_result_without_log_does_not_point_to_one(app):

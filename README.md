@@ -89,7 +89,7 @@
 
 ## 설치해서 쓰기
 
-1. [Releases](https://github.com/vananaHope/VideoCabinet/releases/latest)에서 `MyVideoManager-Setup-<버전>.exe`를 받아 실행합니다. 관리자 권한은 필요 없습니다.
+1. [Releases](https://github.com/vananaHope/VideoCabinet/releases/latest)에서 `VideoCabinet-Setup-<버전>.exe`를 받아 실행합니다. 관리자 권한은 필요 없습니다.
 2. 시작 메뉴에서 **VideoCabinet**을 엽니다.
 3. **폴더 관리(Ctrl+7) → 감시 폴더 추가**로 영상 폴더를 등록합니다.
 

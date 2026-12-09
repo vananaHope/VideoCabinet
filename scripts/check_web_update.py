@@ -95,8 +95,8 @@ class ReleaseHttp:
     """서명한 0.6.0 매니페스트와 설치 파일을 256KB씩 보낸다. pause_at 바이트에서 gate가 열릴 때까지 멈춘다."""
 
     def __init__(self):
-        self.bodies = {'MyVideoManager-Patch-0.6.0.exe': b'p' * (12 * MB),
-                       'MyVideoManager-Setup-0.6.0.exe': b'f' * (48 * MB)}
+        self.bodies = {'VideoCabinet-Patch-0.6.0.exe': b'p' * (12 * MB),
+                       'VideoCabinet-Setup-0.6.0.exe': b'f' * (48 * MB)}
         self.gate = threading.Event()
         self.gate.set()
         self.pause_at = None
@@ -111,8 +111,8 @@ class ReleaseHttp:
         data = json.dumps({'schema_version': 1, 'version': '0.6.0', 'runtime_fingerprint': FINGERPRINT,
                            'previous_runtime_fingerprint': FINGERPRINT if self.patch else None,
                            'patch_available': self.patch,
-                           'patch': assets['MyVideoManager-Patch-0.6.0.exe'] if self.patch else None,
-                           'full': assets['MyVideoManager-Setup-0.6.0.exe']}).encode()
+                           'patch': assets['VideoCabinet-Patch-0.6.0.exe'] if self.patch else None,
+                           'full': assets['VideoCabinet-Setup-0.6.0.exe']}).encode()
         return SIGNING_KEY.sign(data) if url.endswith('.sig') else data
 
     def download(self, url, *, size, write, cancellation=None):
@@ -385,7 +385,7 @@ try:
         # 같은 업데이트를 다시 골라도(설정·다른 창 상태) 두 번째 내려받기는 없다.
         window.web_host.bridge.updateChoice('update', '0.6.0')
         settle()
-        assert http.downloads == ['MyVideoManager-Patch-0.6.0.exe']
+        assert http.downloads == ['VideoCabinet-Patch-0.6.0.exe']
         capture('install-1-downloading-patch')
         # 설정 업데이트 구역에도 같은 진행이 보인다.
         window.navigate_web_tab('settings')
@@ -475,7 +475,7 @@ try:
         launcher.gate.set()
         wait(lambda: quits, '완전 종료')
         assert quits == [True]  # 대화에서 받아들인 작업뿐이라 받아쓰기 종료를 다시 묻지 않는다
-        assert len(launcher.starts) == 1 and launcher.starts[0]['installer'].endswith('MyVideoManager-Setup-0.6.0.exe')
+        assert len(launcher.starts) == 1 and launcher.starts[0]['installer'].endswith('VideoCabinet-Setup-0.6.0.exe')
         window.subtitles.preparation_worker = None
         del core.busy_reasons_for_update
         checks.append('전체 내려받기·설치 전 확인(막는 작업+대기 항목, 시작 포커스 나중에, Esc=나중에)·준비됨(셸에서 닫아도 설정에 지금 설치)·설치 준비 중·완전 종료 한 번')
@@ -512,7 +512,7 @@ try:
         http.gate.clear()
         http.pause_at = 4 * MB
         click('#update-result-retry')
-        wait(lambda: http.downloads == ['MyVideoManager-Setup-0.6.0.exe'], '전체 다시 시도')
+        wait(lambda: http.downloads == ['VideoCabinet-Setup-0.6.0.exe'], '전체 다시 시도')
         install.act('cancel')
         http.gate.set()
         wait(lambda: install.phase == 'idle', '다시 시도 취소')
