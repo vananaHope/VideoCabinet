@@ -342,6 +342,8 @@ def test_remove_active_while_cancellation_cleanup_holds_writer(setup, monkeypatc
         with monkeypatch.context() as patch:
             patch.setattr(sqlite3, 'connect', lambda *args, **kwargs:
                           connect(*args, **kwargs, factory=ScheduledConnection))
+            # 받아쓰기 스레드는 transcribe 안에서 기다리는 중이다. 두 스레드 모두 순서를 고정한 연결을 새로 연다.
+            core.close()
             try:
                 core.remove_from_subtitle_queue(a.id)
             finally:

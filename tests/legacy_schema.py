@@ -4,6 +4,8 @@ from contextlib import closing
 from pathlib import Path
 import sqlite3
 
+from my_video_manager.database import close_connections
+
 
 def snapshot_rows(db, columns, table):
     """표의 행을 값과 중복 개수로 돌려준다. 행의 물리 순서는 스키마가 보증하지 않으며,
@@ -55,4 +57,6 @@ def frozen_database(database, version, *, copy_from=None):
 def replace_with_frozen(database, version):
     replacement = database.with_name(f'frozen-v{version}.sqlite3')
     frozen_database(replacement, version, copy_from=database)
+    # 열어 둔 연결이 옛 파일과 WAL을 붙잡은 채 파일만 바뀌지 않게 한다.
+    close_connections(database)
     replacement.replace(database)

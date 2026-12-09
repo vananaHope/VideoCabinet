@@ -158,6 +158,20 @@ v17은 자동 건너뛰기 설정 `series_segment_auto_skip(series_id)`·`video_
 v18은 장(챕터)에서 알아본 구간 `chapter_segments(video_id, kind, start, end)`(영상 시작 기준 초)와 장을 읽은 영상 `chapter_checks(video_id)`를
 더합니다. 기존 영상은 읽지 않은 상태라 해상도와 같은 백그라운드 채우기(`ResolutionBackfill`)가 한 번 읽습니다.
 
+## DB 연결과 저널 방식
+
+코어의 모든 저장소는 `AppCore._connect`로 DB에 닿습니다. `database.ThreadConnections`가 스레드마다 연결 하나를 열어 두고
+호출마다 다시 씁니다(ADR-0007). `with self._connect() as db:` 한 번이 트랜잭션 하나이며, 같은 스레드에서 겹쳐 열면 바깥
+트랜잭션에 합류해 바깥 블록이 끝날 때 함께 커밋하거나 되돌립니다. 블록을 시작할 때마다 잠금 대기 시간을 30초로 되돌리므로,
+유휴 채우기처럼 `PRAGMA busy_timeout=50`으로 줄인 호출이 다음 호출에 영향을 주지 않습니다.
+
+저널 방식은 WAL, 동기화는 `synchronous=NORMAL`입니다. 새 라이브러리는 처음부터, 기존 라이브러리는 `Library`의 DB 이전이 끝난 직후에
+바꿉니다(`ThreadConnections.enable_wal`). 백업으로 복원한 DB는 롤백 저널 방식으로 들어오므로 다음 시작 때 다시 바뀝니다.
+
+DB 파일을 직접 바꾸거나 혼자 써야 할 때는 연결을 먼저 닫습니다. `AppCore.close()`는 그 코어가 모든 스레드에서 연 연결을,
+`database.close_connections(database)`는 이 프로세스가 그 DB 파일에 연 연결을 모두 닫습니다. 닫으면 WAL이 DB 파일에 합쳐져
+파일 하나만 남고, 그 뒤에 코어를 부르면 연결을 다시 엽니다. 백업 복원 적용(`_apply_backup_restore`)과 앱 종료(`__main__`)가 이렇게 합니다.
+
 ## 중복 실행 방지
 
 데이터 폴더별 `QLockFile`과 `QLocalServer`를 사용하며, 서로 다른 `--data-dir`은 독립 실행됩니다.

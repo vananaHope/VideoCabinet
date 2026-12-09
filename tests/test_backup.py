@@ -441,6 +441,7 @@ def test_revalidates_pending_request_at_startup(core, tmp_path):
     core.request_backup_restore(archive)
     pending, = core.database.parent.glob("*.restore-pending.zip")
     pending.write_bytes(b"corrupted after request")
+    core.close()
     before = core.database.read_bytes()
     assert apply(core.database).status == "rejected"
     assert core.database.read_bytes() == before
@@ -696,6 +697,7 @@ def test_failed_staged_migration_does_not_touch_current_library(core, tmp_path, 
     archive = tmp_path / "backup.zip"
     core.create_backup(archive)
     core.request_backup_restore(archive)
+    core.close()
     before = core.database.read_bytes()
 
     def fail_migration(db, **kwargs):
@@ -778,6 +780,8 @@ def test_main_opens_current_library_after_failed_backup_restore(core, tmp_path, 
     video_id = core.videos()[0].id
     core.rename_video(video_id, "지금 라이브러리")
     expected = public_records(core)
+    # 앱이 끝난 뒤 다시 시작하는 순서다. 열어 둔 연결이 없어야 DB 파일을 직접 망가뜨릴 수 있다.
+    core.close()
     if failure == "corrupt":
         pending, = core.database.parent.glob("*.restore-pending.zip")
         pending.write_bytes(b"bad")
@@ -916,6 +920,7 @@ def test_retention_failure_does_not_block_restore_or_migration(core, tmp_path, m
         legacy.mkdir()
         database, _ = legacy_database(legacy, 1)
         # 이전 대상과 같은 데이터 폴더의 보존 목록을 사용한다.
+        core.close()
         os.replace(database, core.database)
         reopened = open_core(core.database)
         assert reopened.video(42).title == "옛 제목"
@@ -1055,6 +1060,7 @@ def test_open_delete_journal_database_defers_restore_with_actionable_error(core,
 def test_valid_backup_restores_damaged_current_database(core, tmp_path, damage):
     expected = public_records(core)
     core.request_backup_restore(core.create_backup(tmp_path / "healthy.zip").path)
+    core.close()
     with closing(sqlite3.connect(core.database)) as db:
         page_size = db.execute("PRAGMA page_size").fetchone()[0]
         root = db.execute("SELECT rootpage FROM sqlite_master WHERE name='locations_video_id'").fetchone()[0]
@@ -1071,12 +1077,13 @@ def test_valid_backup_restores_damaged_current_database(core, tmp_path, damage):
             path.write_bytes(sidecars[suffix])
     result = apply(core.database)
     assert result.status == "applied"
-    assert public_records(open_core(core.database)) == expected
     assert result.safety_backup.name.startswith("damaged-")
     assert result.safety_backup.read_bytes() == original
     for suffix, contents in sidecars.items():
         assert Path(str(result.safety_backup) + suffix).read_bytes() == contents
         assert not Path(str(core.database) + suffix).exists()
+    # 다시 연 코어는 WAL 파일을 새로 만들므로 손상된 동반 파일이 치워졌는지 본 뒤에 연다.
+    assert public_records(open_core(core.database)) == expected
     assert core.pending_backup_restore() is None
     assert apply(core.database) is None
     for _ in range(AUTO_BACKUP_KEEP + 1):
@@ -1089,6 +1096,7 @@ def test_valid_backup_restores_damaged_current_database(core, tmp_path, damage):
 def test_damaged_database_restore_failure_keeps_original_and_pending(core, tmp_path, monkeypatch, failure):
     expected = public_records(core)
     core.request_backup_restore(core.create_backup(tmp_path / "healthy.zip").path)
+    core.close()
     core.database.write_bytes(b"damaged original database")
     originals = {core.database: core.database.read_bytes()}
     for suffix in ("-wal", "-journal"):
@@ -1148,6 +1156,7 @@ def test_readonly_database_defers_without_accumulating_backups(core, tmp_path):
 @pytest.mark.parametrize("changed_suffix", ["", "-wal", "-journal"])
 def test_changed_damaged_original_gets_new_safety_copy(core, tmp_path, monkeypatch, changed_suffix):
     core.request_backup_restore(core.create_backup(tmp_path / "healthy.zip").path)
+    core.close()
     for suffix in ("", "-wal", "-journal"):
         Path(str(core.database) + suffix).write_bytes(b"damaged original")
     replace_file = os.replace

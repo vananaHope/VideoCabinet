@@ -12,6 +12,7 @@ from typing import Callable, Iterable, Mapping
 
 from .library import (Library, Location, MediaInfo, MediaReader, ScanIssue, ScanIssueKind, ScanResult, Video,
                       WatchedFolder)
+from .database import ThreadConnections
 from .settings import Settings
 from .audio import AudioTrack, AudioTrackChoice, AudioTrackMemory, PlaybackAudio, match_audio_track
 from .highlights import Highlight, Highlights
@@ -190,14 +191,19 @@ class AppCore:
         self.update_installation = update_installation
         self._installed_update = None
         self._lock = RLock()
+        new_database = not self.database.exists()
+        self._connections = ThreadConnections(self.database)
+        if new_database:
+            self._connections.enable_wal()
         self.settings = Settings(self._connect)
         self._folder_watch = None
         self._keys = KeyBindings(self.settings, DEFAULT_KEY_BINDINGS, tuple(Command(kind) for kind in CommandType))
         if key_bindings is not None:
             self._keys.replace(key_bindings, persist=False)
-        # 접속은 호출 단위로 열어 UI 작업자 스레드에서도 코어를 사용할 수 있다.
         self._library = Library(self._connect, media, clock, self._thumbnails, self.settings,
                                 on_registered=lambda video_id: self._auto_subtitle_rules.apply(video_id))
+        # 기존 DB는 이전(과 그 직전 자동 백업)이 끝난 뒤에 바꾼다. 이전에 실패한 DB는 건드리지 않은 채로 남는다.
+        self._connections.enable_wal()
 
         self.playback = PlaybackHub()
         self._series = SeriesStore(self._connect)
@@ -1110,11 +1116,11 @@ class AppCore:
         return path
 
     def _connect(self):
-        connection = sqlite3.connect(self.database, timeout=30)
-        connection.row_factory = sqlite3.Row
-        connection.execute("PRAGMA foreign_keys = ON")
-        # sqlite3의 context manager는 commit/rollback만 하므로 명시적으로 닫는다.
-        return _Connection(connection)
+        return self._connections()
+
+    def close(self) -> None:
+        """열어 둔 DB 연결을 모두 닫는다. 백업 복원처럼 DB 파일을 바꿔야 할 때 먼저 부른다."""
+        self._connections.close()
 
     def set_key_bindings(self, bindings: Mapping[str, Command]) -> None:
         self._keys.replace(bindings)
@@ -1632,15 +1638,3 @@ class AppCore:
         return start
 
 
-class _Connection:
-    def __init__(self, connection):
-        self.connection = connection
-
-    def __enter__(self):
-        return self.connection.__enter__()
-
-    def __exit__(self, *args):
-        try:
-            return self.connection.__exit__(*args)
-        finally:
-            self.connection.close()

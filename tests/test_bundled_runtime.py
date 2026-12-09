@@ -163,7 +163,7 @@ def test_application_starts_model_cleanup_once_only_for_installation(tmp_path, m
         'my_video_manager.web_thumbnail': SimpleNamespace(register_thumbnail_scheme=lambda: None),
         'my_video_manager.theme': SimpleNamespace(apply_theme=lambda app: None),
         'my_video_manager.app_logging': SimpleNamespace(configure_app_logging=lambda directory: None),
-        'my_video_manager.backup_recovery': SimpleNamespace(open_with_backup_recovery=lambda *args: object()),
+        'my_video_manager.backup_recovery': SimpleNamespace(open_with_backup_recovery=lambda *args: SimpleNamespace(close=lambda: None)),
     }
     for name, module in modules.items():
         monkeypatch.setitem(sys.modules, name, module)

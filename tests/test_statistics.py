@@ -270,6 +270,7 @@ def test_query_count_is_constant_as_videos_increase(library, tmp_path, monkeypat
         return connection
 
     monkeypatch.setattr(sqlite3, "connect", traced_connect)
+    core.close()  # 다음 호출이 추적하는 연결을 새로 연다.
 
     def counts():
         result = []
@@ -303,6 +304,7 @@ def test_library_snapshot_includes_statistics_with_one_viewing_query(library, mo
         return db
 
     monkeypatch.setattr(sqlite3, "connect", traced_connect)
+    core.close()  # 다음 호출이 추적하는 연결을 새로 연다.
     snapshot = core.library_snapshot()
     assert snapshot.video_statistics == expected_statistics
     assert snapshot.statuses == expected_statuses

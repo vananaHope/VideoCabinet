@@ -67,6 +67,8 @@ def main():
         from .cuda_runtime import SubtitlePreparation
         SubtitlePreparation(data_directory).start_cleanup_if_ready()
     status = app.exec()
+    # WAL을 DB 파일에 합쳐 끄면 파일 하나만 남게 하고, 다시 시작할 프로세스가 DB를 혼자 쓸 수 있게 한다.
+    core.close()
     if app.property('backupRestartRequested'):
         from PySide6.QtCore import QProcess
         from .backup_recovery import restart_command
