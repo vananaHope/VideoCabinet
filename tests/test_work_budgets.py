@@ -76,6 +76,10 @@ def meter(monkeypatch):
         def cursor(self, factory=Cursor):
             return super().cursor(factory)
 
+        def execute(self, sql, *args):
+            # Python 3.11부터 Connection.execute는 재정의한 cursor()를 거치지 않는다.
+            return self.cursor().execute(sql, *args)
+
     def metered_connect(*args, **kwargs):
         if current:
             current[-1].connections += 1
