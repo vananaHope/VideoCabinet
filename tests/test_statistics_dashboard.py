@@ -246,6 +246,7 @@ def test_dashboard_query_count_does_not_grow_with_library(library, tmp_path, mon
         connection.set_trace_callback(statements.append)
         return connection
 
+    core.statistics_dashboard(7)  # 시청 기록을 처음 읽어 두는 조회는 세지 않는다.
     monkeypatch.setattr(sqlite3, 'connect', traced_connect)
     core.close()  # 다음 호출이 추적하는 연결을 새로 연다.
     core.statistics_dashboard(7)

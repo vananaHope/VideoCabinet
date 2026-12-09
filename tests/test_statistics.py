@@ -271,6 +271,7 @@ def test_query_count_is_constant_as_videos_increase(library, tmp_path, monkeypat
 
     monkeypatch.setattr(sqlite3, "connect", traced_connect)
     core.close()  # 다음 호출이 추적하는 연결을 새로 연다.
+    core.video_viewing_statistics()  # 시청 기록을 처음 읽어 두는 조회는 세지 않는다.
 
     def counts():
         result = []
@@ -288,7 +289,7 @@ def test_query_count_is_constant_as_videos_increase(library, tmp_path, monkeypat
     assert counts() == small == [2, 5]
 
 
-def test_library_snapshot_includes_statistics_with_one_viewing_query(library, monkeypatch):
+def test_library_snapshot_includes_statistics_and_reads_only_changed_viewings(library, monkeypatch):
     core, _, (a, b, _) = library
     watch(core, a.id, 90)
     watch(core, a.id, 90)
@@ -308,6 +309,11 @@ def test_library_snapshot_includes_statistics_with_one_viewing_query(library, mo
     snapshot = core.library_snapshot()
     assert snapshot.video_statistics == expected_statistics
     assert snapshot.statuses == expected_statuses
+    # 바뀐 시청이 없으면 시청 표를 다시 읽지 않고, 한 영상의 시청이 바뀌면 한 번만 읽는다.
+    assert sum("FROM viewings" in sql for sql in statements) == 0
+    watch(core, b.id, 30)
+    statements.clear()
+    assert core.library_snapshot().video_statistics[b.id].watched_seconds == 50
     assert sum("FROM viewings" in sql for sql in statements) == 1
 
 
@@ -440,6 +446,9 @@ def test_background_parsing_releases_lock_and_keeps_active_snapshot(library, mon
              "period": lambda: core.viewing_statistics(7, tz=KST),
              "dashboard": lambda: core.statistics_dashboard(7, tz=KST)}[operation]
     expected = query()
+    # 읽어 둔 시청 기록을 다시 읽게 만든다. 내용은 그대로다.
+    with core._connect() as db:
+        db.execute("UPDATE viewings SET duration = duration")
     parsing, resume = Event(), Event()
     main_thread = get_ident()
     original_loads, original_connect = json.loads, sqlite3.connect
