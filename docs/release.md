@@ -239,7 +239,6 @@ Release에서 읽습니다. 태그는 `vX.Y.Z`여야 하며 새 버전 이상이
 `gh release create`는 push한 그 태그로 Release를 만들며(`--target main`은 태그가 없는 저장소를 지정했을 때만 쓰임)
 전체 설치 파일·체크섬·매니페스트·서명과 해당하는 패치를 게시합니다.
 노트는 현재 main에 포함된 가장 높은 버전 태그 이후의 커밋 제목입니다(태그가 없으면 전체).
-이름이 바뀐 첫 Release에는 노트 맨 앞에 "앱 이름이 My Video Manager에서 VideoCabinet으로 바뀌었고 라이브러리·설정 데이터와 설치 위치는 그대로"라는 안내를 넣습니다(`scripts/release_metadata.py`의 `RENAME_NOTE`·`INCLUDE_RENAME_NOTE`를 `release.yml`과 `release.ps1`이 공유). 이 Release를 발행한 뒤 `RENAME_NOTE`·`INCLUDE_RENAME_NOTE` 선언, 이를 쓰는 notes·DryRun 분기, `tests/test_release_script.py`·`tests/test_release_workflow.py`의 이름 안내 단언, 이 문서 문단을 함께 지웁니다.
 설치 파일은 `dist/installer/VideoCabinet-Setup-<version>.exe`, 체크섬은 그 옆의 `.exe.sha256`입니다.
 패치는 `dist/installer/VideoCabinet-Patch-<version>.exe`, 메타데이터는
 `dist/installer/<version>/update-manifest.json`과 `update-manifest.json.sig`에 보존합니다.
