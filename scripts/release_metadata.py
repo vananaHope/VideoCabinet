@@ -28,14 +28,6 @@ FULL_INSTALL_NOTE = (
     '이번 버전은 전체 설치 파일로 한 번 설치해야 합니다. '
     '이후 런타임 지문이 같은 버전부터 패치를 사용할 수 있습니다.'
 )
-# 이름이 바뀐 첫 Release에만 넣는다. 이 Release를 발행한 뒤 RENAME_NOTE·INCLUDE_RENAME_NOTE 선언,
-# 이를 쓰는 notes/DryRun 분기, tests/test_release_script.py·tests/test_release_workflow.py의 이름 안내 단언,
-# docs/release.md의 이 문서 문단을 함께 지운다.
-RENAME_NOTE = (
-    '이번 버전부터 앱 이름이 My Video Manager에서 **VideoCabinet**으로 바뀌었습니다. '
-    '라이브러리·설정 데이터와 설치 위치는 그대로이므로 다시 설정하거나 옮길 필요가 없습니다.'
-)
-INCLUDE_RENAME_NOTE = True
 
 
 def version_tuple(value: str) -> tuple[int, ...]:
@@ -290,12 +282,9 @@ def collect_release_subjects(version: str, *, repo: Path | None = None, ref: str
     return {'previous_tag': previous_tag, 'range': git_range, 'subjects': subjects}
 
 
-def format_release_notes(subjects: Sequence[str], *, patch_available: bool | None,
-                         include_rename_note: bool = INCLUDE_RENAME_NOTE) -> dict:
+def format_release_notes(subjects: Sequence[str], *, patch_available: bool | None) -> dict:
     """Build release notes markdown from commit subjects and single-source notices."""
     notices = []
-    if include_rename_note:
-        notices.append(RENAME_NOTE)
     if patch_available is False:
         notices.append(FULL_INSTALL_NOTE)
     bullets = '\n'.join(f'- {subject}' for subject in subjects if subject)
@@ -308,9 +297,7 @@ def format_release_notes(subjects: Sequence[str], *, patch_available: bool | Non
     return {
         'notices': notices,
         'notes': notes,
-        'rename_note': RENAME_NOTE,
         'full_install_note': FULL_INSTALL_NOTE,
-        'include_rename_note': include_rename_note,
     }
 
 

@@ -252,7 +252,6 @@ try {
         }
         $Plan = Get-PatchPlan
         Show-AssetPlan $Plan
-        if ($NotesPreview.include_rename_note) { Write-Host "릴리스 노트 안내: $($NotesPreview.rename_note)" }
         if ($null -eq $Plan.patch_available) { Write-Host "패치 불가 판정 시 릴리스 노트 안내: $($NotesPreview.full_install_note)" }
         elseif (-not $Plan.patch_available) { Write-Host "릴리스 노트 안내: $($NotesPreview.full_install_note)" }
         if ($Build -and $Plan.patch_available) {

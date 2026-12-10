@@ -875,7 +875,7 @@ def test_materialize_signing_key_enforces_crypto_encryption_acl_and_cli_rejectio
         keytool.materialize_signing_key(ROOT / 'dist/forbidden.pem', encoded_secret)
 
 
-def test_notes_skips_current_tag_on_tag_push_and_includes_rename_note(release_tools, tmp_path):
+def test_notes_skips_current_tag_on_tag_push(release_tools, tmp_path):
     meta, _, _ = release_tools
     repo = tmp_path / 'repo'
     repo.mkdir()
@@ -898,13 +898,10 @@ def test_notes_skips_current_tag_on_tag_push_and_includes_rename_note(release_to
     assert collected['subjects'] == ['VideoCabinet 릴리스 워크플로우 추가']
 
     full_only = meta.format_release_notes(collected['subjects'], patch_available=False)
-    assert '**VideoCabinet**' in full_only['notes']
-    assert '상영실' not in full_only['notes']
     assert meta.FULL_INSTALL_NOTE in full_only['notes']
     assert full_only['notes'].endswith('- VideoCabinet 릴리스 워크플로우 추가')
 
     with_patch = meta.format_release_notes(collected['subjects'], patch_available=True)
-    assert '**VideoCabinet**' in with_patch['notes']
     assert meta.FULL_INSTALL_NOTE not in with_patch['notes']
 
 
