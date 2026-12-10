@@ -302,11 +302,11 @@ class StatisticsReader:
         now = now.astimezone(tz)
         with self._connect() as db:
             db.execute("BEGIN")
+            snapshot = self._viewings.read_rows(connection=db)
             locations = db.execute("SELECT DISTINCT video_id FROM locations").fetchall()
             transcripts = db.execute("SELECT video_id FROM transcripts").fetchall()
             highlight_rows = db.execute("SELECT video_id, COUNT(*) FROM highlights GROUP BY video_id").fetchall()
             video_rows = db.execute("SELECT id, title, registered_at, excluded FROM videos").fetchall()
-            snapshot = self._viewings.read_rows(connection=db)
         located = {row[0] for row in locations}
         subtitled = {row[0] for row in transcripts}
         highlights = dict(highlight_rows)
@@ -325,8 +325,8 @@ class StatisticsReader:
         now = now.astimezone(tz)
         with self._connect() as db:
             db.execute('BEGIN')
-            video_rows = db.execute('SELECT id, title, registered_at, excluded, duration, format, width, height, resolution_checked FROM videos').fetchall()
             snapshot = self._viewings.read_rows(connection=db)
+            video_rows = db.execute('SELECT id, title, registered_at, excluded, duration, format, width, height, resolution_checked FROM videos').fetchall()
         # 현황은 시청 스냅샷과 별개다. 명시적 BEGIN 없이 각 fetch 직후 읽기 잠금을
         # 풀어 시청·자막 작업자의 커밋이 여러 현황 쿼리 전체를 기다리지 않게 한다.
         with self._connect() as db:
@@ -336,7 +336,7 @@ class StatisticsReader:
             korean = self._korean_subtitled(db)
             tagged_rows = db.execute('SELECT DISTINCT video_id FROM video_tags').fetchall()
             revisited_rows = db.execute('SELECT DISTINCT h.video_id FROM revisits r JOIN highlights h ON h.id = r.highlight_id').fetchall()
-        # 모든 fetch와 진행분 복사를 마친 뒤 읽기 트랜잭션을 닫고 파싱한다.
+        # 확보한 스냅샷으로 트랜잭션 밖에서 기간별 통계를 집계한다.
         sizes, highlight_counts = dict(locations), dict(highlights)
         subtitled = {row[0] for row in transcripts}
         videos = tuple(StatisticsVideo(

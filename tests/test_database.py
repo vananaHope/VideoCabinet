@@ -3,7 +3,9 @@ from datetime import datetime, timezone
 import gc
 from pathlib import Path
 import sqlite3
-from threading import Thread
+import subprocess
+import sys
+from threading import Event
 
 import pytest
 
@@ -136,6 +138,15 @@ def test_close_leaves_a_single_database_file_and_later_calls_reopen(connect, ope
     assert opened.count(connect.database) == 2  # 직접 연 확인용 연결과 다시 연 연결
 
 
+def test_close_requested_inside_a_scope_finishes_transaction_before_closing(connect):
+    connect.enable_wal()
+    with connect() as db:
+        connect.close()
+        db.execute("INSERT INTO notes VALUES ('saved')")
+    assert not Path(str(connect.database) + "-wal").exists()
+    assert notes(connect) == ["saved"]
+
+
 def test_close_also_closes_connections_other_threads_opened(connect):
     connect.enable_wal()
     with ThreadPoolExecutor(max_workers=1) as worker:
@@ -147,15 +158,16 @@ def test_close_also_closes_connections_other_threads_opened(connect):
 
 def test_connection_of_a_finished_thread_is_closed_without_waiting_for_gc(connect):
     connect.enable_wal()
+    connect.close()  # 작업자만 WAL 연결을 갖게 한다.
+    wal = Path(str(connect.database) + "-wal")
     gc.disable()
     try:
-        worker = Thread(target=notes, args=(connect,))
-        worker.start()
-        worker.join(10)
-        connect.close()
+        with ThreadPoolExecutor(max_workers=1) as worker:
+            assert worker.submit(notes, connect).result(10) == []
+            assert wal.exists()
+        assert not wal.exists()
     finally:
         gc.enable()
-    assert not Path(str(connect.database) + "-wal").exists()
 
 
 def test_close_connections_releases_every_owner_of_that_database(tmp_path):
@@ -194,9 +206,11 @@ def test_older_library_switches_to_wal_only_after_migrating(tmp_path, monkeypatc
 
     with monkeypatch.context() as patch:
         patch.setattr(backup, "backup_before_migration", fail)
-        with pytest.raises(OSError, match="disk full"):
+        with pytest.raises(OSError, match="disk full") as failure:
             open_core(database)
-    close_connections(database)
+    assert failure.traceback  # 실패한 코어를 참조하는 동안에도 파일을 옮길 수 있다.
+    moved = database.rename(database.with_suffix(".moved"))
+    moved.rename(database)
     assert database.read_bytes() == original
     core = open_core(database)
     with core._connect() as db:
@@ -211,3 +225,33 @@ def test_core_reads_what_another_core_on_the_same_library_wrote(tmp_path):
     assert [tag.name for tag in second.tags()] == ["함께 보기"]
     first.close()
     second.close()
+
+
+def test_close_during_sql_in_child_process(tmp_path):
+    subprocess.run([sys.executable, __file__, str(tmp_path)], check=True, timeout=60)
+
+
+def stress_close(directory):
+    connect = ThreadConnections(directory / "library.sqlite3")
+    connect.enable_wal()
+    with ThreadPoolExecutor(max_workers=1) as worker:
+        for _ in range(12):
+            running = Event()
+
+            def query():
+                with connect() as db:
+                    db.set_progress_handler(lambda: running.set() or 0, 1000)
+                    for _ in range(4):
+                        row = db.execute("WITH RECURSIVE seq(i) AS (VALUES(1) UNION ALL "
+                                         "SELECT i+1 FROM seq WHERE i<20000) SELECT max(i) FROM seq").fetchone()
+                        assert row[0] == 20000
+
+            result = worker.submit(query)
+            assert running.wait(5)
+            connect.close()
+            result.result(5)
+            assert list(directory.iterdir()) == [connect.database]
+
+
+if __name__ == "__main__":
+    stress_close(Path(sys.argv[1]))

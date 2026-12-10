@@ -7,6 +7,7 @@ from contextlib import closing, contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 import json
+import re
 import sqlite3
 
 import pytest
@@ -50,7 +51,7 @@ def meter(monkeypatch):
         reads_viewings = False
 
         def execute(self, sql, *args):
-            self.reads_viewings = sql.lstrip().startswith("SELECT") and "FROM viewings" in sql
+            self.reads_viewings = bool(re.search(r"\b(?:from|join)\s+viewings\b", sql, re.I))
             return super().execute(sql, *args)
 
         def count(self, rows):
@@ -59,6 +60,11 @@ def meter(monkeypatch):
 
         def fetchall(self):
             rows = super().fetchall()
+            self.count(len(rows))
+            return rows
+
+        def fetchmany(self, *args):
+            rows = super().fetchmany(*args)
             self.count(len(rows))
             return rows
 

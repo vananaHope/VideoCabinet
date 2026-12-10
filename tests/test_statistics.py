@@ -451,7 +451,7 @@ def test_background_parsing_releases_lock_and_keeps_active_snapshot(library, mon
         db.execute("UPDATE viewings SET duration = duration")
     parsing, resume = Event(), Event()
     main_thread = get_ident()
-    original_loads, original_connect = json.loads, sqlite3.connect
+    original_loads = json.loads
 
     def parked_loads(*args, **kwargs):
         if get_ident() != main_thread and not parsing.is_set():
@@ -459,16 +459,14 @@ def test_background_parsing_releases_lock_and_keeps_active_snapshot(library, mon
             assert resume.wait(10)
         return original_loads(*args, **kwargs)
 
-    def short_timeout_connect(*args, **kwargs):
-        kwargs["timeout"] = 0.05
-        return original_connect(*args, **kwargs)
-
     monkeypatch.setattr(json, "loads", parked_loads)
-    monkeypatch.setattr(sqlite3, "connect", short_timeout_connect)
+    monkeypatch.setattr("my_video_manager.database.BUSY_TIMEOUT", 0.05)
     with ThreadPoolExecutor(max_workers=1) as executor:
         result = executor.submit(query)
         try:
             assert parsing.wait(10)
+            with core._connect() as db:
+                assert db.execute("PRAGMA busy_timeout").fetchone()[0] == 50
             clock.now += timedelta(seconds=1)
             core.playback.report(40)
             core.playback.end()  # 파싱을 멈춰 둔 동안에도 쓰기 커밋이 완료되어야 한다.
@@ -477,3 +475,34 @@ def test_background_parsing_releases_lock_and_keeps_active_snapshot(library, mon
         assert result.result(timeout=10) == expected
     # 읽던 순간의 진행분은 20초, 종료 후 새 조회는 40초다.
     assert core.video_viewing_statistics()[b.id].watched_seconds == 40
+
+
+@pytest.mark.parametrize("operation", ["video", "period", "dashboard"])
+def test_end_after_first_snapshot_select_keeps_unsaved_progress(library, monkeypatch, operation):
+    core, _, (a, *_) = library
+    core.playback.start(a.id, 0)
+    core.playback.report(80)
+    query = {"video": core.video_viewing_statistics, "period": lambda: core.viewing_statistics(7, tz=KST),
+             "dashboard": lambda: core.statistics_dashboard(7, tz=KST)}[operation]
+    expected = query()
+    reading, resume = Event(), Event()
+    original_connect = sqlite3.connect
+
+    class ParkedConnection(sqlite3.Connection):
+        def execute(self, sql, *args):
+            cursor = super().execute(sql, *args)
+            if sql.startswith("SELECT") and self.in_transaction and not reading.is_set():
+                reading.set()
+                assert resume.wait(10)
+            return cursor
+
+    monkeypatch.setattr(sqlite3, "connect", lambda *args, **kwargs:
+                        original_connect(*args, factory=ParkedConnection, **kwargs))
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        result = executor.submit(query)
+        try:
+            assert reading.wait(10)
+            core.playback.end()
+        finally:
+            resume.set()
+        assert result.result(10) == expected

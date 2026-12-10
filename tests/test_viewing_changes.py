@@ -133,15 +133,17 @@ def test_summary_matches_full_recalculation_after_random_changes(library):
     assert_matches_full_recalculation(core)
 
 
-def test_viewing_reinserted_under_a_reused_id_is_reread(library):
+@pytest.mark.parametrize("replace_row", [False, True])
+def test_viewing_reinserted_under_a_reused_id_is_reread(library, replace_row):
     core, clock, (a, b, *_) = library
     watch(core, clock, a, 95)
     core.library_snapshot()
     with closing(sqlite3.connect(core.database)) as db, db:
         row = db.execute("SELECT * FROM viewings").fetchone()
-        db.execute("DELETE FROM viewings")
+        if not replace_row:
+            db.execute("DELETE FROM viewings")
         # 같은 ID가 다른 영상의 짧은 시청으로 다시 쓰인다.
-        db.execute("INSERT INTO viewings VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        db.execute("INSERT OR REPLACE INTO viewings VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
                    (row[0], b, row[2], row[3], row[4], row[5], "[[0, 3]]", 3.0, "[]"))
     snapshot = core.library_snapshot()
     assert not snapshot.statuses[a].finished and snapshot.video_statistics[a].viewing_count == 0

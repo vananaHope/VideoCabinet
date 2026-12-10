@@ -422,6 +422,12 @@ class ViewingStore:
                     mark INTEGER NOT NULL
                 );
                 -- 지우고 다시 넣는다. OR REPLACE는 바깥 문장이 OR IGNORE면 무시되어 표식이 남지 않는다.
+                -- REPLACE의 암시적 삭제는 외부 연결의 recursive_triggers 설정에 따라 통지되지 않는다.
+                CREATE TRIGGER IF NOT EXISTS viewings_replacing BEFORE INSERT ON viewings
+                WHEN EXISTS (SELECT 1 FROM viewings WHERE id = NEW.id AND video_id != NEW.video_id) BEGIN
+                    DELETE FROM viewing_changes WHERE video_id = (SELECT video_id FROM viewings WHERE id = NEW.id);
+                    INSERT INTO viewing_changes SELECT video_id, random() FROM viewings WHERE id = NEW.id;
+                END;
                 CREATE TRIGGER IF NOT EXISTS viewings_inserted AFTER INSERT ON viewings BEGIN
                     DELETE FROM viewing_changes WHERE video_id = NEW.video_id;
                     INSERT INTO viewing_changes VALUES (NEW.video_id, random());
@@ -520,9 +526,9 @@ class ViewingStore:
         with (nullcontext(connection) if connection is not None else self._connect()) as db:
             if not db.in_transaction:
                 db.execute("BEGIN")
-            ids = [row[0] for row in db.execute("SELECT id FROM videos").fetchall()] if with_video_ids else None
             # 진행분을 먼저 복사한다. 그 뒤에 끝난 시청은 저장된 행과 진행분 양쪽에 있어도 진행분이 이긴다.
             active = dict(self._active)
+            ids = [row[0] for row in db.execute("SELECT id FROM videos").fetchall()] if with_video_ids else None
             stored = self._stored.read(db)
         return (stored, active, ids) if with_video_ids else (stored, active)
 

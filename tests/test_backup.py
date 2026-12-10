@@ -1041,7 +1041,9 @@ def test_open_delete_journal_database_defers_restore_with_actionable_error(core,
     archive = core.create_backup(tmp_path / "backup.zip").path
     core.request_backup_restore(archive)
     expected = public_records(core)
+    core.close()
     with closing(sqlite3.connect(core.database)) as writer:
+        assert writer.execute("PRAGMA journal_mode=DELETE").fetchone()[0] == "delete"
         writer.execute("BEGIN IMMEDIATE")
         result = apply(core.database)
         assert result.status == "deferred"

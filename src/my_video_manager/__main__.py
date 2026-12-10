@@ -53,7 +53,6 @@ def main():
             return 1
         window = MainWindow(core)
         instance.activated.connect(window.tray.open)
-        app.aboutToQuit.connect(instance.close)
     except Exception as error:
         import logging
         logging.getLogger(__name__).exception('앱 시작 실패')
@@ -69,10 +68,10 @@ def main():
     status = app.exec()
     # WAL을 DB 파일에 합쳐 끄면 파일 하나만 남게 하고, 다시 시작할 프로세스가 DB를 혼자 쓸 수 있게 한다.
     core.close()
+    instance.close()
     if app.property('backupRestartRequested'):
         from PySide6.QtCore import QProcess
         from .backup_recovery import restart_command
-        instance.close()
         program, arguments = restart_command(data_directory)
         if not QProcess.startDetached(program, arguments)[0]:
             QMessageBox.critical(None, DISPLAY_NAME,

@@ -8,11 +8,13 @@ ffprobe·썸네일 캡처는 빠지므로 검사 시간은 DB와 파일 지문 �
 
 import argparse
 from datetime import datetime, timedelta, timezone
+from itertools import cycle
 import json
 from pathlib import Path
 import random
 import shutil
 import sqlite3
+import sys
 import tempfile
 import time
 
@@ -75,11 +77,15 @@ def add_viewings(database: Path, video_ids, count: int, now: datetime) -> None:
 
 
 def main() -> None:
+    sys.stdout.reconfigure(errors="backslashreplace")
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--videos", type=int, default=2000)
     parser.add_argument("--viewings", type=int, default=50000)
     parser.add_argument("--root", type=Path, help="영상과 DB를 둘 폴더(기본: 임시 폴더). 끝나면 만든 하위 폴더를 지운다.")
     arguments = parser.parse_args()
+    if arguments.videos < 1:
+        parser.error("--videos는 1 이상이어야 합니다.")
+    core = None
     root = Path(tempfile.mkdtemp(prefix="mvm-latency-", dir=arguments.root))
     now = [datetime(2026, 12, 9, tzinfo=timezone.utc)]
     database = root / "data" / "library.sqlite3"
@@ -103,7 +109,7 @@ def main() -> None:
         core = meter.run("기존 라이브러리로 코어 준비", open_core)
         meter.run("켠 뒤 첫 목록", core.library_snapshot)
         meter.run("목록 갱신", core.library_snapshot, repeat=5)
-        taken = iter(video_ids)
+        taken = cycle(video_ids)
 
         def tag_and_refresh():
             core.add_video_tag(next(taken), "다시 볼 것")
@@ -133,9 +139,10 @@ def main() -> None:
         meter.run("태그 붙이기", lambda: core.add_video_tag(next(taken), "태그"), repeat=50)
         meter.run("10분 재생의 위치 저장", play_ten_minutes)
         meter.run("제목 검색", lambda: core.search("show 03"), repeat=5)
-        core.close()
     finally:
-        shutil.rmtree(root, ignore_errors=True)
+        if core is not None:
+            core.close()
+        shutil.rmtree(root)
 
 
 if __name__ == "__main__":

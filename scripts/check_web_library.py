@@ -144,6 +144,10 @@ def js_json(code):
 
 def press_detail_action(title):
     """상세 패널의 작업을 누른다. 재생·태그 편집은 단추, 나머지는 "다른 작업" 메뉴 항목이다(#381)."""
+    # 상세 정보 재조회 중에는 작업 단추가 자리 표시로 바뀐다. 이전 대화상자의 웹 모달도 닫혀야 한다.
+    wait_until(lambda: js("""!!document.querySelector('aside button[aria-label="다른 작업"]')
+        && !document.querySelector('[role="dialog"], [role="alertdialog"]')
+        && document.body.style.pointerEvents !== 'none'"""))
     name = json.dumps(title)
     if js(f"[...document.querySelectorAll('aside button')].some(e => e.textContent === {name})"):
         js(f"[...document.querySelectorAll('aside button')].find(e => e.textContent === {name}).click()")
