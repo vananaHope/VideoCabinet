@@ -500,8 +500,11 @@ def _apply_backup_restore(database: Path) -> BackupRestoreResult:
     유일한 커밋 지점이며, 그 뒤의 청소 실패는 백업 복원 실패로 취급하지 않는다.
     """
     pending = pending_backup_restore_path(database)
+    from .database import close_connections
     from .library import migrate_library
 
+    # 이 프로세스가 열어 둔 연결이 남아 있으면 DB를 혼자 쓰지 못해 복원이 미뤄진다.
+    close_connections(database)
     added_thumbnails = []
     consumed = pending.with_name(pending.name + ".applying")
     committed = False

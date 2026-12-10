@@ -42,7 +42,7 @@ os.environ['QT_QPA_PLATFORM'] = 'offscreen' if args.offscreen else 'windows'
 if args.offscreen:
     os.environ['QTWEBENGINE_CHROMIUM_FLAGS'] = '--disable-gpu'
 
-from PySide6.QtCore import QEvent, QEventLoop, QThreadPool, Qt, QTimer
+from PySide6.QtCore import QEvent, QEventLoop, Qt, QTimer
 from PySide6.QtGui import QColor, QImage
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
@@ -367,8 +367,9 @@ try:
     print(json.dumps(report, ensure_ascii=False), flush=True)
 finally:
     window.tray.quit()
+    window.wait_for_database_workers()
     window.deleteLater()
-    assert QThreadPool.globalInstance().waitForDone(10000)
     app.sendPostedEvents(None, QEvent.Type.DeferredDelete)
     app.processEvents()
+    core.close()
     shutil.rmtree(directory)

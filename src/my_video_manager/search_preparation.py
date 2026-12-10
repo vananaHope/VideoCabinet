@@ -23,6 +23,10 @@ class SearchPreparation(QObject):
         if self.future is None and not self.core.search_index_ready:
             self.future = self.executor.submit(self.core.prepare_search)
 
+    def shutdown(self):
+        self.start_timer.stop()
+        self.executor.shutdown(wait=True)
+
     def ready(self):
         self.start()
         if self.future is not None and self.future.done():

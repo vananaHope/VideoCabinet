@@ -116,7 +116,7 @@ def test_restart_failure_warning_title_is_display_name(monkeypatch, tmp_path):
     instance = SimpleNamespace(start=lambda: True, close=lambda: None, activated=SimpleNamespace(connect=lambda slot: None))
     monkeypatch.setattr(single_instance, 'SingleInstance', lambda directory, parent: instance)
     monkeypatch.setattr(app_logging, 'configure_app_logging', lambda directory: None)
-    monkeypatch.setattr(backup_recovery, 'open_with_backup_recovery', lambda *args: object())
+    monkeypatch.setattr(backup_recovery, 'open_with_backup_recovery', lambda *args: SimpleNamespace(close=lambda: None))
     monkeypatch.setattr(ui, 'MainWindow', lambda core: SimpleNamespace(tray=SimpleNamespace(open=None), show=lambda: None))
     monkeypatch.setattr(QtCore, 'QProcess', SimpleNamespace(startDetached=lambda program, arguments: (False, 0)))
     assert __main__.main() == 1

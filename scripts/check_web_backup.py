@@ -77,6 +77,7 @@ temporary = tempfile.TemporaryDirectory(prefix='backup-screen-')
 atexit.register(temporary.cleanup)
 workspace = Path(temporary.name)
 core = AppCore(database=workspace / 'data.sqlite3', media=Media(), clock=lambda: datetime.now(timezone.utc))
+atexit.register(core.close)
 if args.startup == 'recovery':
     import errno
     import shutil
@@ -88,6 +89,7 @@ if args.startup == 'recovery':
     apply_theme(app)
     archive = core.create_backup(workspace / 'healthy.zip').path
     core.request_backup_restore(archive)
+    core.close()
     core.database.write_bytes(b'damaged header')
     instance = SingleInstance(workspace, app)
     assert instance.start()
@@ -398,5 +400,7 @@ finally:
     if host.controllers['settings'].backups.busy:
         finished()
     window.tray.quit()
+    window.wait_for_database_workers()
     window.deleteLater()
     app.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+    core.close()

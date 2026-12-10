@@ -12,6 +12,7 @@ from typing import Callable, Iterable, Mapping
 
 from .library import (Library, Location, MediaInfo, MediaReader, ScanIssue, ScanIssueKind, ScanResult, Video,
                       WatchedFolder)
+from .database import ThreadConnections
 from .settings import Settings
 from .audio import AudioTrack, AudioTrackChoice, AudioTrackMemory, PlaybackAudio, match_audio_track
 from .highlights import Highlight, Highlights
@@ -190,77 +191,86 @@ class AppCore:
         self.update_installation = update_installation
         self._installed_update = None
         self._lock = RLock()
-        self.settings = Settings(self._connect)
-        self._folder_watch = None
-        self._keys = KeyBindings(self.settings, DEFAULT_KEY_BINDINGS, tuple(Command(kind) for kind in CommandType))
-        if key_bindings is not None:
-            self._keys.replace(key_bindings, persist=False)
-        # 접속은 호출 단위로 열어 UI 작업자 스레드에서도 코어를 사용할 수 있다.
-        self._library = Library(self._connect, media, clock, self._thumbnails, self.settings,
-                                on_registered=lambda video_id: self._auto_subtitle_rules.apply(video_id))
+        new_database = not self.database.exists()
+        self._connections = ThreadConnections(self.database)
+        try:
+            if new_database:
+                self._connections.enable_wal()
+            self.settings = Settings(self._connect)
+            self._folder_watch = None
+            self._keys = KeyBindings(self.settings, DEFAULT_KEY_BINDINGS, tuple(Command(kind) for kind in CommandType))
+            if key_bindings is not None:
+                self._keys.replace(key_bindings, persist=False)
+            self._library = Library(self._connect, media, clock, self._thumbnails, self.settings,
+                                    on_registered=lambda video_id: self._auto_subtitle_rules.apply(video_id))
+            # 기존 DB는 이전(과 그 직전 자동 백업)이 끝난 뒤에 바꾼다. 이전에 실패한 DB는 건드리지 않은 채로 남는다.
+            self._connections.enable_wal()
 
-        self.playback = PlaybackHub()
-        self._series = SeriesStore(self._connect)
-        # 음량·음소거·음량 평준화. 음소거는 이 코어(앱 실행) 동안만 이어진다.
-        self.audio = PlaybackAudio(self.settings)
-        self._audio_tracks = AudioTrackMemory(self._connect)
-        self._highlights = Highlights(self._connect, on_created=lambda db, hid:
-                                      self._recommendations.record_highlight_created(db, hid))
-        self._recommendations = RecommendationStore(self._connect, clock, self.settings)
-        self._tags = Tags(self._connect)
-        self.playback.subscribe(self._highlights)
-        self._highlight_commands = {
-            CommandType.POINT_HIGHLIGHT: self._highlights.add_point,
-            CommandType.RANGE_HIGHLIGHT: self._highlights.toggle_range,
-            CommandType.PREVIOUS_HIGHLIGHT: lambda: self._highlights.adjacent(forward=False),
-            CommandType.NEXT_HIGHLIGHT: lambda: self._highlights.adjacent(forward=True),
-        }
-        self._viewings = ViewingStore(self._connect, clock, viewing_settings or ViewingSettings())
-        self._viewing_recorder = ViewingRecorder(self._start_viewing, self._viewings.report, self._viewings.end,
-                                                 self._viewings.skip, self._viewings.unskip)
-        self.playback.subscribe(self._viewing_recorder)
-        self._translation_sources = TranslationSources()
-        self._queue_order = QueueOrder(self._connect, sources=self._translation_sources)
-        self._subtitles = Subtitles(self._connect, clock, transcriber, self.playback_location, self._queue_order)
-        self._review = Review(self._connect, clock, self._subtitles, self.playback_location, self._queue_order)
-        self._subtitles.review = self._review
-        # 영역 이미지는 같은 미디어 어댑터(ffmpeg)가, 글자 읽기는 주입한 OCR 엔진이 맡는다.
-        self._onscreen = OnScreenSubtitles(self._connect, clock, media, ocr_engine, self.playback_location,
-                                           self._queue_order)
-        self._onscreen_translation = OnScreenTranslationSource(self._connect)
-        self._onscreen_series = OnScreenSeriesRegions(self._connect, clock, self._onscreen,
-                                                      self._onscreen_translation.reviewed_line_count)
-        self._translation_sources.register(ONSCREEN, self._onscreen_translation.lines, queue_kind=ONSCREEN_SUBTITLE,
-                                           protected_lines=self._onscreen_translation.protected_lines)
-        from .translation_options import TranslationOptions
-        self._translation_options = TranslationOptions(self.settings, self._connect, self.database.parent, clock,
-                                                       secret_store=translation_secret_store, transport=translation_transport)
-        self._translations = Translations(self._connect, clock, self._subtitles, self.settings, translator,
-                                          batch_size=translation_batch_size, order=self._queue_order,
-                                          protected_lines=self._review.protected_lines, options=self._translation_options,
-                                          sources=self._translation_sources)
-        self._onscreen.translations = self._translations
-        self._translations.enqueue_onscreen()
-        self._review.translations = self._translations
-        self._auto_subtitle_rules = AutoSubtitleRules(self._connect, self)
-        self._subtitle_queue = SubtitleQueue(self, self._queue_order)
-        self._subtitle_selection = SubtitleSelection(self._translations)
-        self.playback.subscribe(self._subtitle_selection)
-        self._revisits = Revisits(self._connect, clock)
-        self._reel = HighlightReel(self.playback, self.videos, self.all_highlights,
-                                   self._revisits, reel_settings or ReelSettings())
-        self.playback.subscribe(self._reel)
-        self._segments = Segments(self._connect, self.playback)
-        self.playback.subscribe(self._segments)
-        self._line_navigation = LineNavigation(self._transcript_spans, self._onscreen_spans,
-                                               lambda video_id: self.video(video_id).duration)
-        self.playback.subscribe(self._line_navigation)
-        self._search = Search(self._connect)
-        self._resolution = ResolutionBackfill(self._connect, media)
-        self._thumbnail_backfill = ThumbnailBackfill(self._connect, media, self._thumbnails, self.settings)
-        # 진행 막대 미리보기: 재생이 시작되면(영상 전환·모아보기·무작위 이어 재생 모두) 그 영상의 장면을 뒤에서 만든다.
-        self._seek_previews = SeekPreviews(media, self._seek_preview_source, self.database.parent / 'previews')
-        self.playback.subscribe(self._seek_previews)
+            self.playback = PlaybackHub()
+            self._series = SeriesStore(self._connect)
+            # 음량·음소거·음량 평준화. 음소거는 이 코어(앱 실행) 동안만 이어진다.
+            self.audio = PlaybackAudio(self.settings)
+            self._audio_tracks = AudioTrackMemory(self._connect)
+            self._highlights = Highlights(self._connect, on_created=lambda db, hid:
+                                          self._recommendations.record_highlight_created(db, hid))
+            self._recommendations = RecommendationStore(self._connect, clock, self.settings)
+            self._tags = Tags(self._connect)
+            self.playback.subscribe(self._highlights)
+            self._highlight_commands = {
+                CommandType.POINT_HIGHLIGHT: self._highlights.add_point,
+                CommandType.RANGE_HIGHLIGHT: self._highlights.toggle_range,
+                CommandType.PREVIOUS_HIGHLIGHT: lambda: self._highlights.adjacent(forward=False),
+                CommandType.NEXT_HIGHLIGHT: lambda: self._highlights.adjacent(forward=True),
+            }
+            self._viewings = ViewingStore(self._connect, clock, viewing_settings or ViewingSettings())
+            self._viewing_recorder = ViewingRecorder(self._start_viewing, self._viewings.report, self._viewings.end,
+                                                     self._viewings.skip, self._viewings.unskip)
+            self.playback.subscribe(self._viewing_recorder)
+            self._translation_sources = TranslationSources()
+            self._queue_order = QueueOrder(self._connect, sources=self._translation_sources)
+            self._subtitles = Subtitles(self._connect, clock, transcriber, self.playback_location, self._queue_order)
+            self._review = Review(self._connect, clock, self._subtitles, self.playback_location, self._queue_order)
+            self._subtitles.review = self._review
+            # 영역 이미지는 같은 미디어 어댑터(ffmpeg)가, 글자 읽기는 주입한 OCR 엔진이 맡는다.
+            self._onscreen = OnScreenSubtitles(self._connect, clock, media, ocr_engine, self.playback_location,
+                                               self._queue_order)
+            self._onscreen_translation = OnScreenTranslationSource(self._connect)
+            self._onscreen_series = OnScreenSeriesRegions(self._connect, clock, self._onscreen,
+                                                          self._onscreen_translation.reviewed_line_count)
+            self._translation_sources.register(ONSCREEN, self._onscreen_translation.lines, queue_kind=ONSCREEN_SUBTITLE,
+                                               protected_lines=self._onscreen_translation.protected_lines)
+            from .translation_options import TranslationOptions
+            self._translation_options = TranslationOptions(self.settings, self._connect, self.database.parent, clock,
+                                                           secret_store=translation_secret_store, transport=translation_transport)
+            self._translations = Translations(self._connect, clock, self._subtitles, self.settings, translator,
+                                              batch_size=translation_batch_size, order=self._queue_order,
+                                              protected_lines=self._review.protected_lines, options=self._translation_options,
+                                              sources=self._translation_sources)
+            self._onscreen.translations = self._translations
+            self._translations.enqueue_onscreen()
+            self._review.translations = self._translations
+            self._auto_subtitle_rules = AutoSubtitleRules(self._connect, self)
+            self._subtitle_queue = SubtitleQueue(self, self._queue_order)
+            self._subtitle_selection = SubtitleSelection(self._translations)
+            self.playback.subscribe(self._subtitle_selection)
+            self._revisits = Revisits(self._connect, clock)
+            self._reel = HighlightReel(self.playback, self.videos, self.all_highlights,
+                                       self._revisits, reel_settings or ReelSettings())
+            self.playback.subscribe(self._reel)
+            self._segments = Segments(self._connect, self.playback)
+            self.playback.subscribe(self._segments)
+            self._line_navigation = LineNavigation(self._transcript_spans, self._onscreen_spans,
+                                                   lambda video_id: self.video(video_id).duration)
+            self.playback.subscribe(self._line_navigation)
+            self._search = Search(self._connect)
+            self._resolution = ResolutionBackfill(self._connect, media)
+            self._thumbnail_backfill = ThumbnailBackfill(self._connect, media, self._thumbnails, self.settings)
+            # 진행 막대 미리보기: 재생이 시작되면(영상 전환·모아보기·무작위 이어 재생 모두) 그 영상의 장면을 뒤에서 만든다.
+            self._seek_previews = SeekPreviews(media, self._seek_preview_source, self.database.parent / 'previews')
+            self.playback.subscribe(self._seek_previews)
+        except BaseException:
+            self._connections.close()
+            raise
 
     def _seek_preview_source(self, video_id: int) -> tuple[Path, str, float]:
         video = self.video(video_id)
@@ -1110,11 +1120,12 @@ class AppCore:
         return path
 
     def _connect(self):
-        connection = sqlite3.connect(self.database, timeout=30)
-        connection.row_factory = sqlite3.Row
-        connection.execute("PRAGMA foreign_keys = ON")
-        # sqlite3의 context manager는 commit/rollback만 하므로 명시적으로 닫는다.
-        return _Connection(connection)
+        return self._connections()
+
+    def close(self) -> None:
+        """열어 둔 DB 연결을 모두 닫는다. 백업 복원처럼 DB 파일을 바꿔야 할 때 먼저 부른다."""
+        self._seek_previews.shutdown()
+        self._connections.close()
 
     def set_key_bindings(self, bindings: Mapping[str, Command]) -> None:
         self._keys.replace(bindings)
@@ -1630,17 +1641,3 @@ class AppCore:
         else:
             self._random_continuous.record(video_id)
         return start
-
-
-class _Connection:
-    def __init__(self, connection):
-        self.connection = connection
-
-    def __enter__(self):
-        return self.connection.__enter__()
-
-    def __exit__(self, *args):
-        try:
-            return self.connection.__exit__(*args)
-        finally:
-            self.connection.close()

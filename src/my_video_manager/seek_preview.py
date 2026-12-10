@@ -214,6 +214,7 @@ class SeekPreviews:
         self._source = source
         self._cache = PreviewCache(directory)
         self._lock = Lock()
+        self._workers: list[Thread] = []
         self._current: _Preparation | None = None
         self._generations: dict[str, int] = {}  # 지문마다 마지막으로 준비를 시작한 차례
         self._listeners: list[Callable[[int], None]] = []
@@ -243,9 +244,18 @@ class SeekPreviews:
             if current is not None:
                 current.cancellation.set()
             self._current = preparation = _Preparation(video_id)
-        if capture is None:
-            return
-        Thread(target=self._run, args=(preparation, capture), name='seek-preview', daemon=True).start()
+            if capture is not None:
+                worker = Thread(target=self._run, args=(preparation, capture), name='seek-preview', daemon=True)
+                self._workers = [thread for thread in self._workers if thread.is_alive()]
+                self._workers.append(worker)
+                worker.start()
+
+    def shutdown(self) -> None:
+        self.stop()
+        with self._lock:
+            workers, self._workers = self._workers, []
+        for worker in workers:
+            worker.join()
 
     def stop(self) -> None:
         """준비를 멈추고 장면을 버린다."""

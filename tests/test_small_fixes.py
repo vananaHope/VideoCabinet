@@ -72,6 +72,7 @@ def test_restore_retry_is_bounded_and_only_for_sharing_conflicts(tmp_path, monke
     core = open_core(tmp_path / 'data/library.sqlite3')
     archive = core.create_backup(tmp_path / 'backup.zip').path
     core.request_backup_restore(archive)
+    core.close()
     before = core.database.read_bytes()
     attempts, delays = [], []
     def unavailable(database):

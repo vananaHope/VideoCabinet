@@ -87,6 +87,7 @@ class MainWindow(QMainWindow):
         self.statusBar().hide()
         from .web_page_registry import create_web_shell
         self.web_host = create_web_shell(self)
+        QApplication.instance().aboutToQuit.connect(self.wait_for_database_workers)
         self.library_page = self.web_host.controllers['library']
         from .folder_watch_controls import FolderWatchControls
         self.folder_watch = FolderWatchControls(self, **(folder_watch_options or {}))
@@ -759,6 +760,12 @@ class MainWindow(QMainWindow):
             return True
         handle_key = getattr(self.logical_page(), "handle_key", None)
         return handle_key(event) if callable(handle_key) else False
+
+    def wait_for_database_workers(self):
+        from PySide6.QtCore import QThreadPool
+        self.web_host.controllers["search"].preparation.shutdown()
+        self.updates.wait_for_check()
+        QThreadPool.globalInstance().waitForDone()
 
     def closeEvent(self, event):
         self.tray.close_window(event)

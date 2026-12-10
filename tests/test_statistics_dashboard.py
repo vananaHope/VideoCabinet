@@ -127,6 +127,7 @@ def test_dashboard_korean_translation_tracks_pending_partial_completed_and_repla
 
 @pytest.mark.parametrize('partial', [False, True])
 def test_dashboard_keeps_korean_subtitles_when_translation_finishes_between_reads(setup, monkeypatch, partial):
+    from concurrent.futures import ThreadPoolExecutor
     import sqlite3
 
     core, _, _, _, _ = setup
@@ -145,7 +146,9 @@ def test_dashboard_keeps_korean_subtitles_when_translation_finishes_between_read
                 if len(bounds_read) == 2:
                     # 첫 표를 모두 읽은 뒤, 두 번째 표의 범위를 잡기 전에 완료한다.
                     # 공개 번역 API가 targets를 지우고 lines로 옮기는 실제 커밋이다.
-                    finish(core)
+                    # 번역 작업자처럼 다른 스레드(다른 연결)에서 끝낸다.
+                    with ThreadPoolExecutor(max_workers=1) as worker:
+                        worker.submit(finish, core).result(10)
             return super().execute(sql, *args, **kwargs)
 
     def connect(*args, **kwargs):
@@ -153,6 +156,7 @@ def test_dashboard_keeps_korean_subtitles_when_translation_finishes_between_read
         return original_connect(*args, **kwargs)
 
     monkeypatch.setattr(sqlite3, 'connect', connect)
+    core.close()  # 다음 호출이 끼어드는 연결을 새로 연다.
     result = core.statistics_dashboard(7)
     assert len(bounds_read) == 2
     assert core.translation(video.id) is not None
@@ -242,7 +246,9 @@ def test_dashboard_query_count_does_not_grow_with_library(library, tmp_path, mon
         connection.set_trace_callback(statements.append)
         return connection
 
+    core.statistics_dashboard(7)  # 시청 기록을 처음 읽어 두는 조회는 세지 않는다.
     monkeypatch.setattr(sqlite3, 'connect', traced_connect)
+    core.close()  # 다음 호출이 추적하는 연결을 새로 연다.
     core.statistics_dashboard(7)
     before = sum(sql.startswith('SELECT') for sql in statements)
     for i in range(20):

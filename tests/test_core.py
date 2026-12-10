@@ -280,6 +280,7 @@ def test_relative_database_and_thumbnails_survive_cwd_change_and_data_move(tmp_p
     monkeypatch.chdir(other_cwd)
     assert core.videos()[0].thumbnail.read_bytes() == b"fake-thumbnail"
     moved = tmp_path / "moved-data"
+    core.close()  # 열어 둔 DB 파일은 Windows에서 옮길 수 없다.
     shutil.move(str(tmp_path / "data"), str(moved))
     reopened = AppCore(media=FakeMedia(), clock=lambda: NOW, database=moved / "library.sqlite3")
     thumbnail = reopened.videos()[0].thumbnail

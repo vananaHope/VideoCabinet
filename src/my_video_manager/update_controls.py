@@ -33,6 +33,7 @@ class UpdateControls(QObject):
         self.core = window.core
         self.checking = False
         self.error = ''
+        self._worker = None
         self.closed = False
         self._check = check or self.core.check_for_update
         # "나중에"로 숨긴 확인 결과의 시각. 새 확인 결과는 시각이 달라 다시 알린다.
@@ -84,7 +85,8 @@ class UpdateControls(QObject):
             except RuntimeError:
                 pass  # 종료 중 Qt 객체가 먼저 지워졌다.
 
-        threading.Thread(target=run, name='update-check', daemon=True).start()
+        self._worker = threading.Thread(target=run, name='update-check', daemon=True)
+        self._worker.start()
         self.checking = True
         self.error = ''
         self.changed.emit()
@@ -137,3 +139,7 @@ class UpdateControls(QObject):
         self._startup.stop()
         # 받는 중이면 취소만 알리고 기다리지 않는다. 남은 파일은 다음 시작 때 지운다.
         self.install.shutdown()
+
+    def wait_for_check(self):
+        if self._worker is not None:
+            self._worker.join()
