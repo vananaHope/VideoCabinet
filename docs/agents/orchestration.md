@@ -57,10 +57,10 @@ vstack 플러그인의 관리자와 맡기기(`v-mode`), 지휘(`orchestrate-iss
 
 | 등급 | 구현 목록(앞부터) | 검토 목록(앞부터) |
 | --- | --- | --- |
-| `light` | codex:gpt-6.2-astra@medium → antigravity:gemini-4-neon-high → claude:opus@medium | claude:opus@medium → antigravity:gemini-4-neon-high → codex:gpt-6.2-astra@medium |
-| `standard` | codex:gpt-6.2-astra@high → antigravity:gemini-4-neon-high → claude:opus@high | claude:fable@high → antigravity:gemini-4-neon-high → codex:gpt-6.2-astra@high |
-| `hard` | codex:gpt-6.2-astra@high → antigravity:gemini-4-neon-high → claude:fable@high | claude:fable@high → antigravity:gemini-4-neon-high → codex:gpt-6.2-astra@high |
-| `UI` | claude:opus@high | codex:gpt-6.2-astra@high → antigravity:gemini-4-neon-high → claude:fable@high |
+| `light` | codex:gpt-6.3-astra@medium → antigravity:gemini-4-neon-high → claude:opus@medium | claude:opus@medium → antigravity:gemini-4-neon-high → codex:gpt-6.3-astra@medium |
+| `standard` | codex:gpt-6.3-astra@high → antigravity:gemini-4-neon-high → claude:opus@high | claude:fable@high → antigravity:gemini-4-neon-high → codex:gpt-6.3-astra@high |
+| `hard` | codex:gpt-6.3-astra@high → antigravity:gemini-4-neon-high → claude:fable@high | claude:fable@high → antigravity:gemini-4-neon-high → codex:gpt-6.3-astra@high |
+| `UI` | claude:opus@high | codex:gpt-6.3-astra@high → antigravity:gemini-4-neon-high → claude:fable@high |
 
 - 2차 의견: 같은 계열 검토일 때만
 - 배치 방식: 여유 균형
@@ -106,8 +106,8 @@ vstack 플러그인의 관리자와 맡기기(`v-mode`), 지휘(`orchestrate-iss
 
 ## 맡기기 배치 (선택)
 
-- 구현자: antigravity:gemini-4-neon-high → claude:fable@high → codex:gpt-6.2-astra@high
-- 검토자: claude:fable@high → codex:gpt-6.2-astra@high → antigravity:gemini-4-neon-high
+- 구현자: antigravity:gemini-4-neon-high → claude:fable@high → codex:gpt-6.3-astra@high
+- 검토자: claude:fable@high → codex:gpt-6.3-astra@high → antigravity:gemini-4-neon-high
 - 배치 방식: 여유 균형
 
 ## 관리자 (선택)
