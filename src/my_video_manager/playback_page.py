@@ -235,8 +235,8 @@ class PlaybackPage(QWidget):
         self._layout.addLayout(content, 1)
         self.bottom_bar = QWidget()
         self.bottom_bar.setObjectName("playbackBar")
-        # 전체 화면에서는 레이아웃에서 빼 영상 위에 띄운다(_float_bar). mpv가 그리는 네이티브 자식 창 위에
-        # 보이려면 조작 줄도 네이티브 창이어야 한다. 창 모드와 같은 모양이 되게 처음부터 네이티브로 둔다.
+        # 창 모드와 전체 화면 모두 레이아웃에서 빼 영상 위에 띄운다(_float_bar). mpv가 그리는 네이티브 자식 창 위에
+        # 보이려면 조작 줄도 네이티브 창이어야 한다.
         self.bottom_bar.setAttribute(Qt.WidgetAttribute.WA_NativeWindow)
         self.bottom_bar.setAttribute(Qt.WidgetAttribute.WA_DontCreateNativeAncestors)
         self._bar_floating = False
@@ -439,6 +439,8 @@ class PlaybackPage(QWidget):
         self.pointer_timer.setInterval(150)
         self.pointer_timer.timeout.connect(self.check_pointer)
         self._pointer_position = QCursor.pos()
+        # 조작 줄은 영상 위에 떠서 마우스가 멈추면 숨는다. 보였다 숨어도 영상 크기는 그대로다.
+        self._float_bar(True)
         # 한 번 클릭은 재생/일시정지, 두 번 클릭은 전체 화면. 한 번 클릭은 판정 시간이 지나야 실행한다.
         self.click_timer = QTimer(self)
         self.click_timer.setSingleShot(True)
@@ -802,15 +804,14 @@ class PlaybackPage(QWidget):
         self.fullscreen_button.set_icon("minimize" if enabled else "maximize")
         self.highlights_panel.setVisible(not enabled and self.highlights_expanded)
         self.bar_timer.stop()
-        self._float_bar(enabled)
-        self.bottom_bar.setVisible(not enabled)
-        self.segment_button.reposition()
         self.message_label.setVisible(bool(self._error or (not enabled and self.message_label.text())))
         self._pointer_position = QCursor.pos()
         if enabled:
-            self.pointer_timer.start()
+            # 전체 화면은 영상만 보이게 시작한다. 마우스를 움직이거나 키를 누르면 조작 줄이 보인다.
+            self.bottom_bar.hide()
+            self.segment_button.reposition()
         else:
-            self.pointer_timer.stop()
+            self.reveal_bar()
         if self._help_requested:
             QTimer.singleShot(0, lambda: self.help_panel.place_over(self.surface))
 
@@ -818,7 +819,7 @@ class PlaybackPage(QWidget):
         return self.bottom_bar.height() if self._bar_floating and self.bottom_bar.isVisible() else 0
 
     def _float_bar(self, floating):
-        """전체 화면의 조작 줄을 레이아웃에서 빼 영상 아래쪽 위에 띄우거나, 창 모드에서 레이아웃으로 되돌린다.
+        """조작 줄을 레이아웃에서 빼 영상 아래쪽 위에 띄우거나, 레이아웃으로 되돌린다.
 
         레이아웃 안에서 보였다 숨으면 영상 영역이 그때마다 커졌다 작아져 mpv가 전체 해상도로
         화면을 다시 잡고 Qt도 배치를 다시 한다. 띄우면 영상 크기는 그대로다.
@@ -845,8 +846,24 @@ class PlaybackPage(QWidget):
         # 알림 줄로 높이가 바뀌면 건너뛰기 단추도 그 위로 옮긴다.
         self.segment_button.reposition()
 
+    def showEvent(self, event):
+        super().showEvent(event)
+        self._pointer_position = QCursor.pos()
+        self.pointer_timer.start()
+        if not self.fullscreen:
+            self.reveal_bar()
+
+    def hideEvent(self, event):
+        super().hideEvent(event)
+        self.pointer_timer.stop()
+        self.bar_timer.stop()
+
+    def _pointer_on_bar(self):
+        bar = self.bottom_bar
+        return bar.isVisible() and bar.rect().contains(bar.mapFromGlobal(QCursor.pos()))
+
     def reveal_bar(self):
-        if self.fullscreen and self.region_selector is None:
+        if self._bar_floating and self.region_selector is None:
             # 영상 위에 띄우므로 보였다 숨어도 영상 크기는 그대로다.
             shown = self.bottom_bar.isVisible()
             self._place_bar()
@@ -865,9 +882,11 @@ class PlaybackPage(QWidget):
             self.reveal_bar()
 
     def hide_temporary_bar(self):
-        if self.fullscreen:
+        if self._bar_floating:
+            # 진행 막대를 끌고 있거나 메뉴·알림이 열려 있거나, 초점·마우스가 조작 줄 위에 있으면 숨기지 않고 다시 기다린다.
             if (self.progress.dragging or self.menu.isVisible() or self.speed_menu.isVisible()
                     or self.volume_menu.isVisible() or self.subtitle_menu.isVisible()
+                    or self.message_label.isVisible() or self._pointer_on_bar()
                     or self.bottom_bar.isAncestorOf(QApplication.focusWidget())):
                 self.bar_timer.start()
             elif not self._error:
@@ -956,7 +975,8 @@ class PlaybackPage(QWidget):
         self.notice_timer.stop()
         self.message_label.setText(self._error or text)
         self.message_label.setVisible(bool(self._error or (text and (reveal or not self.fullscreen))))
-        if reveal and text:
+        if text and (reveal or not self.fullscreen):
+            # 알림은 조작 줄 안에 있으므로 숨어 있던 조작 줄도 함께 보인다.
             self.reveal_bar()
         if text and not self._error:
             self.notice_timer.start()

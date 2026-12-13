@@ -8,7 +8,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import pytest
 from PySide6.QtCore import QEvent, QEventLoop, QPoint, QPointF, Qt, QTimer
-from PySide6.QtGui import QAction, QMouseEvent
+from PySide6.QtGui import QAction, QCursor, QMouseEvent
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 
@@ -1106,8 +1106,49 @@ def test_fullscreen_bar_floats_over_video_without_resizing_it(window):
     key(window, Qt.Key.Key_Escape)
     QApplication.processEvents()
     assert not window.isFullScreen() and page.bottom_bar.isVisible()
-    # 창 모드에서는 다시 레이아웃 안, 영상 아래에 놓인다.
-    assert page.surface.geometry().bottom() < page.bottom_bar.geometry().top()
+    # 창 모드에서도 영상 아래쪽 위에 뜬다.
+    surface = page.surface.geometry()
+    assert surface.contains(page.bottom_bar.geometry()) and page.bottom_bar.geometry().bottom() == surface.bottom()
+
+
+def test_windowed_bar_floats_over_video_and_hides_when_pointer_rests(window):
+    page = window.playback_page
+    assert not window.isFullScreen() and page.header.isVisible()
+    QApplication.processEvents()
+    assert page.bottom_bar.isVisible() and page.bar_timer.isActive()
+    shown = page.surface.geometry()
+    bar = page.bottom_bar.geometry()
+    assert shown.contains(bar) and bar.bottom() == shown.bottom() and bar.width() == shown.width()
+    QCursor.setPos(page.surface.mapToGlobal(page.surface.rect().topLeft()))
+    page.hide_temporary_bar()
+    QApplication.processEvents()
+    # 숨어도 영상 크기는 그대로다(mpv가 전체 해상도로 다시 그리지 않는다).
+    assert not page.bottom_bar.isVisible() and page.surface.geometry() == shown
+    key(window, Qt.Key.Key_Right)
+    assert page.bottom_bar.isVisible()
+    page.hide_temporary_bar()
+    QTest.mouseMove(window.surface, window.surface.rect().center())
+    wait_for(page.bottom_bar.isVisible)
+
+
+def test_windowed_bar_stays_while_pointer_is_on_it_or_a_notice_shows(window):
+    page = window.playback_page
+    QApplication.processEvents()
+    assert page.bottom_bar.isVisible()
+    QCursor.setPos(page.bottom_bar.mapToGlobal(page.bottom_bar.rect().center()))
+    page.hide_temporary_bar()
+    assert page.bottom_bar.isVisible() and page.bar_timer.isActive()
+    QCursor.setPos(page.surface.mapToGlobal(page.surface.rect().topLeft()))
+    page.hide_temporary_bar()
+    assert not page.bottom_bar.isVisible()
+    # 창 모드 알림은 조작 줄 안에 보이므로, 숨어 있던 조작 줄도 알림이 사라질 때까지 남는다.
+    window.statusBar().showMessage("자막 대기열에 추가했습니다")
+    assert page.bottom_bar.isVisible() and page.message_label.isVisible()
+    page.hide_temporary_bar()
+    assert page.bottom_bar.isVisible()
+    page.show_notice("")
+    page.hide_temporary_bar()
+    assert not page.bottom_bar.isVisible()
 
 
 def test_video_click_toggles_pause_only_after_double_click_interval(window):
