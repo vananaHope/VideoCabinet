@@ -473,22 +473,23 @@ def press_emergency_on(popup):
     QApplication.processEvents()
 
 
-@pytest.mark.parametrize("menu", ["settings", "playback", "speed", "volume"])
+@pytest.mark.parametrize("menu", ["settings", "playback", "speed", "volume", "subtitles"])
 def test_playback_popup_menu_hides_with_window_and_reopens_as_it_was(window, menu):
     _, player = play_to_twenty_seconds(window)
     key(window, Qt.Key.Key_Apostrophe)
     assert window.isFullScreen()
     page = window.playback_page
-    button = {"speed": page.speed_button, "volume": page.volume_button}.get(menu)
+    button = {"speed": page.speed_button, "volume": page.volume_button,
+              "subtitles": page.subtitles_button}.get(menu)
     if button is not None:
-        # 속도 목록·음량 팝업은 조작 줄 단추로만 연다. 전체 화면에서 열고 그대로 긴급 탈출한다.
+        # 속도 목록·음량 팝업·자막 메뉴는 조작 줄 단추로만 연다. 전체 화면에서 열고 그대로 긴급 탈출한다.
         page.reveal_bar()
         popup, seen = button.menu(), {}
 
         def hide_while_open(opened):
             seen["popup"] = QApplication.activePopupWidget()
             seen["fullscreen_pos"] = opened.pos()
-            if menu == "speed":
+            if menu in ("speed", "subtitles"):
                 QTest.keyClick(opened, Qt.Key.Key_Down)
             seen["highlighted"] = opened.activeAction()
             press_emergency_on(opened)
