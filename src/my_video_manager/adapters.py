@@ -296,6 +296,9 @@ def audio_tracks(track_list) -> tuple[AudioTrack, ...]:
 
 
 OSD_FONT = "Malgun Gothic"
+# 하드웨어 디코딩. auto-safe는 mpv가 검증한 디코더(Windows는 d3d11va)만 쓰고, 안 되는 코덱·장치면
+# 소프트웨어 디코딩으로 돌아간다. 출력 크기와 관계없이 CPU 디코딩 부담을 GPU 디코더로 옮긴다.
+HWDEC = "auto-safe"
 # 화면 번역 자막을 그리는 osd-overlay의 id. 영역 목록 전체를 이 오버레이 하나에 그린다.
 ONSCREEN_OVERLAY_ID = 1
 # 글자 크기: 한 줄 높이(맑은 고딕은 글자 크기의 약 1.33배)가 띠 높이 안에 들고, 줄 폭이 띠 폭 안에 들게 한다.
@@ -348,9 +351,10 @@ class MpvPlayer:
         import mpv
 
         # 재생 상태 표시(OSD)의 한국어 글꼴. 맑은 고딕은 모든 Windows에 들어 있어 따로 묶지 않는다.
+        # mpv 기본값은 소프트웨어 디코딩(hwdec=no)이라 큰 영상·전체 화면에서 CPU가 밀린다(HWDEC 참고).
         self._player = mpv.MPV(wid=str(window_id), input_default_bindings=False,
                                input_vo_keyboard=False, osc=False, config=False, keep_open=True,
-                               osd_font=OSD_FONT)
+                               osd_font=OSD_FONT, hwdec=HWDEC)
         self._subtitle_path = None
         self._closing = False
         self._callback_lock = Lock()

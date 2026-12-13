@@ -23,6 +23,8 @@ class SegmentSkipButton(QPushButton):
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.skip = None
         self._keys = ""
+        # 영상 아래쪽을 가리는 높이(전체 화면에서 영상 위에 뜬 조작 줄). 단추를 그만큼 올린다.
+        self.bottom_inset = lambda: 0
         surface.installEventFilter(self)
         self.hide()
 
@@ -52,10 +54,16 @@ class SegmentSkipButton(QPushButton):
         self.setToolTip(f"{label} · {self._keys}" if self._keys else label)
         self.adjustSize()
 
+    def reposition(self) -> None:
+        """영상 아래쪽을 가리는 높이가 바뀌었을 때 보이는 단추를 다시 놓는다."""
+        if self.isVisible():
+            self._place()
+
     def _place(self):
         surface = self.parentWidget()
         self.adjustSize()
-        self.move(max(0, surface.width() - self.width() - MARGIN), max(0, surface.height() - self.height() - MARGIN))
+        bottom = surface.height() - self.bottom_inset()
+        self.move(max(0, surface.width() - self.width() - MARGIN), max(0, bottom - self.height() - MARGIN))
         self.show()
         # 엔진마다 새로 만드는 mpv 자식 창보다 위에 둔다.
         self.raise_()

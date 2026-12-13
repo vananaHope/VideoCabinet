@@ -1040,6 +1040,34 @@ def wait_past_click_interval(window):
     loop.exec()
 
 
+def test_fullscreen_bar_floats_over_video_without_resizing_it(window):
+    # 조작 줄이 레이아웃 안에서 보였다 숨으면 영상 영역이 그때마다 바뀌어 mpv가 전체 해상도로 다시 그린다.
+    page = window.playback_page
+    key(window, Qt.Key.Key_Apostrophe)
+    QApplication.processEvents()
+    assert window.isFullScreen() and not page.bottom_bar.isVisible()
+    hidden = page.surface.geometry()
+    page.reveal_bar()
+    QApplication.processEvents()
+    assert page.bottom_bar.isVisible() and page.surface.geometry() == hidden
+    bar = page.bottom_bar.geometry()
+    assert hidden.contains(bar) and bar.bottom() == hidden.bottom() and bar.width() == hidden.width()
+    page.show_error("재생 위치 확인 실패: 테스트")
+    QApplication.processEvents()
+    assert page.bottom_bar.geometry().bottom() == hidden.bottom()
+    assert page.bottom_bar.geometry().height() > bar.height()  # 알림 줄만큼 위로 늘어난다.
+    page._error = ""
+    page.show_notice("")
+    page.hide_temporary_bar()
+    QApplication.processEvents()
+    assert not page.bottom_bar.isVisible() and page.surface.geometry() == hidden
+    key(window, Qt.Key.Key_Escape)
+    QApplication.processEvents()
+    assert not window.isFullScreen() and page.bottom_bar.isVisible()
+    # 창 모드에서는 다시 레이아웃 안, 영상 아래에 놓인다.
+    assert page.surface.geometry().bottom() < page.bottom_bar.geometry().top()
+
+
 def test_video_click_toggles_pause_only_after_double_click_interval(window):
     page, player = window.playback_page, window.player
     page.subtitles_button.setFocus()
