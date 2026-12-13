@@ -182,13 +182,15 @@ def test_help_reflects_saved_keys_and_menu_keyboard_restores_surface_focus(windo
         key(window, Qt.Key.Key_Tab)
         visited.append(QApplication.focusWidget())
     # 창 모드에서는 전체 화면 전용 '목록으로'를 건너뛰고 조작 줄 왼쪽부터 메뉴까지 간다.
-    # 무작위 이어 재생이 꺼져 있으면 범위 이름 단추는 숨어 있어 건너뛴다.
+    # 무작위 이어 재생이 꺼져 있으면 범위 이름 단추는 숨어 있어 건너뛰고, 대사 줄이 없는 영상의 대사 단추도 건너뛴다.
     assert visited == [page.previous_button, page.pause_button, page.next_button, page.random_button,
                        page.point_button, page.range_button, page.speed_button, page.volume_button, page.subtitles_button,
-                       page.key_guide_button, page.fullscreen_button, page.menu_button]
+                       page.fullscreen_button, page.menu_button]
     key(window, Qt.Key.Key_Space)
     assert page.menu.isVisible()
-    assert len(page.menu.actions()) == 7
+    # 키 안내 · 구분선 · 재생 작업 6개 · 설정
+    assert [action.text() for action in page.menu.actions()][:2] == ["키 안내 · F1", ""]
+    assert len(page.menu.actions()) == 9
     assert window.player.commands == []
     QTest.keyClick(page.menu, Qt.Key.Key_Escape)
     QApplication.processEvents()
@@ -691,7 +693,7 @@ def test_tooltips_show_current_keys_and_follow_saved_bindings(window):
     assert page.previous_button.toolTip() == "이전 영상 · Page Up"
     assert page.subtitle_language_action.toolTip() == "원어 / 번역 자막 전환 · . (마침표)"
     assert page.fullscreen_button.toolTip() == "전체 화면 켜기/끄기 · ' (작은따옴표)"
-    assert page.key_guide_button.toolTip() == "키 안내 · F1"
+    assert page.menu_button.toolTip() == "재생 작업 메뉴 · 키 안내 F1"
     assert page.list_button.toolTip() == "목록으로 · Esc"
     bindings = {row.command: row.keys for row in window.core.key_bindings()}
     bindings[Command(CommandType.TOGGLE_PAUSE)] = ("Space",)
@@ -744,18 +746,18 @@ def test_focused_control_button_keeps_playback_keys_and_presses_with_space(windo
     assert not page.subtitles_button.isChecked()
 
 
-def test_key_guide_button_opens_and_mouse_closes_key_guide(window):
+def test_key_guide_menu_item_opens_and_mouse_closes_key_guide(window):
     page = window.playback_page
-    click(page.key_guide_button)
-    assert page.help_panel.isVisible() and page.key_guide_button.isChecked()
+    with_menu(page.menu_button, page.menu, "키 안내 · F1")
+    assert page.help_panel.isVisible() and page.key_guide_action.isChecked()
     assert not page.help_panel.testAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
     assert not page.help_panel.windowFlags() & Qt.WindowType.WindowTransparentForInput
     click(page.help_panel.close_button)
-    assert not page.help_panel.isVisible() and not page.key_guide_button.isChecked()
+    assert not page.help_panel.isVisible() and not page.key_guide_action.isChecked()
     key(window, Qt.Key.Key_F1)
-    assert page.help_panel.isVisible() and page.key_guide_button.isChecked()
+    assert page.help_panel.isVisible() and page.key_guide_action.isChecked()
     key(window, Qt.Key.Key_F1)
-    assert not page.help_panel.isVisible() and not page.key_guide_button.isChecked()
+    assert not page.help_panel.isVisible() and not page.key_guide_action.isChecked()
 
 
 def test_fullscreen_bar_turns_fullscreen_off_and_returns_to_list(window):
@@ -1145,7 +1147,7 @@ def test_video_click_closes_key_guide_or_menu_instead_of_clicking(window):
     key(window, Qt.Key.Key_F1)
     assert page.help_panel.isVisible()
     click_video(window)
-    assert not page.help_panel.isVisible() and not page.key_guide_button.isChecked()
+    assert not page.help_panel.isVisible() and not page.key_guide_action.isChecked()
     click_video(window)  # 닫은 뒤의 누름은 닫기에 쓴 누름과 두 번 클릭이 되지 않는다.
     assert not window.isFullScreen()
     wait_for(lambda: player.paused)

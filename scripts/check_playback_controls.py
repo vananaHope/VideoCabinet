@@ -122,20 +122,19 @@ def wait(predicate, label, seconds=10):
 
 
 def fits(page):
-    """조작 줄의 최소 폭이 줄 폭 안이고, 보이는 단추·시간 표시가 모두 줄 안에서 눌리지(잘리지) 않는다.
+    """조작 줄의 최소 폭이 줄 폭 안이고, 보이는 단추가 모두 줄 안에서 눌리지(잘리지) 않는다.
 
-    진행 막대 오른쪽의 대사 단추(« ↺ »)도 막대 줄 안에서 잘리지 않고, 진행 막대는 줄 폭의 절반 넘게 남는다.
+    진행 막대 오른쪽의 시각도 막대 줄 안에서 잘리지 않고, 진행 막대는 줄 폭의 절반 넘게 남는다.
     """
     row = page.controls.layout()
-    lines = [widget for widget in page.line_buttons if widget.isVisible()]
-    widgets = [widget for widget in (*page.control_buttons, page.menu_button, page.position_label,
-                                     page.open_range_label) if widget.isVisible() and widget not in page.line_buttons]
+    widgets = [widget for widget in (*page.control_buttons, page.menu_button, page.open_range_label)
+               if widget.isVisible()]
     inside = all(widget.geometry().right() < page.controls.width() for widget in widgets)
-    whole = all(widget.width() >= widget.sizeHint().width() for widget in (*widgets, *lines))
-    bar = page.bottom_bar.contentsRect()
-    lines_inside = all(widget.geometry().right() <= bar.right() for widget in lines)
+    clock = page.position_label
+    whole = all(widget.width() >= widget.sizeHint().width() for widget in (*widgets, clock))
+    clock_inside = clock.geometry().right() <= page.bottom_bar.contentsRect().right()
     progress = page.progress.width() > page.controls.width() / 2
-    return row.minimumSize().width() <= page.controls.width() and inside and whole and lines_inside and progress
+    return row.minimumSize().width() <= page.controls.width() and inside and whole and clock_inside and progress
 
 
 def offscreen(app, directory, result):
@@ -219,12 +218,12 @@ def offscreen(app, directory, result):
     assert page.position_label.text().startswith('00:00:10<') and '/ 00:02:00<' in page.position_label.text()
     fullscreen_bar(page, False)
     random_scope(window, page, check)
-    # 1100보다 좁은 화면(전체 화면 등)에서는 속도 단추가 값만 남고, 그다음에 자막·전체 화면 단추를 줄인다.
+    # 1100보다 좁은 창에서는 하이라이트에 이어 대사 반복 단추가 아이콘만 남는다. 속도 단추는 이름까지 그대로 들어간다.
     window.resize(1040, 720)
-    check('narrow', '다듬은 자막', compact=(page.point_button, page.range_button, page.speed_button))
-    assert page.speed_button.text() == '99.75×'
+    check('narrow', '다듬은 자막', compact=(page.point_button, page.range_button, page.line_repeat_button))
+    assert page.speed_button.text() == '속도 99.75×' and page.line_repeat_button.text() == ''
     window.resize(1100, 720)
-    page.key_guide_button.click()
+    page.key_guide_action.trigger()
     settle()
     assert page.help_panel.isVisible()
     assert page.help_panel.grab().save(str(args.output / 'playback-key-guide.png'))
@@ -311,21 +310,20 @@ def reel(window, page, check):
     window.sync_position()
     assert core.reel_repeat and page.reel_repeat_button.isChecked()
     assert page.reel_repeat_button.label == '반복 켜짐'
-    # 1100 폭에서는 하이라이트·속도·음량·반복 단추를 아이콘만 남기면 열린 구간 표시는 그대로 들어간다.
-    check('reel-widest', '다듬은 자막', compact=(page.point_button, page.range_button, page.speed_button,
-                                              page.reel_repeat_button))
+    # 1100 폭에서는 하이라이트 단추만 아이콘으로 남기면 속도·반복·열린 구간 표시는 그대로 들어간다.
+    check('reel-widest', '다듬은 자막', compact=(page.point_button, page.range_button))
     assert page.open_range_label.text() == '구간 시작 00:00:11' and page.reel_repeat_button.icon_name == 'repeat'
     # 전체 화면 줄에는 '모아보기 목록'과 '전체 화면 끄기'가 더해진다. 최소 창 폭(1100)과 흔한 가장 작은 화면 폭(1280)의
-    # 화면에서 그 구성을 잰다. 1100에서는 메뉴·'모아보기 목록'만 남기고 글자를 줄이면 간격은 좁히지 않아도 들어간다.
+    # 화면에서 그 구성을 잰다. 1100에서는 하이라이트·속도·음량·반복 단추만 아이콘으로 남기면 간격은 좁히지 않아도 들어간다.
     fullscreen_bar(page, True)
-    check('reel-fullscreen-bar-1100', '다듬은 자막', compact=[button for button in page.compact_order[:page.compact_order.index(page.menu_button)]
-                                                         if not button.isHidden()])
+    check('reel-fullscreen-bar-1100', '다듬은 자막', compact=(page.point_button, page.range_button, page.speed_button,
+                                                         page.volume_button, page.reel_repeat_button))
     assert page.controls.layout().spacing() == 8
     assert page.position_label.text().startswith('00:00:11<') and '/ 00:02:00<' in page.position_label.text()
     assert page.list_button.text() == '모아보기 목록' and page.list_button.toolTip() == '모아보기 목록 · Esc'
     assert page.list_button.accessibleName() == '모아보기 목록'
     window.resize(1280, 720)
-    check('reel-fullscreen-bar-1280', '다듬은 자막', compact=(page.point_button, page.range_button, page.speed_button))
+    check('reel-fullscreen-bar-1280', '다듬은 자막', compact=(page.point_button, page.range_button))
     fullscreen_bar(page, False)
     window.resize(1100, 720)
     window.end_playback()
@@ -486,10 +484,13 @@ def real(app, directory, result):
     wait(lambda: not window.player.paused, 'Enter로 재개')
     passed('playback-key-after-click')
 
-    # 이전·재생·다음·무작위·지점·구간·속도 다음이 자막 메뉴 단추다. 직접 고른 재생은 이어 재생이 꺼져 있어 범위 이름 단추가 없다.
-    for _ in range(8):
+    # 이전·재생·다음·대사(대사 줄이 있을 때)·무작위·지점·구간·속도·음량 다음이 자막 메뉴 단추다.
+    # 직접 고른 재생은 이어 재생이 꺼져 있어 범위 이름 단추가 없다.
+    for _ in range(20):
+        if page.subtitles_button.hasFocus():
+            break
         press(0x09)
-    assert page.subtitles_button.hasFocus(), 'Tab 여덟 번 뒤 자막 메뉴 단추 초점'
+    assert page.subtitles_button.hasFocus(), 'Tab으로 자막 메뉴 단추 초점'
     before = core.playback.position
     press(0x27, extended=True)  # →
     wait(lambda: core.playback.position >= before + 4, '단추 초점에서 → 탐색')
@@ -522,11 +523,11 @@ def real(app, directory, result):
     wait(lambda: window.player.playback_options()[1], '자막 메뉴로 자막 켜기')
     passed('subtitles-button-click')
 
-    click(page.key_guide_button)
-    wait(page.help_panel.isVisible, '키 안내 단추로 열기')
+    choose(page.menu_button, page.menu, page.key_guide_action.text())
+    wait(page.help_panel.isVisible, '메뉴의 키 안내로 열기')
     click(page.help_panel.close_button)
     wait(lambda: not page.help_panel.isVisible(), '닫기 단추로 키 안내 닫기')
-    assert not page.key_guide_button.isChecked()
+    assert not page.key_guide_action.isChecked()
     passed('key-guide-mouse-close')
 
     window.surface.setFocus()
