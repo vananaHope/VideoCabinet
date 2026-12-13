@@ -195,6 +195,14 @@ def offscreen(app, directory, result):
 
     window.core.toggle_subtitle_language()
     assert core.playback_subtitle_language == 'original'
+    # 조작 줄은 창 모드에서도 영상 위에 뜨므로 폭은 영상 폭이다. 하이라이트 패널이 열려 있으면 그만큼 좁아져
+    # 1100 폭에서는 아이콘만 남는 단추가 늘어난다(이름은 툴팁·접근성 이름에 그대로 있다).
+    assert page.highlights_panel.isVisible()
+    check('plain-highlights-open', '원어 자막', compact=(page.point_button, page.range_button, page.line_repeat_button,
+                                                         page.speed_button, page.volume_button))
+    # 아래 창 모드 기준은 패널을 접어 영상이 창 폭 전체를 쓸 때다.
+    page.toggle_highlights()
+    assert not page.highlights_panel.isVisible()
     # 자막 단추 셋을 메뉴 하나로 묶은 뒤로 1100 폭 일반 줄은 줄이지 않아도 들어간다.
     check('plain', '원어 자막')
     volume_popup(window, page, result)
@@ -364,6 +372,8 @@ def real(app, directory, result):
         x, y = point(widget)
         user32.SetCursorPos(x, y)
         settle(80)
+        # 조작 줄은 창 모드에서도 마우스가 멈추면 숨는다. 커서를 옮긴 움직임으로 다시 보일 때까지 기다린다.
+        wait(widget.isVisible, f'{widget.accessibleName() or widget.objectName()}: 조작 줄 표시')
         # 커서 아래 위젯을 먼저 확인해 OS 입력 누락(다른 창이 가림 등)과 제품 실패를 구분한다.
         under = QApplication.widgetAt(QCursor.pos())
         if under is not widget:
