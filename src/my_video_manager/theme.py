@@ -69,6 +69,8 @@ def _type_role_rules():
 def playback_stylesheet():
     c = PLAYBACK_COLORS
     radius = playback_pixels("layout", "radius") // 2
+    # 웹 rounded-md·rounded-sm(--radius에서 2px·4px 뺀 값).
+    radius_md, radius_sm = playback_pixels("layout", "radius") - 2, playback_pixels("layout", "radius") - 4
     spacing = playback_pixels("layout", "spacing")
     return f"""
     QWidget {{ color: {c['foreground']}; background: {c['background']};
@@ -111,6 +113,14 @@ def playback_stylesheet():
     QListWidget {{ background: {c['card']}; border: 2px solid transparent; outline: none; }}
     QMenu {{ background: {c['popover']}; color: {c['popover-foreground']}; border: 1px solid {c['border']}; }}
     QMenu::item:selected {{ background: {c['accent']}; border-left-color: {c['ring']}; }}
+    /* 트레이 메뉴는 웹 드롭다운 메뉴와 같은 모양이다. 둥근 판(radius-md) 안쪽 4px 여백, 둥근 고른 항목(radius-sm),
+       보조색 아이콘, 판 끝까지 닿지 않는 구분선. 키·대기열 상태는 항목 오른쪽 단축키 칸에 줄 맞춰 선다. */
+    QMenu#trayMenu {{ border-radius: {radius_md}px; padding: {spacing}px; min-width: {spacing * 52}px; }}
+    QMenu#trayMenu::item {{ padding: {spacing + 2}px {spacing * 4}px {spacing + 2}px {spacing * 2}px;
+        border-radius: {radius_sm}px; background: transparent; }}
+    QMenu#trayMenu::item:selected {{ background: {c['accent']}; color: {c['accent-foreground']}; }}
+    QMenu#trayMenu::item:disabled {{ color: {c['muted-foreground']}; }}
+    QMenu#trayMenu::separator {{ height: 1px; background: {c['border']}; margin: {spacing}px {spacing * 2}px; }}
     QScrollBar {{ background: {c['card']}; }}
     QScrollBar::handle {{ background: {c['border']}; }}
     QScrollBar::handle:hover {{ background: {c['muted-foreground']}; }}

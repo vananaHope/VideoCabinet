@@ -182,7 +182,7 @@ with tempfile.TemporaryDirectory(prefix='mvm-199-') as temporary:
             assert QSystemTrayIcon.isSystemTrayAvailable()
             window.close()
             assert not window.isVisible()
-            action = next(a for a in window.tray.icon.contextMenu().actions() if a.text() == '무작위 재생')
+            action = window.tray.random_action
             action.trigger()
             assert window.isVisible() and window.pages.currentWidget() is window.playback_page
             if not args.offscreen:
