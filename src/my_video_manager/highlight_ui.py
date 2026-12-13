@@ -5,7 +5,7 @@ from time import monotonic
 from collections.abc import Callable
 
 from PySide6.QtCore import QEvent, QItemSelectionModel, QPoint, QPointF, QRect, QRectF, QSignalBlocker, QSize, Qt, Signal
-from PySide6.QtGui import QColor, QFontMetrics, QImage, QPainter, QPen
+from PySide6.QtGui import QColor, QFont, QFontMetrics, QImage, QPainter, QPainterPath, QPen
 from PySide6.QtWidgets import (
     QLabel, QListWidget, QListWidgetItem, QVBoxLayout, QWidget,
     QStyledItemDelegate, QStyle, QSizePolicy,
@@ -22,6 +22,8 @@ PROGRESS_MARGIN = 5
 TRACK_TOP, TRACK_HEIGHT = 5, 4
 # 재생 위치 손잡이. 쉴 때 반지름은 막대 좌우 여백과 같아 양 끝에서도 잘리지 않는다.
 KNOB_RADIUS, KNOB_HOVER_RADIUS = PROGRESS_MARGIN, PROGRESS_MARGIN + 1
+# 미리보기 상자와 진행 막대 위 끝 사이. 막대에 붙어 보이지 않게 조금 띄운다.
+PREVIEW_GAP = 6
 
 
 def progress_time(x: float, width: float, duration: float) -> float | None:
@@ -33,42 +35,61 @@ def progress_time(x: float, width: float, duration: float) -> float | None:
 
 
 class SeekPreviewPopup(QWidget):
-    """진행 막대 미리보기: 장면 그림(있으면)과 시각. 포커스와 마우스를 가로채지 않는 떠 있는 창이다."""
+    """진행 막대 미리보기: 장면 그림(있으면)과 시각. 포커스와 마우스를 가로채지 않는 떠 있는 창이다.
 
-    PADDING = 4
+    조작 줄 단추와 같은 둥근 모서리의 상자로 그리고, 장면 그림도 모서리를 둥글게 잘라 상자 안에 맞춘다.
+    모서리 바깥이 비치도록 창 배경은 투명하다.
+    """
+
+    PADDING = 6
     GAP = 4
+    # 둥근 모서리. 조작 줄 단추(playback_stylesheet)와 같은 반지름이다.
+    RADIUS = playback_pixels('layout', 'radius') // 2
+    IMAGE_RADIUS = RADIUS - 2
 
     def __init__(self, parent=None):
-        super().__init__(parent, Qt.WindowType.ToolTip | Qt.WindowType.FramelessWindowHint)
+        super().__init__(parent, Qt.WindowType.ToolTip | Qt.WindowType.FramelessWindowHint
+                         | Qt.WindowType.NoDropShadowWindowHint)
         self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
         self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
         self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        self.setFont(playback_font())
+        font = playback_font()
+        font.setWeight(QFont.Weight.Medium)
+        self.setFont(font)
         self.text = ''
         self.image: QImage | None = None
 
     def show_preview(self, text: str, image: QImage | None):
         self.text, self.image = text, image if image is not None and not image.isNull() else None
         metrics = QFontMetrics(self.font())
-        text_width, text_height = metrics.horizontalAdvance(self.text) + 2 * self.PADDING, metrics.height()
+        # 시각만 뜰 때는 글자 좌우에 조금 더 여백을 둬 알약 모양으로 보이게 한다.
+        text_width, text_height = metrics.horizontalAdvance(self.text) + 4 * self.PADDING, metrics.height()
         if self.image is None:
-            self.resize(text_width + 4, text_height + 2 * self.PADDING)
+            self.resize(text_width, text_height + 2 * self.PADDING)
         else:
-            self.resize(max(text_width, self.image.width()) + 2 * self.PADDING,
+            self.resize(max(text_width, self.image.width() + 2 * self.PADDING),
                         self.image.height() + self.GAP + text_height + 2 * self.PADDING)
         self.update()
 
     def paintEvent(self, event):
         c = PLAYBACK_COLORS
         painter = QPainter(self)
-        painter.fillRect(self.rect(), QColor(c['popover']))
-        painter.setPen(QColor(c['border']))
-        painter.drawRect(self.rect().adjusted(0, 0, -1, -1))
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.setPen(QPen(QColor(c['border']), 1))
+        painter.setBrush(QColor(c['popover']))
+        painter.drawRoundedRect(QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5), self.RADIUS, self.RADIUS)
         top = self.PADDING
         if self.image is not None:
-            painter.drawImage((self.width() - self.image.width()) // 2, top, self.image)
+            target = QRectF((self.width() - self.image.width()) / 2, top, self.image.width(), self.image.height())
+            clip = QPainterPath()
+            clip.addRoundedRect(target, self.IMAGE_RADIUS, self.IMAGE_RADIUS)
+            painter.save()
+            painter.setClipPath(clip)
+            painter.drawImage(target.topLeft(), self.image)
+            painter.restore()
             top += self.image.height() + self.GAP
-        painter.setPen(QColor(c['foreground']))
+        painter.setPen(QColor(c['popover-foreground']))
         painter.drawText(QRect(0, top, self.width(), self.height() - top - self.PADDING),
                          Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignVCenter, self.text)
 
@@ -119,7 +140,7 @@ class HighlightProgress(QWidget):
         bounds = QRect(window.mapToGlobal(QPoint(0, 0)), window.size())
         anchor = self.mapToGlobal(QPoint(round(x), 0))
         left = max(bounds.left(), min(bounds.right() + 1 - self.preview.width(), anchor.x() - self.preview.width() // 2))
-        self.preview.move(left, anchor.y() - self.preview.height() - 2)
+        self.preview.move(left, anchor.y() - self.preview.height() - PREVIEW_GAP)
         self.preview.show()
         self.preview.raise_()
 

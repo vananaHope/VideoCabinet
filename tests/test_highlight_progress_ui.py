@@ -2,7 +2,7 @@
 
 import pytest
 from PySide6.QtCore import QEvent, QPoint, QRect, Qt
-from PySide6.QtGui import QColor, QImage
+from PySide6.QtGui import QColor, QImage, QRegion
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QLineEdit, QVBoxLayout, QWidget
 
@@ -127,6 +127,34 @@ def test_preview_shows_frame_and_time_or_time_only(progress):
     QTest.mouseMove(progress, QPoint(x_for(progress, 30), 7))
     assert preview.isVisible() and preview.image is None and preview.text == clock(30)
     assert preview.height() < 90
+
+
+def rendered(widget):
+    """창 배경 없이 위젯이 그린 것만 투명한 바탕에 옮긴다. 둥근 모서리 바깥은 투명하게 남는다."""
+    image = QImage(widget.size(), QImage.Format.Format_ARGB32_Premultiplied)
+    image.fill(Qt.GlobalColor.transparent)
+    widget.render(image, QPoint(), QRegion(), QWidget.RenderFlag.DrawChildren)
+    return image
+
+
+@pytest.mark.parametrize('seconds', [30, 90])
+def test_preview_is_a_rounded_box_with_the_frame_clipped_inside(progress, seconds):
+    progress.preview_source = Previews()
+    QTest.mouseMove(progress, QPoint(x_for(progress, seconds), 7))
+    preview = progress.preview
+    assert preview.testAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+    image = rendered(preview)
+    right, bottom = image.width() - 1, image.height() - 1
+    # 네 모서리 바깥은 비치고, 상자 안쪽은 불투명하다.
+    for x, y in ((0, 0), (right, 0), (0, bottom), (right, bottom)):
+        assert image.pixelColor(x, y).alpha() == 0
+    assert image.pixelColor(image.width() // 2, bottom - preview.PADDING).alpha() == 255
+    if preview.image is not None:
+        # 장면 그림도 모서리를 둥글게 잘라, 그림 귀퉁이에는 빨간 장면 대신 상자 바탕이 보인다.
+        left = (image.width() - preview.image.width()) // 2
+        corner = image.pixelColor(left, preview.PADDING)
+        middle = image.pixelColor(image.width() // 2, preview.PADDING + 45)
+        assert middle == QColor('red') and corner != QColor('red')
 
 
 def test_preview_floats_above_the_bar_inside_the_screen(screen):
