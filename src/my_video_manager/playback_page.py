@@ -447,6 +447,10 @@ class PlaybackPage(QWidget):
         selector.delete_requested.connect(lambda region: QTimer.singleShot(
             0, lambda: self.confirm_onscreen_region_delete(video_id, region.id)))
         selector.cancelled.connect(self.close_region_selector)
+        if self._bar_floating:
+            # 전체 화면 조작 줄은 영상 위에 뜬 별도 창이라 영역 덮개보다 위에 그려진다. 정하는 동안 숨긴다.
+            self.bar_timer.stop()
+            self.bottom_bar.hide()
         selector.show()
         selector.raise_()
         selector.setFocus()
@@ -746,7 +750,7 @@ class PlaybackPage(QWidget):
         self.bottom_bar.raise_()
 
     def reveal_bar(self):
-        if self.fullscreen:
+        if self.fullscreen and self.region_selector is None:
             # 영상 위에 띄우므로 보였다 숨어도 영상 크기는 그대로다.
             shown = self.bottom_bar.isVisible()
             self._place_bar()

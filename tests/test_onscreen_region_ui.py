@@ -244,6 +244,32 @@ def test_mouse_playback_controls_wait_while_selecting_and_work_after(window):
     assert player.paused
 
 
+def test_fullscreen_bar_stays_hidden_while_selecting(window):
+    # 전체 화면의 조작 줄은 영상 위에 뜬 별도 창이라, 보이면 영상 아래쪽의 영역을 가린다.
+    wait_for(lambda: window.loaded)
+    video = window.core.videos()[0]
+    window.play(video.id)
+    page = window.playback_page
+    key(window, Qt.Key.Key_Apostrophe)
+    QApplication.processEvents()
+    assert window.isFullScreen()
+    page.reveal_bar()
+    QApplication.processEvents()
+    assert page.bottom_bar.isVisible()
+    action, = (action for action in page.menu.actions() if action.text() == "화면 자막 영역 정하기")
+    action.trigger()
+    QApplication.processEvents()
+    assert page.region_selector is not None and not page.bottom_bar.isVisible()
+    page.reveal_bar()
+    QApplication.processEvents()
+    assert not page.bottom_bar.isVisible()
+    key(window, Qt.Key.Key_Escape)
+    assert page.region_selector is None and window.isFullScreen()
+    page.reveal_bar()
+    QApplication.processEvents()
+    assert page.bottom_bar.isVisible()
+
+
 def test_leaving_playback_closes_the_selector(window):
     start(window)
     window.back_to_list()
