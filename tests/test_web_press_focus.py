@@ -212,7 +212,10 @@ def test_press_shrinks_at_once_with_and_without_reduced_motion(request, mode):
 
 
 def colour(button, x):
-    return button.grab().toImage().pixelColor(x, button.height() // 2).name()
+    """단추 자리에 실제로 그려진 색. 고스트 단추는 면이 투명해 단추만 grab하면 바탕이 검게 나오므로 조작 줄째 그린다."""
+    bar = button.window().playback_page.bottom_bar
+    spot = button.mapTo(bar, QPoint(x, button.height() // 2))
+    return bar.grab().toImage().pixelColor(spot).name()
 
 
 def test_playback_control_press_uses_accent_and_differs_from_hover_and_focus(window):
@@ -224,12 +227,12 @@ def test_playback_control_press_uses_accent_and_differs_from_hover_and_focus(win
     colors = TOKENS['colors']
     QTest.mouseMove(window.surface, window.surface.rect().center())
     wait_for(lambda: not button.underMouse())
-    assert colour(button, 4) == colors['secondary']
+    # 고스트 단추: 쉴 때는 테두리도 면도 없이 조작 줄 면(card) 그대로다.
+    assert colour(button, 0) == colors['card'] and colour(button, 4) == colors['card']
     QTest.mouseMove(button, button.rect().center())
     wait_for(button.underMouse)
-    # 올림은 테두리만 밝아지고 면은 쉼과 같다.
-    assert colour(button, 4) == colors['secondary']
-    assert colour(button, 0) == colors['muted-foreground']
+    # 올림은 면이 muted로 한 단계 밝아진다.
+    assert colour(button, 4) == colors['muted']
     QTest.mousePress(button, Qt.MouseButton.LeftButton, pos=button.rect().center())
     wait_for(button.isDown)
     assert colour(button, 4) == colors['accent']
@@ -240,7 +243,7 @@ def test_playback_control_press_uses_accent_and_differs_from_hover_and_focus(win
     QTest.mouseMove(window.surface, window.surface.rect().center())
     button.setFocus(Qt.FocusReason.TabFocusReason)
     wait_for(button.hasFocus)
-    assert colour(button, 0) == colors['ring'] and colour(button, 4) == colors['secondary']
+    assert colour(button, 0) == colors['ring'] and colour(button, 4) == colors['card']
 
 
 def edge_points(rect):

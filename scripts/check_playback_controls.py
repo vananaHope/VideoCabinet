@@ -216,7 +216,7 @@ def offscreen(app, directory, result):
     # 전체 화면 줄에는 '목록으로'와 '⛶ 전체 화면 끄기'가 더해진다. 최소 창 폭(1100)의 화면에서 그 구성을 잰다.
     fullscreen_bar(page, True)
     check('fullscreen-widest-1100', '다듬은 자막', compact=(page.point_button, page.range_button, page.speed_button))
-    assert page.position_label.text() == '00:00:10.000 / 00:02:00.000'
+    assert page.position_label.text().startswith('00:00:10<') and '/ 00:02:00<' in page.position_label.text()
     fullscreen_bar(page, False)
     random_scope(window, page, check)
     # 1100보다 좁은 화면(전체 화면 등)에서는 속도 단추가 값만 남고, 그다음에 자막·전체 화면 단추를 줄인다.
@@ -320,7 +320,7 @@ def reel(window, page, check):
     fullscreen_bar(page, True)
     check('reel-fullscreen-bar-1100', '다듬은 자막', compact=[button for button in page.compact_order
                                                          if button.compact_saving() and not button.isHidden()])
-    assert page.position_label.text() == '00:00:11.000 / 00:02:00.000'
+    assert page.position_label.text().startswith('00:00:11<') and '/ 00:02:00<' in page.position_label.text()
     assert page.list_button.text() == '목록' and page.list_button.toolTip() == '모아보기 목록 · Esc'
     assert page.list_button.accessibleName() == '모아보기 목록'
     window.resize(1280, 720)

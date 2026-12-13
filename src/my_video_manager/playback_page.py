@@ -231,6 +231,8 @@ class PlaybackPage(QWidget):
         bottom.addLayout(progress_row)
         # 조작 줄이 창 최소 너비를 넓히지 않게 하고, 좁으면 fit_controls가 단추 글자를 줄인다.
         self.controls = QWidget()
+        # 조작 줄 안쪽 묶음은 조작 줄 면(card)을 그대로 보인다. 고스트 단추 뒤로 화면 바탕색 띠가 비치지 않게 한다.
+        self.controls.setObjectName('playbackControls')
         self.controls.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         row = QHBoxLayout(self.controls)
         row.setContentsMargins(0, 0, 0, 0)

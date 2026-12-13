@@ -76,6 +76,7 @@ def playback_stylesheet():
         font-size: {playback_pixels('typography', 'text-sm')}px; }}
     QLabel {{ background: transparent; }}
     QWidget#playbackHeader, QWidget#playbackBar, QWidget#playbackHighlights {{ background: {c['card']}; }}
+    QWidget#playbackControls {{ background: transparent; }}
     QWidget#playbackHelp, QMessageBox {{ background: {c['popover']}; }}
     QWidget#playbackHeader {{ border-bottom: 1px solid {c['border']}; }}
     QWidget#playbackBar {{ border-top: 1px solid {c['border']}; }}
