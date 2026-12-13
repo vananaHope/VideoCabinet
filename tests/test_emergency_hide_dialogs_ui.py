@@ -294,7 +294,7 @@ def test_playback_dialog_moved_after_hiding_stays_hidden_until_return(window):
 
 
 def test_tray_queue_view_after_hiding_playback_dialog_keeps_the_dialog_over_the_shell(window):
-    """숨긴 동안 트레이 대기열 보기로 돌아오면 재생을 정리하고 대화상자는 웹 셸 위에 그대로 남는다."""
+    """숨긴 동안 트레이 자막 대기열로 돌아오면 재생을 정리하고 대화상자는 웹 셸 위에 그대로 남는다."""
     play_to_twenty_seconds(window)
     dialogs = window.web_host.dialogs
 
@@ -665,7 +665,7 @@ def test_dropdown_closed_late_after_quick_return_stays_closed(window):
 
 
 def test_dropdown_closed_late_does_not_stay_over_the_queue_view(window):
-    """대기열 보기로 바로 돌아와도 이전 탭(라이브러리)의 목록이 대기열 위에 남지 않는다."""
+    """트레이 자막 대기열로 바로 돌아와도 이전 탭(라이브러리)의 목록이 대기열 위에 남지 않는다."""
     value = open_sort_list_on_another_item(window)
     busy_page(window)
     QTest.keyClick(view(window), Qt.Key.Key_H, Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.ShiftModifier)
@@ -679,7 +679,7 @@ def test_dropdown_closed_late_does_not_stay_over_the_queue_view(window):
 
 
 def test_dropdown_stays_closed_after_hiding_again_right_after_return(window):
-    """복귀 직후 다시 숨기고 대기열 보기로 돌아와도 목록이 열리지 않는다."""
+    """복귀 직후 다시 숨기고 트레이 자막 대기열로 돌아와도 목록이 열리지 않는다."""
     open_sort_list_on_another_item(window)
     press_emergency(view(window))
     restore(window)

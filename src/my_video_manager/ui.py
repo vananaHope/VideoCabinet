@@ -255,7 +255,7 @@ class MainWindow(QMainWindow):
         """긴급 탈출 전에 열려 있던 Qt 메뉴(설정·재생 메뉴)를 다시 연다.
 
         창이 활성화된 뒤에 연다. 먼저 열면 메뉴가 전경 창이 되어 앱 창이 활성 창이 아니게 되고
-        다시 연 메뉴 위에서 긴급 탈출 키를 받지 못한다. 그사이 화면이 바뀌었으면(트레이 대기열 보기 등) 열지 않는다.
+        다시 연 메뉴 위에서 긴급 탈출 키를 받지 못한다. 그사이 화면이 바뀌었으면(트레이 자막 대기열 등) 열지 않는다.
         """
         if not self.isActiveWindow():
             self._reopen_when_active = bool(self._emergency_popups)

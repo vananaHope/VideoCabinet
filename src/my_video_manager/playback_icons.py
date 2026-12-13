@@ -1,4 +1,4 @@
-"""재생 화면(Qt) 조작 줄 아이콘.
+"""재생 화면(Qt) 조작 줄과 트레이 메뉴 아이콘.
 
 웹 셸과 같은 lucide 아이콘(lucide-react 1.57.0, ISC 라이선스)의 모양 자료를 옮겨 왔다. 웹 번들의 lucide 라이선스 고지가
 설치 파일에 함께 들어간다. 글자 기호(⏮ ⏸ ◆ 【 등)는 글꼴마다 크기·굵기가 달라 단추마다 들쭉날쭉했다.
@@ -42,6 +42,12 @@ SHAPES = {
     'list': '<path d="M3 5h.01"/><path d="M3 12h.01"/><path d="M3 19h.01"/><path d="M8 5h13"/><path d="M8 12h13"/><path d="M8 19h13"/>',
     'chevrons-left': '<path d="m11 17-5-5 5-5"/><path d="m18 17-5-5 5-5"/>',
     'chevrons-right': '<path d="m6 17 5-5-5-5"/><path d="m13 17 5-5-5-5"/>',
+    # 트레이 메뉴 항목.
+    'app-window': '<rect x="2" y="4" width="20" height="16" rx="2"/><path d="M10 4v4"/><path d="M2 8h20"/><path d="M6 4v4"/>',
+    'eye-off': '<path d="M10.733 5.076a10.744 10.744 0 0 1 11.205 6.575 1 1 0 0 1 0 .696 10.747 10.747 0 0 1-1.444 2.49"/><path d="M14.084 14.158a3 3 0 0 1-4.242-4.242"/><path d="M17.479 17.499a10.75 10.75 0 0 1-15.417-5.151 1 1 0 0 1 0-.696 10.75 10.75 0 0 1 4.446-5.143"/><path d="m2 2 20 20"/>',
+    'dices': '<rect width="12" height="12" x="2" y="10" rx="2" ry="2"/><path d="m17.92 14 3.5-3.5a2.24 2.24 0 0 0 0-3l-5-4.92a2.24 2.24 0 0 0-3 0L10 6"/><path d="M6 18h.01"/><path d="M10 14h.01"/><path d="M15 6h.01"/><path d="M18 9h.01"/>',
+    'list-video': '<path d="M21 5H3"/><path d="M10 12H3"/><path d="M10 19H3"/><path d="M15 12.003a1 1 0 0 1 1.517-.859l4.997 2.997a1 1 0 0 1 0 1.718l-4.997 2.997a1 1 0 0 1-1.517-.86z"/>',
+    'power': '<path d="M12 2v10"/><path d="M18.4 6.6a9 9 0 1 1-12.77.04"/>',
 }
 
 
@@ -63,18 +69,28 @@ def _pixmap(name, color, scale):
     return pixmap
 
 
-@lru_cache(maxsize=None)
-def icon(name):
-    """단추 아이콘. 꺼짐은 본문색, 켜짐(체크)은 켜짐 글자색, 비활성은 보조 글자색이다. 배율마다 선명하게 그려 둔다."""
+def _icon(name, states):
     result = QIcon()
-    states = ((QIcon.Mode.Normal, QIcon.State.Off, "foreground"), (QIcon.Mode.Active, QIcon.State.Off, "foreground"),
-              (QIcon.Mode.Normal, QIcon.State.On, "primary-text"), (QIcon.Mode.Active, QIcon.State.On, "primary-text"),
-              (QIcon.Mode.Disabled, QIcon.State.Off, "muted-foreground"),
-              (QIcon.Mode.Disabled, QIcon.State.On, "muted-foreground"))
     for mode, state, role in states:
         for scale in _SCALES:
             result.addPixmap(_pixmap(name, PLAYBACK_COLORS[role], scale), mode, state)
     return result
+
+
+@lru_cache(maxsize=None)
+def icon(name):
+    """단추 아이콘. 꺼짐은 본문색, 켜짐(체크)은 켜짐 글자색, 비활성은 보조 글자색이다. 배율마다 선명하게 그려 둔다."""
+    return _icon(name, ((QIcon.Mode.Normal, QIcon.State.Off, "foreground"), (QIcon.Mode.Active, QIcon.State.Off, "foreground"),
+                        (QIcon.Mode.Normal, QIcon.State.On, "primary-text"), (QIcon.Mode.Active, QIcon.State.On, "primary-text"),
+                        (QIcon.Mode.Disabled, QIcon.State.Off, "muted-foreground"),
+                        (QIcon.Mode.Disabled, QIcon.State.On, "muted-foreground")))
+
+
+@lru_cache(maxsize=None)
+def menu_icon(name):
+    """메뉴 항목 아이콘. 웹 드롭다운 메뉴처럼 고른 항목에서도 보조 글자색이라 글자보다 한 단계 물러선다."""
+    return _icon(name, tuple((mode, QIcon.State.Off, "muted-foreground")
+                             for mode in (QIcon.Mode.Normal, QIcon.Mode.Active, QIcon.Mode.Selected, QIcon.Mode.Disabled)))
 
 
 def icon_size():

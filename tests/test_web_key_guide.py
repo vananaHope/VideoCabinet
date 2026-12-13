@@ -264,7 +264,7 @@ def hide_action(window):
     menu = window.tray.icon.contextMenu()
     menu.aboutToShow.emit()
     actions = [action for action in menu.actions() if action.text().startswith("창 숨기기")]
-    assert len(actions) == 1
+    assert actions == [window.tray.hide_action]
     return actions[0]
 
 
@@ -273,12 +273,13 @@ def test_tray_hide_matches_emergency_hide_and_is_disabled_while_hidden(window):
     window.player.advance(12)
     session = window.core.playback.session
     action = hide_action(window)
-    assert action.text() == "창 숨기기 · Ctrl+Shift+H" and action.isEnabled()
+    assert action.text() == "창 숨기기\tCtrl+Shift+H" and action.isEnabled() and action.isVisible()
     action.trigger()
     QApplication.processEvents()
     assert not window.isVisible() and window.player.paused
     assert window.core.playback.session is session
-    assert not hide_action(window).isEnabled()
+    # 숨은 동안은 메뉴에서 빠지고, 눌려도(키보드 가속 등) 아무 일도 하지 않는다.
+    assert not hide_action(window).isEnabled() and not hide_action(window).isVisible()
     hide_action(window).trigger()
     assert not window.isVisible()
     window.tray.open()
@@ -286,7 +287,7 @@ def test_tray_hide_matches_emergency_hide_and_is_disabled_while_hidden(window):
     # 긴급 탈출처럼 같은 장면의 일시정지 상태로 돌아온다.
     assert window.isVisible() and window.pages.currentWidget() is window.playback_page
     assert window.core.playback.session is session and window.player.paused
-    assert hide_action(window).isEnabled()
+    assert hide_action(window).isEnabled() and hide_action(window).isVisible()
     emergency_key(window)
     assert not window.isVisible() and window.core.playback.session is session
     window.tray.open()
@@ -304,7 +305,7 @@ def test_tray_hide_keeps_web_tab_like_emergency_hide(window):
 
 def test_tray_hide_label_follows_emergency_key(window):
     rebind(window, Command(CommandType.EMERGENCY_HIDE), ("Ctrl+Alt+H", "Ctrl+Alt+J"))
-    assert hide_action(window).text() == "창 숨기기 · Ctrl+Alt+H / Ctrl+Alt+J"
+    assert hide_action(window).text() == "창 숨기기\tCtrl+Alt+H / Ctrl+Alt+J"
     rebind(window, Command(CommandType.EMERGENCY_HIDE), ())
     assert hide_action(window).text() == "창 숨기기"
 

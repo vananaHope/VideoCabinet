@@ -161,9 +161,12 @@ def test_no_candidates_shows_information_and_keeps_page(window, entry):
 
 
 def tray_action(window):
-    actions = [action for action in window.tray.icon.contextMenu().actions() if action.text() == "무작위 재생"]
-    assert len(actions) == 1 and actions[0].menu() is None
-    return actions[0]
+    menu = window.tray.icon.contextMenu()
+    menu.aboutToShow.emit()
+    action = window.tray.random_action
+    assert action in menu.actions() and action.menu() is None
+    assert action.text() == "무작위 재생\tCtrl+Shift+R"
+    return action
 
 
 def test_tray_random_restores_hidden_window_and_ignores_filter(window):

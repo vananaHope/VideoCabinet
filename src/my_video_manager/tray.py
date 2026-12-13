@@ -2,17 +2,30 @@
 
 from pathlib import Path
 
-from PySide6.QtCore import QObject, QTimer
+from PySide6.QtCore import QObject, Qt, QTimer
 from PySide6.QtGui import QIcon
 from PySide6.QtWidgets import QApplication, QMenu, QMessageBox, QSystemTrayIcon
 
 from .app_version import DISPLAY_NAME
 from .core import CommandType
 from .key_display import display_keys
+from .playback_icons import menu_icon
 
 # scripts/app_icon.py가 손본 원본에서 만든 16·20·24·32px 커밋 산출물. 화면 배율에 맞는 크기를 Windows가 고른다.
 # 테마나 작업 상태에 따라 바꾸지 않는다(긴급 탈출로 숨겼을 때도 같다).
 TRAY_ICON = Path(__file__).with_name('tray.ico')
+
+
+# 아직 끝나지 않은 자막 대기열 상태(자막 대기열 페이지의 대기·받아쓰는 중·읽는 중·자막 처리 중·보류).
+PENDING_STATES = frozenset({'queued', 'transcribing', 'reading', 'translating', 'held'})
+
+
+def queue_status(items):
+    """트레이 메뉴 '자막 대기열' 오른쪽 칸. 남은 작업이 있으면 남은 수, 없고 실패만 있으면 실패 수, 둘 다 없으면 빈 문자열."""
+    states = [item.state for item in items]
+    pending = sum(state in PENDING_STATES for state in states)
+    failed = states.count('failed')
+    return f"{pending}개 남음" if pending else f"실패 {failed}개" if failed else ""
 
 
 class TrayControls(QObject):
@@ -25,13 +38,20 @@ class TrayControls(QObject):
         self._emergency_focus = None
         self.icon = QSystemTrayIcon(QIcon(str(TRAY_ICON)), self)
         self.icon.setToolTip(f"{DISPLAY_NAME} · 자막 대기열")
-        menu = QMenu(window)
-        menu.addAction("열기", self.open)
-        self.hide_action = menu.addAction("창 숨기기", self.hide_window)
-        menu.addAction("무작위 재생", self.random_play)
-        menu.addAction("대기열 보기", self.show_queue)
+        self.menu = menu = QMenu(window)
+        menu.setObjectName('trayMenu')
+        # 둥근 모서리 밖을 비우고, 둥근 판과 어긋나는 네모 창 그림자를 끈다. 판은 테두리로 작업 표시줄과 구별된다.
+        menu.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+        menu.setWindowFlag(Qt.WindowType.NoDropShadowWindowHint)
+        # 창 묶음, 바로 할 일 묶음, 끝내기 순서다. 아이콘을 두 번 누르는 동작과 같은 '열기'가 굵은 기본 항목이다(Windows 관례).
+        self.open_action = menu.addAction(menu_icon('app-window'), f"{DISPLAY_NAME} 열기", self.open)
+        menu.setDefaultAction(self.open_action)
+        self.hide_action = menu.addAction(menu_icon('eye-off'), "창 숨기기", self.hide_window)
         menu.addSeparator()
-        menu.addAction("완전 종료", self.quit)
+        self.random_action = menu.addAction(menu_icon('dices'), "무작위 재생", self.random_play)
+        self.queue_action = menu.addAction(menu_icon('list-video'), "자막 대기열", self.show_queue)
+        menu.addSeparator()
+        self.quit_action = menu.addAction(menu_icon('power'), "완전 종료", self.quit)
         menu.aboutToShow.connect(self.refresh_menu)
         self.refresh_menu()
         self.icon.setContextMenu(menu)
@@ -71,10 +91,20 @@ class TrayControls(QObject):
             self.window.reopen_emergency_popups()
 
     def refresh_menu(self):
-        """메뉴를 열 때 지금 긴급 탈출 키와 창 상태를 반영한다."""
-        keys = next(row.keys for row in self.core.key_bindings() if row.command.kind == CommandType.EMERGENCY_HIDE)
-        self.hide_action.setText(f"창 숨기기 · {display_keys(keys)}" if keys else "창 숨기기")
-        self.hide_action.setEnabled(self.window.isVisible())
+        """메뉴를 열 때 지금 키 배치, 창 상태, 자막 대기열 상태를 반영한다.
+
+        오른쪽 칸(항목 글자의 탭 문자 뒤)은 Windows 메뉴의 단축키 칸이다. 키와 대기열 상태를 항목 이름과 나눠 줄을 맞춘다.
+        """
+        keys = {row.command.kind: row.keys for row in self.core.key_bindings()}
+        for action, label, kind in ((self.hide_action, "창 숨기기", CommandType.EMERGENCY_HIDE),
+                                    (self.random_action, "무작위 재생", CommandType.RANDOM_PLAY)):
+            action.setText(f"{label}\t{display_keys(keys[kind])}" if keys.get(kind) else label)
+        # 숨은 창은 숨길 것이 없다. 흐린 항목으로 두지 않고 빼서 메뉴를 짧게 한다.
+        visible = self.window.isVisible()
+        self.hide_action.setEnabled(visible)
+        self.hide_action.setVisible(visible)
+        status = queue_status(self.core.subtitle_queue_items())
+        self.queue_action.setText(f"자막 대기열\t{status}" if status else "자막 대기열")
 
     def hide_window(self):
         """트레이의 창 숨기기. 긴급 탈출 키와 같은 결과를 낸다."""

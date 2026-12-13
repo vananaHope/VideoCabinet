@@ -358,7 +358,7 @@ with tempfile.TemporaryDirectory(prefix='mvm-236-') as temporary:
             menu = window.tray.icon.contextMenu()
             menu.aboutToShow.emit()
             action = window.tray.hide_action
-            expected = {'multi': '창 숨기기', 'long': '창 숨기기 · Ctrl+Alt+Shift+Win+Page Down'}.get(args.variant, '창 숨기기 · Ctrl+Shift+H')
+            expected = {'multi': '창 숨기기', 'long': '창 숨기기\tCtrl+Alt+Shift+Win+Page Down'}.get(args.variant, '창 숨기기\tCtrl+Shift+H')
             assert action.text() == expected and action.isEnabled(), action.text()
             action.trigger()
             settle(300)
