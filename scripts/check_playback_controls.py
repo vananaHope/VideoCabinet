@@ -166,15 +166,15 @@ def offscreen(app, directory, result):
         """compact는 이 상태에서 짧게 줄어야 하는 단추. 줄이는 순서(하이라이트·속도 먼저)를 지켜야 한다."""
         settle()
         # 위치 갱신(0.1초)이 의도한 상태를 되돌렸으면 여기서 실패한다.
-        assert page.subtitle_language_button.label == language, (name, page.subtitle_language_button.label)
+        assert page._subtitle_language[0] == language, (name, page._subtitle_language)
         row = page.controls.layout()
         assert fits(page), (name, row.minimumSize().width() - page.controls.width(), row.spacing(),
                             [(b.accessibleName()[:12], b.text(), b.width(), b.sizeHint().width())
                              for b in (*page.control_buttons, page.menu_button) if b.isVisible()])
-        # 화면 번역 단추는 화면 번역 자막이 없는 영상에서도 늘 보여 영상마다 줄이 밀리지 않는다.
-        assert page.onscreen_button.isVisible() and page.onscreen_button.isEnabled(), name
+        # 자막·원어 전환·화면 번역은 자막 메뉴 단추 하나로 묶여, 영상마다 줄이 밀리지 않는다.
+        assert page.subtitles_button.isVisible() and page.onscreen_action.isEnabled(), name
         shortened = [button for button in page.compact_order if button.compact]
-        # 짧은 글자가 따로 없는 단추(창 모드의 ⛶)와 숨은 단추(일반 재생의 모아보기 단추)는 순서에서 건너뛴다.
+        # 짧은 글자가 따로 없는 단추(창 모드의 전체 화면)와 숨은 단추(일반 재생의 모아보기 단추)는 순서에서 건너뛴다.
         order = [button for button in page.compact_order
                  if button.compact or (button.compact_saving() > 0 and not button.isHidden())]
         assert shortened == order[:len(shortened)], (name, [b.accessibleName() for b in shortened])
@@ -196,8 +196,8 @@ def offscreen(app, directory, result):
 
     window.core.toggle_subtitle_language()
     assert core.playback_subtitle_language == 'original'
-    # 화면 번역 단추가 더해진 1100 폭 일반 줄은 하이라이트 단추가 아이콘만 남아야 들어간다.
-    check('plain', '원어 자막', compact=(page.point_button, page.range_button))
+    # 자막 단추 셋을 메뉴 하나로 묶은 뒤로 1100 폭 일반 줄은 줄이지 않아도 들어간다.
+    check('plain', '원어 자막')
     volume_popup(window, page, result)
     # 열린 구간('구간 끝내기')·목록 밖 긴 속도·자막 꺼짐·일시정지와 다듬은 자막이 함께 보이는 가장 넓은 창 모드 줄.
     # 1100 폭에서는 하이라이트 단추가 아이콘만 남아야 들어간다.
@@ -209,11 +209,11 @@ def offscreen(app, directory, result):
     window.player.paused = True
     window.sync_position()
     check('widest', '다듬은 자막', compact=(page.point_button, page.range_button))
-    assert page.open_range_label.isVisible() and page.pause_button.text() == '▶'
+    assert page.open_range_label.isVisible() and page.pause_button.icon_name == 'play'
     assert page.range_button.isChecked() and page.range_button.accessibleName() == '구간 하이라이트 끝내기'
-    assert page.range_button.label == '】 구간 끝내기' and page.range_button.text() == '】'
+    assert page.range_button.label == '구간 끝내기' and page.range_button.icon_name == 'brackets'
     assert page.subtitles_button.label == '자막 꺼짐' and page.speed_button.label == '속도 99.75×'
-    # 전체 화면 줄에는 '목록으로'와 '⛶ 전체 화면 끄기'가 더해진다. 최소 창 폭(1100)의 화면에서 그 구성을 잰다.
+    # 전체 화면 줄에는 '목록으로'와 '전체 화면 끄기'가 더해진다. 최소 창 폭(1100)의 화면에서 그 구성을 잰다.
     fullscreen_bar(page, True)
     check('fullscreen-widest-1100', '다듬은 자막', compact=(page.point_button, page.range_button, page.speed_button))
     assert page.position_label.text().startswith('00:00:10<') and '/ 00:02:00<' in page.position_label.text()
@@ -310,18 +310,19 @@ def reel(window, page, check):
     page.reel_repeat_button.click()
     window.sync_position()
     assert core.reel_repeat and page.reel_repeat_button.isChecked()
-    assert page.reel_repeat_button.label == '↻ 반복 켜짐'
-    # 1100 폭에서는 하이라이트·속도·반복 단추에 이어 자막 단추와 열린 구간 표시까지 줄여야 들어간다.
+    assert page.reel_repeat_button.label == '반복 켜짐'
+    # 1100 폭에서는 하이라이트·속도·음량·반복 단추를 아이콘만 남기면 열린 구간 표시는 그대로 들어간다.
     check('reel-widest', '다듬은 자막', compact=(page.point_button, page.range_button, page.speed_button,
-                                              page.reel_repeat_button, page.open_range_label))
-    assert page.open_range_label.text() == '【 00:00:11' and page.reel_repeat_button.text() == '↻'
-    # 전체 화면 줄에는 '모아보기 목록'과 '⛶ 전체 화면 끄기'가 더해진다. 최소 창 폭(1100)과 흔한 가장 작은 화면 폭(1280)의
-    # 화면에서 그 구성을 잰다. 1100에서는 글자를 모두 줄이고 간격까지 좁혀야 시간 표시와 단추가 잘리지 않는다.
+                                              page.reel_repeat_button))
+    assert page.open_range_label.text() == '구간 시작 00:00:11' and page.reel_repeat_button.icon_name == 'repeat'
+    # 전체 화면 줄에는 '모아보기 목록'과 '전체 화면 끄기'가 더해진다. 최소 창 폭(1100)과 흔한 가장 작은 화면 폭(1280)의
+    # 화면에서 그 구성을 잰다. 1100에서는 메뉴·'모아보기 목록'만 남기고 글자를 줄이면 간격은 좁히지 않아도 들어간다.
     fullscreen_bar(page, True)
-    check('reel-fullscreen-bar-1100', '다듬은 자막', compact=[button for button in page.compact_order
-                                                         if button.compact_saving() and not button.isHidden()])
+    check('reel-fullscreen-bar-1100', '다듬은 자막', compact=[button for button in page.compact_order[:page.compact_order.index(page.menu_button)]
+                                                         if not button.isHidden()])
+    assert page.controls.layout().spacing() == 8
     assert page.position_label.text().startswith('00:00:11<') and '/ 00:02:00<' in page.position_label.text()
-    assert page.list_button.text() == '목록' and page.list_button.toolTip() == '모아보기 목록 · Esc'
+    assert page.list_button.text() == '모아보기 목록' and page.list_button.toolTip() == '모아보기 목록 · Esc'
     assert page.list_button.accessibleName() == '모아보기 목록'
     window.resize(1280, 720)
     check('reel-fullscreen-bar-1280', '다듬은 자막', compact=(page.point_button, page.range_button, page.speed_button))
@@ -458,23 +459,37 @@ def real(app, directory, result):
         # 항목 클릭이 빗나가도 검사가 멈추지 않게 닫는다.
         QTimer.singleShot(8000, lambda: menu.isVisible() and menu.close())
         click(button)
+
+    def when_open(menu, during):
+        """키로 연 메뉴는 exec 안에서 열리므로, 메뉴가 보이면 타이머에서 during을 부른다. 돌려준 타이머를 잡아 둔다."""
+        def run():
+            if menu.isVisible():
+                timer.stop()
+                during()
+
+        timer = QTimer()
+        timer.setInterval(50)
+        timer.timeout.connect(run)
+        timer.start()
+        QTimer.singleShot(8000, lambda: menu.isVisible() and menu.close())
+        return timer
         timer.stop()
         assert not menu.isVisible(), f'{text}: 메뉴가 닫히지 않음'
 
     window.surface.setFocus()
     click(page.pause_button)
     wait(lambda: window.player.paused, '⏸ 단추로 일시정지')
-    assert page.pause_button.text() == '▶' and page.pause_button.accessibleName() == '재생'
+    assert page.pause_button.icon_name == 'play' and page.pause_button.accessibleName() == '재생'
     assert window.surface.hasFocus(), '단추 클릭이 영상 초점을 가져감'
     passed('pause-button-click')
     press(0x0D)  # Enter: 초점이 영상에 남아 재생 키가 그대로 동작한다.
     wait(lambda: not window.player.paused, 'Enter로 재개')
     passed('playback-key-after-click')
 
-    # ⏮ ⏯ ⏭ 🔀 ◆ 【 속도 다음이 자막 단추다. 직접 고른 재생은 이어 재생이 꺼져 있어 범위 이름 단추가 없다.
+    # 이전·재생·다음·무작위·지점·구간·속도 다음이 자막 메뉴 단추다. 직접 고른 재생은 이어 재생이 꺼져 있어 범위 이름 단추가 없다.
     for _ in range(8):
         press(0x09)
-    assert page.subtitles_button.hasFocus(), 'Tab 여덟 번 뒤 자막 단추 초점'
+    assert page.subtitles_button.hasFocus(), 'Tab 여덟 번 뒤 자막 메뉴 단추 초점'
     before = core.playback.position
     press(0x27, extended=True)  # →
     wait(lambda: core.playback.position >= before + 4, '단추 초점에서 → 탐색')
@@ -482,25 +497,33 @@ def real(app, directory, result):
     press(0x0D)
     wait(lambda: window.player.paused, '자막 단추 초점에서 Enter로 일시정지')
     assert window.player.playback_options()[1], 'Enter가 자막 단추를 눌렀다'
+    # Space는 초점 단추를 눌러 자막 메뉴를 연다. 메뉴 안에서 '자막 표시'를 Enter로 고른다.
+    def pick_subtitles():
+        page.subtitle_menu.setActiveAction(page.subtitles_action)
+        press(0x0D)
+
+    opened = when_open(page.subtitle_menu, pick_subtitles)
     press(0x20)
-    wait(lambda: not window.player.playback_options()[1], 'Space로 자막 단추 누르기')
+    wait(lambda: not window.player.playback_options()[1], 'Space로 자막 메뉴 열어 자막 끄기')
     assert window.player.paused, 'Space가 재생 명령으로 갔다'
+    opened = when_open(page.subtitle_menu, pick_subtitles)
     press(0x20)
-    wait(lambda: window.player.playback_options()[1], 'Space로 자막 다시 켜기')
+    wait(lambda: window.player.playback_options()[1], 'Space로 자막 메뉴 열어 자막 다시 켜기')
+    opened.stop()
     press(0x0D)
     wait(lambda: not window.player.paused, 'Enter로 재개')
     passed('tab-focus-keys')
     window.surface.setFocus()
 
-    click(page.subtitles_button)
-    wait(lambda: not window.player.playback_options()[1], '자막 끄기 단추')
-    assert not page.subtitles_button.isChecked()
-    click(page.subtitles_button)
-    wait(lambda: window.player.playback_options()[1], '자막 켜기 단추')
+    choose(page.subtitles_button, page.subtitle_menu, page.subtitles_action.text())
+    wait(lambda: not window.player.playback_options()[1], '자막 메뉴로 자막 끄기')
+    assert not page.subtitles_button.isChecked() and page.subtitles_button.icon_name == 'captions-off'
+    choose(page.subtitles_button, page.subtitle_menu, page.subtitles_action.text())
+    wait(lambda: window.player.playback_options()[1], '자막 메뉴로 자막 켜기')
     passed('subtitles-button-click')
 
     click(page.key_guide_button)
-    wait(page.help_panel.isVisible, '⌨ 단추로 키 안내 열기')
+    wait(page.help_panel.isVisible, '키 안내 단추로 열기')
     click(page.help_panel.close_button)
     wait(lambda: not page.help_panel.isVisible(), '닫기 단추로 키 안내 닫기')
     assert not page.key_guide_button.isChecked()
@@ -509,16 +532,16 @@ def real(app, directory, result):
     window.surface.setFocus()
     video_id = core.playback.session.video_id
     click(page.point_button)
-    wait(lambda: len(core.highlights(video_id)) == 1, '◆ 단추로 지점 하이라이트')
+    wait(lambda: len(core.highlights(video_id)) == 1, '지점 단추로 지점 하이라이트')
     assert window.surface.hasFocus(), '하이라이트 단추 클릭이 영상 초점을 가져감'
     click(page.range_button)
-    wait(lambda: core.open_highlight_start is not None, '【 단추로 구간 시작')
-    assert page.range_button.isChecked() and page.range_button.label == '】 구간 끝내기'
+    wait(lambda: core.open_highlight_start is not None, '구간 단추로 구간 시작')
+    assert page.range_button.isChecked() and page.range_button.label == '구간 끝내기'
     settle(1200)
     click(page.range_button)
-    wait(lambda: core.open_highlight_start is None, '】 단추로 구간 끝내기')
+    wait(lambda: core.open_highlight_start is None, '구간 단추로 구간 끝내기')
     assert any(h.end is not None for h in core.highlights(video_id)), '구간 하이라이트 없음'
-    assert not page.range_button.isChecked() and page.range_button.label == '【 구간 시작'
+    assert not page.range_button.isChecked() and page.range_button.label == '구간 시작'
     passed('highlight-buttons-click')
 
     if args.trace_focus:

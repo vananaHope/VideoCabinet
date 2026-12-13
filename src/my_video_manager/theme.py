@@ -90,9 +90,6 @@ def playback_stylesheet():
     /* 1100 폭의 가장 넓은 조작 줄은 글자를 줄이고 간격을 좁혀도 넘치면 단추 안 좌우 여백을 줄인다(fit_controls). */
     QToolButton[tightPadding="true"] {{ padding: {spacing}px {spacing}px; }}
     QPushButton:hover, QToolButton:hover {{ border-color: {c['muted-foreground']}; }}
-    /* 재생 기호(⏮ ⏸ ⏭ 등)가 컬러 이모지로 그려지지 않게 단색 기호 글꼴을 쓴다. */
-    QToolButton[playbackRole="symbol"] {{ font-family: "Segoe UI Symbol";
-        font-size: {playback_pixels('typography', 'text-base')}px; }}
     QPushButton:checked, QToolButton:checked {{ background: {c['accent']}; color: {c['primary-text']}; }}
     /* 누르는 동안은 선택 면(accent)이다. 올림(테두리)·초점(ring 테두리)과 구별된다. */
     QPushButton:pressed, QToolButton:pressed {{ background: {c['accent']}; }}

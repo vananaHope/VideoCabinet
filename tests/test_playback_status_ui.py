@@ -4,6 +4,8 @@ from datetime import datetime, timezone
 
 import pytest
 from PySide6.QtCore import QEvent, Qt
+from PySide6.QtGui import QAction
+from PySide6.QtWidgets import QApplication
 
 from my_video_manager.core import AppCore
 from my_video_manager.playback_page import SPEED_CHOICES
@@ -27,8 +29,13 @@ def operate(window, method, pressed, button):
     """키 또는 조작 줄 단추로 같은 조작을 한 번 한다."""
     if method == "key":
         key(window, pressed)
+        return
+    control = getattr(window.playback_page, button)
+    if isinstance(control, QAction):  # 자막 메뉴 항목은 메뉴에서 고른다.
+        control.trigger()
+        QApplication.processEvents()
     else:
-        click(getattr(window.playback_page, button))
+        click(control)
 
 
 def shown(*texts):
@@ -38,7 +45,7 @@ def shown(*texts):
 @pytest.mark.parametrize("method", ["key", "button"])
 @pytest.mark.parametrize(("pressed", "button", "expected"), [
     (Qt.Key.Key_Return, "pause_button", ["⏸ 일시정지", "▶ 재생"]),
-    (Qt.Key.Key_Slash, "subtitles_button", ["자막 꺼짐", "자막 켜짐"]),
+    (Qt.Key.Key_Slash, "subtitles_action", ["자막 꺼짐", "자막 켜짐"]),
     (Qt.Key.Key_Insert, "point_button", ["◆ 지점 하이라이트 추가"] * 2),
     (Qt.Key.Key_Delete, "range_button", ["【 구간 시작", "】 구간 끝"]),
 ])
@@ -98,7 +105,8 @@ def test_seek_and_video_moves_have_no_playback_status(window):
 def test_unavailable_subtitle_language_shows_notice_instead_of_status(window):
     page = window.playback_page
     key(window, Qt.Key.Key_Period)
-    click(page.subtitle_language_button)
+    page.subtitle_language_action.trigger()
+    QApplication.processEvents()
     assert statuses(window) == []
     assert "아직 없습니다" in page.message_label.text()
 
@@ -147,9 +155,9 @@ def translated_window(request, tmp_path, app):
 def test_each_input_shows_both_subtitle_languages(translated_window, expected, method):
     window = translated_window
     window.statusBar().clearMessage()
-    operate(window, method, Qt.Key.Key_Period, "subtitle_language_button")
+    operate(window, method, Qt.Key.Key_Period, "subtitle_language_action")
     assert window.player.statuses == shown(expected[0])
-    operate(window, method, Qt.Key.Key_Period, "subtitle_language_button")
+    operate(window, method, Qt.Key.Key_Period, "subtitle_language_action")
     assert window.player.statuses == shown(*expected)
     # 바뀐 자막 종류는 재생 상태 표시로만 보이고 안내 줄에는 남지 않는다.
     assert not window.playback_page.message_label.isVisible()

@@ -293,12 +293,14 @@ def test_key_guide_lists_audio_commands(window):
 
 def test_volume_button_shows_volume_and_mute_and_follows_keys(window):
     page = window.playback_page
-    assert page.volume_button.label == "🔊︎ 100%"
+    assert page.volume_button.label == "100%"
+    assert page.volume_button.icon_name == "volume-2"
     assert page.volume_button.accessibleName() == "음량 100%"
     key(window, Qt.Key.Key_9)
-    assert page.volume_button.label == "🔊︎ 95%"
+    assert page.volume_button.label == "95%"
     key(window, Qt.Key.Key_M)
-    assert page.volume_button.label == "🔇︎ 음소거"
+    assert page.volume_button.label == "음소거"
+    assert page.volume_button.icon_name == "volume-x"
     assert page.volume_button.accessibleName() == "음량 음소거"
     assert page.volume_button.toolTip() == "음량 음소거 · 올리기 0 / 내리기 9 · 음소거 M · 휠로 조절"
     rebind(window, Command(CommandType.CHANGE_VOLUME, 5), ("U",))
@@ -306,7 +308,7 @@ def test_volume_button_shows_volume_and_mute_and_follows_keys(window):
     key(window, Qt.Key.Key_M)
     assert page.volume_button.toolTip().startswith("음량 95% · ")
     page.volume_button.set_compact(True)
-    assert (page.volume_button.text(), page.volume_button.label) == ("🔊︎", "🔊︎ 95%")
+    assert (page.volume_button.text(), page.volume_button.label, page.volume_button.icon_name) == ("", "95%", "volume-2")
 
 
 def wheel(widget, delta):
@@ -344,7 +346,7 @@ def test_volume_popup_slider_and_mute_follow_key_rules_and_return_focus(window):
         assert (window.player.muted, window.player.statuses[-1]) == (True, "🔇 음소거")
 
     while_button_menu_open(page.volume_button, page.volume_menu, during)
-    assert page.volume_button.label == "🔇︎ 음소거"
+    assert page.volume_button.label == "음소거"
     wait_for(window.surface.hasFocus)
     key(window, Qt.Key.Key_M)
     assert window.player.muted is False

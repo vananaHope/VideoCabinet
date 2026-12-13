@@ -8,7 +8,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import pytest
 from PySide6.QtCore import QEvent, QEventLoop, QPoint, QPointF, Qt, QTimer
-from PySide6.QtGui import QMouseEvent
+from PySide6.QtGui import QAction, QMouseEvent
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 
@@ -185,8 +185,7 @@ def test_help_reflects_saved_keys_and_menu_keyboard_restores_surface_focus(windo
     # 무작위 이어 재생이 꺼져 있으면 범위 이름 단추는 숨어 있어 건너뛴다.
     assert visited == [page.previous_button, page.pause_button, page.next_button, page.random_button,
                        page.point_button, page.range_button, page.speed_button, page.volume_button, page.subtitles_button,
-                       page.onscreen_button, page.subtitle_language_button, page.key_guide_button, page.fullscreen_button,
-                       page.menu_button]
+                       page.key_guide_button, page.fullscreen_button, page.menu_button]
     key(window, Qt.Key.Key_Space)
     assert page.menu.isVisible()
     assert len(page.menu.actions()) == 7
@@ -220,15 +219,16 @@ def test_speed_subtitle_and_processing_status(window):
     window.player.options = (1.5, False)
     window.sync_position()
     assert page.speed_button.label == "속도 1.5×"
-    assert page.subtitles_button.label == "자막 꺼짐"
-    assert not page.subtitles_button.isChecked()
-    assert page.subtitle_language_button.label == "자막 없음"
-    page._details = replace(page._details, original_lines=3, translation_state="held")
+    # 자막 메뉴 단추는 자막을 끄면 '자막 꺼짐', 켜져 있으면 지금 자막 종류를 보이고 켜짐 면이다.
+    assert (page.subtitles_button.label, page.subtitles_button.icon_name) == ("자막 꺼짐", "captions-off")
+    assert not page.subtitles_button.isChecked() and not page.subtitles_action.isChecked()
     window.player.options = (1.5, True)
     page.update_controls()
-    assert page.subtitles_button.label == "자막 켜짐"
-    assert page.subtitles_button.isChecked()
-    assert page.subtitle_language_button.label == "원어 자막"
+    assert (page.subtitles_button.label, page.subtitles_button.icon_name) == ("자막 없음", "captions")
+    page._details = replace(page._details, original_lines=3, translation_state="held")
+    page.update_controls()
+    assert page.subtitles_button.label == "원어 자막"
+    assert page.subtitles_button.isChecked() and page.subtitles_action.isChecked()
     assert page.subtitle_work_label.text() == "번역 보류"
 
 
@@ -622,15 +622,25 @@ def click(widget):
     QApplication.processEvents()
 
 
+def press_control(page, name):
+    """조작 줄 단추는 마우스로 누르고, 자막 메뉴 항목은 메뉴에서 고른다."""
+    control = getattr(page, name)
+    if isinstance(control, QAction):
+        control.trigger()
+        QApplication.processEvents()
+    else:
+        click(control)
+
+
 @pytest.mark.parametrize(("button", "pressed"), [
     ("pause_button", Qt.Key.Key_Return),
-    ("subtitles_button", Qt.Key.Key_Slash),
+    ("subtitles_action", Qt.Key.Key_Slash),
 ])
 def test_control_button_sends_same_command_as_key_and_keeps_surface_focus(window, button, pressed):
     key(window, pressed)
     by_key = list(window.player.commands)
     assert len(by_key) == 1
-    click(getattr(window.playback_page, button))
+    press_control(window.playback_page, button)
     assert window.player.commands == by_key * 2
     assert window.surface.hasFocus()
 
@@ -646,24 +656,31 @@ def test_previous_next_buttons_move_like_page_keys(window):
 def test_pause_button_shape_and_accessible_name_follow_pause_state(window):
     page = window.playback_page
     window.sync_position()
-    assert (page.pause_button.text(), page.pause_button.accessibleName()) == ("⏸", "일시정지")
+    assert (page.pause_button.icon_name, page.pause_button.accessibleName()) == ("pause", "일시정지")
     click(page.pause_button)
-    assert (page.pause_button.text(), page.pause_button.accessibleName()) == ("▶", "재생")
+    assert (page.pause_button.icon_name, page.pause_button.accessibleName()) == ("play", "재생")
     key(window, Qt.Key.Key_Return)
     window.sync_position()
-    assert (page.pause_button.text(), page.pause_button.accessibleName()) == ("⏸", "일시정지")
+    assert (page.pause_button.icon_name, page.pause_button.accessibleName()) == ("pause", "일시정지")
 
 
-def test_subtitle_buttons_show_state_and_language_notice_matches_period_key(window):
+def test_subtitle_menu_shows_state_and_language_notice_matches_period_key(window):
     page = window.playback_page
-    click(page.subtitles_button)
+    # 자막 단추 하나가 자막 표시·원어/번역 전환·화면 번역을 메뉴로 묶는다. 단추를 눌러도 명령은 보내지 않는다.
+    seen = with_menu(page.subtitles_button, page.subtitle_menu)
+    assert seen['checked'] == ["자막 표시\t/ (빗금)"] and window.player.commands == []
+    assert [action.text() for action in page.subtitle_menu.actions() if not action.isSeparator()] == [
+        "자막 표시\t/ (빗금)", "원어 / 번역 자막 전환\t. (마침표)", "화면 번역 자막\t] (닫는 대괄호)"]
+    page.subtitles_action.trigger()
+    QApplication.processEvents()
     assert (page.subtitles_button.label, page.subtitles_button.isChecked()) == ("자막 꺼짐", False)
     key(window, Qt.Key.Key_Period)
     by_key = window.statusBar().currentMessage()
     assert by_key
     window.statusBar().clearMessage()
     assert not page.message_label.isVisible()
-    click(page.subtitle_language_button)
+    page.subtitle_language_action.trigger()
+    QApplication.processEvents()
     assert window.statusBar().currentMessage() == by_key
     assert page.message_label.isVisible() and page.message_label.text() == by_key
 
@@ -672,7 +689,7 @@ def test_tooltips_show_current_keys_and_follow_saved_bindings(window):
     page = window.playback_page
     assert page.pause_button.toolTip() == "재생/일시정지 · Enter"
     assert page.previous_button.toolTip() == "이전 영상 · Page Up"
-    assert page.subtitle_language_button.toolTip() == "원어 / 번역 자막 전환 · . (마침표)"
+    assert page.subtitle_language_action.toolTip() == "원어 / 번역 자막 전환 · . (마침표)"
     assert page.fullscreen_button.toolTip() == "전체 화면 켜기/끄기 · ' (작은따옴표)"
     assert page.key_guide_button.toolTip() == "키 안내 · F1"
     assert page.list_button.toolTip() == "목록으로 · Esc"
@@ -683,8 +700,11 @@ def test_tooltips_show_current_keys_and_follow_saved_bindings(window):
     window.core.save_key_bindings(bindings)
     window.refresh_key_help()
     assert page.pause_button.toolTip() == "재생/일시정지 · Space"
-    assert page.subtitles_button.toolTip() == "자막 켜기/끄기 · 키 미할당"
-    assert page.subtitle_language_button.toolTip() == "원어 / 번역 자막 전환 · L"
+    assert page.subtitles_action.toolTip() == "자막 켜기/끄기 · 키 미할당"
+    assert page.subtitle_language_action.toolTip() == "원어 / 번역 자막 전환 · L"
+    # 키가 없는 항목은 메뉴에 이름만, 바꾼 키는 메뉴 오른쪽에 보인다.
+    assert (page.subtitles_action.text(), page.subtitle_language_action.text()) == (
+        "자막 표시", "원어 / 번역 자막 전환\tL")
 
 
 def tab_to(window, button):
@@ -712,7 +732,14 @@ def test_focused_control_button_keeps_playback_keys_and_presses_with_space(windo
     key(window, Qt.Key.Key_Enter)
     assert window.player.commands == [Command(CommandType.TOGGLE_PAUSE)]
     assert page.subtitles_button.isChecked()
-    key(window, Qt.Key.Key_Space)
+    # 자막 메뉴 단추에서 Space는 메뉴를 연다. 메뉴에서 '자막 표시'를 고르면 / 키와 같은 명령이다.
+    def choose_first(menu=page.subtitle_menu):
+        QTest.keyClick(menu, Qt.Key.Key_Down)
+        QTest.keyClick(menu, Qt.Key.Key_Return)
+
+    while_button_menu_open(page.subtitles_button, page.subtitle_menu, choose_first,
+                           press=lambda: key(window, Qt.Key.Key_Space))
+    QApplication.processEvents()
     assert window.player.commands == [Command(CommandType.TOGGLE_PAUSE), Command(CommandType.TOGGLE_SUBTITLES)]
     assert not page.subtitles_button.isChecked()
 
@@ -778,12 +805,12 @@ def test_control_bar_shortens_labels_only_while_narrow(window):
     assert not any(button.compact for button in page.compact_order)
     # 위치 보고(0.1초)의 조작 줄 갱신이 바로 아래에서 바꾼 글자를 되돌리지 않게 멈춘다.
     window.position_timer.stop()
-    page.subtitle_language_button.set_label("다듬은 자막", "다듬은")
+    page.subtitles_button.set_label("다듬은 한국어 자막", "")
     QApplication.processEvents()
-    assert page.subtitle_language_button.text() == "다듬은 자막"
+    assert page.subtitles_button.text() in ("다듬은 한국어 자막", "")
     assert row.minimumSize().width() <= page.controls.width()
     # 하이라이트 단추부터 아이콘만 남긴다. 줄어도 기능 이름(툴팁·접근성 이름)은 그대로다.
-    assert page.point_button.text() == "◆"
+    assert (page.point_button.text(), page.point_button.icon_name) == ("", "diamond")
     assert page.point_button.toolTip() == "지점 하이라이트 추가 · Insert"
     assert page.point_button.accessibleName() == "지점 하이라이트 추가"
 
@@ -799,7 +826,7 @@ def test_highlight_buttons_run_same_commands_as_insert_and_delete(window):
     window.player.positions = [(20, False)]
     click(page.range_button)
     assert core.open_highlight_start == 20
-    assert page.range_button.isChecked() and page.range_button.label == "】 구간 끝내기"
+    assert page.range_button.isChecked() and page.range_button.label == "구간 끝내기"
     assert page.range_button.accessibleName() == "구간 하이라이트 끝내기"
     assert page.range_button.toolTip() == "구간 하이라이트 끝내기 · Delete"
     assert window.surface.hasFocus()
@@ -807,7 +834,7 @@ def test_highlight_buttons_run_same_commands_as_insert_and_delete(window):
     window.player.positions = [(30, False)]
     key(window, Qt.Key.Key_Delete)
     assert [(h.start, h.end) for h in core.highlights(video_id)] == [(10, None), (20, 30)]
-    assert not page.range_button.isChecked() and page.range_button.label == "【 구간 시작"
+    assert not page.range_button.isChecked() and page.range_button.label == "구간 시작"
     # 키로 연 구간은 단추로 끝낸다.
     window.player.positions = [(40, False)]
     key(window, Qt.Key.Key_Delete)
@@ -932,10 +959,10 @@ def test_reel_buttons_show_only_in_reel_and_run_same_commands_as_keys(window):
     # 반복 단추는 \ 키와 같은 명령이고, 키로 바꿔도 단추 상태가 함께 바뀐다.
     click(page.reel_repeat_button)
     assert core.reel_repeat
-    assert (page.reel_repeat_button.isChecked(), page.reel_repeat_button.label) == (True, "↻ 반복 켜짐")
+    assert (page.reel_repeat_button.isChecked(), page.reel_repeat_button.label) == (True, "반복 켜짐")
     key(window, Qt.Key.Key_Backslash)
     assert not core.reel_repeat
-    assert (page.reel_repeat_button.isChecked(), page.reel_repeat_button.label) == (False, "↻ 반복 꺼짐")
+    assert (page.reel_repeat_button.isChecked(), page.reel_repeat_button.label) == (False, "반복 꺼짐")
     key(window, Qt.Key.Key_Backslash)
     assert page.reel_repeat_button.isChecked()
     key(window, Qt.Key.Key_Escape)
@@ -1089,7 +1116,7 @@ def test_video_click_toggles_pause_only_after_double_click_interval(window):
     assert window.surface.hasFocus()
     wait_for(lambda: player.paused)
     assert player.commands == [Command(CommandType.TOGGLE_PAUSE)]
-    assert page.pause_button.text() == "▶"
+    assert page.pause_button.icon_name == "play"
     click_video(window)
     wait_for(lambda: not player.paused)
     assert player.commands == [Command(CommandType.TOGGLE_PAUSE)] * 2

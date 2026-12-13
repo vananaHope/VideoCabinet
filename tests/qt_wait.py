@@ -28,8 +28,11 @@ def popup_shown(menu):
     return menu.isVisible() and handle is not None and handle.isExposed()
 
 
-def while_button_menu_open(button, menu, during, timeout=UI_READY_TIMEOUT):
-    """InstantPopup 단추의 메뉴는 누름 안의 exec에서 열린다. 표시가 끝난 메뉴에서 during()을 한 번 하고, 남아 있으면 닫는다."""
+def while_button_menu_open(button, menu, during, timeout=UI_READY_TIMEOUT, press=None):
+    """InstantPopup 단추의 메뉴는 누름 안의 exec에서 열린다. 표시가 끝난 메뉴에서 during()을 한 번 하고, 남아 있으면 닫는다.
+
+    press를 주면 마우스 클릭 대신 그것(예: 초점 단추에서 Space)으로 메뉴를 연다.
+    """
     deadline = monotonic() + timeout
     ran = []
     timer = QTimer()
@@ -51,6 +54,9 @@ def while_button_menu_open(button, menu, during, timeout=UI_READY_TIMEOUT):
 
     timer.timeout.connect(run)
     timer.start()
-    QTest.mouseClick(button, Qt.MouseButton.LeftButton)
+    if press is None:
+        QTest.mouseClick(button, Qt.MouseButton.LeftButton)
+    else:
+        press()
     timer.stop()
     assert ran, '메뉴가 열려 드러나지 않았다'
