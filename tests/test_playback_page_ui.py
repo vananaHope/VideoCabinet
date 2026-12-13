@@ -182,15 +182,16 @@ def test_help_reflects_saved_keys_and_menu_keyboard_restores_surface_focus(windo
         key(window, Qt.Key.Key_Tab)
         visited.append(QApplication.focusWidget())
     # 창 모드에서는 전체 화면 전용 '목록으로'를 건너뛰고 조작 줄 왼쪽부터 메뉴까지 간다.
-    # 무작위 이어 재생이 꺼져 있으면 범위 이름 단추는 숨어 있어 건너뛰고, 대사 줄이 없는 영상의 대사 단추도 건너뛴다.
-    assert visited == [page.previous_button, page.pause_button, page.next_button, page.random_button,
-                       page.point_button, page.range_button, page.speed_button, page.volume_button, page.subtitles_button,
-                       page.fullscreen_button, page.menu_button]
+    # 대사·하이라이트·무작위·속도는 재생 메뉴로 옮겨 조작 줄에는 기본 재생 단추만 있다.
+    assert visited == [page.previous_button, page.pause_button, page.next_button, page.volume_button,
+                       page.subtitles_button, page.fullscreen_button, page.menu_button]
     key(window, Qt.Key.Key_Space)
     assert page.menu.isVisible()
-    # 키 안내 · 구분선 · 재생 작업 6개 · 설정
+    # 키 안내 · 구분선 · 대사 · 하이라이트 · 무작위 · 속도 · 재생 작업 · 설정
     assert [action.text() for action in page.menu.actions()][:2] == ["키 안내 · F1", ""]
-    assert len(page.menu.actions()) == 9
+    names = [action.text().split("\t")[0] for action in page.menu.actions() if action.isVisible()]
+    assert names.index("이전 대사") < names.index("지점 하이라이트 추가") < names.index("무작위 이어 재생")
+    assert page.speed_action in page.menu.actions() and page.speed_action.isVisible()
     assert window.player.commands == []
     QTest.keyClick(page.menu, Qt.Key.Key_Escape)
     QApplication.processEvents()
@@ -793,6 +794,7 @@ def test_control_bar_shortens_labels_only_while_narrow(window):
     assert all(divider.isVisible() for divider in page.dividers)
     full = row.minimumSize().width()
     labels = [button.text() for button in page.compact_order]
+    volume_name = page.volume_button.accessibleName()
     window.resize(window.width() - (page.controls.width() - full) - 1, 720)
     QApplication.processEvents()
     assert page.controls.width() == full - 1
@@ -811,10 +813,9 @@ def test_control_bar_shortens_labels_only_while_narrow(window):
     QApplication.processEvents()
     assert page.subtitles_button.text() in ("다듬은 한국어 자막", "")
     assert row.minimumSize().width() <= page.controls.width()
-    # 하이라이트 단추부터 아이콘만 남긴다. 줄어도 기능 이름(툴팁·접근성 이름)은 그대로다.
-    assert (page.point_button.text(), page.point_button.icon_name) == ("", "diamond")
-    assert page.point_button.toolTip() == "지점 하이라이트 추가 · Insert"
-    assert page.point_button.accessibleName() == "지점 하이라이트 추가"
+    # 음량 단추부터 줄인다. 줄어도 기능 이름(접근성 이름)은 그대로다.
+    assert page.volume_button.compact
+    assert page.volume_button.accessibleName() == volume_name
 
 
 def test_highlight_buttons_run_same_commands_as_insert_and_delete(window):
@@ -1029,7 +1030,7 @@ def test_fullscreen_reel_bar_shortens_list_button_then_tightens_spacing(window):
     window.resize(3000, 720)
     QApplication.processEvents()
     assert page.list_button.text() == "모아보기 목록" and row.spacing() == 8
-    window.resize(600, 720)
+    window.resize(420, 720)
     QApplication.processEvents()
     # 글자를 모두 줄인 뒤에도 넘치면 묶음 구분선을 숨기고 간격을 좁힌다. 줄어든 목록 단추도 이름·툴팁은 그대로다.
     assert page.list_button.text() == "목록" and row.spacing() == 4
@@ -1297,3 +1298,21 @@ def test_video_click_only_closes_settings_menu_from_playback_menu_then_next_clic
     click_video(window)
     wait_for(lambda: player.paused)
     assert player.commands == [Command(CommandType.TOGGLE_PAUSE)]
+
+
+def test_playback_menu_mirrors_the_buttons_moved_off_the_bar(window):
+    # 조작 줄에서 뺀 단추는 숨은 채 상태만 들고, 재생 메뉴 항목이 같은 이름·키·상태로 같은 명령을 실행한다.
+    page, core = window.playback_page, window.core
+    moved = (*page.line_buttons, page.point_button, page.range_button, page.random_button,
+             page.random_scope_button, page.speed_button)
+    assert not any(button.isVisible() for button in moved)
+    page.update_menu_actions()
+    point = page.button_actions[page.point_button]
+    assert point.text() == "지점 하이라이트 추가\tInsert"
+    assert page.speed_menu.title() == page.speed_button.accessibleName()
+    scope = page.button_actions[page.random_scope_button]
+    assert scope.isVisible() == (not page.random_scope_button.isHidden())
+    window.player.positions = [(10, True)]
+    point.trigger()
+    video_id = core.playback.session.video_id
+    assert [(h.start, h.end) for h in core.highlights(video_id)] == [(10, None)]

@@ -366,14 +366,18 @@ class PlaybackPage(QWidget):
         self.subtitle_work_label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         self.fullscreen_button = self._command_button("", "전체 화면", CommandType.TOGGLE_FULLSCREEN, "maximize")
         self.fullscreen_button.setCheckable(True)
-        # 묶음: 재생 | 대사(모아보기에서는 모아보기) | 무작위·하이라이트 | 속도·음량 | 자막. 전체 화면·메뉴는 오른쪽 끝이다.
-        # 키 안내는 F1과 메뉴의 첫 항목으로 연다.
-        self.dividers = tuple(GroupDivider() for _ in range(4))
-        for widget in (self.list_button, self.previous_button, self.pause_button, self.next_button, self.dividers[0],
-                       *self.line_buttons, *self.reel_buttons, self.dividers[1],
-                       self.random_button, self.random_scope_button, self.point_button, self.range_button,
-                       self.open_range_label, self.dividers[2], self.speed_button, self.volume_button, self.dividers[3],
-                       self.subtitles_button):
+        # 조작 줄에는 영상 플레이어의 기본 조작만 둔다: 재생(모아보기 중에는 모아보기 단추가 이어진다) | 음량·자막.
+        # 전체 화면·메뉴는 오른쪽 끝이다. 대사 이동·대사 반복, 하이라이트, 무작위 이어 재생, 재생 속도는
+        # 메뉴(⋯) 위쪽 항목으로 옮겼고 키는 그대로다. 옮긴 단추는 상태를 담아 두는 데만 쓰고 늘 숨은 묶음에 둔다.
+        # 열린 구간 표시는 끝내야 할 구간이 있다는 상태라 조작 줄에 남긴다. 키 안내는 F1과 메뉴의 첫 항목으로 연다.
+        self._menu_only = QWidget(self.controls)
+        self._menu_only.hide()
+        for widget in (*self.line_buttons, self.random_button, self.random_scope_button, self.point_button,
+                       self.range_button, self.speed_button):
+            widget.setParent(self._menu_only)
+        self.dividers = (GroupDivider(),)
+        for widget in (self.list_button, self.previous_button, self.pause_button, self.next_button, *self.reel_buttons,
+                       self.dividers[0], self.volume_button, self.subtitles_button, self.open_range_label):
             row.addWidget(widget)
         for divider in self.dividers:
             row.setAlignment(divider, Qt.AlignmentFlag.AlignVCenter)
@@ -381,17 +385,11 @@ class PlaybackPage(QWidget):
         row.addWidget(self.fullscreen_button)
         # 단추·Tab 순서와 같다. 이 단추에 초점이 있어도 재생 키는 그대로 동작한다.
         self.control_buttons = (self.list_button, self.previous_button, self.pause_button, self.next_button,
-                                *self.line_buttons, *self.reel_buttons,
-                                self.random_button, self.random_scope_button, self.point_button, self.range_button,
-                                self.speed_button, self.volume_button, self.subtitles_button, self.fullscreen_button)
-        # 창이 좁을 때 이 순서대로 짧은 글자로 바꾼다. 하이라이트·속도 단추가 먼저 아이콘·값만 남기고, 다음에 범위 이름을 줄인다.
-        # 모아보기 단추가 더해진 가장 넓은 줄은 열린 구간 표시·메뉴 단추와 전체 화면의 목록 단추까지 줄여야 들어간다.
+                                *self.reel_buttons, self.volume_button, self.subtitles_button, self.fullscreen_button)
+        # 창이 좁을 때 이 순서대로 짧은 글자로 바꾼다.
         self.menu_button = ControlButton("메뉴", "재생 작업 메뉴", "ellipsis")
         self.menu_button.set_label("메뉴", "")
-        self.compact_order = [self.point_button, self.range_button, self.line_repeat_button, self.speed_button,
-                              self.volume_button,
-                              self.random_scope_button,
-                              self.reel_repeat_button,
+        self.compact_order = [self.volume_button, self.reel_repeat_button,
                               self.fullscreen_button, self.subtitles_button,
                               self.open_range_label, self.menu_button, self.list_button]
         self.menu_button.setToolTip("재생 작업 메뉴 · 키 안내 F1")
@@ -401,6 +399,22 @@ class PlaybackPage(QWidget):
         # 키 안내는 F1로도 열고 닫는다. 열려 있는 동안 체크로 보인다.
         self.key_guide_action = self.menu.addAction("키 안내 · F1", self.toggle_help)
         self.key_guide_action.setCheckable(True)
+        self.menu.addSeparator()
+        # 조작 줄에서 옮긴 단추. 고르면 숨은 단추를 누른 것과 같고, 메뉴를 열 때 단추의 켜짐·쓸 수 있음·키를 읽어 보인다.
+        self.button_actions = {}
+        for button, name in ((self.line_previous_button, "이전 대사"), (self.line_repeat_button, "대사 반복"),
+                             (self.line_next_button, "다음 대사"), (None, None),
+                             (self.point_button, "지점 하이라이트 추가"), (self.range_button, None), (None, None),
+                             (self.random_button, "무작위 이어 재생"), (self.random_scope_button, None)):
+            if button is None:
+                self.menu.addSeparator()
+                continue
+            action = self.menu.addAction(name or "", lambda checked=False, source=button: self.press_menu_button(source))
+            action.setCheckable(button.isCheckable())
+            action.name = name
+            self.button_actions[button] = action
+        # 속도 목록은 메뉴 안의 하위 메뉴다. 제목에 지금 속도를 보인다.
+        self.speed_action = self.menu.addMenu(self.speed_menu)
         self.menu.addSeparator()
         for label, callback in (
             ("하이라이트 목록 · 시각·메모 편집", window.show_highlights),
@@ -413,6 +427,7 @@ class PlaybackPage(QWidget):
             self.menu.addAction(label, lambda checked=False, action=callback: self.run_action(action))
         # Alt+S와 같은 설정 메뉴. 이 메뉴가 닫히고 초점이 영상으로 돌아간 다음에 연다.
         self.menu.addAction("설정 · Alt+S", lambda: QTimer.singleShot(0, window.show_fullscreen_settings_menu))
+        self.menu.aboutToShow.connect(self.update_menu_actions)
         self.menu.aboutToHide.connect(lambda: QTimer.singleShot(0, self.focus_content))
         self.menu_button.setMenu(self.menu)
         row.addWidget(self.menu_button)
@@ -484,6 +499,30 @@ class PlaybackPage(QWidget):
         button.command = Command(kind)
         button.clicked.connect(lambda: self.press(button.command))
         return button
+
+    def press_menu_button(self, button):
+        """메뉴로 옮긴 단추의 항목. 숨은 단추가 쓸 수 있을 때만 그 단추의 동작(명령 또는 범위 고르기)을 한다."""
+        if button.isEnabled() and not button.isHidden():
+            button.click()
+
+    def update_menu_actions(self):
+        """메뉴로 옮긴 단추의 상태(보임·쓸 수 있음·켜짐)와 이름·키를 메뉴 항목에 옮긴다."""
+        for button, action in self.button_actions.items():
+            name = action.name or button.accessibleName()
+            command = getattr(button, "command", None)
+            keys = self._keys.get(command.kind, '키 미할당') if command else '키 미할당'
+            if button is self.random_scope_button:
+                # 범위 이름 단추는 툴팁이 곧 할 일과 지금 범위다(예: 무작위 이어 재생 범위 바꾸기 · 지금 현재 결과 2편).
+                name = button.toolTip()
+            text = name if keys == '키 미할당' else f'{name}\t{keys}'
+            if action.text() != text:
+                action.setText(text)
+            action.setVisible(not button.isHidden())
+            action.setEnabled(button.isEnabled())
+            action.setChecked(button.isCheckable() and button.isChecked())
+            action.setToolTip(button.toolTip())
+        self.speed_menu.setTitle(self.speed_button.accessibleName())
+        self.speed_action.setToolTip(self.speed_button.toolTip())
 
     def press(self, command):
         """조작 줄 단추. 키와 같은 명령을 실행하고 바뀐 상태를 바로 보여 준다."""
@@ -605,8 +644,13 @@ class PlaybackPage(QWidget):
         if menu is self.menu:
             # 키보드로 여는 재생 메뉴(handle_key)와 같은 기준이다.
             return self.menu_button.mapToGlobal(self.menu_button.rect().topRight())
-        button = {self.speed_menu: self.speed_button, self.volume_menu: self.volume_button,
-                  self.subtitle_menu: self.subtitles_button}.get(menu)
+        if menu is self.speed_menu:
+            # 속도 목록은 재생 메뉴의 하위 메뉴다. 먼저 다시 연 재생 메뉴의 '재생 속도' 항목 오른쪽에 연다.
+            if not self.menu.isVisible():
+                return None
+            self.update_menu_actions()
+            return self.menu.mapToGlobal(self.menu.actionGeometry(self.speed_action).topRight())
+        button = {self.volume_menu: self.volume_button, self.subtitle_menu: self.subtitles_button}.get(menu)
         if button is None:
             return None
         # 복귀 직후에는 창 상태가 바뀐 조작 줄(글자 줄이기·여백)이 아직 다시 맞춰지지 않았을 수 있다. 맞춘 뒤의 자리에 연다.

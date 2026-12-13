@@ -479,17 +479,29 @@ def test_playback_popup_menu_hides_with_window_and_reopens_as_it_was(window, men
     key(window, Qt.Key.Key_Apostrophe)
     assert window.isFullScreen()
     page = window.playback_page
-    button = {"speed": page.speed_button, "volume": page.volume_button,
-              "subtitles": page.subtitles_button}.get(menu)
-    if button is not None:
-        # 속도 목록·음량 팝업·자막 메뉴는 조작 줄 단추로만 연다. 전체 화면에서 열고 그대로 긴급 탈출한다.
+    button = {"volume": page.volume_button, "subtitles": page.subtitles_button}.get(menu)
+    parent = None
+    if menu == "speed":
+        # 속도 목록은 재생 메뉴의 하위 메뉴다. 재생 메뉴에서 속도 항목으로 내려가 연 채 긴급 탈출한다.
+        parent = open_playback_menu(window, "playback")
+        parent.setActiveAction(page.speed_action)
+        QTest.keyClick(parent, Qt.Key.Key_Right)
+        QApplication.processEvents()
+        popup = page.speed_menu
+        assert QApplication.activePopupWidget() is popup
+        QTest.keyClick(popup, Qt.Key.Key_Down)
+        highlighted = popup.activeAction()
+        press_emergency_on(popup)
+        assert not parent.isVisible()
+    elif button is not None:
+        # 음량 팝업·자막 메뉴는 조작 줄 단추로만 연다. 전체 화면에서 열고 그대로 긴급 탈출한다.
         page.reveal_bar()
         popup, seen = button.menu(), {}
 
         def hide_while_open(opened):
             seen["popup"] = QApplication.activePopupWidget()
             seen["fullscreen_pos"] = opened.pos()
-            if menu in ("speed", "subtitles"):
+            if menu == "subtitles":
                 QTest.keyClick(opened, Qt.Key.Key_Down)
             seen["highlighted"] = opened.activeAction()
             press_emergency_on(opened)
@@ -518,6 +530,11 @@ def test_playback_popup_menu_hides_with_window_and_reopens_as_it_was(window, men
     assert window.frameGeometry().contains(popup.pos())
     assert window.isActiveWindow() and window.has_emergency_focus()
     assert player.paused
+    if parent is not None:
+        assert parent.isVisible() and parent.activeAction() is page.speed_action
+        # 하위 메뉴는 다시 연 재생 메뉴의 속도 항목 높이에, 메뉴 오른쪽(화면이 모자라면 왼쪽)에 붙는다.
+        assert popup.y() == page.menu_anchor_point(popup).y()
+        assert popup.x() >= parent.geometry().right() or popup.geometry().right() <= parent.x()
     reopened = popup.pos()
     # 다시 연 메뉴의 기존 키: Esc로 닫으면 영상 화면 초점으로 돌아간다.
     QTest.keyClick(popup, Qt.Key.Key_Escape)
