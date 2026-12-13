@@ -53,6 +53,13 @@ def test_button_stays_visible_when_the_fullscreen_bar_hides(window):
     QApplication.processEvents()
     # 영상 위에 뜬 조작 줄에 가리지 않게 그 위로 올라간다.
     assert page.segment_button.geometry().bottom() < page.bottom_bar.geometry().top()
+    # 보이는 동안 알림 줄로 조작 줄이 위로 늘어나도 따라 올라간다.
+    page.show_error("재생 위치 확인 실패: 테스트")
+    QApplication.processEvents()
+    assert page.segment_button.geometry().bottom() < page.bottom_bar.geometry().top()
+    page._error = ""
+    page.show_notice("")
+    QApplication.processEvents()
     page.hide_temporary_bar()
     assert not page.bottom_bar.isVisible() and page.segment_button.isVisible()
     assert page.segment_button.geometry().bottom() > page.surface.height() - page.bottom_bar.height()

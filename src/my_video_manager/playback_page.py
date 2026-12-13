@@ -748,6 +748,8 @@ class PlaybackPage(QWidget):
                                     surface.width(), min(height, surface.height()))
         # 엔진마다 새로 만드는 mpv 자식 창보다 위에 둔다.
         self.bottom_bar.raise_()
+        # 알림 줄로 높이가 바뀌면 건너뛰기 단추도 그 위로 옮긴다.
+        self.segment_button.reposition()
 
     def reveal_bar(self):
         if self.fullscreen and self.region_selector is None:
