@@ -197,7 +197,7 @@ def many_tags(root):
         window.play(listed[0], random_scope=RandomPlayScope('tags', tag_ids=(tags[long_names[0]], tags['태그 01'])))
         wait(lambda: core.playback.session is not None)
         window.sync_position()
-        assert page.random_button.isChecked() and page.random_scope_button.isVisible()
+        assert page.random_button.isChecked() and not page.random_scope_button.isHidden()
         assert page.random_scope_button.label == '태그: 아주아주긴태그… 외 1', page.random_scope_button.label
 
         def scenario():
@@ -318,7 +318,7 @@ def real(root):
                        Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.ShiftModifier)
         wait(lambda: core.playback.session is not None and core.playback.position > 0)
         first = core.playback.session.video_id
-        wait(lambda: page.random_button.isChecked() and page.random_scope_button.isVisible())
+        wait(lambda: page.random_button.isChecked() and not page.random_scope_button.isHidden())
         assert page.random_scope_button.text() == '전체', page.random_scope_button.text()
         evidence['checks'].append('Ctrl+Shift+R: 🔀 켜짐·범위 이름 전체')
         target = next(v.id for v in core.videos() if v.id != first)
@@ -401,7 +401,7 @@ def real_return(window):
     wait(lambda: core.playback.session is not None and core.playback.position > 0)
     window.sync_position()
     assert not core.random_continuous_enabled and not page.random_button.isChecked()
-    assert not page.random_scope_button.isVisible()
+    assert page.random_scope_button.isHidden()
     evidence['checks'].append('복귀 뒤 목록에서 직접 재생: 🔀 꺼짐·범위 이름 없음')
     page.back_button.click()
     wait(lambda: core.playback.session is None and not window.web_host.return_pending)

@@ -4,10 +4,11 @@ python scripts/check_playback_controls.py --offscreen
 python ~/.agent-orchestra/bin/desktop_lock.py run --owner <이름> -- .venv/Scripts/python.exe scripts/check_playback_controls.py --real
 
 --offscreen은 가짜 플레이어로 1100×720(가장 넓은 상태 포함)과 더 좁은 창의 조작 줄이 넘치지 않는지, 음성 트랙 셋이 든 음량 팝업,
-하이라이트·속도 단추부터 짧게 줄이는지 보고 위젯 grab 이미지를 남긴다. 모아보기 단추가 더해진 가장 넓은 줄과
+재생 메뉴와 속도 하위 메뉴(조작 줄에서 옮긴 대사·하이라이트·무작위·속도 항목),
+음량 단추부터 짧게 줄이는지 보고 위젯 grab 이미지를 남긴다. 모아보기 단추가 더해진 가장 넓은 줄과
 그 전체 화면 구성(1280 폭), 늘 보이는 화면 번역 단추, 무작위 이어 재생을 켜고 가장 긴 범위 이름을 보인 줄(창 모드·전체 화면)도 재고, 상태별 남은 폭(slack)과 더 줄여 확보할 수 있는 폭(reducible)을 결과 JSON에 남긴다.
 --real은 데스크톱 잠금 안에서 합성 영상과 실제 mpv, Windows 마우스·키 입력으로 단추 클릭, Tab 이동,
-단추 초점에서의 재생 키, 하이라이트·구간 단추, 속도 목록 고르기와 목록 밖 속도 표시,
+단추 초점에서의 재생 키, 재생 메뉴의 하이라이트·구간 항목, 속도 하위 메뉴 고르기와 목록 밖 속도 표시,
 재생 메뉴 '설정'(창 모드·전체 화면), 전체 화면 조작 줄의 '목록으로'·'전체 화면 끄기', 키 안내 마우스 닫기,
 전체 화면 모아보기의 ⇤ ⇥ ↻ 반복·⏮ ⏭ 단추 클릭을 확인한다.
 실창에서는 화면 캡처를 하지 않는다. 데이터는 worktree 밖 임시 폴더에 만들고 지운다.
@@ -36,8 +37,8 @@ parser.add_argument('--trace-focus', action='store_true',
 args = parser.parse_args()
 os.environ['QT_QPA_PLATFORM'] = 'offscreen' if args.offscreen else 'windows'
 
-from PySide6.QtCore import QEventLoop, QPoint, QTimer
-from PySide6.QtGui import QCursor, QFontDatabase, QGuiApplication, QPainter
+from PySide6.QtCore import QEventLoop, QPoint, Qt, QTimer
+from PySide6.QtGui import QCursor, QFontDatabase, QGuiApplication, QPainter, QPixmap
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 
@@ -46,6 +47,7 @@ from my_video_manager.core import AppCore, Command, CommandType, MediaInfo
 from my_video_manager.random_continuous_play import RandomPlayScope
 from my_video_manager.subtitles import TranscriberResult, TranscriptSegment
 from my_video_manager.translation import TranslatedLine
+from my_video_manager.playback_page import tool_button_menu_point
 from my_video_manager.ui import MainWindow
 
 
@@ -162,7 +164,7 @@ def offscreen(app, directory, result):
     page = window.playback_page
 
     def check(name, language, compact=()):
-        """compact는 이 상태에서 짧게 줄어야 하는 단추. 줄이는 순서(하이라이트·속도 먼저)를 지켜야 한다."""
+        """compact는 이 상태에서 짧게 줄어야 하는 단추. 줄이는 순서(음량 먼저)를 지켜야 한다."""
         settle()
         # 위치 갱신(0.1초)이 의도한 상태를 되돌렸으면 여기서 실패한다.
         assert page._subtitle_language[0] == language, (name, page._subtitle_language)
@@ -195,19 +197,19 @@ def offscreen(app, directory, result):
 
     window.core.toggle_subtitle_language()
     assert core.playback_subtitle_language == 'original'
-    # 조작 줄은 창 모드에서도 영상 위에 뜨므로 폭은 영상 폭이다. 하이라이트 패널이 열려 있으면 그만큼 좁아져
-    # 1100 폭에서는 아이콘만 남는 단추가 늘어난다(이름은 툴팁·접근성 이름에 그대로 있다).
+    # 조작 줄은 창 모드에서도 영상 위에 뜨므로 폭은 영상 폭이다. 하이라이트 패널이 열려 있어 그만큼 좁아져도
+    # 대사·하이라이트·무작위·속도를 재생 메뉴로 옮긴 뒤로는 줄이지 않고 들어간다.
     assert page.highlights_panel.isVisible()
-    check('plain-highlights-open', '원어 자막', compact=(page.point_button, page.range_button, page.line_repeat_button,
-                                                         page.speed_button, page.volume_button))
+    check('plain-highlights-open', '원어 자막')
     # 아래 창 모드 기준은 패널을 접어 영상이 창 폭 전체를 쓸 때다.
     page.toggle_highlights()
     assert not page.highlights_panel.isVisible()
     # 자막 단추 셋을 메뉴 하나로 묶은 뒤로 1100 폭 일반 줄은 줄이지 않아도 들어간다.
     check('plain', '원어 자막')
     volume_popup(window, page, result)
+    playback_menu(window, page, result)
     # 열린 구간('구간 끝내기')·목록 밖 긴 속도·자막 꺼짐·일시정지와 다듬은 자막이 함께 보이는 가장 넓은 창 모드 줄.
-    # 1100 폭에서는 하이라이트 단추가 아이콘만 남아야 들어간다.
+    # 1100 폭에서도 줄이지 않고 들어간다.
     window.core.toggle_subtitle_language()
     assert core.playback_subtitle_language == 'translated'
     core.playback.report(10)
@@ -215,21 +217,22 @@ def offscreen(app, directory, result):
     window.player.options = (99.75, False)
     window.player.paused = True
     window.sync_position()
-    check('widest', '다듬은 자막', compact=(page.point_button, page.range_button))
+    check('widest', '다듬은 자막')
     assert page.open_range_label.isVisible() and page.pause_button.icon_name == 'play'
     assert page.range_button.isChecked() and page.range_button.accessibleName() == '구간 하이라이트 끝내기'
     assert page.range_button.label == '구간 끝내기' and page.range_button.icon_name == 'brackets'
     assert page.subtitles_button.label == '자막 꺼짐' and page.speed_button.label == '속도 99.75×'
     # 전체 화면 줄에는 '목록으로'와 '전체 화면 끄기'가 더해진다. 최소 창 폭(1100)의 화면에서 그 구성을 잰다.
     fullscreen_bar(page, True)
-    check('fullscreen-widest-1100', '다듬은 자막', compact=(page.point_button, page.range_button, page.speed_button))
+    check('fullscreen-widest-1100', '다듬은 자막')
     assert page.position_label.text().startswith('00:00:10<') and '/ 00:02:00<' in page.position_label.text()
     fullscreen_bar(page, False)
     random_scope(window, page, check)
-    # 1100보다 좁은 창에서는 하이라이트에 이어 대사 반복 단추가 아이콘만 남는다. 속도 단추는 이름까지 그대로 들어간다.
+    # 1100보다 좁은 창에서도 줄이지 않고 들어간다. 속도는 재생 메뉴의 하위 메뉴 이름에 보인다.
     window.resize(1040, 720)
-    check('narrow', '다듬은 자막', compact=(page.point_button, page.range_button, page.line_repeat_button))
-    assert page.speed_button.text() == '속도 99.75×' and page.line_repeat_button.text() == ''
+    check('narrow', '다듬은 자막')
+    page.update_menu_actions()
+    assert page.speed_menu.title() == '재생 속도 99.75×', page.speed_menu.title()
     window.resize(1100, 720)
     page.key_guide_action.trigger()
     settle()
@@ -266,13 +269,50 @@ def volume_popup(window, page, result):
     result['images'].append(str(image))
 
 
+def playback_menu(window, page, result):
+    """조작 줄에서 옮긴 대사·하이라이트·무작위·속도 항목이 든 재생 메뉴와 속도 하위 메뉴를 열어 찍는다. 화면 안에 들어가야 한다."""
+    page.reveal_bar()
+    menu = page.menu
+    # 마우스로 메뉴 단추를 누를 때와 같은 자리(단추 아래, 자리가 없으면 위)에 연다.
+    page.update_menu_actions()
+    menu.popup(tool_button_menu_point(page.menu_button, menu))
+    settle()
+    names = [action.text().split('\t')[0] for action in menu.actions() if action.isVisible()]
+    assert names.index('이전 대사') < names.index('지점 하이라이트 추가') < names.index('무작위 이어 재생'), names
+    menu.setActiveAction(page.speed_action)
+    QTest.keyClick(menu, Qt.Key.Key_Right)  # 속도 하위 메뉴
+    settle()
+    assert page.speed_menu.isVisible()
+    screen = window.screen().availableGeometry()
+    assert screen.contains(menu.geometry()) and screen.contains(page.speed_menu.geometry())
+    # 메뉴가 창 아래로 나갈 수 있어 창과 두 메뉴를 모두 담는 크기에 겹쳐 그린다.
+    area = window.frameGeometry().united(menu.geometry()).united(page.speed_menu.geometry())
+    shot = QPixmap(area.size())
+    shot.fill(Qt.GlobalColor.black)
+    painter = QPainter(shot)
+    painter.drawPixmap(window.geometry().topLeft() - area.topLeft(), window.grab())
+    for popup in (menu, page.speed_menu):
+        painter.drawPixmap(popup.pos() - area.topLeft(), popup.grab())
+    painter.end()
+    image = args.output / 'playback-menu.png'
+    assert shot.save(str(image))
+    page.speed_menu.close()
+    menu.close()
+    settle()
+    result['passed'].append('playback-menu')
+    result['images'].append(str(image))
+
+
 def random_scope(window, page, check):
     """무작위 이어 재생을 켜고 가장 긴 범위 이름(긴 태그 이름 + 외 n)을 보인 가장 넓은 줄. 끝나면 끈다."""
     core = window.core
-    assert page.random_button.isVisible() and not page.random_scope_button.isVisible()
-    page.random_button.click()
+    # 무작위 단추는 조작 줄에서 빠져 숨은 채 상태만 든다. 재생 메뉴 항목이 그 상태를 따른다.
+    assert not page.random_button.isHidden() and page.random_scope_button.isHidden()
+    page.button_actions[page.random_button].trigger()
     assert core.random_continuous_enabled and page.random_button.isChecked()
-    assert core.random_continuous_scope.kind == 'list' and page.random_scope_button.isVisible()
+    assert core.random_continuous_scope.kind == 'list' and not page.random_scope_button.isHidden()
+    page.update_menu_actions()
+    assert page.button_actions[page.random_scope_button].isVisible()
     # 직접 고른 재생은 라이브러리 현재 결과에서 시작한다.
     assert page.random_scope_button.label == '현재 결과 2편', page.random_scope_button.label
     video_ids = tuple(video.id for video in core.videos())
@@ -281,13 +321,12 @@ def random_scope(window, page, check):
     core.set_random_continuous_scope(RandomPlayScope('tags', tag_ids=tuple(tag.id for tag in tags)))
     window.sync_position()
     assert page.random_scope_button.label == '태그: 아주긴태그이름… 외 99', page.random_scope_button.label
-    check('random-widest', '다듬은 자막', compact=(page.point_button, page.range_button))
+    check('random-widest', '다듬은 자막')
     fullscreen_bar(page, True)
-    check('random-fullscreen-widest-1100', '다듬은 자막',
-          compact=(page.point_button, page.range_button, page.speed_button, page.random_scope_button))
+    check('random-fullscreen-widest-1100', '다듬은 자막')
     fullscreen_bar(page, False)
-    page.random_button.click()
-    assert not core.random_continuous_enabled and not page.random_scope_button.isVisible()
+    page.button_actions[page.random_button].trigger()
+    assert not core.random_continuous_enabled and page.random_scope_button.isHidden()
 
 
 def fullscreen_bar(page, enabled):
@@ -306,7 +345,7 @@ def reel(window, page, check):
     core.execute_highlight_command(Command(CommandType.POINT_HIGHLIGHT))
     window.reel.start()
     assert core.reel_playback is not None and all(button.isVisible() for button in page.reel_buttons)
-    assert not page.random_button.isVisible() and not page.random_scope_button.isVisible()
+    assert page.random_button.isHidden() and page.random_scope_button.isHidden()
     # 열린 구간('구간 끝내기')·목록 밖 긴 속도·자막 꺼짐·일시정지·다듬은 자막에 반복 켜짐까지 함께 보이는 줄.
     # 한국어 영상은 다듬은 자막으로 시작한다.
     assert core.playback_subtitle_language == 'translated'
@@ -318,20 +357,19 @@ def reel(window, page, check):
     window.sync_position()
     assert core.reel_repeat and page.reel_repeat_button.isChecked()
     assert page.reel_repeat_button.label == '반복 켜짐'
-    # 1100 폭에서는 하이라이트 단추만 아이콘으로 남기면 속도·반복·열린 구간 표시는 그대로 들어간다.
-    check('reel-widest', '다듬은 자막', compact=(page.point_button, page.range_button))
+    # 1100 폭에서 반복·열린 구간 표시까지 줄이지 않고 들어간다.
+    check('reel-widest', '다듬은 자막')
     assert page.open_range_label.text() == '구간 시작 00:00:11' and page.reel_repeat_button.icon_name == 'repeat'
     # 전체 화면 줄에는 '모아보기 목록'과 '전체 화면 끄기'가 더해진다. 최소 창 폭(1100)과 흔한 가장 작은 화면 폭(1280)의
-    # 화면에서 그 구성을 잰다. 1100에서는 하이라이트·속도·음량·반복 단추만 아이콘으로 남기면 간격은 좁히지 않아도 들어간다.
+    # 화면에서 그 구성을 잰다. 두 폭 모두 줄이지 않고 들어간다.
     fullscreen_bar(page, True)
-    check('reel-fullscreen-bar-1100', '다듬은 자막', compact=(page.point_button, page.range_button, page.speed_button,
-                                                         page.volume_button, page.reel_repeat_button))
+    check('reel-fullscreen-bar-1100', '다듬은 자막')
     assert page.controls.layout().spacing() == 8
     assert page.position_label.text().startswith('00:00:11<') and '/ 00:02:00<' in page.position_label.text()
     assert page.list_button.text() == '모아보기 목록' and page.list_button.toolTip() == '모아보기 목록 · Esc'
     assert page.list_button.accessibleName() == '모아보기 목록'
     window.resize(1280, 720)
-    check('reel-fullscreen-bar-1280', '다듬은 자막', compact=(page.point_button, page.range_button))
+    check('reel-fullscreen-bar-1280', '다듬은 자막')
     fullscreen_bar(page, False)
     window.resize(1100, 720)
     window.end_playback()
@@ -441,32 +479,49 @@ def real(app, directory, result):
               f' qtFocusWindow={QGuiApplication.focusWindow()!r} qtFocusWidget={QApplication.focusWidget()!r}'
               f' state={QGuiApplication.applicationState()}', flush=True)
 
-    def choose(button, menu, text):
-        """단추로 연 메뉴에서 항목을 Windows 마우스로 고른다.
+    def choose(button, menu, text, *submenu):
+        """단추로 연 메뉴에서 항목을 Windows 마우스로 고른다. submenu(하위 메뉴, 항목)를 주면 이어서 고른다.
 
         InstantPopup 메뉴는 exec 안에서 열려 click()의 대기가 메뉴가 닫힐 때까지 끝나지 않으므로,
         메뉴가 보이면 타이머에서 항목을 누른다.
         """
-        def run():
-            if not menu.isVisible():
-                return
-            timer.stop()
-            if menu is page.speed_menu:
-                probe('menu-open')
-            item = next(action for action in menu.actions() if action.text() == text)
-            ratio = menu.screen().devicePixelRatio()
-            center = menu.mapToGlobal(menu.actionGeometry(item).center())
-            user32.SetCursorPos(round(center.x() * ratio), round(center.y() * ratio))
-            user32.mouse_event(0x0002, 0, 0, 0, 0)
-            user32.mouse_event(0x0004, 0, 0, 0, 0)
+        timers = []
 
-        timer = QTimer()
-        timer.setInterval(50)
-        timer.timeout.connect(run)
-        timer.start()
-        # 항목 클릭이 빗나가도 검사가 멈추지 않게 닫는다.
-        QTimer.singleShot(8000, lambda: menu.isVisible() and menu.close())
+        def pick(menu, text, rest):
+            def run():
+                if not menu.isVisible():
+                    return
+                timer.stop()
+                if menu is page.speed_menu:
+                    probe('menu-open')
+                item = next(action for action in menu.actions() if action.text() == text)
+                ratio = menu.screen().devicePixelRatio()
+                center = menu.mapToGlobal(menu.actionGeometry(item).center())
+                user32.SetCursorPos(round(center.x() * ratio), round(center.y() * ratio))
+                user32.mouse_event(0x0002, 0, 0, 0, 0)
+                user32.mouse_event(0x0004, 0, 0, 0, 0)
+                if rest:
+                    pick(*rest[:2], rest[2:])
+
+            timer = QTimer()
+            timer.setInterval(50)
+            timer.timeout.connect(run)
+            timer.start()
+            timers.append(timer)
+            # 항목 클릭이 빗나가도 검사가 멈추지 않게 닫는다.
+            QTimer.singleShot(8000, lambda: menu.isVisible() and menu.close())
+
+        pick(menu, text, submenu)
         click(button)
+
+    def choose_speed(text):
+        """속도 목록은 재생 메뉴의 하위 메뉴다."""
+        page.update_menu_actions()
+        choose(page.menu_button, page.menu, page.speed_menu.title(), page.speed_menu, text)
+
+    def menu_item(button):
+        page.update_menu_actions()
+        return page.button_actions[button].text()
 
     def when_open(menu, during):
         """키로 연 메뉴는 exec 안에서 열리므로, 메뉴가 보이면 타이머에서 during을 부른다. 돌려준 타이머를 잡아 둔다."""
@@ -542,15 +597,16 @@ def real(app, directory, result):
 
     window.surface.setFocus()
     video_id = core.playback.session.video_id
-    click(page.point_button)
-    wait(lambda: len(core.highlights(video_id)) == 1, '지점 단추로 지점 하이라이트')
-    assert window.surface.hasFocus(), '하이라이트 단추 클릭이 영상 초점을 가져감'
-    click(page.range_button)
-    wait(lambda: core.open_highlight_start is not None, '구간 단추로 구간 시작')
+    # 하이라이트 단추는 재생 메뉴 항목으로 옮겼다.
+    choose(page.menu_button, page.menu, menu_item(page.point_button))
+    wait(lambda: len(core.highlights(video_id)) == 1, '재생 메뉴로 지점 하이라이트')
+    assert window.surface.hasFocus(), '하이라이트 메뉴 항목이 영상 초점을 가져감'
+    choose(page.menu_button, page.menu, menu_item(page.range_button))
+    wait(lambda: core.open_highlight_start is not None, '재생 메뉴로 구간 시작')
     assert page.range_button.isChecked() and page.range_button.label == '구간 끝내기'
     settle(1200)
-    click(page.range_button)
-    wait(lambda: core.open_highlight_start is None, '구간 단추로 구간 끝내기')
+    choose(page.menu_button, page.menu, menu_item(page.range_button))
+    wait(lambda: core.open_highlight_start is None, '재생 메뉴로 구간 끝내기')
     assert any(h.end is not None for h in core.highlights(video_id)), '구간 하이라이트 없음'
     assert not page.range_button.isChecked() and page.range_button.label == '구간 시작'
     passed('highlight-buttons-click')
@@ -560,7 +616,7 @@ def real(app, directory, result):
         page.speed_menu.aboutToHide.connect(lambda: probe('aboutToHide'))
     try:
         probe('before')
-        choose(page.speed_button, page.speed_menu, '1.5×')
+        choose_speed('1.5×')
         probe('after')
         if args.trace_focus:
             settle(500)
@@ -571,7 +627,7 @@ def real(app, directory, result):
             press(0x26, extended=True)  # ↑: 목록 밖 2.25×까지
         wait(lambda: window.player.playback_options()[0] == 2.25, '↑ 키로 2.25×')
         wait(lambda: page.speed_button.label == '속도 2.25×', '목록 밖 속도 표시')
-        choose(page.speed_button, page.speed_menu, '1×')
+        choose_speed('1×')
         wait(lambda: window.player.playback_options()[0] == 1, '속도 목록에서 1×')
         assert window.surface.hasFocus(), '속도 목록 뒤 영상 초점'
         passed('speed-list-choose')

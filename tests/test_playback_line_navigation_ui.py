@@ -161,10 +161,22 @@ def test_repeat_waits_while_emergency_hide_holds_the_engine(window):
     assert seeks(window) == [(19.8, False)]
 
 
-def test_fullscreen_bar_shows_the_line_buttons(window):
+def test_playback_menu_offers_the_line_commands_with_their_keys(window):
+    # 대사 이동·반복은 조작 줄이 아니라 재생 메뉴에 있다. 메뉴 항목은 단추와 같은 상태·키를 보이고 같은 명령을 실행한다.
     page = window.playback_page
     key(window, Qt.Key.Key_Apostrophe)
     assert window.isFullScreen()
     page.reveal_bar()
     QApplication.processEvents()
-    assert all(button.isVisible() for button in page.line_buttons)
+    assert not any(button.isVisible() for button in page.line_buttons)
+    page.update_menu_actions()
+    actions = [page.button_actions[button] for button in page.line_buttons]
+    assert all(action.isVisible() and action.isEnabled() for action in actions)
+    assert [action.text().split("\t")[0] for action in actions] == ["이전 대사", "대사 반복", "다음 대사"]
+    repeat = page.button_actions[page.line_repeat_button]
+    assert repeat.isCheckable() and not repeat.isChecked()
+    repeat.trigger()
+    QApplication.processEvents()
+    assert page.line_repeat_button.isChecked()
+    page.update_menu_actions()
+    assert repeat.isChecked()
