@@ -262,7 +262,7 @@ def native_fonts(window):
     wait_for(lambda: playback.title_label.text())
     for name, part in (('title', playback.header), ('bar', playback.bottom_bar), ('highlights', playback.highlights_panel)):
         widgets = part.findChildren(QLabel) + part.findChildren(QAbstractButton)
-        fonts[name] = {actual(widget) for widget in widgets if widget.text() and widget.property('playbackRole') != 'symbol'}
+        fonts[name] = {actual(widget) for widget in widgets if widget.text()}
     return fonts
 
 
@@ -273,18 +273,16 @@ def register_system_font(*names):
 
 
 def test_native_playback_tray_and_alerts_use_bundled_font(window):
-    register_system_font('seguisym.ttf')
     fonts = native_fonts(window)
     assert all(fonts.values()) and fonts == dict.fromkeys(fonts, {BUNDLED}), fonts
     # 제목 굵기(구역 제목 역할)도 번들 글꼴의 해당 굵기 파일로 그린다.
     title = window.playback_page.title_label
     weight = int(type_roles()['section-title']['weight'])
     assert (QFontInfo(title.font()).family(), QFontInfo(title.font()).weight()) == (BUNDLED, weight)
-    # 재생 기호는 컬러 이모지가 아닌 단색 기호 글꼴로 그린다.
-    symbols = [button for button in window.playback_page.findChildren(QToolButton) if button.property('playbackRole') == 'symbol']
-    for button in symbols:
-        button.ensurePolished()
-    assert symbols and {QFontInfo(button.font()).family() for button in symbols} == {'Segoe UI Symbol'}
+    # 재생 단추는 기호 글자 대신 lucide 아이콘으로 그려, 기호 글꼴에 기대지 않는다.
+    page = window.playback_page
+    for button in (page.previous_button, page.pause_button, page.next_button):
+        assert button.text() == '' and not button.icon().isNull(), button.objectName()
 
 
 @pytest.fixture

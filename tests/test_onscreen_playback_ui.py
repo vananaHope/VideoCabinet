@@ -119,7 +119,7 @@ def test_starts_on_and_sends_bands_only_when_the_visible_lines_change(setup):
     window, ids, _ = setup
     play(window, ids['a'])
     player = window.player
-    assert page(window).onscreen_button.isChecked()
+    assert page(window).onscreen_action.isChecked()
     assert events(player) == []  # 아래·위 영역이 모두 있어 받아쓰기 자막은 그대로, 0초에는 줄 없음
     report(window, 11)
     assert events(player) == [('show', (band(BOTTOM, 'Jon show'), band(TOP, 'Sign')))]
@@ -167,27 +167,28 @@ def test_key_and_button_toggle_with_playback_status(setup, method):
         if method == 'key':
             key(window, Qt.Key.Key_BracketRight)
         else:
-            click(page(window).onscreen_button)
+            page(window).onscreen_action.trigger()  # 자막 메뉴의 '화면 번역 자막'
+            QApplication.processEvents()
 
     toggle()
     assert statuses(window) == ['화면 번역 자막 꺼짐']
     assert events(player, start) == [('raise', False), ('clear', None)]
-    assert not page(window).onscreen_button.isChecked()
+    assert not page(window).onscreen_action.isChecked()
     report(window, 21)
     assert events(player, start)[2:] == []  # 꺼진 동안은 보내지 않는다
     toggle()
     assert statuses(window) == ['화면 번역 자막 꺼짐', '화면 번역 자막 켜짐']
     assert events(player, start)[2:] == [('raise', True), ('show', (band(BOTTOM, 'Next'),))]
-    assert page(window).onscreen_button.isChecked()
+    assert page(window).onscreen_action.isChecked()
 
 
 def test_video_without_onscreen_translation_keeps_state_and_shows_notice(setup):
     window, ids, _ = setup
     play(window, ids['c'])
-    button = page(window).onscreen_button
+    button = page(window).onscreen_action
     assert button.isVisible() and button.isEnabled() and not button.isChecked()
     assert NO_ONSCREEN in button.toolTip()
-    for press in (lambda: key(window, Qt.Key.Key_BracketRight), lambda: click(button)):
+    for press in (lambda: key(window, Qt.Key.Key_BracketRight), lambda: (button.trigger(), QApplication.processEvents())):
         window.statusBar().clearMessage()
         press()
         assert statuses(window) == []
@@ -208,12 +209,12 @@ def test_off_state_lasts_across_video_changes_until_leaving_playback(setup):
         window.play_video(ids[name])
         report(window, 11, seeked=True)
         assert events(window.player) == []
-        assert not page(window).onscreen_button.isChecked()
+        assert not page(window).onscreen_action.isChecked()
     window.back_to_list()
     wait_for(lambda: window.core.playback.session is None)
     play(window, ids['b'])
     report(window, 11)
-    assert page(window).onscreen_button.isChecked()
+    assert page(window).onscreen_action.isChecked()
     assert events(window.player) == [('raise', True), ('show', (band(BOTTOM, 'Jon show'),))]
 
 
@@ -251,11 +252,11 @@ def test_translation_completed_while_watching_turns_on_with_status(setup):
     play(window, ids['b'])
     player = window.player
     report(window, 11)
-    assert events(player) == [] and not page(window).onscreen_button.isChecked()
+    assert events(player) == [] and not page(window).onscreen_action.isChecked()
     complete_translation(window)
     assert statuses(window) == ['화면 번역 자막을 켰습니다']
     assert events(player) == [('raise', True), ('show', (band(BOTTOM, 'Jon show'),))]
-    assert page(window).onscreen_button.isChecked()
+    assert page(window).onscreen_action.isChecked()
 
 
 def test_translation_completed_after_user_turned_off_stays_off(setup):
@@ -292,7 +293,7 @@ def test_translation_removed_while_watching_clears_band_at_once(setup):
     start = len(OverlayPlayer.events)
     wait_for(lambda: events(player, start))  # 1초 주기 갱신이 다시 읽는다
     assert events(player, start) == [('raise', False), ('clear', None)]
-    assert not page(window).onscreen_button.isChecked()
+    assert not page(window).onscreen_action.isChecked()
 
 
 def test_emergency_hide_keeps_overlay_and_return_shows_current_lines(setup):
@@ -383,7 +384,7 @@ def test_reel_keeps_state_across_items_and_starts_on_again(setup):
     wait_for(lambda: core.reel_playback is None)
     window.reel.start()
     report(window, 10.5, seeked=True)
-    assert page(window).onscreen_button.isChecked()
+    assert page(window).onscreen_action.isChecked()
     assert events(window.player) == [('show', (band(BOTTOM, 'Jon show'),))]
 
 
@@ -395,7 +396,7 @@ def test_rebound_key_toggles_and_old_key_does_nothing(setup):
     window.refresh_key_help()
     play(window, ids['b'])
     key(window, Qt.Key.Key_BracketRight)
-    assert statuses(window) == [] and page(window).onscreen_button.isChecked()
+    assert statuses(window) == [] and page(window).onscreen_action.isChecked()
     key(window, Qt.Key.Key_K)
-    assert statuses(window) == ['화면 번역 자막 꺼짐'] and not page(window).onscreen_button.isChecked()
-    assert page(window).onscreen_button.toolTip() == '화면 번역 자막 켜기/끄기 · K'
+    assert statuses(window) == ['화면 번역 자막 꺼짐'] and not page(window).onscreen_action.isChecked()
+    assert page(window).onscreen_action.toolTip() == '화면 번역 자막 켜기/끄기 · K'

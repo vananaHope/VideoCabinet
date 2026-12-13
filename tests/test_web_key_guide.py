@@ -318,5 +318,6 @@ def test_playback_key_help_lists_onscreen_translation_toggle_with_current_key(wi
     rebind(window, Command(CommandType.TOGGLE_ONSCREEN_TRANSLATION), ("K",))
     window.refresh_key_help()
     assert "<b>K</b></td><td style='padding-right:16px'>화면 번역 자막 켜기 / 끄기" in page.help_panel.text.text()
-    assert page.onscreen_button.toolTip().endswith("· K")
+    assert page.onscreen_action.toolTip().endswith("· K")
+    assert page.onscreen_action.text() == "화면 번역 자막\tK"
     page.close_help()

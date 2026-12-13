@@ -188,20 +188,20 @@ def offscreen(app, directory, result):
     window.play(video_id)
     at(10)
     first = id(window.player)
-    assert page.onscreen_button.isChecked(), '시작 켬'
+    assert page.onscreen_action.isChecked(), '시작 켬'
     assert log == [[first, 'show', [bottom, top]]], log
     at(10.5, False)
     assert len(log) == 1, '같은 줄 묶음을 다시 보냄'
     at(40)
     assert log[-1] == [first, 'show', [bottom]], '줄 없는 위 영역에 띠'
     result['passed'].append('bands-by-position')
-    assert page.onscreen_button.grab().save(str(args.output / 'onscreen-button-on.png'))
+    assert page.subtitles_button.grab().save(str(args.output / 'onscreen-button-on.png'))
     assert window.grab().save(str(args.output / 'playback-onscreen-on.png'))
-    page.press(page.onscreen_button.command)
+    page.onscreen_action.trigger()
     assert log[-1] == [first, 'clear'] and window.player.statuses[-1] == '화면 번역 자막 꺼짐'
-    assert not page.onscreen_button.isChecked()
-    assert page.onscreen_button.grab().save(str(args.output / 'onscreen-button-off.png'))
-    page.press(page.onscreen_button.command)
+    assert not page.onscreen_action.isChecked()
+    assert page.subtitles_button.grab().save(str(args.output / 'onscreen-button-off.png'))
+    page.onscreen_action.trigger()
     assert log[-1] == [first, 'show', [bottom]] and window.player.statuses[-1] == '화면 번역 자막 켜짐'
     result['passed'].append('button-toggle')
     window.back_to_list()
@@ -330,12 +330,13 @@ def real(app, directory, result):
     window.player.pause()  # 줄이 바뀌지 않게 멈춘다(일시정지 키는 이 검사 대상이 아니다)
     wait(lambda: window.player.paused, '일시정지')
     expect(screenshot('start-on'), 'start-on', bottom='band', top='band')
-    click(page.onscreen_button)
-    wait(lambda: not page.onscreen_button.isChecked(), '단추로 끄기')
-    assert window.surface.hasFocus(), '단추 클릭이 영상 초점을 가져감'
+    # 화면 번역 켜기·끄기는 자막 메뉴 안 항목이다. 메뉴 항목을 고른 것과 같게 동작을 실행한다.
+    page.onscreen_action.trigger()
+    wait(lambda: not page.onscreen_action.isChecked(), '자막 메뉴로 끄기')
+    assert window.surface.hasFocus(), '메뉴 항목이 영상 초점을 가져감'
     expect(screenshot('button-off'), 'button-off', bottom='white', top='white')
     press(0xDD)  # ]: 화면 번역 자막 켜기
-    wait(page.onscreen_button.isChecked, '] 키로 켜기')
+    wait(page.onscreen_action.isChecked, '] 키로 켜기')
     expect(screenshot('key-on'), 'key-on', bottom='band', top='band')
     assert window.player._player.sub_align_y == 'bottom', '위·아래 영역이면 받아쓰기 자막은 그대로'
 
@@ -358,21 +359,21 @@ def real(app, directory, result):
 
     # 끈 채로 목록에 돌아갔다가 다시 틀면 켬으로 시작하고, 띠는 새 엔진의 영역 자리에만 있다.
     press(0xDD)
-    wait(lambda: not page.onscreen_button.isChecked(), '] 키로 끄기')
+    wait(lambda: not page.onscreen_action.isChecked(), '] 키로 끄기')
     old = window.player
     press(0x1B)  # Esc: 목록
     wait(lambda: core.playback.session is None, '목록 복귀')
     wait(lambda: not window.web_host.return_pending and window.pages.currentWidget() is window.web_host, '웹 복귀')
     window.play(video_id)
     wait(lambda: window.player is not None and window.player is not old and core.playback.position > 1, '다시 재생')
-    assert page.onscreen_button.isChecked(), '목록 왕복 뒤 켬으로 시작'
+    assert page.onscreen_action.isChecked(), '목록 왕복 뒤 켬으로 시작'
     window.player.seek_to(10)
     wait(lambda: abs(core.playback.position - 10) < 0.5, '10초로 이동')
     window.player.pause()
     wait(lambda: window.player.paused, '일시정지')
     expect(screenshot('after-list-round-trip'), 'after-list-round-trip', bottom='band', top='band')
     press(0xDD)
-    wait(lambda: not page.onscreen_button.isChecked(), '] 키로 끄기')
+    wait(lambda: not page.onscreen_action.isChecked(), '] 키로 끄기')
     expect(screenshot('after-list-round-trip-off'), 'after-list-round-trip-off', bottom='white', top='white')
 
     # 띠 글자 배치: 짧은 줄·긴 줄·여러 줄·영역 여럿을 어댑터로 직접 그려 찍는다(판정은 띠 자리 화소, 글자는 눈으로).

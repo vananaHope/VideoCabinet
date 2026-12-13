@@ -7,7 +7,7 @@ from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QLineEdit, QVBoxLayout, QWidget
 
 from my_video_manager.highlight_ui import HighlightProgress, progress_time
-from my_video_manager.time_display import timestamp
+from my_video_manager.time_display import clock
 
 
 @pytest.mark.parametrize('x,width,duration,expected', [
@@ -77,7 +77,7 @@ def test_drag_previews_without_repeated_seeks_and_release_clamps(progress, qapp)
     for seconds in (40, 55, 75, 90):
         QTest.mouseMove(progress, QPoint(x_for(progress, seconds), 7))
     QTest.mouseMove(progress, QPoint(progress.width() + 50, 7))
-    assert progress.preview.isVisible() and progress.preview.text == timestamp(120)
+    assert progress.preview.isVisible() and progress.preview.text == clock(120)
     progress.position = 31  # 재생 위치 보고가 와도 드래그 미리보기를 덮지 않는다.
     assert progress.displayed_position == 120
     assert seeks == [30]
@@ -91,7 +91,7 @@ def test_hover_and_click_and_unknown_duration(progress):
     seeks = []
     progress.seek_requested.connect(seeks.append)
     QTest.mouseMove(progress, QPoint(x_for(progress, 60), 7))
-    assert progress.preview.isVisible() and progress.preview.text == timestamp(60)
+    assert progress.preview.isVisible() and progress.preview.text == clock(60)
     QTest.mouseClick(progress, Qt.MouseButton.LeftButton, pos=QPoint(x_for(progress, 60), 7))
     assert seeks == [60]
     progress.duration = 0
@@ -121,11 +121,11 @@ def test_preview_shows_frame_and_time_or_time_only(progress):
     progress.preview_source = previews = Previews()
     QTest.mouseMove(progress, QPoint(x_for(progress, 90), 7))
     preview = progress.preview
-    assert preview.image is not None and preview.text == timestamp(90)
+    assert preview.image is not None and preview.text == clock(90)
     assert preview.width() >= 160 and preview.height() > 90
     assert previews.asked[-1] == pytest.approx(90, abs=0.5)
     QTest.mouseMove(progress, QPoint(x_for(progress, 30), 7))
-    assert preview.isVisible() and preview.image is None and preview.text == timestamp(30)
+    assert preview.isVisible() and preview.image is None and preview.text == clock(30)
     assert preview.height() < 90
 
 
@@ -167,7 +167,7 @@ def test_shown_preview_redraws_when_a_new_frame_arrives(progress):
     pictures['frame'] = QImage(160, 90, QImage.Format.Format_RGB32)
     progress.refresh_preview()
     assert progress.preview.isVisible() and progress.preview.image is not None
-    assert progress.preview.text == timestamp(80)
+    assert progress.preview.text == clock(80)
     progress.hide_preview()
     progress.refresh_preview()
     assert not progress.preview.isVisible()

@@ -76,6 +76,7 @@ def playback_stylesheet():
         font-size: {playback_pixels('typography', 'text-sm')}px; }}
     QLabel {{ background: transparent; }}
     QWidget#playbackHeader, QWidget#playbackBar, QWidget#playbackHighlights {{ background: {c['card']}; }}
+    QWidget#playbackControls {{ background: transparent; }}
     QWidget#playbackHelp, QMessageBox {{ background: {c['popover']}; }}
     QWidget#playbackHeader {{ border-bottom: 1px solid {c['border']}; }}
     QWidget#playbackBar {{ border-top: 1px solid {c['border']}; }}
@@ -89,13 +90,24 @@ def playback_stylesheet():
     /* 1100 폭의 가장 넓은 조작 줄은 글자를 줄이고 간격을 좁혀도 넘치면 단추 안 좌우 여백을 줄인다(fit_controls). */
     QToolButton[tightPadding="true"] {{ padding: {spacing}px {spacing}px; }}
     QPushButton:hover, QToolButton:hover {{ border-color: {c['muted-foreground']}; }}
-    /* 재생 기호(⏮ ⏸ ⏭ 등)가 컬러 이모지로 그려지지 않게 단색 기호 글꼴을 쓴다. */
-    QToolButton[playbackRole="symbol"] {{ font-family: "Segoe UI Symbol";
-        font-size: {playback_pixels('typography', 'text-base')}px; }}
     QPushButton:checked, QToolButton:checked {{ background: {c['accent']}; color: {c['primary-text']}; }}
     /* 누르는 동안은 선택 면(accent)이다. 올림(테두리)·초점(ring 테두리)과 구별된다. */
     QPushButton:pressed, QToolButton:pressed {{ background: {c['accent']}; }}
     QPushButton:focus, QToolButton:focus, QAbstractItemView:focus {{ border: 2px solid {c['ring']}; }}
+    /* 재생 머리글·조작 줄 단추는 테두리 없는 고스트 단추다. 단추 20여 개가 모두 상자로 그려지면 영상보다 틀이 먼저 보인다.
+       쉬는 면은 조작 줄과 같고, 호버는 muted, 켜짐·누름은 accent, 키보드 초점은 ring 테두리다. 묶음은 구분선이 나눈다. */
+    QWidget#playbackHeader QPushButton, QWidget#playbackBar QToolButton {{
+        background: transparent; border: 1px solid transparent; }}
+    QWidget#playbackHeader QPushButton:hover, QWidget#playbackBar QToolButton:hover {{
+        background: {c['muted']}; border-color: transparent; }}
+    QWidget#playbackHeader QPushButton:checked, QWidget#playbackBar QToolButton:checked {{
+        background: {c['accent']}; color: {c['primary-text']}; }}
+    QWidget#playbackHeader QPushButton:pressed, QWidget#playbackBar QToolButton:pressed {{ background: {c['accent']}; }}
+    QWidget#playbackHeader QPushButton:focus, QWidget#playbackBar QToolButton:focus {{
+        border: 2px solid {c['ring']}; }}
+    /* 목록을 여는 단추(속도·음량·메뉴)의 구석 화살표는 그리지 않는다. 단추 글자와 툴팁이 목록을 연다고 알린다. */
+    QWidget#playbackBar QToolButton::menu-indicator {{ image: none; width: 0px; }}
+    QFrame#playbackDivider {{ background: {c['border']}; border: 0; }}
     QListWidget {{ background: {c['card']}; border: 2px solid transparent; outline: none; }}
     QMenu {{ background: {c['popover']}; color: {c['popover-foreground']}; border: 1px solid {c['border']}; }}
     QMenu::item:selected {{ background: {c['accent']}; border-left-color: {c['ring']}; }}

@@ -17,20 +17,25 @@ from PySide6.QtWidgets import (
 from .audio import MAX_VOLUME, MIN_VOLUME
 from .theme import PLAYBACK_COLORS, set_tabular_numbers, set_type_role
 
-# 🔊·🔇 뒤 VS15(︎)는 색 그림 문자 대신 글자 모양으로 그리게 해 다른 단추 글자와 어울리게 한다.
-SPEAKER, MUTED = "🔊︎", "🔇︎"
 NO_AUDIO = "음성 없음"
 
 
 def volume_labels(volume, muted):
-    """(넓을 때 글자, 좁을 때 글자, 접근성 이름).
+    """(넓을 때 글자, 좁을 때 글자, 접근성 이름). 단추 앞의 스피커 모양은 아이콘(volume_icon)이다.
 
     좁을 때는 아이콘만 남긴다. 숫자까지 남기면 1100 폭의 가장 넓은 줄(무작위 범위를 켠 창 모드)이 넘친다.
     지금 음량은 툴팁·접근성 이름과 바꿀 때의 재생 상태 표시로 알 수 있다.
     """
     if muted:
-        return f"{MUTED} 음소거", MUTED, "음량 음소거"
-    return f"{SPEAKER} {volume}%", SPEAKER, f"음량 {volume}%"
+        return "음소거", "", "음량 음소거"
+    return f"{volume}%", "", f"음량 {volume}%"
+
+
+def volume_icon(volume, muted):
+    """음량 단추의 lucide 아이콘 이름. 음소거·0은 x, 절반 아래는 소리 한 줄, 나머지는 두 줄이다."""
+    if muted or volume <= 0:
+        return "volume-x"
+    return "volume-1" if volume < 50 else "volume-2"
 
 
 class AudioPanel(QWidget):

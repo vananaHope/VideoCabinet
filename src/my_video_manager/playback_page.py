@@ -6,23 +6,24 @@ import time
 from types import SimpleNamespace
 
 from PySide6.QtCore import QEvent, QPoint, Qt, QTimer
-from PySide6.QtGui import QCursor
+from PySide6.QtGui import QAction, QCursor
 from PySide6.QtWidgets import (
-    QApplication, QHBoxLayout, QLabel, QMenu, QMessageBox,
+    QApplication, QFrame, QHBoxLayout, QLabel, QMenu, QMessageBox,
     QPushButton, QSizePolicy, QToolButton, QVBoxLayout, QWidget,
 )
 from .audio import next_audio_track
-from .audio_controls import AudioPanel, audio_menu, volume_labels
+from .audio_controls import AudioPanel, audio_menu, volume_icon, volume_labels
 from .core import Command, CommandType
 from .highlight_ui import HighlightProgress, PlaybackHighlights
 from .onscreen_playback import OnScreenTranslationDisplay
-from .time_display import timestamp
+from .playback_icons import ICON_SIZE, icon, icon_size
+from .time_display import clock, timestamp
 from .key_display import display_keys
 from .qt_keys import key_name
 from .playback_help import REEL_MEANINGS, PlaybackHelp
 from .segment_ui import SegmentSkipButton
 from .translation_kind import translation_task
-from .theme import playback_pixels, playback_stylesheet, playback_font, set_tabular_numbers, set_type_role
+from .theme import PLAYBACK_COLORS, playback_pixels, playback_stylesheet, playback_font, set_tabular_numbers, set_type_role
 from .video_click import VideoClick, VideoClickJudge
 
 # 속도 단추 목록. ↑/↓ 키는 이 목록과 관계없이 MIN~MAX_PLAYBACK_SPEED를 0.25씩 움직인다.
@@ -31,6 +32,10 @@ SPEED_CHOICES = (0.5, 0.75, 1, 1.25, 1.5, 1.75, 2)
 CONTROL_SPACING, TIGHT_CONTROL_SPACING = 8, 4
 # 간격까지 좁혀도 넘칠 때 단추 안 좌우 여백을 줄여 단추마다 아끼는 폭(theme의 tightPadding 규칙과 같다).
 TIGHT_PADDING_SAVING = 2 * playback_pixels("layout", "spacing")
+# 묶음 구분선 높이. 단추 글자 높이쯤이라 단추보다 짧아 줄을 나누지 않고 묶음만 가른다.
+DIVIDER_HEIGHT = 16
+# QToolButton이 아이콘과 글자 사이에 두는 간격(QToolButton::sizeHint). 아이콘만 남길 때 아끼는 폭 계산에 쓴다.
+ICON_TEXT_GAP = 4
 # 재생 상태 표시가 영상 위에 머무는 시간(초).
 STATUS_SECONDS = 1.5
 # 화면 번역 자막이 없는 영상에서 켜기/끄기를 누를 때의 안내. 켬·끔은 바뀌지 않아 재생 상태 표시가 아니다.
@@ -60,6 +65,7 @@ class CompactText:
 
     compact = False
     _labels = ("", "")
+    _icon_name = None
 
     @property
     def label(self):
@@ -67,22 +73,51 @@ class CompactText:
         return self._labels[0]
 
     def compact_saving(self):
-        """짧은 글자로 바꾸면 줄어드는 폭. 글자를 바꿔 보지 않고 계산한다."""
+        """짧은 글자로 바꾸면 줄어드는 폭. 글자를 바꿔 보지 않고 계산한다.
+
+        아이콘 단추가 아이콘만 남기면 아이콘과 글자 사이 간격과, QToolButton이 글자 양옆에 더하는 빈칸 폭도 함께 줄어든다
+        (QToolButton::sizeHint). 이것을 빼고 재면 fit_controls가 줄였다 되돌렸다를 되풀이한다.
+        """
         metrics = self.fontMetrics()
-        return max(0, metrics.horizontalAdvance(self._labels[0]) - metrics.horizontalAdvance(self._labels[1]))
+        if self._icon_name and self._labels[0] and not self._labels[1]:
+            # QToolButton::sizeHint와 같은 식으로 잰다(글자 폭은 fontMetrics().size, 반올림까지 같게).
+            text = metrics.size(Qt.TextFlag.TextShowMnemonic, self._labels[0]).width()
+            return text + 2 * metrics.horizontalAdvance(' ') + ICON_TEXT_GAP
+        saving = metrics.horizontalAdvance(self._labels[0]) - metrics.horizontalAdvance(self._labels[1])
+        return max(0, saving)
 
     def set_label(self, text, compact=None):
-        self._labels = (text, compact or text)
+        """compact를 빈 문자열로 주면 좁을 때 아이콘만 남는다(아이콘 단추)."""
+        self._labels = (text, text if compact is None else compact)
         self._show_label()
 
     def set_compact(self, compact):
         self.compact = compact
         self._show_label()
 
+    @property
+    def icon_name(self):
+        """글자 앞 lucide 아이콘 이름(없으면 None)."""
+        return self._icon_name
+
+    def set_icon(self, name):
+        """글자 앞에 lucide 아이콘을 둔다. 글자가 비면(짧은 글자가 빈 문자열이면) 아이콘만 보인다."""
+        if name == self._icon_name:
+            return
+        self._icon_name = name
+        self.setIcon(icon(name))
+        self.setIconSize(icon_size())
+        self._show_label()
+
     def _show_label(self):
         text = self._labels[self.compact]
         if text != self.text():
             self.setText(text)
+        if self._icon_name:
+            style = (Qt.ToolButtonStyle.ToolButtonTextBesideIcon if text
+                     else Qt.ToolButtonStyle.ToolButtonIconOnly)
+            if self.toolButtonStyle() != style:
+                self.setToolButtonStyle(style)
 
 
 class ControlButton(CompactText, QToolButton):
@@ -91,15 +126,28 @@ class ControlButton(CompactText, QToolButton):
     Tab으로만 초점을 받는다.
     """
 
-    def __init__(self, text, name):
+    def __init__(self, text, name, icon_name=None):
         super().__init__()
         self.setFocusPolicy(Qt.FocusPolicy.TabFocus)
         self.setAccessibleName(name)
+        self._labels = (text, text)
+        if icon_name:
+            self.set_icon(icon_name)
         self.set_label(text)
 
 
 class CompactLabel(CompactText, QLabel):
     pass
+
+
+class GroupDivider(QFrame):
+    """조작 줄의 묶음(재생·하이라이트·속도와 음량·자막) 사이 세로 구분선. 넘치면 fit_controls가 먼저 숨긴다."""
+
+    def __init__(self):
+        super().__init__()
+        self.setObjectName("playbackDivider")
+        self.setFixedSize(1, DIVIDER_HEIGHT)
+        self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
 
 
 class VolumeButton(ControlButton):
@@ -130,6 +178,7 @@ class PlaybackPage(QWidget):
         self._help_requested = False
         self._error = ""
         self._details = None
+        self._subtitle_language = ("자막 없음", "없음")
         self._reel = False
         # 음성 트랙 바꾸기가 바꾼 트랙의 재생 상태 표시 문구.
         self._track_status = None
@@ -197,28 +246,35 @@ class PlaybackPage(QWidget):
         self.progress = HighlightProgress()
         self.progress.seek_requested.connect(self.seek)
         self.progress.setFixedHeight(30)
-        # 대사 이동·대사 반복은 진행 막대 오른쪽에 둔다. 가장 넓은 조작 줄(1100 폭 전체 화면의 무작위 범위·모아보기)에는
-        # 더 들어갈 폭이 없고, 진행 막대 옆이면 창 폭과 상관없이 늘 보인다. 대사 줄이 없는 영상에서는 흐리게 두고,
-        # 모아보기에서는 숨긴다(모아보기에는 모아보기 반복이 있다). 반복 켜짐은 눌림으로 보인다.
-        # 기호는 이전·다음 영상(⏮ ⏭)과 헷갈리지 않는 « » ↺를 쓴다.
-        self.line_previous_button = self._command_button("«", "이전 대사", CommandType.PREVIOUS_LINE)
-        self.line_repeat_button = self._command_button("↺ 대사 반복", "대사 반복", CommandType.TOGGLE_LINE_REPEAT)
+        # 대사 이동·대사 반복은 조작 줄에서 재생 단추 다음 묶음이다. 모아보기에서는 숨기고 같은 자리에 모아보기 단추가 온다
+        # (모아보기에는 모아보기 반복이 있다). 대사 줄이 없는 영상에서는 흐리게 둔다. 반복 켜짐은 눌림으로 보인다.
+        # 아이콘은 이전·다음 영상(skip)과 헷갈리지 않는 겹화살표(chevrons)와 한 번 반복(repeat-1)을 쓴다.
+        self.line_previous_button = self._command_button("", "이전 대사", CommandType.PREVIOUS_LINE, "chevrons-left")
+        self.line_repeat_button = self._command_button(
+            "대사 반복", "대사 반복", CommandType.TOGGLE_LINE_REPEAT, "repeat-1")
         self.line_repeat_button.setCheckable(True)
-        self.line_next_button = self._command_button("»", "다음 대사", CommandType.NEXT_LINE)
+        self.line_repeat_button.set_label("대사 반복", "")
+        self.line_next_button = self._command_button("", "다음 대사", CommandType.NEXT_LINE, "chevrons-right")
         self.line_buttons = (self.line_previous_button, self.line_repeat_button, self.line_next_button)
         self._has_lines = False
+        # 지금 시각은 본문색, 전체 길이는 보조 글자색이다. 초까지만 보여 글자가 1초에 한 번만 바뀐다.
+        # 진행 막대 바로 오른쪽에 두어 막대에서 읽은 자리와 시각을 한눈에 맞춰 본다.
+        self.position_label = QLabel()
+        self.position_label.setTextFormat(Qt.TextFormat.RichText)
+        self.position_label.setContentsMargins(CONTROL_SPACING // 2, 0, 0, 0)
+        self._show_clock(0, 0)
+        # 재생 중 계속 바뀌는 숫자의 폭이 달라지면 진행 막대 길이가 흔들린다.
+        set_tabular_numbers(self.position_label)
         progress_row = QHBoxLayout()
         progress_row.setContentsMargins(0, 0, 0, 0)
         progress_row.setSpacing(TIGHT_CONTROL_SPACING)
         progress_row.addWidget(self.progress, 1)
-        for button in self.line_buttons:
-            button.setProperty('playbackRole', 'symbol')
-            # 진행 막대 줄 높이 안에 들어가 조작 줄 전체 높이를 늘리지 않는다.
-            button.setFixedHeight(self.progress.height() - 4)
-            progress_row.addWidget(button, 0, Qt.AlignmentFlag.AlignVCenter)
+        progress_row.addWidget(self.position_label, 0, Qt.AlignmentFlag.AlignVCenter)
         bottom.addLayout(progress_row)
         # 조작 줄이 창 최소 너비를 넓히지 않게 하고, 좁으면 fit_controls가 단추 글자를 줄인다.
         self.controls = QWidget()
+        # 조작 줄 안쪽 묶음은 조작 줄 면(card)을 그대로 보인다. 고스트 단추 뒤로 화면 바탕색 띠가 비치지 않게 한다.
+        self.controls.setObjectName('playbackControls')
         self.controls.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         row = QHBoxLayout(self.controls)
         row.setContentsMargins(0, 0, 0, 0)
@@ -227,15 +283,12 @@ class PlaybackPage(QWidget):
         self.list_button.set_label("목록으로", "목록")
         self.list_button.clicked.connect(window.back_to_list)
         self.list_button.hide()  # 전체 화면에서 머리 줄 대신 쓴다.
-        self.previous_button = self._command_button("⏮", "이전 영상", CommandType.PREVIOUS_VIDEO)
-        self.pause_button = self._command_button("⏸", "일시정지", CommandType.TOGGLE_PAUSE)
-        self.next_button = self._command_button("⏭", "다음 영상", CommandType.NEXT_VIDEO)
-        self.position_label = QLabel("00:00:00.000 / 00:00:00.000")
-        # 재생 중 계속 바뀌는 숫자의 폭이 달라지면 오른쪽 단추가 좌우로 흔들리고, 좁은 창에서는 단추 글자가 줄었다 늘었다 한다.
-        set_tabular_numbers(self.position_label)
+        self.previous_button = self._command_button("", "이전 영상", CommandType.PREVIOUS_VIDEO, "skip-back")
+        self.pause_button = self._command_button("", "일시정지", CommandType.TOGGLE_PAUSE, "pause")
+        self.next_button = self._command_button("", "다음 영상", CommandType.NEXT_VIDEO, "skip-forward")
         # 무작위 이어 재생 켜기/끄기와, 켜져 있을 때 옆에 보이는 범위 이름 단추. 모아보기 중에는 숨긴다.
-        # 🔀 뒤 VS15(︎)는 색 그림 문자 대신 글자 모양으로 그리게 해, 다른 기호 단추처럼 켜짐 색이 보이게 한다.
-        self.random_button = self._command_button("🔀︎", "무작위 이어 재생", CommandType.TOGGLE_RANDOM_CONTINUOUS)
+        self.random_button = self._command_button(
+            "", "무작위 이어 재생", CommandType.TOGGLE_RANDOM_CONTINUOUS, "shuffle")
         self.random_button.setCheckable(True)
         self.random_scope_button = ControlButton("", "무작위 이어 재생 범위")
         self.random_scope_button.setToolTip("무작위 이어 재생 범위 바꾸기")
@@ -244,20 +297,22 @@ class PlaybackPage(QWidget):
         self._random_scope_shown = None
         # 하이라이트 모아보기 중에만 보인다(show_reel).
         self.reel_previous_button = self._command_button(
-            "⇤", REEL_MEANINGS[CommandType.PREVIOUS_HIGHLIGHT], CommandType.PREVIOUS_HIGHLIGHT)
+            "", REEL_MEANINGS[CommandType.PREVIOUS_HIGHLIGHT], CommandType.PREVIOUS_HIGHLIGHT, "chevron-first")
         self.reel_next_button = self._command_button(
-            "⇥", REEL_MEANINGS[CommandType.NEXT_HIGHLIGHT], CommandType.NEXT_HIGHLIGHT)
-        self.reel_repeat_button = self._command_button("↻ 반복 꺼짐", "모아보기 반복", CommandType.TOGGLE_REEL_REPEAT)
+            "", REEL_MEANINGS[CommandType.NEXT_HIGHLIGHT], CommandType.NEXT_HIGHLIGHT, "chevron-last")
+        self.reel_repeat_button = self._command_button(
+            "반복 꺼짐", "모아보기 반복", CommandType.TOGGLE_REEL_REPEAT, "repeat")
         self.reel_repeat_button.setCheckable(True)
-        self.reel_repeat_button.set_label("↻ 반복 꺼짐", "↻")
+        self.reel_repeat_button.set_label("반복 꺼짐", "")
         self.reel_buttons = (self.reel_previous_button, self.reel_next_button, self.reel_repeat_button)
         for button in self.reel_buttons:
             button.hide()
-        self.point_button = self._command_button("◆ 지점", "지점 하이라이트 추가", CommandType.POINT_HIGHLIGHT)
-        self.point_button.set_label("◆ 지점", "◆")
-        self.range_button = self._command_button("【 구간 시작", "구간 하이라이트 시작", CommandType.RANGE_HIGHLIGHT)
+        self.point_button = self._command_button("지점", "지점 하이라이트 추가", CommandType.POINT_HIGHLIGHT, "diamond")
+        self.point_button.set_label("지점", "")
+        self.range_button = self._command_button(
+            "구간 시작", "구간 하이라이트 시작", CommandType.RANGE_HIGHLIGHT, "brackets")
         self.range_button.setCheckable(True)
-        self.range_button.set_label("【 구간 시작", "【")
+        self.range_button.set_label("구간 시작", "")
         self.open_range_label = CompactLabel()
         self.open_range_label.setAccessibleName("열린 구간 시작")
         self.open_range_label.hide()
@@ -273,6 +328,7 @@ class PlaybackPage(QWidget):
         self.speed_button.setMenu(self.speed_menu)
         # 지금 음량(음소거면 음소거 모양)을 보이고, 누르면 음량 팝업을 연다. 휠로도 음량 키와 같은 폭으로 바꾼다.
         self.volume_button = VolumeButton("", "음량", self.wheel_volume)
+        self.volume_button.set_icon("volume-2")
         self.volume_button.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
         set_tabular_numbers(self.volume_button)  # 음량 숫자가 바뀌어도 단추 폭이 흔들리지 않는다.
         self.audio_panel = AudioPanel()
@@ -284,56 +340,68 @@ class PlaybackPage(QWidget):
         self.volume_menu.aboutToShow.connect(self.show_audio_panel)
         self.volume_menu.aboutToHide.connect(lambda: QTimer.singleShot(0, self.focus_content))
         self.volume_button.setMenu(self.volume_menu)
-        self.subtitles_button = self._command_button("자막 켜짐", "자막 표시", CommandType.TOGGLE_SUBTITLES)
+        # 자막 메뉴 단추. 자막 표시·원어/번역 전환·화면 번역을 메뉴 하나에 묶어 조작 줄의 자막 단추 셋을 하나로 줄인다.
+        # 단추에는 지금 보이는 자막 종류(꺼짐이면 '자막 꺼짐')를 보이고, 자막이 보이는 동안은 켜짐 면이다.
+        # 각 항목은 키로도 바로 바꿀 수 있고, 메뉴에는 그 키를 함께 적는다.
+        self.subtitles_button = ControlButton("자막 없음", "자막 메뉴", "captions")
         self.subtitles_button.setCheckable(True)
         self.subtitles_button.setChecked(True)
-        # 화면 번역 자막이 없는 영상에서도 보이고 눌린다(꺼짐 모양, 누르면 안내). 영상마다 조작 줄이 밀리지 않는다.
-        self.onscreen_button = self._command_button(
-            "화면 번역", "화면 번역 자막", CommandType.TOGGLE_ONSCREEN_TRANSLATION)
-        self.onscreen_button.setCheckable(True)
-        # 가장 좁은 줄(1100 폭 전체 화면의 모아보기·무작위 범위)에도 들어가는 한 글자. 툴팁·접근성 이름은 그대로다.
-        self.onscreen_button.set_label("화면 번역", "T")
-        self.subtitle_language_button = self._command_button(
-            "자막 없음", "자막 종류 자막 없음", CommandType.TOGGLE_SUBTITLE_LANGUAGE)
+        self.subtitles_button.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        self.subtitle_menu = QMenu(self.subtitles_button)
+        self.subtitles_action = self._command_action("자막 표시", CommandType.TOGGLE_SUBTITLES)
+        self.subtitles_action.setChecked(True)
+        self.subtitle_language_action = self._command_action("원어 / 번역 자막 전환", CommandType.TOGGLE_SUBTITLE_LANGUAGE)
+        self.subtitle_language_action.setCheckable(False)
+        # 화면 번역 자막이 없는 영상에서도 고를 수 있다(꺼짐 모양, 고르면 안내).
+        self.onscreen_action = self._command_action("화면 번역 자막", CommandType.TOGGLE_ONSCREEN_TRANSLATION)
+        self.subtitle_menu.addAction(self.subtitles_action)
+        self.subtitle_menu.addAction(self.subtitle_language_action)
+        self.subtitle_menu.addSeparator()
+        self.subtitle_menu.addAction(self.onscreen_action)
+        self.subtitle_menu.aboutToHide.connect(lambda: QTimer.singleShot(0, self.focus_content))
+        self.subtitles_button.setMenu(self.subtitle_menu)
         self.subtitle_work_label = QLabel()
         self.subtitle_work_label.setProperty('playbackRole', 'muted')
         set_type_role(self.subtitle_work_label, 'body')
         self.subtitle_work_label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
-        self.key_guide_button = ControlButton("⌨", "키 안내")
-        self.key_guide_button.setCheckable(True)
-        self.key_guide_button.setToolTip("키 안내 · F1")
-        self.key_guide_button.clicked.connect(self.toggle_help)
-        self.fullscreen_button = self._command_button("⛶", "전체 화면", CommandType.TOGGLE_FULLSCREEN)
+        self.fullscreen_button = self._command_button("", "전체 화면", CommandType.TOGGLE_FULLSCREEN, "maximize")
         self.fullscreen_button.setCheckable(True)
-        for button in (self.previous_button, self.pause_button, self.next_button, self.random_button, *self.reel_buttons,
-                       self.point_button, self.range_button, self.key_guide_button, self.fullscreen_button):
-            button.setProperty('playbackRole', 'symbol')
-        for widget in (self.list_button, self.previous_button, self.pause_button, self.next_button,
-                       self.position_label, self.random_button, self.random_scope_button, *self.reel_buttons, self.point_button, self.range_button,
-                       self.open_range_label, self.speed_button, self.volume_button, self.subtitles_button,
-                       self.onscreen_button, self.subtitle_language_button):
+        # 묶음: 재생 | 대사(모아보기에서는 모아보기) | 무작위·하이라이트 | 속도·음량 | 자막. 전체 화면·메뉴는 오른쪽 끝이다.
+        # 키 안내는 F1과 메뉴의 첫 항목으로 연다.
+        self.dividers = tuple(GroupDivider() for _ in range(4))
+        for widget in (self.list_button, self.previous_button, self.pause_button, self.next_button, self.dividers[0],
+                       *self.line_buttons, *self.reel_buttons, self.dividers[1],
+                       self.random_button, self.random_scope_button, self.point_button, self.range_button,
+                       self.open_range_label, self.dividers[2], self.speed_button, self.volume_button, self.dividers[3],
+                       self.subtitles_button):
             row.addWidget(widget)
+        for divider in self.dividers:
+            row.setAlignment(divider, Qt.AlignmentFlag.AlignVCenter)
         row.addWidget(self.subtitle_work_label, 1)
-        row.addWidget(self.key_guide_button)
         row.addWidget(self.fullscreen_button)
         # 단추·Tab 순서와 같다. 이 단추에 초점이 있어도 재생 키는 그대로 동작한다.
         self.control_buttons = (self.list_button, self.previous_button, self.pause_button, self.next_button,
-                                self.random_button, self.random_scope_button, *self.reel_buttons, self.point_button, self.range_button, self.speed_button,
-                                self.volume_button, self.subtitles_button, self.onscreen_button, self.subtitle_language_button,
-                                self.key_guide_button, self.fullscreen_button, *self.line_buttons)
+                                *self.line_buttons, *self.reel_buttons,
+                                self.random_button, self.random_scope_button, self.point_button, self.range_button,
+                                self.speed_button, self.volume_button, self.subtitles_button, self.fullscreen_button)
         # 창이 좁을 때 이 순서대로 짧은 글자로 바꾼다. 하이라이트·속도 단추가 먼저 아이콘·값만 남기고, 다음에 범위 이름을 줄인다.
         # 모아보기 단추가 더해진 가장 넓은 줄은 열린 구간 표시·메뉴 단추와 전체 화면의 목록 단추까지 줄여야 들어간다.
-        self.menu_button = ControlButton("메뉴 ⋯", "재생 작업 메뉴")
-        self.menu_button.set_label("메뉴 ⋯", "⋯")
-        self.compact_order = [self.point_button, self.range_button, self.speed_button, self.volume_button,
+        self.menu_button = ControlButton("메뉴", "재생 작업 메뉴", "ellipsis")
+        self.menu_button.set_label("메뉴", "")
+        self.compact_order = [self.point_button, self.range_button, self.line_repeat_button, self.speed_button,
+                              self.volume_button,
                               self.random_scope_button,
                               self.reel_repeat_button,
-                              self.fullscreen_button, self.subtitle_language_button, self.subtitles_button,
-                              self.onscreen_button, self.open_range_label, self.menu_button, self.list_button]
-        self.menu_button.setToolTip("재생 작업 메뉴 · 키 안내는 F1")
+                              self.fullscreen_button, self.subtitles_button,
+                              self.open_range_label, self.menu_button, self.list_button]
+        self.menu_button.setToolTip("재생 작업 메뉴 · 키 안내 F1")
         self.menu_button.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.menu_button.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
         self.menu = QMenu(self.menu_button)
+        # 키 안내는 F1로도 열고 닫는다. 열려 있는 동안 체크로 보인다.
+        self.key_guide_action = self.menu.addAction("키 안내 · F1", self.toggle_help)
+        self.key_guide_action.setCheckable(True)
+        self.menu.addSeparator()
         for label, callback in (
             ("하이라이트 목록 · 시각·메모 편집", window.show_highlights),
             ("자막 만들기 / 원어 지정", window.subtitles.request),
@@ -392,16 +460,25 @@ class PlaybackPage(QWidget):
         self.details_timer.start()
         window.statusBar().messageChanged.connect(self.show_notice)
         QApplication.instance().installEventFilter(self)
-        # 조작 줄 → 메뉴 → 진행 막대 옆 대사 단추 → 머리 줄 순서다.
-        order = (self.surface, *self.control_buttons[:-len(self.line_buttons)], self.menu_button, *self.line_buttons,
+        # 조작 줄 → 메뉴 → 머리 줄 순서다.
+        order = (self.surface, *self.control_buttons, self.menu_button,
                  self.back_button,
                  self.highlights_button, self.highlights_panel.list, self.surface)
         for first, second in zip(order, order[1:]):
             QWidget.setTabOrder(first, second)
         self.refresh_key_help()
 
-    def _command_button(self, text, name, kind):
-        button = ControlButton(text, name)
+    def _command_action(self, text, kind):
+        """자막 메뉴 항목. 고르면 같은 이름의 키와 같은 명령을 실행한다. 켬·끔 항목은 체크로 상태를 보인다."""
+        action = QAction(text, self)
+        action.setCheckable(True)
+        action.command = Command(kind)
+        action.name = text
+        action.triggered.connect(lambda: self.press(action.command))
+        return action
+
+    def _command_button(self, text, name, kind, icon_name=None):
+        button = ControlButton(text, name, icon_name)
         button.command = Command(kind)
         button.clicked.connect(lambda: self.press(button.command))
         return button
@@ -526,7 +603,8 @@ class PlaybackPage(QWidget):
         if menu is self.menu:
             # 키보드로 여는 재생 메뉴(handle_key)와 같은 기준이다.
             return self.menu_button.mapToGlobal(self.menu_button.rect().topRight())
-        button = {self.speed_menu: self.speed_button, self.volume_menu: self.volume_button}.get(menu)
+        button = {self.speed_menu: self.speed_button, self.volume_menu: self.volume_button,
+                  self.subtitle_menu: self.subtitles_button}.get(menu)
         if button is None:
             return None
         # 복귀 직후에는 창 상태가 바뀐 조작 줄(글자 줄이기·여백)이 아직 다시 맞춰지지 않았을 수 있다. 맞춘 뒤의 자리에 연다.
@@ -536,10 +614,10 @@ class PlaybackPage(QWidget):
         return tool_button_menu_point(button, menu)
 
     def fit_controls(self):
-        """조작 줄이 넘치면 compact_order 순서대로 단추 글자를 짧게 바꾸고, 그래도 넘치면 간격을 좁히고,
-        그래도 넘치면 단추 안 좌우 여백을 줄인다.
+        """조작 줄이 넘치면 compact_order 순서대로 단추 글자를 짧게 바꾸고, 그래도 넘치면 묶음 구분선을 숨기고,
+        그래도 넘치면 간격을 좁히고, 그래도 넘치면 단추 안 좌우 여백을 줄인다.
 
-        결과가 같으면 글자·간격·여백을 건드리지 않으므로, 글자·표시가 바뀔 때마다 불러도 레이아웃 요청이 되풀이되지 않는다.
+        결과가 같으면 글자·구분선·간격·여백을 건드리지 않으므로, 글자·표시가 바뀔 때마다 불러도 레이아웃 요청이 되풀이되지 않는다.
         """
         row = self.controls.layout()
         widgets = [row.itemAt(index).widget() for index in range(row.count())]
@@ -548,18 +626,31 @@ class PlaybackPage(QWidget):
         buttons = [widget for widget in widgets if isinstance(widget, ControlButton)]
         padding_saving = TIGHT_PADDING_SAVING * sum(1 for button in buttons if not button.isHidden())
         tight_now = bool(buttons) and bool(buttons[0].property("tightPadding"))
-        # 지금 줄인 단추와 좁힌 간격·여백을 모두 되돌렸을 때 넘치는 폭에서 시작한다.
+        # 구분선이 모두 차지하는 폭(구분선마다 선 + 기본 간격 하나).
+        divider_space = sum(divider.width() + CONTROL_SPACING for divider in self.dividers)
+        dividers_hidden = self.dividers[0].isHidden()
+        # 지금 줄인 단추와 숨긴 구분선, 좁힌 간격·여백을 모두 되돌렸을 때 넘치는 폭에서 시작한다.
         excess = (row.minimumSize().width() - self.controls.width()
                   + sum(button.compact_saving() for button in self.compact_order
                         if button.compact and not button.isHidden())
                   + (CONTROL_SPACING - row.spacing()) * gaps
+                  + (divider_space if dividers_hidden else 0)
                   + (padding_saving if tight_now else 0))
+        if dividers_hidden:
+            gaps += len(self.dividers)
         for button in self.compact_order:
             saving = 0 if button.isHidden() else button.compact_saving()
             compact = excess > 0 and saving > 0
             if compact:
                 excess -= saving
             button.set_compact(compact)
+        hide_dividers = excess > 0
+        if hide_dividers:
+            excess -= divider_space
+            gaps -= len(self.dividers)
+        if hide_dividers != dividers_hidden:
+            for divider in self.dividers:
+                divider.setHidden(hide_dividers)
         spacing = TIGHT_CONTROL_SPACING if excess > 0 else CONTROL_SPACING
         if excess > 0:
             excess -= (CONTROL_SPACING - TIGHT_CONTROL_SPACING) * gaps
@@ -605,9 +696,11 @@ class PlaybackPage(QWidget):
         self.help_panel.refresh(self.core)
         bindings = {row.command.kind: display_keys(row.keys) for row in self.core.key_bindings()}
         self._keys = bindings
-        for button, name in ((self.pause_button, '재생/일시정지'), (self.subtitles_button, '자막 켜기/끄기'),
+        for button, name in ((self.pause_button, '재생/일시정지'), (self.subtitles_action, '자막 켜기/끄기'),
                              (self.fullscreen_button, '전체 화면 켜기/끄기')):
             button.setToolTip(f'{name} · {bindings[button.command.kind]}')
+        for action in (self.subtitles_action, self.subtitle_language_action, self.onscreen_action):
+            self.show_action_keys(action)
         self.update_reel_buttons()
         # 기본 키가 없는 명령이라 키가 없으면 툴팁은 기능 이름만 보인다.
         self.segment_button.set_keys(bindings[CommandType.SKIP_SEGMENT])
@@ -689,7 +782,7 @@ class PlaybackPage(QWidget):
             self.close_help()
         else:
             self._help_requested = True
-            self.key_guide_button.setChecked(True)
+            self.key_guide_action.setChecked(True)
             self.refresh_key_help()
             self.help_panel.place_over(self.surface)
             self.help_panel.show()
@@ -697,7 +790,7 @@ class PlaybackPage(QWidget):
 
     def close_help(self):
         self._help_requested = False
-        self.key_guide_button.setChecked(False)
+        self.key_guide_action.setChecked(False)
         self.help_panel.hide()
 
     def set_fullscreen(self, enabled):
@@ -705,7 +798,8 @@ class PlaybackPage(QWidget):
         self.header.setVisible(not enabled)
         self.list_button.setVisible(enabled)
         self.fullscreen_button.setChecked(enabled)
-        self.fullscreen_button.set_label("⛶ 전체 화면 끄기" if enabled else "⛶", "⛶")
+        self.fullscreen_button.set_label("전체 화면 끄기" if enabled else "", "")
+        self.fullscreen_button.set_icon("minimize" if enabled else "maximize")
         self.highlights_panel.setVisible(not enabled and self.highlights_expanded)
         self.bar_timer.stop()
         self._float_bar(enabled)
@@ -773,7 +867,7 @@ class PlaybackPage(QWidget):
     def hide_temporary_bar(self):
         if self.fullscreen:
             if (self.progress.dragging or self.menu.isVisible() or self.speed_menu.isVisible()
-                    or self.volume_menu.isVisible()
+                    or self.volume_menu.isVisible() or self.subtitle_menu.isVisible()
                     or self.bottom_bar.isAncestorOf(QApplication.focusWidget())):
                 self.bar_timer.start()
             elif not self._error:
@@ -880,19 +974,39 @@ class PlaybackPage(QWidget):
         self.refresh_highlights()
         self.update_controls()
 
+    def show_action_keys(self, action):
+        """메뉴 항목 오른쪽에 그 명령의 키를 적는다(탭 뒤 글자는 메뉴가 오른쪽 끝에 맞춘다). 키가 없으면 이름만 둔다."""
+        keys = self._keys[action.command.kind]
+        text = action.name if keys == '키 미할당' else f'{action.name}\t{keys}'
+        if action.text() != text:
+            action.setText(text)
+
     def update_subtitle_language_tooltip(self):
         task = translation_task(self._details.spoken_language if self._details else None)
-        self.subtitle_language_button.setToolTip(
-            f'원어 / {task.subtitle_label} 전환 · {self._keys[CommandType.TOGGLE_SUBTITLE_LANGUAGE]}')
+        self.subtitle_language_action.name = f'원어 / {task.subtitle_label} 전환'
+        self.subtitle_language_action.setToolTip(
+            f'{self.subtitle_language_action.name} · {self._keys[CommandType.TOGGLE_SUBTITLE_LANGUAGE]}')
+        self.show_action_keys(self.subtitle_language_action)
 
     def update_onscreen_button(self):
-        """화면 번역 단추는 자막 단추처럼 눌림으로 켬을 보인다. 화면 번역 자막이 없는 영상은 꺼짐 모양이다."""
+        """화면 번역 항목은 체크로 켬을 보인다. 화면 번역 자막이 없는 영상은 꺼짐 모양이다."""
         display = self._onscreen
-        self.onscreen_button.setChecked(display.shown)
-        self.onscreen_button.setAccessibleName("화면 번역 자막 " + ("켜짐" if display.shown else "꺼짐"))
+        self.onscreen_action.setChecked(display.shown)
         keys = self._keys[CommandType.TOGGLE_ONSCREEN_TRANSLATION]
-        self.onscreen_button.setToolTip(f"화면 번역 자막 켜기/끄기 · {keys}" if display.available
+        self.onscreen_action.setToolTip(f"화면 번역 자막 켜기/끄기 · {keys}" if display.available
                                         else f"{NO_ONSCREEN_TRANSLATION} · {keys}")
+        self.update_subtitles_button()
+
+    def update_subtitles_button(self):
+        """자막 메뉴 단추의 글자·켜짐 면·툴팁. 자막을 끄면 '자막 꺼짐', 켜져 있으면 지금 자막 종류를 보인다."""
+        visible = self.subtitles_action.isChecked()
+        label = self._subtitle_language[0] if visible else "자막 꺼짐"
+        self.subtitles_button.set_label(label, "")
+        self.subtitles_button.set_icon("captions" if visible else "captions-off")
+        self.subtitles_button.setChecked(visible)
+        onscreen = "켜짐" if self.onscreen_action.isChecked() else "꺼짐"
+        self.subtitles_button.setAccessibleName(f"자막 메뉴 · {label} · 화면 번역 {onscreen}")
+        self.subtitles_button.setToolTip(f"자막 · {label} · 화면 번역 {onscreen}")
 
     def refresh_onscreen_translation(self):
         """지금 영상의 화면 번역 자막을 다시 읽어 그린다(새 영상, 보는 중 완성·검수·영역 변경).
@@ -967,7 +1081,7 @@ class PlaybackPage(QWidget):
     def update_range_button(self):
         """열린 구간이 있으면 구간 단추가 '구간 끝내기'로 바뀌고 눌린 상태가 된다."""
         opened = self.core.open_highlight_start is not None
-        self.range_button.set_label(*(("】 구간 끝내기", "】") if opened else ("【 구간 시작", "【")))
+        self.range_button.set_label("구간 끝내기" if opened else "구간 시작", "")
         self.range_button.setChecked(opened)
         name = "구간 하이라이트 끝내기" if opened else "구간 하이라이트 시작"
         self.range_button.setAccessibleName(name)
@@ -1013,7 +1127,7 @@ class PlaybackPage(QWidget):
 
     def show_reel_repeat(self, repeat):
         self.reel_repeat_button.setChecked(repeat)
-        self.reel_repeat_button.set_label(f"↻ 반복 {'켜짐' if repeat else '꺼짐'}", "↻")
+        self.reel_repeat_button.set_label(f"반복 {'켜짐' if repeat else '꺼짐'}", "")
 
     def update_controls(self):
         """조작 줄의 재생·자막 상태를 플레이어와 코어에서 읽어 보여 준다."""
@@ -1034,10 +1148,9 @@ class PlaybackPage(QWidget):
         paused = getattr(player, "paused", False)
         self.speed_button.set_label(f"속도 {speed:g}×", f"{speed:g}×")
         self.speed_button.setAccessibleName(f"재생 속도 {speed:g}×")
-        self.pause_button.set_label("▶" if paused else "⏸")
+        self.pause_button.set_icon("play" if paused else "pause")
         self.pause_button.setAccessibleName("재생" if paused else "일시정지")
-        self.subtitles_button.setChecked(visible)
-        self.subtitles_button.set_label("자막 켜짐" if visible else "자막 꺼짐", "자막")
+        self.subtitles_action.setChecked(visible)
         details = self._details
         if details is None:
             return
@@ -1048,9 +1161,10 @@ class PlaybackPage(QWidget):
             language = (task.subtitle_label, task.short_label)
         else:
             language = ("원어 자막", "원어")
-        self.subtitle_language_button.set_label(*language)
-        self.subtitle_language_button.setAccessibleName(f"자막 종류 {language[0]}")
+        self._subtitle_language = language
+        # 원어/번역을 바꿀 자막이 없으면 메뉴 항목을 흐리게 하지 않는다. 고르면 왜 안 되는지 안내가 뜬다.
         self.update_subtitle_language_tooltip()
+        self.update_subtitles_button()
         work = {"queued": "대기", "transcribing": "만드는 중", "translating": "진행 중",
                 "held": "보류", "failed": "실패"}
         labels = []
@@ -1065,6 +1179,7 @@ class PlaybackPage(QWidget):
         audio = self.core.audio
         wide, compact, name = volume_labels(audio.volume, audio.muted)
         self.volume_button.set_label(wide, compact)
+        self.volume_button.set_icon(volume_icon(audio.volume, audio.muted))
         self.volume_button.setAccessibleName(name)
         # 좁은 창에서는 단추에 아이콘만 남으므로 지금 음량은 툴팁 앞에 둔다.
         self.volume_button.setToolTip(f'{name} · {self._volume_keys}')
@@ -1164,8 +1279,8 @@ class PlaybackPage(QWidget):
         self.progress.update()
         if session:
             self.highlights_panel.show_highlights(self.progress.highlights, position, video_id=session.video_id)
-        self.position_label.setText(f"{timestamp(position)} / {timestamp(duration)}")
-        start = timestamp(open_start).split('.')[0] if open_start is not None else ""
+        self._show_clock(position, duration)
+        start = clock(open_start) if open_start is not None else ""
         self.open_range_label.set_label(f"구간 시작 {start}" if start else "", f"【 {start}" if start else "")
         self.open_range_label.setVisible(open_start is not None)
         self.position_label.setToolTip(f"구간 시작 {timestamp(open_start)} · {range_keys}: 끝내기"
@@ -1174,6 +1289,10 @@ class PlaybackPage(QWidget):
         self.draw_onscreen_translation()
         self.update_segment_skip()
         self.update_controls()
+
+    def _show_clock(self, position, duration):
+        muted = PLAYBACK_COLORS['muted-foreground']
+        self.position_label.setText(f"{clock(position)}<span style=\"color: {muted}\"> / {clock(duration)}</span>")
 
     def show_reel(self, current, repeat, keys):
         self._reel = current is not None
