@@ -4,7 +4,7 @@ from time import monotonic
 
 from collections.abc import Callable
 
-from PySide6.QtCore import QEvent, QItemSelectionModel, QPoint, QRect, QSignalBlocker, QSize, Qt, Signal
+from PySide6.QtCore import QEvent, QItemSelectionModel, QPoint, QPointF, QRect, QRectF, QSignalBlocker, QSize, Qt, Signal
 from PySide6.QtGui import QColor, QFontMetrics, QImage, QPainter, QPen
 from PySide6.QtWidgets import (
     QLabel, QListWidget, QListWidgetItem, QVBoxLayout, QWidget,
@@ -13,11 +13,15 @@ from PySide6.QtWidgets import (
 
 from .highlights import nearest_highlight
 from .theme import PLAYBACK_COLORS, playback_font, playback_pixels, set_type_role
-from .time_display import timestamp
+from .time_display import clock, timestamp
 
 
 HIGHLIGHT_FOLLOW_IDLE_SECONDS = 3.0
 PROGRESS_MARGIN = 5
+# 진행 막대(위)와 하이라이트 표시(아래)의 세로 자리. 위젯 높이는 30이다.
+TRACK_TOP, TRACK_HEIGHT = 5, 4
+# 재생 위치 손잡이. 쉴 때 반지름은 막대 좌우 여백과 같아 양 끝에서도 잘리지 않는다.
+KNOB_RADIUS, KNOB_HOVER_RADIUS = PROGRESS_MARGIN, PROGRESS_MARGIN + 1
 
 
 def progress_time(x: float, width: float, duration: float) -> float | None:
@@ -90,6 +94,7 @@ class HighlightProgress(QWidget):
         self._drag_position = None
         self._press_position = None
         self._drag_moved = False
+        self._hovered = False
 
     @property
     def dragging(self):
@@ -109,7 +114,7 @@ class HighlightProgress(QWidget):
         x = max(PROGRESS_MARGIN, min(self.width() - PROGRESS_MARGIN, x))
         self._preview_x = x
         image = self.preview_source(target) if self.preview_source is not None else None
-        self.preview.show_preview(timestamp(target), image)
+        self.preview.show_preview(clock(target), image)
         window = self.window()
         bounds = QRect(window.mapToGlobal(QPoint(0, 0)), window.size())
         anchor = self.mapToGlobal(QPoint(round(x), 0))
@@ -173,16 +178,31 @@ class HighlightProgress(QWidget):
             self.seek_requested.emit(target)
         event.accept()
 
+    def enterEvent(self, event):
+        self._hovered = True
+        self.update()
+        super().enterEvent(event)
+
     def leaveEvent(self, event):
+        self._hovered = False
         if not self.dragging:
             self.hide_preview()
+        self.update()
         super().leaveEvent(event)
 
     def paintEvent(self, event):
         painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.setPen(Qt.PenStyle.NoPen)
         c = PLAYBACK_COLORS
         left, width = PROGRESS_MARGIN, max(1, self.width() - 2 * PROGRESS_MARGIN)
-        painter.fillRect(left, 5, width, 4, QColor(c['border']))
+        track_center = TRACK_TOP + TRACK_HEIGHT / 2
+
+        def bar(start, top, length, height, color):
+            painter.setBrush(QColor(c[color]))
+            painter.drawRoundedRect(QRectF(start, top, length, height), height / 2, height / 2)
+
+        bar(left, TRACK_TOP, width, TRACK_HEIGHT, 'border')
         if self.duration <= 0:
             return
 
@@ -191,18 +211,20 @@ class HighlightProgress(QWidget):
 
         # 위는 진행, 아래는 하이라이트: 짧은 구간도 재생 위치에 가리지 않는다.
         position = self.displayed_position
-        painter.fillRect(left, 5, x(position) - left, 4, QColor(c['ring']))
+        if x(position) > left:
+            bar(left, TRACK_TOP, max(TRACK_HEIGHT, x(position) - left), TRACK_HEIGHT, 'ring')
         for highlight in self.highlights:
             if highlight.end is None:
-                painter.fillRect(x(highlight.start) - 2, 16, 4, 10, QColor(c['highlight']))
+                bar(x(highlight.start) - 2, 16, 4, 10, 'highlight')
             else:
-                painter.fillRect(x(highlight.start), 18,
-                                 max(3, x(highlight.end) - x(highlight.start)), 6, QColor(c['highlight-range']))
+                bar(x(highlight.start), 18, max(3, x(highlight.end) - x(highlight.start)), 6, 'highlight-range')
         if self.open_start is not None:
             start, end = sorted((x(self.open_start), x(position)))
-            painter.fillRect(start, 18, max(3, end - start), 6, QColor(c['highlight-open']))
-        painter.setPen(QPen(QColor(c['foreground']), 2))
-        painter.drawLine(x(position), 2, x(position), 12)
+            bar(start, 18, max(3, end - start), 6, 'highlight-open')
+        # 재생 위치 손잡이. 막대에 마우스를 올리거나 끄는 동안은 커져 잡을 수 있는 곳임을 알린다.
+        radius = KNOB_HOVER_RADIUS if self._hovered or self.dragging else KNOB_RADIUS
+        painter.setBrush(QColor(c['foreground']))
+        painter.drawEllipse(QPointF(x(position), track_center), radius, radius)
 
 
 class _PlaybackHighlightDelegate(QStyledItemDelegate):
@@ -327,8 +349,8 @@ class PlaybackHighlights(QWidget):
             with QSignalBlocker(self.list):
                 self.list.clear()
                 for highlight in highlights:
-                    times = timestamp(highlight.start).split('.')[0]
-                    times += (' – ' + timestamp(highlight.end).split('.')[0]
+                    times = clock(highlight.start)
+                    times += (' – ' + clock(highlight.end)
                               if highlight.end is not None else ' · 지점')
                     note = highlight.note.text if highlight.note else '메모 없음'
                     item = QListWidgetItem(times + '\n' + note)

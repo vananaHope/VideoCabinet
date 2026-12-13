@@ -54,15 +54,21 @@ def test_shared_warning_uses_floating_surface_and_control_boundary(window):
     box.done(0)
 
 
-def test_playback_controls_use_card_surface_input_boundary_and_floating_help(window):
+def test_playback_controls_are_ghost_buttons_on_card_surface_with_floating_help(window):
     play_to_twenty_seconds(window)
     page = window.playback_page
     wait_for(lambda: window.pages.currentWidget() is page)
     bar = page.bottom_bar
     assert pixel(bar, bar.width() // 2, 0) == token('border')
     assert pixel(bar, 1, bar.height() - 2) == token('card')
+    # 조작 줄 단추는 테두리 없는 고스트 단추라 쉴 때 조작 줄 면 그대로이고, 묶음 사이에는 구분선이 있다.
     button = page.menu_button
-    assert pixel(button, button.width() // 2, 0) == token('input')
+    assert pixel(button, button.width() // 2, 0) == token('card')
+    assert pixel(button, 2, button.height() // 2) == token('card')
+    window.resize(3000, 720)  # 줄이 넘치면 구분선을 숨긴다(fit_controls).
+    QApplication.processEvents()
+    divider = page.dividers[0]
+    assert divider.isVisible() and pixel(divider, 0, divider.height() // 2) == token('border')
     checkable = next(b for b in page.findChildren(QToolButton) if b.isCheckable())
     checkable.setChecked(True)
     assert pixel(checkable, checkable.width() // 2, checkable.height() - 3) == token('accent')

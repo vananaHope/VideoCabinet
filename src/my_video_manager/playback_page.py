@@ -8,7 +8,7 @@ from types import SimpleNamespace
 from PySide6.QtCore import QEvent, QPoint, Qt, QTimer
 from PySide6.QtGui import QCursor
 from PySide6.QtWidgets import (
-    QApplication, QHBoxLayout, QLabel, QMenu, QMessageBox,
+    QApplication, QFrame, QHBoxLayout, QLabel, QMenu, QMessageBox,
     QPushButton, QSizePolicy, QToolButton, QVBoxLayout, QWidget,
 )
 from .audio import next_audio_track
@@ -16,13 +16,13 @@ from .audio_controls import AudioPanel, audio_menu, volume_labels
 from .core import Command, CommandType
 from .highlight_ui import HighlightProgress, PlaybackHighlights
 from .onscreen_playback import OnScreenTranslationDisplay
-from .time_display import timestamp
+from .time_display import clock, timestamp
 from .key_display import display_keys
 from .qt_keys import key_name
 from .playback_help import REEL_MEANINGS, PlaybackHelp
 from .segment_ui import SegmentSkipButton
 from .translation_kind import translation_task
-from .theme import playback_pixels, playback_stylesheet, playback_font, set_tabular_numbers, set_type_role
+from .theme import PLAYBACK_COLORS, playback_pixels, playback_stylesheet, playback_font, set_tabular_numbers, set_type_role
 from .video_click import VideoClick, VideoClickJudge
 
 # 속도 단추 목록. ↑/↓ 키는 이 목록과 관계없이 MIN~MAX_PLAYBACK_SPEED를 0.25씩 움직인다.
@@ -31,6 +31,8 @@ SPEED_CHOICES = (0.5, 0.75, 1, 1.25, 1.5, 1.75, 2)
 CONTROL_SPACING, TIGHT_CONTROL_SPACING = 8, 4
 # 간격까지 좁혀도 넘칠 때 단추 안 좌우 여백을 줄여 단추마다 아끼는 폭(theme의 tightPadding 규칙과 같다).
 TIGHT_PADDING_SAVING = 2 * playback_pixels("layout", "spacing")
+# 묶음 구분선 높이. 단추 글자 높이쯤이라 단추보다 짧아 줄을 나누지 않고 묶음만 가른다.
+DIVIDER_HEIGHT = 16
 # 재생 상태 표시가 영상 위에 머무는 시간(초).
 STATUS_SECONDS = 1.5
 # 화면 번역 자막이 없는 영상에서 켜기/끄기를 누를 때의 안내. 켬·끔은 바뀌지 않아 재생 상태 표시가 아니다.
@@ -100,6 +102,16 @@ class ControlButton(CompactText, QToolButton):
 
 class CompactLabel(CompactText, QLabel):
     pass
+
+
+class GroupDivider(QFrame):
+    """조작 줄의 묶음(재생·하이라이트·속도와 음량·자막) 사이 세로 구분선. 넘치면 fit_controls가 먼저 숨긴다."""
+
+    def __init__(self):
+        super().__init__()
+        self.setObjectName("playbackDivider")
+        self.setFixedSize(1, DIVIDER_HEIGHT)
+        self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
 
 
 class VolumeButton(ControlButton):
@@ -230,7 +242,11 @@ class PlaybackPage(QWidget):
         self.previous_button = self._command_button("⏮", "이전 영상", CommandType.PREVIOUS_VIDEO)
         self.pause_button = self._command_button("⏸", "일시정지", CommandType.TOGGLE_PAUSE)
         self.next_button = self._command_button("⏭", "다음 영상", CommandType.NEXT_VIDEO)
-        self.position_label = QLabel("00:00:00.000 / 00:00:00.000")
+        # 지금 시각은 본문색, 전체 길이는 보조 글자색이다. 초까지만 보여 글자가 1초에 한 번만 바뀐다.
+        self.position_label = QLabel()
+        self.position_label.setTextFormat(Qt.TextFormat.RichText)
+        self.position_label.setContentsMargins(CONTROL_SPACING // 2, 0, 0, 0)
+        self._show_clock(0, 0)
         # 재생 중 계속 바뀌는 숫자의 폭이 달라지면 오른쪽 단추가 좌우로 흔들리고, 좁은 창에서는 단추 글자가 줄었다 늘었다 한다.
         set_tabular_numbers(self.position_label)
         # 무작위 이어 재생 켜기/끄기와, 켜져 있을 때 옆에 보이는 범위 이름 단추. 모아보기 중에는 숨긴다.
@@ -308,11 +324,16 @@ class PlaybackPage(QWidget):
         for button in (self.previous_button, self.pause_button, self.next_button, self.random_button, *self.reel_buttons,
                        self.point_button, self.range_button, self.key_guide_button, self.fullscreen_button):
             button.setProperty('playbackRole', 'symbol')
+        # 묶음: 재생·시각 | 무작위·모아보기·하이라이트 | 속도·음량 | 자막. 키 안내·전체 화면·메뉴는 오른쪽 끝이다.
+        self.dividers = tuple(GroupDivider() for _ in range(3))
         for widget in (self.list_button, self.previous_button, self.pause_button, self.next_button,
-                       self.position_label, self.random_button, self.random_scope_button, *self.reel_buttons, self.point_button, self.range_button,
-                       self.open_range_label, self.speed_button, self.volume_button, self.subtitles_button,
-                       self.onscreen_button, self.subtitle_language_button):
+                       self.position_label, self.dividers[0],
+                       self.random_button, self.random_scope_button, *self.reel_buttons, self.point_button, self.range_button,
+                       self.open_range_label, self.dividers[1], self.speed_button, self.volume_button, self.dividers[2],
+                       self.subtitles_button, self.onscreen_button, self.subtitle_language_button):
             row.addWidget(widget)
+        for divider in self.dividers:
+            row.setAlignment(divider, Qt.AlignmentFlag.AlignVCenter)
         row.addWidget(self.subtitle_work_label, 1)
         row.addWidget(self.key_guide_button)
         row.addWidget(self.fullscreen_button)
@@ -536,10 +557,10 @@ class PlaybackPage(QWidget):
         return tool_button_menu_point(button, menu)
 
     def fit_controls(self):
-        """조작 줄이 넘치면 compact_order 순서대로 단추 글자를 짧게 바꾸고, 그래도 넘치면 간격을 좁히고,
-        그래도 넘치면 단추 안 좌우 여백을 줄인다.
+        """조작 줄이 넘치면 compact_order 순서대로 단추 글자를 짧게 바꾸고, 그래도 넘치면 묶음 구분선을 숨기고,
+        그래도 넘치면 간격을 좁히고, 그래도 넘치면 단추 안 좌우 여백을 줄인다.
 
-        결과가 같으면 글자·간격·여백을 건드리지 않으므로, 글자·표시가 바뀔 때마다 불러도 레이아웃 요청이 되풀이되지 않는다.
+        결과가 같으면 글자·구분선·간격·여백을 건드리지 않으므로, 글자·표시가 바뀔 때마다 불러도 레이아웃 요청이 되풀이되지 않는다.
         """
         row = self.controls.layout()
         widgets = [row.itemAt(index).widget() for index in range(row.count())]
@@ -548,18 +569,31 @@ class PlaybackPage(QWidget):
         buttons = [widget for widget in widgets if isinstance(widget, ControlButton)]
         padding_saving = TIGHT_PADDING_SAVING * sum(1 for button in buttons if not button.isHidden())
         tight_now = bool(buttons) and bool(buttons[0].property("tightPadding"))
-        # 지금 줄인 단추와 좁힌 간격·여백을 모두 되돌렸을 때 넘치는 폭에서 시작한다.
+        # 구분선이 모두 차지하는 폭(구분선마다 선 + 기본 간격 하나).
+        divider_space = sum(divider.width() + CONTROL_SPACING for divider in self.dividers)
+        dividers_hidden = self.dividers[0].isHidden()
+        # 지금 줄인 단추와 숨긴 구분선, 좁힌 간격·여백을 모두 되돌렸을 때 넘치는 폭에서 시작한다.
         excess = (row.minimumSize().width() - self.controls.width()
                   + sum(button.compact_saving() for button in self.compact_order
                         if button.compact and not button.isHidden())
                   + (CONTROL_SPACING - row.spacing()) * gaps
+                  + (divider_space if dividers_hidden else 0)
                   + (padding_saving if tight_now else 0))
+        if dividers_hidden:
+            gaps += len(self.dividers)
         for button in self.compact_order:
             saving = 0 if button.isHidden() else button.compact_saving()
             compact = excess > 0 and saving > 0
             if compact:
                 excess -= saving
             button.set_compact(compact)
+        hide_dividers = excess > 0
+        if hide_dividers:
+            excess -= divider_space
+            gaps -= len(self.dividers)
+        if hide_dividers != dividers_hidden:
+            for divider in self.dividers:
+                divider.setHidden(hide_dividers)
         spacing = TIGHT_CONTROL_SPACING if excess > 0 else CONTROL_SPACING
         if excess > 0:
             excess -= (CONTROL_SPACING - TIGHT_CONTROL_SPACING) * gaps
@@ -1164,8 +1198,8 @@ class PlaybackPage(QWidget):
         self.progress.update()
         if session:
             self.highlights_panel.show_highlights(self.progress.highlights, position, video_id=session.video_id)
-        self.position_label.setText(f"{timestamp(position)} / {timestamp(duration)}")
-        start = timestamp(open_start).split('.')[0] if open_start is not None else ""
+        self._show_clock(position, duration)
+        start = clock(open_start) if open_start is not None else ""
         self.open_range_label.set_label(f"구간 시작 {start}" if start else "", f"【 {start}" if start else "")
         self.open_range_label.setVisible(open_start is not None)
         self.position_label.setToolTip(f"구간 시작 {timestamp(open_start)} · {range_keys}: 끝내기"
@@ -1174,6 +1208,10 @@ class PlaybackPage(QWidget):
         self.draw_onscreen_translation()
         self.update_segment_skip()
         self.update_controls()
+
+    def _show_clock(self, position, duration):
+        muted = PLAYBACK_COLORS['muted-foreground']
+        self.position_label.setText(f"{clock(position)}<span style=\"color: {muted}\"> / {clock(duration)}</span>")
 
     def show_reel(self, current, repeat, keys):
         self._reel = current is not None

@@ -308,6 +308,16 @@ def test_position_text_does_not_shift_controls_while_time_advances(window):
     assert len(layouts) == 1
 
 
+def test_position_shows_whole_seconds_with_duration(window):
+    # 조작 줄 시각은 초까지만 보인다. 밀리초가 없어 재생 중 글자는 1초에 한 번만 바뀐다.
+    page = window.playback_page
+    window.core.playback.report(65.432)
+    window.sync_position()
+    QApplication.processEvents()
+    text = page.position_label.text()
+    assert text.startswith("00:01:05<") and "/ 00:02:00<" in text and "." not in text.split("<")[0]
+
+
 def test_general_notice_expires_and_does_not_change_fullscreen_bar(window):
     page = window.playback_page
     window.statusBar().showMessage("자막 대기열에 추가했습니다")
@@ -536,7 +546,7 @@ def test_progress_click_keeps_focus_and_fullscreen_drag_keeps_bar(window, fullsc
 @pytest.mark.parametrize('fullscreen', [False, True])
 def test_progress_hover_through_window_input_after_click(window, fullscreen):
     from my_video_manager.highlight_ui import progress_time
-    from my_video_manager.time_display import timestamp
+    from my_video_manager.time_display import clock
 
     page = window.playback_page
     if fullscreen:
@@ -549,7 +559,7 @@ def test_progress_hover_through_window_input_after_click(window, fullscreen):
     # QWidget 오버로드의 OS 커서 이동에 기대지 않고 실제 창의 입력 경로로 보낸다.
     QTest.mouseMove(window.windowHandle(), progress.mapTo(window, pos))
     assert progress.preview.isVisible()
-    assert progress.preview.text == timestamp(progress_time(pos.x(), progress.width(), 120))
+    assert progress.preview.text == clock(progress_time(pos.x(), progress.width(), 120))
     assert window.surface.hasFocus()
 
 
@@ -751,6 +761,7 @@ def test_control_bar_shortens_labels_only_while_narrow(window):
     window.resize(3000, 720)
     QApplication.processEvents()
     assert not any(button.compact for button in page.compact_order)
+    assert all(divider.isVisible() for divider in page.dividers)
     full = row.minimumSize().width()
     labels = [button.text() for button in page.compact_order]
     window.resize(window.width() - (page.controls.width() - full) - 1, 720)
@@ -991,13 +1002,15 @@ def test_fullscreen_reel_bar_shortens_list_button_then_tightens_spacing(window):
     assert page.list_button.text() == "모아보기 목록" and row.spacing() == 8
     window.resize(600, 720)
     QApplication.processEvents()
-    # 글자를 모두 줄인 뒤에도 넘치면 간격을 좁힌다. 줄어든 목록 단추도 이름·툴팁은 그대로다.
+    # 글자를 모두 줄인 뒤에도 넘치면 묶음 구분선을 숨기고 간격을 좁힌다. 줄어든 목록 단추도 이름·툴팁은 그대로다.
     assert page.list_button.text() == "목록" and row.spacing() == 4
+    assert not any(divider.isVisible() for divider in page.dividers)
     assert (page.list_button.accessibleName(), page.list_button.toolTip()) == ("모아보기 목록", "모아보기 목록 · Esc")
     window.resize(3000, 720)
     QApplication.processEvents()
     assert page.list_button.text() == "모아보기 목록" and row.spacing() == 8
     assert not any(button.compact for button in page.compact_order)
+    assert all(divider.isVisible() for divider in page.dividers)
 
 
 _mouse_time = 0
