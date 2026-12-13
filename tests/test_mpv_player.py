@@ -171,3 +171,8 @@ def test_transcript_subtitles_move_to_top_and_back_to_bottom(player):
     assert engine().sub_align_y == 'top'
     player.set_subtitles_raised(False)
     assert engine().sub_align_y == 'bottom'
+
+
+def test_engine_uses_safe_hardware_decoding(player):
+    # 기본값(hwdec=no)의 소프트웨어 디코딩은 큰 영상·전체 화면에서 CPU를 밀어 앱 전체를 느리게 한다.
+    assert engine().options["hwdec"] == "auto-safe"

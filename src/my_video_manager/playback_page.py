@@ -177,6 +177,8 @@ class PlaybackPage(QWidget):
         content.addWidget(self.surface, 1)
         # 구간 안에서만 보이는 오프닝·엔딩 건너뛰기 단추. 영상 위에 떠서 전체 화면의 막대가 숨어도 보인다.
         self.segment_button = SegmentSkipButton(self.surface)
+        # 전체 화면에서 조작 줄이 영상 위에 떠 있으면 단추를 그 위로 올린다.
+        self.segment_button.bottom_inset = self._floating_bar_height
         self.segment_button.clicked.connect(lambda: self.press(Command(CommandType.SKIP_SEGMENT)))
         self.highlights_panel = PlaybackHighlights()
         self.highlights_panel.activated.connect(self.jump_highlight)
@@ -184,6 +186,11 @@ class PlaybackPage(QWidget):
         self._layout.addLayout(content, 1)
         self.bottom_bar = QWidget()
         self.bottom_bar.setObjectName("playbackBar")
+        # 전체 화면에서는 레이아웃에서 빼 영상 위에 띄운다(_float_bar). mpv가 그리는 네이티브 자식 창 위에
+        # 보이려면 조작 줄도 네이티브 창이어야 한다. 창 모드와 같은 모양이 되게 처음부터 네이티브로 둔다.
+        self.bottom_bar.setAttribute(Qt.WidgetAttribute.WA_NativeWindow)
+        self.bottom_bar.setAttribute(Qt.WidgetAttribute.WA_DontCreateNativeAncestors)
+        self._bar_floating = False
         bottom = QVBoxLayout(self.bottom_bar)
         bottom.setContentsMargins(8, 0, 8, 4)
         bottom.setSpacing(0)
@@ -440,6 +447,10 @@ class PlaybackPage(QWidget):
         selector.delete_requested.connect(lambda region: QTimer.singleShot(
             0, lambda: self.confirm_onscreen_region_delete(video_id, region.id)))
         selector.cancelled.connect(self.close_region_selector)
+        if self._bar_floating:
+            # 전체 화면 조작 줄은 영상 위에 뜬 별도 창이라 영역 덮개보다 위에 그려진다. 정하는 동안 숨긴다.
+            self.bar_timer.stop()
+            self.bottom_bar.hide()
         selector.show()
         selector.raise_()
         selector.setFocus()
@@ -697,7 +708,9 @@ class PlaybackPage(QWidget):
         self.fullscreen_button.set_label("⛶ 전체 화면 끄기" if enabled else "⛶", "⛶")
         self.highlights_panel.setVisible(not enabled and self.highlights_expanded)
         self.bar_timer.stop()
+        self._float_bar(enabled)
         self.bottom_bar.setVisible(not enabled)
+        self.segment_button.reposition()
         self.message_label.setVisible(bool(self._error or (not enabled and self.message_label.text())))
         self._pointer_position = QCursor.pos()
         if enabled:
@@ -707,10 +720,45 @@ class PlaybackPage(QWidget):
         if self._help_requested:
             QTimer.singleShot(0, lambda: self.help_panel.place_over(self.surface))
 
+    def _floating_bar_height(self):
+        return self.bottom_bar.height() if self._bar_floating and self.bottom_bar.isVisible() else 0
+
+    def _float_bar(self, floating):
+        """전체 화면의 조작 줄을 레이아웃에서 빼 영상 아래쪽 위에 띄우거나, 창 모드에서 레이아웃으로 되돌린다.
+
+        레이아웃 안에서 보였다 숨으면 영상 영역이 그때마다 커졌다 작아져 mpv가 전체 해상도로
+        화면을 다시 잡고 Qt도 배치를 다시 한다. 띄우면 영상 크기는 그대로다.
+        """
+        if floating == self._bar_floating:
+            return
+        self._bar_floating = floating
+        if floating:
+            self._layout.removeWidget(self.bottom_bar)
+            self._place_bar()
+        else:
+            self._layout.addWidget(self.bottom_bar)
+
+    def _place_bar(self):
+        """띄운 조작 줄을 영상 아래쪽에 맞춘다. 높이는 알림 줄 표시에 따라 바뀐다."""
+        if not self._bar_floating:
+            return
+        surface = self.surface.geometry()
+        height = self.bottom_bar.sizeHint().height()
+        self.bottom_bar.setGeometry(surface.x(), surface.y() + max(0, surface.height() - height),
+                                    surface.width(), min(height, surface.height()))
+        # 엔진마다 새로 만드는 mpv 자식 창보다 위에 둔다.
+        self.bottom_bar.raise_()
+        # 알림 줄로 높이가 바뀌면 건너뛰기 단추도 그 위로 옮긴다.
+        self.segment_button.reposition()
+
     def reveal_bar(self):
-        if self.fullscreen:
-            # 레이아웃 공간을 사용해 네이티브 mpv 위젯과 겹치지 않는다.
+        if self.fullscreen and self.region_selector is None:
+            # 영상 위에 띄우므로 보였다 숨어도 영상 크기는 그대로다.
+            shown = self.bottom_bar.isVisible()
+            self._place_bar()
             self.bottom_bar.show()
+            if not shown:
+                self.segment_button.reposition()
             self.bar_timer.start()
 
     def check_pointer(self):
@@ -730,6 +778,7 @@ class PlaybackPage(QWidget):
                 self.bar_timer.start()
             elif not self._error:
                 self.bottom_bar.hide()
+                self.segment_button.reposition()
 
     def _accepts_click(self, player):
         return (player is not None and player is self.shell.player and self.isVisible()
@@ -789,6 +838,10 @@ class PlaybackPage(QWidget):
             self.fit_controls()
         if watched is self.surface and kind == QEvent.Type.Resize and self._help_requested:
             QTimer.singleShot(0, lambda: self.help_panel.place_over(self.surface))
+        if self._bar_floating and (watched is self.surface and kind in (QEvent.Type.Resize, QEvent.Type.Move)
+                                   or watched is self.bottom_bar and kind == QEvent.Type.LayoutRequest):
+            # 창 크기가 바뀌거나 알림 줄이 보였다 숨어 조작 줄 높이가 바뀌면 영상 아래쪽에 다시 맞춘다.
+            self._place_bar()
         if ((watched is self or watched is self.shell) and kind == QEvent.Type.Hide
                 or watched is self.shell and kind == QEvent.Type.WindowStateChange and self.shell.isMinimized()):
             self.reset_clicks()
