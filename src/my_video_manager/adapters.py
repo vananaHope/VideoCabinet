@@ -264,7 +264,6 @@ class FFmpegMediaReader:
             process.stderr.close()
 
 
-@lru_cache(maxsize=1)
 def _scene_frames_command(ffmpeg: str, path: Path, start: float, interval: float, size: int) -> list[str]:
     # 키프레임만 읽으면 장면이 몇 초씩 비므로 모두 디코딩하되, 화질에만 쓰이는 루프 필터는 건너뛰어 20%쯤 빠르게 한다.
     # 입력 앞 -ss는 그 시각부터 정확히 읽는다. 크기는 모델 학습 방식대로 비율을 무시하고 정사각형으로 눌러 맞춘다.
@@ -336,6 +335,7 @@ def scene_frames(ffmpeg: str, path: Path, *, start: float, interval: float, size
         process.stderr.close()
 
 
+@lru_cache(maxsize=1)
 def _prepare_mpv_runtime():
     if sys.platform == "win32":
         runtime = (Path(sys.executable).resolve().parent / "mpv" if getattr(sys, "frozen", False)

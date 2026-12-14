@@ -51,7 +51,7 @@ class SearchBridge(QObject):
         return encode({'ok': True})
 
     @SEARCH.slot('stopScenes')
-    def stop_scenes(self):
+    def stopScenes(self):
         self.page.core.stop_scene_index()
         self.page.poll_scenes()
         return encode({'ok': True})
@@ -94,6 +94,8 @@ class WebSearchPage(WebPageController):
         # 장면: 글자 결과 수(그 뒤는 장면 결과), 마지막으로 찾은 때의 색인 버전, 검색어 모델 준비 작업.
         self.text_count, self.scene_version, self.scene_indexed = 0, None, None
         self.scene_preparation, self.scene_error = None, ''
+        # 마지막으로 화면에 보낸 장면 상태. 받기 진행처럼 색인 버전이 그대로인 변화도 이것과 비교해 보낸다.
+        self.sent_scenes = None
         self.scene_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix='scene-query')
         executor = self.scene_executor
         self.destroyed.connect(lambda: executor.shutdown(wait=False))
@@ -105,10 +107,11 @@ class WebSearchPage(WebPageController):
         host.register_page(self)
 
     def payload(self):
+        self.sent_scenes = self.scene_payload()
         return dict(query=self.query, results=[result_data(r, self.query) for r in self.results],
                     selectedIndex=self.selected_index, state=self.state,
                     truncated=self.truncated, error=self.error, limit=SEARCH_LIMIT,
-                    scenes=self.scene_payload())
+                    scenes=self.sent_scenes)
 
     def scene_payload(self):
         if self.scene_indexed is None:
@@ -137,7 +140,6 @@ class WebSearchPage(WebPageController):
         if not self.is_active():
             self.scene_timer.stop()
             return
-        before = self.scene_payload()
         preparation = self.scene_preparation
         if preparation is not None and preparation.done():
             self.scene_preparation = None
@@ -153,7 +155,7 @@ class WebSearchPage(WebPageController):
                 self.update_scenes()
                 return
             self.scene_version = version
-        if self.scene_payload() != before:
+        if self.scene_payload() != self.sent_scenes:
             self.publish(self.bridge.changed, self.payload())
 
     def update_scenes(self):

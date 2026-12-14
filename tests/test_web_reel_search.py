@@ -393,6 +393,18 @@ def test_scene_results_follow_text_results_play_early_and_update_while_indexing(
     page.poll_scenes()
     assert snapshot(page)['scenes'] == {'line': '장면 색인한 영상 1개', 'running': False, 'indexed': 1, 'preparing': False}
 
+    # 모델 받기 진행과 실패는 색인 버전이 그대로여도 화면에 보낸다.
+    changes = []
+    page.bridge.changed.connect(changes.append)
+    for fraction in (0.1, 0.2):
+        status['value'] = SceneIndexStatus('download', fraction=fraction)
+        page.poll_scenes()
+    status['value'] = SceneIndexStatus('error', message='모델을 받지 못했습니다.')
+    page.poll_scenes()
+    page.poll_scenes()
+    lines = [state(change)['scenes']['line'] for change in changes]
+    assert len(lines) == 3 and '10%' in lines[0] and '20%' in lines[1] and '모델을 받지 못했습니다.' in lines[2]
+
     # 장면은 2초마다 한 장이라 조금 앞에서 튼다.
     assert json.loads(page.bridge.play(len(data['results']) - 2)) == {'ok': True}
     QApplication.processEvents()
