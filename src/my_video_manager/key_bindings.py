@@ -59,6 +59,8 @@ def command_label(command: Command) -> str:
         return f"재생 속도 {abs(command.amount):g} {'올리기' if command.amount > 0 else '내리기'}"
     if kind == "change_volume":
         return f"음량 {abs(command.amount):g} {'올리기' if command.amount > 0 else '내리기'}"
+    if kind == "change_subtitle_delay":
+        return f"자막 {abs(command.amount):g}초 {'늦게' if command.amount > 0 else '빠르게'}"
     return {
         "toggle_pause": "재생 / 일시정지", "point_highlight": "지점 하이라이트 만들기",
         "range_highlight": "구간 하이라이트 시작 / 끝", "previous_highlight": "이전 하이라이트",
@@ -78,6 +80,7 @@ def command_label(command: Command) -> str:
         "skip_segment": "오프닝·엔딩 건너뛰기",
         "previous_line": "이전 대사", "next_line": "다음 대사",
         "toggle_line_repeat": "대사 반복 켜기 / 끄기",
+        "reset_subtitle_delay": "자막 시간 원래대로",
     }.get(kind, kind)
 
 

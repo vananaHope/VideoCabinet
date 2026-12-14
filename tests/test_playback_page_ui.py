@@ -34,9 +34,13 @@ class Player:
         self.positions = []
         self.paused = False
         self.statuses = []
+        self.delays = []
 
     def play(self, path, start, *, subtitle):
         pass
+
+    def set_subtitle_delay(self, seconds):
+        self.delays.append(seconds)
 
     def prepare_close(self):
         pass
@@ -673,7 +677,8 @@ def test_subtitle_menu_shows_state_and_language_notice_matches_period_key(window
     seen = with_menu(page.subtitles_button, page.subtitle_menu)
     assert seen['checked'] == ["자막 표시\t/ (빗금)"] and window.player.commands == []
     assert [action.text() for action in page.subtitle_menu.actions() if not action.isSeparator()] == [
-        "자막 표시\t/ (빗금)", "원어 / 번역 자막 전환\t. (마침표)", "화면 번역 자막\t] (닫는 대괄호)"]
+        "자막 표시\t/ (빗금)", "원어 / 번역 자막 전환\t. (마침표)", "화면 번역 자막\t] (닫는 대괄호)",
+        "자막 0.1초 빠르게\tZ", "자막 0.1초 늦게\tX", "자막 시간 원래대로"]
     page.subtitles_action.trigger()
     QApplication.processEvents()
     assert (page.subtitles_button.label, page.subtitles_button.isChecked()) == ("자막 꺼짐", False)
@@ -686,6 +691,37 @@ def test_subtitle_menu_shows_state_and_language_notice_matches_period_key(window
     QApplication.processEvents()
     assert window.statusBar().currentMessage() == by_key
     assert page.message_label.isVisible() and page.message_label.text() == by_key
+
+
+def test_subtitle_delay_keys_show_status_reach_the_engine_and_are_remembered_per_video(window):
+    first, second = window.core.videos()
+    # 영상을 열 때 그 영상의 자막 시간(맞춘 적 없으면 0)을 엔진에 넣는다. 엔진에는 이전 영상의 값이 남기 때문이다.
+    assert window.player.delays == [0]
+    for _ in range(3):
+        key(window, Qt.Key.Key_X)
+    assert window.player.delays[-1] == 0.3 and window.core.subtitle_delay(first.id) == 0.3
+    assert window.player.statuses[-1] == ("자막 0.3초 늦게", 1.5)
+    window.play(second.id)
+    assert window.player.delays == [0]
+    key(window, Qt.Key.Key_Z)
+    assert window.player.statuses[-1] == ("자막 0.1초 빠르게", 1.5)
+    window.play(first.id)
+    assert window.player.delays == [0.3]
+    assert window.core.subtitle_delay(second.id) == -0.1
+
+
+def test_subtitle_menu_moves_subtitles_and_resets_with_the_current_value_in_its_name(window):
+    page, video = window.playback_page, window.core.videos()[0]
+    reset = page.subtitle_delay_reset_action
+    assert not reset.isEnabled()
+    with_menu(page.subtitles_button, page.subtitle_menu, "자막 0.1초 늦게\tX")
+    assert window.player.statuses[-1] == ("자막 0.1초 늦게", 1.5)
+    assert window.core.subtitle_delay(video.id) == 0.1
+    assert (reset.text(), reset.isEnabled()) == ("자막 시간 원래대로 · 지금 0.1초 늦게", True)
+    with_menu(page.subtitles_button, page.subtitle_menu, "자막 시간 원래대로 · 지금 0.1초 늦게")
+    assert window.player.statuses[-1] == ("자막 시간 원래대로", 1.5)
+    assert window.player.delays[-1] == 0 and window.core.subtitle_delay(video.id) == 0
+    assert (reset.text(), reset.isEnabled()) == ("자막 시간 원래대로", False)
 
 
 def test_tooltips_show_current_keys_and_follow_saved_bindings(window):

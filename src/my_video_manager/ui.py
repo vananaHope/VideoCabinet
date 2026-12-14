@@ -403,6 +403,9 @@ class MainWindow(QMainWindow):
         """지금 엔진으로 영상 파일을 연다. 파일을 연 뒤 엔진이 그 영상의 기억한 음성 트랙을 고른다."""
         if prefer := getattr(self.player, "prefer_audio_track", None):
             prefer(self.core.audio_track_chooser(video_id))
+        # 자막 시간은 영상마다 기억한다. 엔진에는 이전 영상의 값이 남아 있으므로 열 때마다 넣는다(맞춘 적 없으면 0).
+        if set_delay := getattr(self.player, "set_subtitle_delay", None):
+            set_delay(self.core.subtitle_delay(video_id))
         self.player.play(path, start, subtitle=self.core.playback_subtitle(video_id))
 
     def apply_audio(self, player=None):

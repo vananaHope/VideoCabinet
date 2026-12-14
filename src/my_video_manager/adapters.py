@@ -487,6 +487,10 @@ class MpvPlayer:
             if not self._closing:
                 setattr(self._player, name, value)
 
+    def set_subtitle_delay(self, seconds: float) -> None:
+        """자막 시간 맞추기(mpv sub-delay). 양수면 자막이 늦게 나온다. 다음 파일에도 남으므로 영상을 열 때마다 넣는다."""
+        self._set("sub_delay", float(seconds))
+
     def set_volume(self, volume: int) -> None:
         """0~100%. mpv의 100% 넘는 증폭은 쓰지 않는다."""
         self._set("volume", max(0, min(100, volume)))

@@ -22,6 +22,7 @@ from .key_display import display_keys
 from .qt_keys import key_name
 from .playback_help import REEL_MEANINGS, PlaybackHelp
 from .segment_ui import SegmentSkipButton
+from .subtitle_delay import STEP as SUBTITLE_DELAY_STEP, delay_amount, delay_label
 from .translation_kind import translation_task
 from .theme import PLAYBACK_COLORS, playback_pixels, playback_stylesheet, playback_font, set_tabular_numbers, set_type_role
 from .video_click import VideoClick, VideoClickJudge
@@ -354,10 +355,23 @@ class PlaybackPage(QWidget):
         self.subtitle_language_action.setCheckable(False)
         # 화면 번역 자막이 없는 영상에서도 고를 수 있다(꺼짐 모양, 고르면 안내).
         self.onscreen_action = self._command_action("화면 번역 자막", CommandType.TOGGLE_ONSCREEN_TRANSLATION)
+        # 자막 시간 맞추기. 지금 보이는 자막을 영상보다 빠르게·늦게 옮기고 영상마다 기억한다. 화면 번역 자막은 영상 장면에서
+        # 읽은 시각이라 옮기지 않는다. 원래대로 항목은 지금 값을 이름에 보이고, 맞춘 적 없으면 흐리다.
+        self.subtitle_delay_actions = tuple(
+            self._command_action(text, CommandType.CHANGE_SUBTITLE_DELAY, amount)
+            for text, amount in ((f"자막 {SUBTITLE_DELAY_STEP:g}초 빠르게", -SUBTITLE_DELAY_STEP),
+                                 (f"자막 {SUBTITLE_DELAY_STEP:g}초 늦게", SUBTITLE_DELAY_STEP)))
+        self.subtitle_delay_reset_action = self._command_action("자막 시간 원래대로", CommandType.RESET_SUBTITLE_DELAY)
+        for action in (*self.subtitle_delay_actions, self.subtitle_delay_reset_action):
+            action.setCheckable(False)
         self.subtitle_menu.addAction(self.subtitles_action)
         self.subtitle_menu.addAction(self.subtitle_language_action)
         self.subtitle_menu.addSeparator()
         self.subtitle_menu.addAction(self.onscreen_action)
+        self.subtitle_menu.addSeparator()
+        for action in (*self.subtitle_delay_actions, self.subtitle_delay_reset_action):
+            self.subtitle_menu.addAction(action)
+        self.subtitle_menu.aboutToShow.connect(self.update_subtitle_delay_actions)
         self.subtitle_menu.aboutToHide.connect(lambda: QTimer.singleShot(0, self.focus_content))
         self.subtitles_button.setMenu(self.subtitle_menu)
         self.subtitle_work_label = QLabel()
@@ -485,11 +499,11 @@ class PlaybackPage(QWidget):
             QWidget.setTabOrder(first, second)
         self.refresh_key_help()
 
-    def _command_action(self, text, kind):
+    def _command_action(self, text, kind, amount=0):
         """자막 메뉴 항목. 고르면 같은 이름의 키와 같은 명령을 실행한다. 켬·끔 항목은 체크로 상태를 보인다."""
         action = QAction(text, self)
         action.setCheckable(True)
-        action.command = Command(kind)
+        action.command = Command(kind, amount)
         action.name = text
         action.triggered.connect(lambda: self.press(action.command))
         return action
@@ -742,11 +756,15 @@ class PlaybackPage(QWidget):
         self.help_panel.refresh(self.core)
         bindings = {row.command.kind: display_keys(row.keys) for row in self.core.key_bindings()}
         self._keys = bindings
+        # 자막 시간처럼 한 종류에 양이 다른 명령이 여럿이면 종류로 묶은 bindings로는 키를 가를 수 없어 명령마다 둔다.
+        self._command_keys = {row.command: display_keys(row.keys) for row in self.core.key_bindings()}
         for button, name in ((self.pause_button, '재생/일시정지'), (self.subtitles_action, '자막 켜기/끄기'),
                              (self.fullscreen_button, '전체 화면 켜기/끄기')):
             button.setToolTip(f'{name} · {bindings[button.command.kind]}')
-        for action in (self.subtitles_action, self.subtitle_language_action, self.onscreen_action):
+        for action in (self.subtitles_action, self.subtitle_language_action, self.onscreen_action,
+                       *self.subtitle_delay_actions):
             self.show_action_keys(action)
+        self.update_subtitle_delay_actions()
         self.update_reel_buttons()
         # 기본 키가 없는 명령이라 키가 없으면 툴팁은 기능 이름만 보인다.
         self.segment_button.set_keys(bindings[CommandType.SKIP_SEGMENT])
@@ -1040,10 +1058,34 @@ class PlaybackPage(QWidget):
 
     def show_action_keys(self, action):
         """메뉴 항목 오른쪽에 그 명령의 키를 적는다(탭 뒤 글자는 메뉴가 오른쪽 끝에 맞춘다). 키가 없으면 이름만 둔다."""
-        keys = self._keys[action.command.kind]
+        keys = self._command_keys.get(action.command, self._keys[action.command.kind])
         text = action.name if keys == '키 미할당' else f'{action.name}\t{keys}'
         if action.text() != text:
             action.setText(text)
+
+    def subtitle_delay(self):
+        """지금 재생 중인 영상에서 맞춘 자막 시간(초). 재생 중이 아니면 0이다."""
+        session = self.core.playback.session
+        return self.core.subtitle_delay(session.video_id) if session is not None else 0.0
+
+    def update_subtitle_delay_actions(self):
+        """원래대로 항목은 지금 자막 시간을 이름에 보이고, 맞춘 적 없으면 흐리다."""
+        delay = self.subtitle_delay()
+        action = self.subtitle_delay_reset_action
+        action.name = "자막 시간 원래대로" + (f" · 지금 {delay_amount(delay)}" if delay else "")
+        action.setEnabled(bool(delay))
+        self.show_action_keys(action)
+
+    def change_subtitle_delay(self, command) -> bool:
+        """자막 시간 맞추기 명령을 지금 영상에 저장하고 엔진에 넣는다. 재생 중이 아니면 하지 않는다."""
+        session = self.core.playback.session
+        if session is None:
+            return False
+        delay = self.core.execute_subtitle_delay_command(session.video_id, command)
+        if set_delay := getattr(self.shell.player, "set_subtitle_delay", None):
+            set_delay(delay)
+        self.update_subtitle_delay_actions()
+        return True
 
     def update_subtitle_language_tooltip(self):
         task = translation_task(self._details.spoken_language if self._details else None)
@@ -1499,6 +1541,9 @@ class PlaybackPage(QWidget):
                 changed = not repeated and self.cycle_audio_track()
             elif command.kind == CommandType.SEEK:
                 self.seek(command=command)
+            elif command.kind in (CommandType.CHANGE_SUBTITLE_DELAY, CommandType.RESET_SUBTITLE_DELAY):
+                # 누르고 있으면 계속 옮긴다. 원래대로는 이미 0초여도 지금 값을 재생 상태 표시로 보인다.
+                changed = self.change_subtitle_delay(command)
             elif command.kind == CommandType.SKIP_SEGMENT:
                 # 구간 밖에서는 아무것도 하지 않는다. 모아보기·기록하지 않는 재생에서는 코어가 구간을 주지 않는다.
                 if not repeated and window.sync_position() is not None:
@@ -1555,4 +1600,6 @@ class PlaybackPage(QWidget):
             return self.loudness_status()
         if command.kind == CommandType.CYCLE_AUDIO_TRACK:
             return self._track_status
+        if command.kind in (CommandType.CHANGE_SUBTITLE_DELAY, CommandType.RESET_SUBTITLE_DELAY):
+            return delay_label(self.subtitle_delay())
         return None

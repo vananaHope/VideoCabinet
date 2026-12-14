@@ -49,6 +49,7 @@ from .resolution import ResolutionBackfill, ResolutionResult
 from .library_views import build_index, default_options, normalize_options
 from .thumbnails import ThumbnailBackfill
 from .seek_preview import PreviewFrame, SeekPreviews
+from .subtitle_delay import STEP as SUBTITLE_DELAY_STEP, SubtitleDelays
 from .random_continuous_play import RandomContinuousPlay, RandomPlayScope, ScopeLabel
 
 
@@ -85,6 +86,10 @@ class CommandType(str, Enum):
     PREVIOUS_LINE = "previous_line"
     NEXT_LINE = "next_line"
     TOGGLE_LINE_REPEAT = "toggle_line_repeat"
+    # 자막 시간 맞추기. 양은 초이고 mpv sub-delay와 같은 뜻이다(양수면 자막이 늦게). 값은 영상마다 기억한다.
+    CHANGE_SUBTITLE_DELAY = "change_subtitle_delay"
+    # 이 영상의 자막 시간을 원래대로(0초) 돌린다. 기본 키는 없고 키 배치와 자막 메뉴에서 쓴다.
+    RESET_SUBTITLE_DELAY = "reset_subtitle_delay"
 
 
 @dataclass(frozen=True)
@@ -120,6 +125,8 @@ DEFAULT_KEY_BINDINGS = {
     "Ctrl+Left": Command(CommandType.PREVIOUS_LINE),
     "Ctrl+Right": Command(CommandType.NEXT_LINE),
     "Ctrl+Down": Command(CommandType.TOGGLE_LINE_REPEAT),
+    "Z": Command(CommandType.CHANGE_SUBTITLE_DELAY, -SUBTITLE_DELAY_STEP),
+    "X": Command(CommandType.CHANGE_SUBTITLE_DELAY, SUBTITLE_DELAY_STEP),
     "Ctrl+Shift+H": Command(CommandType.EMERGENCY_HIDE),
     "Ctrl+Shift+R": Command(CommandType.RANDOM_PLAY),
 }
@@ -211,6 +218,7 @@ class AppCore:
             # 음량·음소거·음량 평준화. 음소거는 이 코어(앱 실행) 동안만 이어진다.
             self.audio = PlaybackAudio(self.settings)
             self._audio_tracks = AudioTrackMemory(self._connect)
+            self._subtitle_delays = SubtitleDelays(self._connect)
             self._highlights = Highlights(self._connect, on_created=lambda db, hid:
                                           self._recommendations.record_highlight_created(db, hid))
             self._recommendations = RecommendationStore(self._connect, clock, self.settings)
@@ -707,11 +715,27 @@ class AppCore:
         return skip
 
     def _transcript_spans(self, video_id):
+        """받아쓰기 줄이 화면에 보이는 시각. 자막 시간을 맞췄으면 그만큼 옮긴 자리라 대사 이동이 보이는 자막을 따른다."""
         transcript = self._subtitles.transcript(video_id)
-        return ((line.start, line.end) for line in transcript.lines) if transcript else ()
+        if not transcript:
+            return ()
+        delay = self._subtitle_delays.get(video_id)
+        return ((line.start + delay, line.end + delay) for line in transcript.lines)
 
     def _onscreen_spans(self, video_id):
         return ((line.start, line.end) for subtitle in self._onscreen.subtitles(video_id) for line in subtitle.lines)
+
+    def subtitle_delay(self, video_id: int) -> float:
+        """이 영상에서 맞춘 자막 시간(초, mpv sub-delay). 맞춘 적이 없으면 0이다."""
+        return self._subtitle_delays.get(video_id)
+
+    def execute_subtitle_delay_command(self, video_id: int, command: Command) -> float:
+        """자막 시간 맞추기 명령을 이 영상에 저장하고 새 값을 돌려준다. 엔진에 넣는 것은 화면이 한다."""
+        if command.kind == CommandType.CHANGE_SUBTITLE_DELAY:
+            return self._subtitle_delays.set(video_id, self._subtitle_delays.get(video_id) + command.amount)
+        if command.kind == CommandType.RESET_SUBTITLE_DELAY:
+            return self._subtitle_delays.set(video_id, 0)
+        raise ValueError("자막 시간 명령이 아닙니다.")
 
     def is_line_command(self, command: Command) -> bool:
         return command.kind in (CommandType.PREVIOUS_LINE, CommandType.NEXT_LINE, CommandType.TOGGLE_LINE_REPEAT)

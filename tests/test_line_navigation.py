@@ -70,6 +70,17 @@ def test_next_line_goes_to_the_first_line_starting_after_the_position_with_a_sho
     assert run(core, NEXT) == (pytest.approx(19.8), "다음 대사 ▶ 3/4")
 
 
+def test_lines_follow_the_subtitle_delay_set_for_the_video(lines):
+    core, a, _ = lines
+    for _ in range(20):
+        core.execute_subtitle_delay_command(a.id, Command(CommandType.CHANGE_SUBTITLE_DELAY, 0.1))
+    # 자막을 2초 늦췄으므로 화면에 보이는 대사는 12~14, 17~20, 22~27, 42~44초다. 대사 이동도 보이는 자막을 따른다.
+    at(core, 0)
+    assert run(core, NEXT) == (pytest.approx(11.8), "다음 대사 ▶ 1/4")
+    at(core, 16)
+    assert run(core, NEXT) == (pytest.approx(16.8), "다음 대사 ▶ 2/4")
+
+
 def test_previous_line_follows_the_one_second_rule_of_highlight_navigation(lines):
     core, _, _ = lines
     at(core, 17)  # 대사 도중이면 그 대사 처음

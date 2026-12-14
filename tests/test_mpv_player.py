@@ -176,3 +176,13 @@ def test_transcript_subtitles_move_to_top_and_back_to_bottom(player):
 def test_engine_uses_safe_hardware_decoding(player):
     # 기본값(hwdec=no)의 소프트웨어 디코딩은 큰 영상·전체 화면에서 CPU를 밀어 앱 전체를 느리게 한다.
     assert engine().options["hwdec"] == "auto-safe"
+
+
+def test_subtitle_delay_becomes_mpv_sub_delay_and_is_skipped_after_close(player):
+    player.set_subtitle_delay(-0.3)
+    assert engine().sub_delay == -0.3
+    player.set_subtitle_delay(0)
+    assert engine().sub_delay == 0
+    player.close()
+    player.set_subtitle_delay(1.5)
+    assert engine().sub_delay == 0
