@@ -137,6 +137,42 @@ def test_store_keeps_progress_and_drops_vectors_of_another_model(tmp_path):
     other.close()
 
 
+def test_vectors_read_while_a_save_lands_does_not_cache_the_older_scenes(tmp_path):
+    # 검색이 장면을 읽는 사이 작업자가 새 장면을 저장하면, 읽은 옛 행렬을 캐시에 넣지 않는다.
+    from threading import Thread
+
+    store = SceneStore(tmp_path / 'scenes.sqlite')
+    store.append('v1:x', [0.0], np.eye(1, 4), sampled_until=2.0)
+    inner = store._connections
+
+    class SaveDuringRead:
+        armed = True
+
+        def __call__(self):
+            scope, racing = inner(), self
+
+            class Scope:
+                def __enter__(self):
+                    return scope.__enter__()
+
+                def __exit__(self, *error):
+                    result = scope.__exit__(*error)
+                    if racing.armed:
+                        racing.armed = False
+                        saver = Thread(target=lambda: (store.append('v1:x', [2.0], np.eye(1, 4), 4.0),
+                                                       store.finish('v1:x', 4.0)))
+                        saver.start()
+                        saver.join()
+                    return result
+            return Scope()
+
+    store._connections = SaveDuringRead()
+    assert store.vectors('v1:x')[0].tolist() == [0.0]  # 이 읽기는 저장 전 모습이다.
+    assert store.vectors('v1:x')[0].tolist() == [0.0, 2.0]
+    store._connections = inner
+    store.close()
+
+
 def test_indexes_picked_videos_in_batches_and_finds_best_scenes(tmp_path):
     kinds = [1] * 20 + [3] + [1] * 20  # 40초 뒤에 종류 3 장면 하나
     media = FakeMedia({'a.mp4': kinds, 'b.mp4': [2, 2, 3]})

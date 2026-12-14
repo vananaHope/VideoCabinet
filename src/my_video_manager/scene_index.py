@@ -222,6 +222,8 @@ class SceneStore:
         self._connections = ThreadConnections(path)
         self._connections.enable_wal()
         self._cache: dict[str, tuple] = {}
+        # 지문마다 바뀐 횟수. 읽는 사이 저장이 끝나 무효화됐으면 읽은 옛 값을 캐시에 넣지 않는다.
+        self._changes: dict[str, int] = {}
         self._cache_lock = Lock()
         with self._connections() as db:
             db.execute('CREATE TABLE IF NOT EXISTS scene_videos (fingerprint TEXT PRIMARY KEY, model TEXT NOT NULL, '
@@ -277,6 +279,7 @@ class SceneStore:
         with self._cache_lock:
             if fingerprint in self._cache:
                 return self._cache[fingerprint]
+            change = self._changes.get(fingerprint, 0)
         with self._connections() as db:
             rows = db.execute('SELECT seconds, vector FROM scene_vectors WHERE fingerprint = ? ORDER BY seconds',
                               (fingerprint,)).fetchall()
@@ -286,12 +289,14 @@ class SceneStore:
             matrix = np.frombuffer(b''.join(row[1] for row in rows), dtype=np.float16).reshape(len(rows), -1)
             value = (times, matrix)
         with self._cache_lock:
-            self._cache[fingerprint] = value
+            if self._changes.get(fingerprint, 0) == change:
+                self._cache[fingerprint] = value
         return value
 
     def _invalidate(self, fingerprint: str) -> None:
         with self._cache_lock:
             self._cache.pop(fingerprint, None)
+            self._changes[fingerprint] = self._changes.get(fingerprint, 0) + 1
 
 
 def best_scenes(times, scores, *, count: int = SCENE_RESULTS_PER_VIDEO, spacing: float = SCENE_RESULT_SPACING,
