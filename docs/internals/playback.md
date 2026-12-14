@@ -54,6 +54,17 @@
 묻습니다. 키·단추는 같은 명령 `PREVIOUS_LINE`·`NEXT_LINE`·`TOGGLE_LINE_REPEAT`(기본 Ctrl+←/→/↓)을 쓰고, 반복 켜기·끄기는 되풀이 입력을
 무시합니다. 탐색은 일반 탐색처럼 보고하므로 시청 시간·다 봄 판정은 바뀌지 않습니다.
 
+## 자막 시간 맞추기
+
+`subtitle_delay.py`의 `SubtitleDelays`가 영상별 자막 시간(초, 양수 = 늦게)을 `subtitle_delays`(video_id, seconds) 표에 둡니다.
+표는 `CREATE TABLE IF NOT EXISTS`로 만들어 예전 DB에도 그대로 붙고, 0이 되면 행을 지웁니다. 값은 0.001초 단위로 반올림해 0.1씩 더해도
+0.30000000000000004 같은 값이 남지 않습니다. 명령은 `CHANGE_SUBTITLE_DELAY`(amount ±`STEP`, 기본 Z/X)와 `RESET_SUBTITLE_DELAY`(기본 키 없음)이고,
+`AppCore.execute_subtitle_delay_command(video_id, command)`가 저장한 새 값을 돌려줍니다. 재생 화면은 그 값을 엔진의
+`set_subtitle_delay(seconds)`(mpv `sub-delay`)로 넘기고 재생 상태 표시를 띄웁니다. 영상을 바꿀 때마다 플레이어를 새로 만들므로
+`MainWindow.open_in_player`가 재생 전에 `core.subtitle_delay(video_id)`를 넘기며, 이 메서드가 없는 엔진은 건너뜁니다.
+`sub-delay`는 mpv가 보여 주는 자막 트랙 전체에 적용되고, 화면 번역 자막 오버레이(osd-overlay)는 프레임에서 읽은 시각이라 옮기지 않습니다.
+`_transcript_spans`도 같은 값만큼 옮기므로 대사 이동·반복은 화면에 보이는 자막 시각을 기준으로 삼습니다.
+
 ## 진행 막대 미리보기
 
 `seek_preview.py`의 `SeekPreviews`가 미리보기 장면을 만들고 찾습니다. `PlaybackHub` 리스너로 붙어, 재생이 시작되면
