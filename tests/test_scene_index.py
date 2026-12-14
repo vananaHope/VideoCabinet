@@ -196,6 +196,45 @@ def test_stop_keeps_saved_scenes_and_next_request_continues(tmp_path):
     index.shutdown()
 
 
+def test_stop_and_playback_reach_a_read_that_is_stuck_waiting_for_the_next_scene(tmp_path):
+    # 느린 네트워크 파일처럼 다음 장면이 오지 않아도 멈춤과 재생 시작이 읽기를 끊는다.
+    media = FakeMedia({'a.mp4': [1] * 4})
+    media.gate = Event()
+    playing = Event()
+    index = make_index(tmp_path, media, playing=playing.is_set, sources={1: ('a.mp4', 8.0)})
+    index.request([1])
+    assert wait_until(lambda: index.status().phase == 'indexing')
+    playing.set()
+    assert wait_until(lambda: index.status().phase == 'waiting')
+    index.stop()
+    assert finished(index) and media.seen == []
+    index.shutdown()
+
+
+def test_request_while_the_worker_is_finishing_is_not_lost(tmp_path):
+    # 줄이 빈 것을 본 작업자가 이미지 모델을 내리는 사이에 들어온 요청도 색인한다.
+    class SlowRelease(FakeEncoder):
+        def __init__(self):
+            super().__init__()
+            self.releasing, self.go = Event(), Event()
+
+        def release_images(self):
+            super().release_images()
+            if self.released == 1:
+                self.releasing.set()
+                self.go.wait(5)
+
+    encoder = SlowRelease()
+    media = FakeMedia({'a.mp4': [1] * 2, 'b.mp4': [2] * 2})
+    index = make_index(tmp_path, media, encoder=encoder, sources={1: ('a.mp4', 4.0), 2: ('b.mp4', 4.0)})
+    index.request([1])
+    assert encoder.releasing.wait(5)
+    index.request([2])
+    encoder.go.set()
+    assert wait_until(lambda: index.store().progress('v1:2:b.mp4') == (4.0, True))
+    index.shutdown()
+
+
 def test_skips_a_missing_video_and_a_failing_read_then_goes_on(tmp_path):
     class BrokenMedia(FakeMedia):
         def scene_frames(self, path, **kwargs):

@@ -336,6 +336,9 @@ class SceneIndex:
         self._queue: deque[int] = deque()
         self._current: _Run | None = None
         self._worker: Thread | None = None
+        # 작업자가 줄을 맡고 있는지. 작업자는 줄이 빈 것을 본 그 잠금 안에서 내려놓으므로,
+        # 끝나 가는 작업자(이미지 모델 내리는 중)가 있어도 새 요청은 새 작업자를 띄운다.
+        self._working = False
         self._status = SceneIndexStatus()
         self._version = 0  # 새 장면이 저장될 때마다 오른다. 화면이 결과를 다시 찾을지 정한다.
         self._query_ready = False
@@ -380,7 +383,8 @@ class SceneIndex:
                     self._queue.append(video_id)
             if self._status.phase == 'error':
                 self._status = SceneIndexStatus()
-            if self._queue and (self._worker is None or not self._worker.is_alive()):
+            if self._queue and not self._working:
+                self._working = True
                 self._worker = Thread(target=self._work, name='scene-index', daemon=True)
                 self._worker.start()
 
@@ -410,12 +414,12 @@ class SceneIndex:
             while True:
                 with self._lock:
                     if not self._queue or self._closed:
-                        self._current = None
+                        self._current, self._working = None, False
                         self._status = SceneIndexStatus() if self._status.phase != 'error' else self._status
                         return
                     run = self._current = _Run(self._queue.popleft())
                 if not self._ensure_model(run):
-                    return
+                    continue  # 줄을 비웠다. 그사이 들어온 요청이 있으면 그것부터 한다.
                 try:
                     self._index(run)
                 except Exception as error:  # noqa: BLE001 - 한 영상의 실패로 줄 전체를 멈추지 않는다.
@@ -483,6 +487,16 @@ class SceneIndex:
                 reading.set()
             return reading.is_set()
 
+        # ffmpeg가 다음 장면을 못 내보내고 막혀 있어도 멈춤·재생 시작을 바로 읽기에 전한다.
+        done = Event()
+
+        def watch():
+            while not done.wait(SCENE_PAUSE_POLL) and not reading.is_set():
+                cancelled()
+
+        watcher = Thread(target=watch, name='scene-read-watch', daemon=True)
+        watcher.start()
+
         frame_bytes = SCENE_FRAME_SIZE * SCENE_FRAME_SIZE * 3
         times: list[float] = []
         frames: list[bytes] = []
@@ -523,6 +537,8 @@ class SceneIndex:
             close = getattr(frames_iter, 'close', None)
             if close:
                 close()
+            done.set()
+            watcher.join()
         if run.cancellation.is_set():
             return None
         flush()  # 재생이 시작되어 끊어도 이미 읽은 장면은 저장한다.
