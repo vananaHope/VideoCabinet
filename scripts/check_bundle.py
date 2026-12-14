@@ -8,6 +8,7 @@ import subprocess
 
 from bundle_licenses import PYTHON_METADATA_ONLY
 from bundle_ffmpeg import EXECUTABLES, SHA256, URL, VERSION, digest
+from bundle_qt import QT_BINARIES
 from my_video_manager.web_tokens import web_tokens
 
 
@@ -99,7 +100,7 @@ def check_bundle(directory: Path):
         'PySide6/plugins/platforms/qwindows.dll', 'PySide6/opengl32sw.dll',
         'ffmpeg/source.json', 'ffmpeg/LICENSE.txt', 'ffmpeg/README.txt',
         'THIRD-PARTY-NOTICES.txt', 'licenses/LGPL-3.0.txt',
-    ) + REQUIRED_LICENSES + QT_FONTS
+    ) + REQUIRED_LICENSES + QT_FONTS + QT_BINARIES
     missing = [name for name in required if not (directory / name).is_file()
                or not (directory / name).stat().st_size]
     missing += [pattern for pattern in BUNDLED_FONTS
@@ -134,7 +135,11 @@ def check_bundle(directory: Path):
         if not first_line.startswith(f'{executable.stem} version {VERSION}-essentials_build-www.gyan.dev'):
             raise RuntimeError(f'FFmpeg 버전 불일치: {first_line}')
         print(first_line)
-    print('필수 자산·ko/en-US 로캘·FFmpeg 해시 확인, CUDA DLL·QML·debug 리소스 없음')
+    result = subprocess.run([str((directory / 'my-video-manager.exe').resolve()), '--check-bundle-imports'],
+                            cwd=directory, capture_output=True, text=True, errors='replace', timeout=30)
+    if result.returncode or result.stdout.strip() != 'bundle-imports-ok':
+        raise RuntimeError(f'설치판 import 검사 실패 ({result.returncode}): {result.stderr}')
+    print('설치판 QtSvg·playback_icons·ui import, 필수 자산·ko/en-US 로캘·FFmpeg 해시 확인, CUDA DLL·QML·debug 리소스 없음')
 
 
 if __name__ == '__main__':

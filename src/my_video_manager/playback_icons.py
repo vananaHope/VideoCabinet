@@ -7,9 +7,8 @@
 """
 from functools import lru_cache
 
-from PySide6.QtCore import QByteArray, QRectF, QSize, Qt
-from PySide6.QtGui import QIcon, QPainter, QPixmap
-from PySide6.QtSvg import QSvgRenderer
+from PySide6.QtCore import QSize
+from PySide6.QtGui import QIcon, QPixmap
 
 from .theme import PLAYBACK_COLORS
 
@@ -51,20 +50,17 @@ SHAPES = {
 }
 
 
-def svg(name, color):
+def svg(name, color, side=24):
     """lucide 아이콘 한 개의 SVG 문서."""
-    return ('<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" '
+    return (f'<svg xmlns="http://www.w3.org/2000/svg" width="{side}" height="{side}" viewBox="0 0 24 24" fill="none" '
             f'stroke="{color}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">{SHAPES[name]}</svg>')
 
 
 def _pixmap(name, color, scale):
     side = round(ICON_SIZE * scale)
-    pixmap = QPixmap(side, side)
-    pixmap.fill(Qt.GlobalColor.transparent)
-    painter = QPainter(pixmap)
-    painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-    QSvgRenderer(QByteArray(svg(name, color).encode())).render(painter, QRectF(0, 0, side, side))
-    painter.end()
+    # QtGui의 qsvg 플러그인으로 목표 해상도에 직접 그린다. 설치 후 QtSvg.pyd가 없어져도 동작한다.
+    pixmap = QPixmap()
+    pixmap.loadFromData(svg(name, color, side).encode(), 'SVG')
     pixmap.setDevicePixelRatio(scale)
     return pixmap
 
