@@ -232,6 +232,22 @@ def test_stop_keeps_saved_scenes_and_next_request_continues(tmp_path):
     index.shutdown()
 
 
+def test_picking_a_video_again_while_its_stop_is_finishing_keeps_the_request(tmp_path):
+    media = FakeMedia({'a.mp4': [1] * 40})
+    index = make_index(tmp_path, media, sources={1: ('a.mp4', 80.0)})
+
+    def stop_then_pick_again(name, seconds):
+        if seconds == 32.0:
+            media.on_frame = None
+            index.stop()
+            index.request([1])  # 작업자가 아직 멈춘 실행을 정리하는 중이다.
+
+    media.on_frame = stop_then_pick_again
+    index.request([1])
+    assert wait_until(lambda: index.store().progress('v1:1:a.mp4') == (80.0, True))
+    index.shutdown()
+
+
 def test_stop_and_playback_reach_a_read_that_is_stuck_waiting_for_the_next_scene(tmp_path):
     # 느린 네트워크 파일처럼 다음 장면이 오지 않아도 멈춤과 재생 시작이 읽기를 끊는다.
     media = FakeMedia({'a.mp4': [1] * 4})

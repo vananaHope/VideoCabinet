@@ -382,7 +382,9 @@ class SceneIndex:
         with self._lock:
             if self._closed:
                 return
-            current = self._current.video_id if self._current else None
+            # 멈춘(취소 중인) 영상을 다시 고르면 줄에 넣어 지금 실행이 끝난 뒤 이어서 한다.
+            running = self._current and not self._current.cancellation.is_set()
+            current = self._current.video_id if running else None
             for video_id in video_ids:
                 if video_id != current and video_id not in self._queue:
                     self._queue.append(video_id)
