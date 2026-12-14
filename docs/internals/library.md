@@ -91,6 +91,16 @@ TypeScript 배열, 고정 길이 tuple을 TypeScript tuple로 확장합니다. �
 `AppCore.search(query)`는 `SearchResponse(results, truncated)`를 반환하며,
 각 결과는 원어(`transcript`)와 번역(`translation`) 출처, 일치한 원문, 장면 시각과 파일 없음 상태를 포함합니다.
 
+## 장면 색인
+
+`scene_index.SceneIndex`는 고른 영상만 백그라운드에서 색인합니다. 모델은 SigLIP 2 ViT-B/16 ONNX 내보내기
+(`runtime_assets.SCENE_MODEL_FILES`, 커밋·크기·SHA-256 고정, 합계 약 1.5 GB)를 `runtime/scene-model`에
+처음 색인할 때 받습니다. 프레임은 ffmpeg로 2초마다 224×224(늘이기, bicubic)로 읽고 스레드 2개·낮은 우선순위로
+인코딩합니다. 재생 중에는 쉬었다가 `sampled_until`부터 이어 갑니다. 벡터는 데이터 폴더의
+`scene_index.sqlite`에 지문별 float16으로 저장하며, 모델 ID가 바뀌면 이전 행을 지웁니다.
+검색은 텍스트 결과 뒤에 영상당 최대 3개(20초 간격)를 붙이고, 점수 하한 `SCENE_MIN_SCORE`는
+실제 모델로 아직 맞추지 않은 값입니다. 재생은 장면 2초 앞에서 시작합니다.
+
 ## 외부 자막
 
 인코딩 판정은 **BOM(UTF-8, UTF-16 LE/BE) → NUL 패턴으로 판별한 BOM 없는 UTF-16 →

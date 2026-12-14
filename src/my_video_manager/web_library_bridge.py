@@ -224,6 +224,7 @@ class LibraryBridge(QObject):
                     'rename': page.library_controls.rename,
                     'reconnect': page.library_controls.reconnect,
                     'exclude': page.library_controls.exclude,
+                    'scenes': page.library_controls.index_scenes,
                 }
                 callbacks[action]()
                 page.refresh_details(video_id)

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { connectBridge, request } from "@/bridge"
 import type { SearchBridge, SearchData } from "@/bridge-types"
 import { EmptyState, PageHeader, StatusBadge } from "@/components/page-parts"
+import { Button } from "@/components/ui/button"
 import { KeyHints } from "@/components/key-hints"
 import { NoticeStack } from "@/components/ui/notice"
 import { PendingStatus } from "@/components/ui/pending-status"
@@ -112,22 +113,28 @@ export default function SearchPage() {
   const play = useCallback((index: number) => {
     if (bridge && results[index]) { setError(""); request(reply => bridge.play(index, reply)).catch(showError) }
   }, [bridge, results, showError])
+  const stopScenes = useCallback(() => {
+    if (bridge) request(reply => bridge.stopScenes(reply)).catch(showError)
+  }, [bridge, showError])
+  // 장면 결과는 글자 결과 뒤에 따로 모은다. 첫 장면 결과 앞에 묶음 이름을 둔다.
+  const firstScene = useMemo(() => results.findIndex(result => result.group === "scene"), [results])
+  const sceneCount = firstScene < 0 ? 0 : results.length - firstScene
   // 흐린 이전 결과(최대 500개)를 둔 채 글자를 칠 때마다 다시 그리지 않도록 결과·선택·흐림이 바뀔 때만 만든다.
-  const rows = useMemo(() => results.map((result, index) => <ResultRow key={index} id={`search-result-${index}`} selected={index === selectedIndex} stale={pending} onClick={() => { if (pending) return; select(index); document.getElementById("search-results")?.focus({ preventScroll: true }); play(index) }}>
+  const rows = useMemo(() => results.map((result, index) => [index === firstScene && <div key="scene-heading" role="presentation" className="px-1 pt-3 pb-1 text-label-strong text-muted-foreground">장면 · 색인한 영상에서 검색어와 닮은 장면</div>, <ResultRow key={index} id={`search-result-${index}`} selected={index === selectedIndex} stale={pending} onClick={() => { if (pending) return; select(index); document.getElementById("search-results")?.focus({ preventScroll: true }); play(index) }}>
     <div className="min-w-0 flex-1 space-y-1"><p title={result.title.map(part => part.text).join("")} className="line-clamp-2 wrap-anywhere text-body-strong"><MatchedText parts={result.title} /></p>
       <div className="flex flex-wrap items-center gap-3"><StatusBadge variant={result.languageLabel !== null ? "outline" : undefined}>{result.source}</StatusBadge>{result.languageLabel !== null && <StatusBadge variant="outline">{result.languageLabel}</StatusBadge>}{result.start !== null && <span className="text-label-strong text-foreground tabular-nums">{timestamp(result.start)}</span>}{result.missing && <span className="text-label text-muted-foreground">파일 없음</span>}</div>
-      <p className="whitespace-pre-wrap wrap-anywhere text-body"><MatchedText parts={result.text} /></p></div>
-  </ResultRow>), [results, selectedIndex, pending, select, play])
+      {result.group !== "scene" && <p className="whitespace-pre-wrap wrap-anywhere text-body"><MatchedText parts={result.text} /></p>}</div>
+  </ResultRow>]), [results, selectedIndex, pending, select, play, firstScene])
   const state = data?.state ?? "empty"
   // 새 검색 중인데 흐리게 남길 결과도 없으면 이전 결과 안내(없음·오류·입력 안내)를 비우고 기다림 표시만 둔다.
   const quiet = pending && !results.length
   const empty = state === "preparing" ? ["검색 색인을 준비하고 있습니다", "처음 한 번만 걸립니다. 준비가 끝나면 입력한 검색어로 바로 찾습니다."]
     : state === "no-results" ? ["검색 결과가 없습니다", "다른 낱말로 찾거나 더 짧게 입력해 보세요."]
     : state === "error" ? ["검색하지 못했습니다", data?.error ?? ""]
-    : ["찾을 내용을 입력하세요", "제목, 파일 이름, 태그, 메모, 원어·번역·다듬은·외부 자막을 한 번에 찾습니다."]
+    : ["찾을 내용을 입력하세요", "제목, 파일 이름, 태그, 메모, 원어·번역·다듬은·외부 자막을 한 번에 찾습니다. 장면을 색인한 영상은 '바닷가를 걷는 사람'처럼 장면을 말로 써서 찾을 수 있습니다."]
   return <main aria-label="검색" className="flex h-full max-w-content flex-col gap-3 p-4">
     <PageHeader title="검색" />
-    <SearchInput id="search-query" aria-label="검색어" placeholder="제목 · 파일 이름 · 태그 · 메모 · 자막 내용" value={query}
+    <SearchInput id="search-query" aria-label="검색어" placeholder="제목 · 파일 이름 · 태그 · 메모 · 자막 내용 · 장면" value={query}
       onCompositionStart={() => { composing.current = true; clearTimeout(timer.current); setPending(true) }}
       onCompositionEnd={event => { composing.current = false; change(event.currentTarget.value) }}
       onChange={event => change(event.target.value)}
@@ -154,8 +161,13 @@ export default function SearchPage() {
     </div>
     {/* 상태 줄은 비어도 한 줄 높이를 지킨다. 기다림 표시는 앞 문구가 있을 때만 띄워 놓는다. */}
     <div className="flex min-h-line-body flex-wrap items-center text-body text-muted-foreground">
-      {(pending || state !== "error") && <p role="status">{quiet ? "" : state === "preparing" ? "검색 색인 준비 중…" : state === "empty" ? "검색어를 입력하세요." : `검색 결과 ${results.length}개`}{!quiet && data?.truncated && ` · 최대 ${data.limit}개까지 표시합니다. 결과가 많습니다. 더 길게 입력하세요.`}</p>}
+      {(pending || state !== "error") && <p role="status">{quiet ? "" : state === "preparing" ? "검색 색인 준비 중…" : state === "empty" ? "검색어를 입력하세요." : `검색 결과 ${results.length}개${sceneCount ? ` (장면 ${sceneCount}개)` : ""}`}{!quiet && data?.truncated && ` · 최대 ${data.limit}개까지 표시합니다. 결과가 많습니다. 더 길게 입력하세요.`}</p>}
       <PendingStatus pending={searching} label="검색 중…" size="sm" className={quiet ? undefined : "ms-3"} />
     </div>
+    {/* 장면 색인 진행·모델 준비 한 줄. 색인 중이면 멈출 수 있다. 저장한 장면은 남아 다음에 이어서 색인한다. */}
+    {data?.scenes.line && <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 text-label text-muted-foreground">
+      <p role="status" className="min-w-0 wrap-anywhere">{data.scenes.line}</p>
+      {data.scenes.running && <Button size="xs" variant="outline" onClick={stopScenes}>색인 멈추기</Button>}
+    </div>}
   </main>
 }
