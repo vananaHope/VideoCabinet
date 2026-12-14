@@ -10,6 +10,21 @@ for name in ('stdout', 'stderr'):
         # frozen Python은 PYTHONIOENCODING을 무시한다. 부모의 UTF-8 JSON 계약과 맞춘다.
         getattr(sys, name).reconfigure(encoding='utf-8')
 
+if sys.argv[1:] == ['--check-bundle-imports']:
+    # windowed 실행 파일의 예외 대화상자를 막고 빌드 로그에 원인을 남긴다.
+    try:
+        from PySide6.QtGui import QImage
+        from PySide6.QtSvg import QSvgRenderer
+        from my_video_manager import playback_icons, ui
+        if QImage.fromData(playback_icons.svg('play', '#ffffff').encode(), 'SVG').isNull():
+            raise RuntimeError('SVG image plugin failed')
+    except Exception:
+        import traceback
+        traceback.print_exc()
+        raise SystemExit(1)
+    print('bundle-imports-ok')
+    raise SystemExit(0)
+
 from my_video_manager.__main__ import main
 
 raise SystemExit(main())

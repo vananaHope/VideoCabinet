@@ -4,6 +4,9 @@ import sys
 from PyInstaller.utils.hooks import collect_data_files, copy_metadata
 
 root = Path(SPECPATH).parent
+sys.path.insert(0, str(root / 'scripts'))
+from bundle_qt import QT_MODULES
+
 stage = root / 'build' / 'bundle-assets'
 # app.ico는 scripts/app_icon.py가 원본에서 만든 커밋 산출물이다. 개발 실행과 설치본이 같은 파일을 창 아이콘으로 읽는다.
 app_icon = root / 'src' / 'my_video_manager' / 'app.ico'
@@ -17,7 +20,8 @@ datas += [(str(stage / 'build-version.txt'), 'my_video_manager')]
 datas += [(str(stage / 'ffmpeg'), 'ffmpeg'), (str(root / '.runtime' / 'mpv'), 'mpv')]
 a = Analysis([str(root / 'installer' / 'entry.py')], pathex=[str(root / 'src')],
              binaries=[], datas=datas, hiddenimports=['faster_whisper', 'ctranslate2',
-                                                     'my_video_manager.runtime_fingerprint'],
+                                                     'my_video_manager.runtime_fingerprint',
+                                                     *(f'PySide6.{name}' for name in QT_MODULES)],
              excludes=['nvidia', 'torch', 'pytest', 'tkinter', 'PyQt5', 'PyQt6'],
              hookspath=[str(root / 'installer' / 'hooks')], runtime_hooks=[], noarchive=False)
 # 네이티브 의존성 탐색이 빌드 PC의 CUDA를 발견해도 설치 파일에 섞지 않는다.
@@ -50,7 +54,6 @@ def keep_data(entry):
 
 a.datas = [entry for entry in a.datas if keep_data(entry)]
 # Analysis 이후 실제 동봉 파일과 wheel 메타데이터를 대조한다.
-sys.path.insert(0, str(root / 'scripts'))
 from bundle_licenses import collect_bundle_licenses
 a.datas += collect_bundle_licenses(a, root, stage)
 from bundle_fingerprint import write_bundle_fingerprint
