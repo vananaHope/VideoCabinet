@@ -25,6 +25,9 @@ class UrllibUpdateHttp:
     can take up to the socket timeout. No retries, cookies, or auth tokens.
     download has no elapsed budget (large installers): only the socket
     timeout, cancellation between reads, and the exact size cap bound it.
+    get also stops at cancellation (threading.Event-like) before a request
+    and between reads with UpdateCheckError('cancelled'); a pending socket
+    operation is not interrupted, so callers must not wait on it to quit.
     opener is an optional urllib-compatible transport for offline tests.
     """
 
@@ -34,9 +37,9 @@ class UrllibUpdateHttp:
     def __init__(self, *, opener=None):
         self._opener = opener if opener is not None else request.build_opener(_NoRedirect())
 
-    def get(self, url: str, *, max_bytes: int) -> bytes:
+    def get(self, url: str, *, max_bytes: int, cancellation=None) -> bytes:
         chunks = bytearray()
-        self._transfer(url, max_bytes, chunks.extend, deadline=time.monotonic() + 30)
+        self._transfer(url, max_bytes, chunks.extend, deadline=time.monotonic() + 30, cancellation=cancellation)
         return bytes(chunks)
 
     def download(self, url: str, *, size: int, write, cancellation=None) -> None:

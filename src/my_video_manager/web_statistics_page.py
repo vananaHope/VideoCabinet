@@ -44,8 +44,8 @@ class _Calculation(QRunnable):
         try:
             self.result.completed.emit(self.generation, data, message)
         except RuntimeError:
-            # QApplication 종료는 실행 중인 작업자의 신호 객체를 먼저 지울 수 있다.
-            # 계산 결과를 기다리며 UI 종료를 막지 않고 더 이상 받을 수 없는 결과를 버린다.
+            # 종료는 DB를 닫기 전에 이 계산이 끝나기를 기다린다(MainWindow.wait_for_database_workers).
+            # 그 사이 신호 객체가 먼저 지워졌을 수 있어, 더 이상 받을 곳이 없는 결과는 버린다.
             pass
 
 

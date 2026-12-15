@@ -299,9 +299,12 @@ class AppCore:
         from .update_check import UpdateChecker
         return UpdateChecker(self.settings, clock=self._clock, http=http, installation=self.installed_update_info)
 
-    def check_for_update(self, *, http=None):
-        """Blocking update check for a worker; optional http adapter supports offline tests."""
-        return self._update_checker(http).check()
+    def check_for_update(self, *, http=None, cancellation=None):
+        """Blocking update check for a worker; optional http adapter supports offline tests.
+
+        cancellation (update_check.CheckCancellation): once cancelled, the check stops and saves nothing.
+        """
+        return self._update_checker(http).check(cancellation=cancellation)
 
     def should_check_for_update(self) -> bool:
         """Startup decision only; does not start a thread or access the network."""
