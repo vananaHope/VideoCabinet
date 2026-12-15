@@ -15,6 +15,7 @@ from my_video_manager.core import AppCore, Command, CommandType, MediaInfo
 from my_video_manager.single_instance import SingleInstance
 from my_video_manager.ui import MainWindow
 from qt_wait import wait_for
+from relaunch import relaunch
 
 
 class Media:
@@ -163,7 +164,7 @@ def second_launch(window, core):
     assert instance.start()
     instance.activated.connect(window.tray.open)
     try:
-        assert not SingleInstance(core.database.parent).start()
+        assert relaunch(core.database.parent)['outcome'] == 'activated'
         wait_for(window.isVisible)
     finally:
         instance.close()

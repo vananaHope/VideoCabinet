@@ -44,8 +44,11 @@ def test_tray_notifications_use_display_name(window):
     assert window.balloons[-1] == (DISPLAY_NAME, '검사를 마쳤습니다.')
 
 
-def test_single_instance_failure_guidance_names_display_name(tmp_path):
-    # 잠금은 다른 프로세스가 가졌지만 활성화 서버가 없는 상태: 연결 실패 안내가 작업 관리자의 앱 이름을 가리킨다.
+def test_single_instance_failure_guidance_names_display_name(tmp_path, monkeypatch):
+    # 잠금은 다른 프로세스가 가졌지만 활성화 서버가 없는 상태: 잠금을 기다리는 한도가 지나면
+    # 연결 실패 안내가 작업 관리자의 앱 이름을 가리킨다.
+    from my_video_manager import single_instance
+    monkeypatch.setattr(single_instance, 'HANDOFF_WAIT_SECONDS', 0.3)
     lock = QLockFile(str(tmp_path / 'instance.lock'))
     lock.setStaleLockTime(0)
     assert lock.tryLock(0)
