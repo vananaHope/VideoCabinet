@@ -226,7 +226,8 @@ class TrayControls(QObject):
             self.icon.hide()
             # 감시를 먼저 멈춘 뒤 미룬 검사 요청을 정리한다. 검사 작업자는 위에서 끝난 것을 확인했다.
             window.folder_watch.stop()
-            # 새 업데이트 확인을 막는다. 이미 시작한 확인은 aboutToQuit에서 DB를 닫기 전에 기다린다.
+            # 새 업데이트 확인을 막고 진행 중인 확인을 취소한다. aboutToQuit은 DB를 닫기 전에 그 작업자를
+            # 짧은 상한까지만 기다린다(UpdateControls.wait_for_check).
             window.updates.shutdown()
             window.resolutions.shutdown()
             window.thumbnails.shutdown()

@@ -147,7 +147,7 @@ def offline_update_check(monkeypatch):
     from my_video_manager import update_check
 
     class Offline:
-        def get(self, url, *, max_bytes):
+        def get(self, url, *, max_bytes, cancellation=None):
             raise OSError('tests must not access the network')
 
     monkeypatch.setattr(update_check, 'UrllibUpdateHttp', Offline)
