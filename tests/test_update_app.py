@@ -309,7 +309,7 @@ shiboken6.delete(app)
     assert lines, result.stdout + result.stderr
     # 이벤트 루프가 끝날 때 응답은 아직 오지 않았고(45초 정체), 종료는 그 응답이 아니라 짧은 상한만 기다렸다.
     # 늦은 응답 뒤에는 요청을 더 보내지 않고, 닫은 DB를 다시 열거나 결과를 저장하지 않는다.
-    assert json.loads(lines[-1]) == dict(elapsed=pytest.approx(0, abs=20), pending=True, restart=action == 'restart',
+    assert json.loads(lines[-1].removeprefix('RESULT ')) == dict(elapsed=pytest.approx(0, abs=20), pending=True, restart=action == 'restart',
                                          closed=[], alive=False, calls=1, late=[], saved=False)
 
 
