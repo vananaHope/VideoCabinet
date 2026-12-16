@@ -102,16 +102,6 @@ jobs:
           if (-not $real) { throw "choco ffmpeg 실행 파일을 찾지 못함" }
           "MVM_FFMPEG_DIR=$($real.DirectoryName)" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
 
-      - name: 시작 단계 시간 재기 (#493 임시)
-        if: matrix.shard == 1
-        continue-on-error: true
-        timeout-minutes: 20
-        shell: pwsh
-        run: |
-          $env:Path = $env:MVM_FFMPEG_DIR + ';' + [Environment]::GetEnvironmentVariable('Path', 'Machine') + ';' + $env:Path
-          .venv/Scripts/python.exe scripts/measure_startup.py --offscreen --videos 20,5000 --runs 7 --cover-trial --json startup-offscreen.json
-          .venv/Scripts/python.exe scripts/measure_startup.py --videos 20,5000 --runs 7 --cover-trial --json startup-window.json
-
       - name: pytest
         shell: pwsh
         run: |

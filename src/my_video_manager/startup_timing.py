@@ -23,7 +23,7 @@ POINTS = {
     'window': '주 창 만들기 끝(웹 셸 생성·문서 읽기 시작)',
     'shown': '주 창 표시',
     'web_document': '웹 문서 시작',
-    'web_first_paint': '웹 첫 그림(셸·자리 표시)',
+    'web_first_paint': '웹 첫 칠하기',
     'loaded': '셸·라이브러리 준비 알림',
     'first_list': '첫 목록 그림',
 }
@@ -32,8 +32,8 @@ POINTS = {
 STAGES = (
     ('Qt 앱까지', ('process', 'python'), 'qt_app'),
     ('코어 준비', ('qt_app',), 'core'),
-    ('웹 셸 로드', ('core',), 'web_first_paint'),
-    ('첫 목록 그리기', ('web_first_paint',), 'first_list'),
+    ('웹 셸 로드', ('core',), 'loaded'),
+    ('첫 목록 그리기', ('loaded',), 'first_list'),
 )
 
 # 웹 셸에서 읽을 시각. performance 시각은 timeOrigin(에포크 ms) 기준이므로 더해서 에포크 ms로 바꾼다.
@@ -129,8 +129,13 @@ def describe(report):
 
 
 def watch(window):
-    """주 창의 첫 화면 준비를 기다려 웹 시각을 모으고 앱 로그에 남긴다. window.show() 전에 부른다."""
-    host = window.web_host
+    """주 창의 첫 화면 준비를 기다려 웹 시각을 모으고 앱 로그에 남긴다. window.show() 전에 부른다.
+
+    재기는 시작을 막지 않는다. 웹 셸이 없는 창이면 아무것도 하지 않는다.
+    """
+    host = getattr(window, 'web_host', None)
+    if host is None:
+        return
 
     def loaded():
         host.frontend_loaded.disconnect(loaded)

@@ -20,13 +20,13 @@ def test_summarize_counts_from_process_creation_and_orders_by_time():
     assert list(report['points']) == ['process', 'python', 'imports', 'qt_app', 'core', 'web_document', 'window',
                                       'shown', 'web_first_paint', 'loaded', 'first_list']
     assert report['points']['first_list'] == 1250.0
-    assert report['stages'] == {'Qt 앱까지': 600.0, '코어 준비': 50.0, '웹 셸 로드': 450.0, '첫 목록 그리기': 150.0}
+    assert report['stages'] == {'Qt 앱까지': 600.0, '코어 준비': 50.0, '웹 셸 로드': 550.0, '첫 목록 그리기': 50.0}
 
 
 def test_summarize_falls_back_to_python_start_and_skips_missing_points():
-    report = summarize({'process': None, 'python': 500.0, 'qt_app': 900.0, 'core': 1000.0, 'web_first_paint': 1400.0})
+    report = summarize({'process': None, 'python': 500.0, 'qt_app': 900.0, 'core': 1000.0, 'loaded': 1400.0})
     assert report['origin'] == 'python'
-    assert report['points'] == {'python': 0.0, 'qt_app': 400.0, 'core': 500.0, 'web_first_paint': 900.0}
+    assert report['points'] == {'python': 0.0, 'qt_app': 400.0, 'core': 500.0, 'loaded': 900.0}
     # 첫 목록 시각이 없으면 그 단계는 빼고, 로그 줄은 없다고 밝힌다.
     assert report['stages'] == {'Qt 앱까지': 400.0, '코어 준비': 100.0, '웹 셸 로드': 400.0}
     line = describe(report)
@@ -53,7 +53,9 @@ def test_measure_script_starts_real_app_and_reads_every_stage(tmp_path):
     assert baseline['origin'] == 'process'
     order = ['process', 'python', 'imports', 'qt_app', 'core', 'window', 'shown', 'loaded', 'first_list']
     assert [points[name] for name in order] == sorted(points[name] for name in order), points
-    assert points['core'] < points['web_document'] < points['web_first_paint'] <= points['first_list'], points
+    assert points['core'] < points['web_document'] < points['first_list'], points
+    # 첫 칠하기 기록은 새 프로필의 첫 실행에서 빠질 수 있어 단계 경계로 쓰지 않는다.
+    assert points.get('web_first_paint', points['first_list']) <= points['first_list'], points
     assert set(baseline['stages']) == {'Qt 앱까지', '코어 준비', '웹 셸 로드', '첫 목록 그리기'}
     trial, = result['cover_trial']
     # 지난 화면 그림은 Qt 앱 직후 별도 창에, 주 창이 보일 때 웹 셸 위에 그려진다.
