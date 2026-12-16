@@ -72,3 +72,11 @@ def test_bad_picture_place_drops_only_the_picture(tmp_path):
         (tmp_path / 'last-screen.json').write_text(
             json.dumps({'version': 1, 'geometry': 'AQ==', 'rect': rect, 'ratio': ratio}), encoding='utf-8')
         assert last_screen.read(tmp_path) == last_screen.Saved(b'\x01', None, None, None), (rect, ratio)
+
+
+def test_forget_picture_also_removes_half_written_picture(tmp_path):
+    (tmp_path / 'last-screen.png.tmp').write_bytes(b'half')
+
+    last_screen.forget_picture(tmp_path)
+
+    assert not (tmp_path / 'last-screen.png.tmp').exists()

@@ -26,6 +26,9 @@ VERSION = 1
 COVER_TIMEOUT_MS = 10_000
 # 화면 배율 반올림으로 생기는 웹 셸 자리의 작은 차이는 같은 자리로 본다.
 ALIGN_TOLERANCE = 2
+# 주 창을 띄운 직후의 활성화는 한 박자 늦게 도착한다. 이만큼 지나도 앱이 비활성이면(켜자마자 다른 창을 누름)
+# 맨 위에 뜬 그림을 다른 앱 위에 남기지 않는다.
+INACTIVE_GRACE_MS = 500
 
 log = logging.getLogger(__name__)
 
@@ -58,11 +61,12 @@ def read(directory: Path) -> Saved | None:
 
 
 def forget_picture(directory: Path):
-    """그림만 지운다. 창 위치는 남긴다. 실패해도 호출한 동작(긴급 탈출 등)을 막지 않는다."""
-    try:
-        (Path(directory) / PICTURE).unlink(missing_ok=True)
-    except OSError:
-        log.exception('지난 화면 그림을 지우지 못함')
+    """그림만 지운다(저장하다 멈춰 남은 임시 그림까지). 창 위치는 남긴다. 실패해도 호출한 동작을 막지 않는다."""
+    for name in (PICTURE, PICTURE + '.tmp'):
+        try:
+            (Path(directory) / name).unlink(missing_ok=True)
+        except OSError:
+            log.exception('지난 화면 그림을 지우지 못함')
 
 
 def forget_shown(window):
@@ -99,7 +103,7 @@ class Snapshot:
             picture = self.directory / PICTURE
             state = {'version': VERSION, 'geometry': base64.b64encode(self.geometry).decode('ascii')}
             if self.image is not None:
-                staged = picture.with_name(PICTURE + '.tmp')
+                staged = self.directory / (PICTURE + '.tmp')
                 if not self.image.save(str(staged), 'PNG'):
                     raise OSError(f'{staged}에 그림을 저장하지 못했습니다.')
                 os.replace(staged, picture)
@@ -234,6 +238,12 @@ def _cover_class():
             QApplication.instance().installEventFilter(self)
             window.web_host.view.loadFinished.connect(self.load_finished)
             startup_timing.on_first_list(self.finish)
+            if QApplication.applicationState() != Qt.ApplicationState.ApplicationActive:
+                QTimer.singleShot(INACTIVE_GRACE_MS, self, self.finish_if_inactive)
+
+        def finish_if_inactive(self):
+            if QApplication.applicationState() != Qt.ApplicationState.ApplicationActive:
+                self.finish()
 
         def aligned(self):
             host = self.main.web_host

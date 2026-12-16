@@ -77,6 +77,43 @@ def test_cover_leaves_when_main_window_moves_away(window):
     assert cover.done
 
 
+def test_cover_leaves_soon_when_app_is_not_active(window, monkeypatch):
+    """켜자마자 다른 창을 눌러 앱이 활성이 되지 못하면 그림이 다른 앱 위에 남지 않는다."""
+    close_on_library(window)
+    cover = last_screen.show_cover(data(window))
+    window.tray.open()
+    wait_for(window.isVisible)
+    monkeypatch.setattr(QApplication, 'applicationState',
+                        staticmethod(lambda: Qt.ApplicationState.ApplicationInactive))
+
+    cover.follow(window)
+    assert not cover.done
+
+    wait_for(lambda: cover.done, timeout=5)
+    assert not cover.surface.isVisible()
+
+
+def test_full_quit_on_library_saves_picture(window):
+    wait_for(lambda: window.loaded)
+    wait_for(lambda: window.web_host.current_frame() is not None)
+
+    window.tray.quit()
+
+    assert last_screen.read(data(window)).picture is not None
+
+
+def test_quit_with_backup_restore_pending_drops_picture(window, monkeypatch):
+    close_on_library(window)
+    window.tray.open()
+    wait_for(window.isVisible)
+    monkeypatch.setattr(window.core, 'pending_backup_restore', lambda: object())
+
+    window.tray.quit()
+
+    saved = last_screen.read(data(window))
+    assert saved is not None and saved.picture is None
+
+
 def test_closing_on_other_tab_keeps_place_without_picture(window):
     close_on_library(window)
     window.tray.open()
