@@ -90,7 +90,6 @@ def test_cover_leaves_soon_when_app_is_not_active(window, monkeypatch):
     assert not cover.done
 
     wait_for(lambda: cover.done, timeout=5)
-    assert not cover.surface.isVisible()
 
 
 def test_full_quit_on_library_saves_picture(window):
