@@ -1,0 +1,63 @@
+"""#493 앱 시작 단계별 시간: 시각을 단계로 바꾸는 규칙과, 실제 앱을 켜서 재는 스크립트가 끝까지 도는지 본다."""
+import json
+from pathlib import Path
+import subprocess
+import sys
+
+import pytest
+
+from my_video_manager.startup_timing import FIRST_LIST_MARK, describe, summarize
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def test_summarize_counts_from_process_creation_and_orders_by_time():
+    report = summarize({'process': 1000.0, 'python': 1180.0, 'imports': 1500.0, 'qt_app': 1600.0, 'core': 1650.0,
+                        'window': 1900.0, 'web_document': 1850.0, 'shown': 1950.0, 'web_first_paint': 2100.0,
+                        'loaded': 2200.0, 'first_list': 2250.0})
+    assert report['origin'] == 'process'
+    # 웹 문서는 주 창을 다 만들기 전에 읽기 시작하므로 시각 순서로 늘어놓는다.
+    assert list(report['points']) == ['process', 'python', 'imports', 'qt_app', 'core', 'web_document', 'window',
+                                      'shown', 'web_first_paint', 'loaded', 'first_list']
+    assert report['points']['first_list'] == 1250.0
+    assert report['stages'] == {'Qt 앱까지': 600.0, '코어 준비': 50.0, '웹 셸 로드': 450.0, '첫 목록 그리기': 150.0}
+
+
+def test_summarize_falls_back_to_python_start_and_skips_missing_points():
+    report = summarize({'process': None, 'python': 500.0, 'qt_app': 900.0, 'core': 1000.0, 'web_first_paint': 1400.0})
+    assert report['origin'] == 'python'
+    assert report['points'] == {'python': 0.0, 'qt_app': 400.0, 'core': 500.0, 'web_first_paint': 900.0}
+    # 첫 목록 시각이 없으면 그 단계는 빼고, 로그 줄은 없다고 밝힌다.
+    assert report['stages'] == {'Qt 앱까지': 400.0, '코어 준비': 100.0, '웹 셸 로드': 400.0}
+    line = describe(report)
+    assert line.startswith('시작 단계 시간: 첫 목록 시각 없음')
+    assert json.loads(line[line.index('{'):]) == report
+
+
+def test_web_mark_name_matches_frontend():
+    source = (ROOT / 'frontend/src/lib/startup-timing.ts').read_text(encoding='utf-8')
+    assert f'export const FIRST_LIST_MARK = "{FIRST_LIST_MARK}"' in source
+
+
+@pytest.mark.skipif(sys.platform != 'win32', reason='실제 앱(웹 셸)은 Windows에서만 켠다')
+def test_measure_script_starts_real_app_and_reads_every_stage(tmp_path):
+    out = tmp_path / 'startup.json'
+    completed = subprocess.run([sys.executable, str(ROOT / 'scripts/measure_startup.py'), '--videos', '3', '--runs', '1',
+                                '--offscreen', '--cover-trial', '--root', str(tmp_path), '--json', str(out)],
+                               capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=280)
+    assert completed.returncode == 0, completed.stdout + completed.stderr
+    print(completed.stdout)
+    result = json.loads(out.read_text(encoding='utf-8'))['3']
+    baseline, = result['baseline']
+    points = baseline['points']
+    assert baseline['origin'] == 'process'
+    order = ['process', 'python', 'imports', 'qt_app', 'core', 'window', 'shown', 'loaded', 'first_list']
+    assert [points[name] for name in order] == sorted(points[name] for name in order), points
+    assert points['core'] < points['web_document'] < points['web_first_paint'] <= points['first_list'], points
+    assert set(baseline['stages']) == {'Qt 앱까지', '코어 준비', '웹 셸 로드', '첫 목록 그리기'}
+    trial, = result['cover_trial']
+    # 지난 화면 그림은 Qt 앱 직후 별도 창에, 주 창이 보일 때 웹 셸 위에 그려진다.
+    assert trial['points']['qt_app'] < trial['points']['cover_window'] < trial['points']['core'], trial['points']
+    assert trial['points']['shown'] <= trial['points']['cover_overlay'] < trial['points']['first_list'], trial['points']
+    # 스크립트가 만든 합성 라이브러리는 끝나면 지운다.
+    assert [path.name for path in tmp_path.iterdir()] == ['startup.json']

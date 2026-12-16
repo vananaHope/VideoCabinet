@@ -18,6 +18,7 @@ import { useLayoutChange } from "@/lib/layout-change"
 import { useGenerationGuard } from "@/lib/generation"
 import { focusPage } from "@/lib/page-focus"
 import { entryData, startTabShown } from "@/lib/entry"
+import { markFirstList } from "@/lib/startup-timing"
 
 // 이 화면에서만 쓰는 키. pages/index.ts의 pageKeyGuides에 등록해 키 안내 '지금 화면'에 보인다.
 export const keyGuide: readonly KeyGuideGroup[] = [
@@ -251,6 +252,7 @@ export default function LibraryPage() {
     if (!bridge || !loaded) return
     request(reply => bridge.ready(reply)).catch(showError)
     startTabShown("library")
+    markFirstList()
   }, [bridge, loaded, showError])
 
   // 나머지 카드를 받는다. 그린 칸과 선택한 영상 중 없는 카드는 바로 받는다. 그 밖의 결과는 결과 순서대로 나눠
