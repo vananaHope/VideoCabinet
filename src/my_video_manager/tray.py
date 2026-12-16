@@ -9,6 +9,7 @@ from PySide6.QtWidgets import QApplication, QMenu, QMessageBox, QSystemTrayIcon
 from .app_version import DISPLAY_NAME
 from .core import CommandType
 from .key_display import display_keys
+from . import last_screen
 from .playback_icons import menu_icon
 
 # scripts/app_icon.py가 손본 원본에서 만든 16·20·24·32px 커밋 산출물. 화면 배율에 맞는 크기를 Windows가 고른다.
@@ -136,6 +137,8 @@ class TrayControls(QObject):
 
         focus는 복귀 때 되돌릴 숨기기 전 초점 위젯이다.
         """
+        # 숨겨야 할 화면이다. 다음 시작 때 지난 화면으로 다시 보이지 않게 저장한 그림을 지운다(#518).
+        last_screen.forget_shown(self.window)
         if not QSystemTrayIcon.isSystemTrayAvailable():
             # 트레이가 없으면 숨긴 창을 다시 열 곳이 없으므로 작업표시줄로 내린다.
             # 창 모달 대화상자는 운영체제가 소유 창과 함께 내리고 복원한다.
@@ -221,9 +224,13 @@ class TrayControls(QObject):
             event.ignore()
             return
         if self.quitting:
+            # 다음 시작 때 먼저 보일 지난 화면과 창 위치(#518). 그림은 창이 보일 때 찍고, 파일은 숨긴 뒤 쓴다.
+            screen = last_screen.snapshot(window)
             # 끊긴 드라이브에서 감시 정지가 잠시 기다려도 보이지 않게 창과 아이콘을 먼저 숨긴다.
             window.hide()
             self.icon.hide()
+            if screen is not None:
+                screen.write()
             # 감시를 먼저 멈춘 뒤 미룬 검사 요청을 정리한다. 검사 작업자는 위에서 끝난 것을 확인했다.
             window.folder_watch.stop()
             # 새 업데이트 확인을 막고 진행 중인 확인을 취소한다. aboutToQuit은 DB를 닫기 전에 그 작업자를
@@ -240,7 +247,10 @@ class TrayControls(QObject):
             self._emergency_hidden = False
             # 숨긴 뒤 page_changed가 showNormal()로 창을 다시 띄우지 않게 한다.
             window.set_playback_fullscreen(False)
+            screen = last_screen.snapshot(window)
             window.hide()
+            if screen is not None:
+                screen.write()
             if was_playing:
                 window.web_host.set_tab(window.web_host.close_return_tab())
                 window.web_host.focus_content()

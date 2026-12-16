@@ -58,8 +58,8 @@ def test_measure_script_starts_real_app_and_reads_every_stage(tmp_path):
     assert points.get('web_first_paint', points['first_list']) <= points['first_list'], points
     assert set(baseline['stages']) == {'Qt 앱까지', '코어 준비', '웹 셸 로드', '첫 목록 그리기'}
     trial, = result['cover_trial']
-    # 지난 화면 그림은 Qt 앱 직후 별도 창에, 주 창이 보일 때 웹 셸 위에 그려진다.
-    assert trial['points']['qt_app'] < trial['points']['cover_window'] < trial['points']['core'], trial['points']
-    assert trial['points']['shown'] <= trial['points']['cover_overlay'] < trial['points']['first_list'], trial['points']
+    # 앞 실행이 끌 때 저장한 지난 화면(#518)이 코어를 연 뒤, 주 창보다 먼저 그려진다.
+    assert trial['points']['core'] < trial['points']['cover'] < trial['points']['window'], trial['points']
+    assert trial['points']['cover'] < trial['points']['first_list'], trial['points']
     # 스크립트가 만든 합성 라이브러리는 끝나면 지운다.
     assert [path.name for path in tmp_path.iterdir()] == ['startup.json']

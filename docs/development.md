@@ -133,7 +133,7 @@ Linux에서도 DPAPI·폴더 순회 순서 등은 `tests/conftest.py`의 대체 
 
 앱을 켤 때 어느 단계가 긴지는 `scripts/measure_startup.py`로 잽니다(#493). 합성 라이브러리로 실제 앱을 여러 번 켜서
 프로세스 생성 → Qt 앱 → 코어 준비 → 주 창·웹 셸 → 셸·라이브러리 준비 알림 → 첫 목록 그림의 시각을 찍습니다. 첫 실행(디스크 캐시가
-비어 있을 수 있음)과 나머지의 중앙값을 따로 보여 줍니다. `--cover-trial`은 지난 화면 그림을 먼저 보여 주는 시험을 번갈아 잽니다.
+비어 있을 수 있음)과 나머지의 중앙값을 따로 보여 줍니다. `--cover-trial`은 지난 화면 먼저 보이기(`last_screen`, #518)를 켠 실행과 그림을 지운 실행을 번갈아 잽니다. 켠 실행 결과의 `지난 화면 그림` 시각이 그림 창이 처음 그려진 때입니다.
 
 ```powershell
 .venv/Scripts/python scripts/measure_startup.py --videos 20,5000 --runs 7 --cover-trial

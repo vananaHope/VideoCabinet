@@ -1,0 +1,82 @@
+"""지난 화면 저장 파일(#518)을 읽고 쓰는 규칙. Qt 없이 돈다."""
+
+import json
+
+from my_video_manager import last_screen
+
+
+class Image:
+    """QImage 대신 쓰는 그림. save()가 파일을 쓴다."""
+
+    def __init__(self, ok=True):
+        self.ok = ok
+
+    def save(self, path, kind):
+        assert kind == 'PNG'
+        if self.ok:
+            with open(path, 'wb') as file:
+                file.write(b'png')
+        return self.ok
+
+
+def test_write_then_read_keeps_geometry_picture_place_and_ratio(tmp_path):
+    last_screen.Snapshot(tmp_path, b'\x01geometry', Image(), (10, 20, 800, 600), 1.5).write()
+
+    saved = last_screen.read(tmp_path)
+
+    assert saved == last_screen.Saved(b'\x01geometry', tmp_path / 'last-screen.png', (10, 20, 800, 600), 1.5)
+    assert sorted(path.name for path in tmp_path.iterdir()) == ['last-screen.json', 'last-screen.png']
+
+
+def test_snapshot_without_picture_keeps_geometry_and_removes_old_picture(tmp_path):
+    last_screen.Snapshot(tmp_path, b'old', Image(), (0, 0, 10, 10), 1.0).write()
+
+    last_screen.Snapshot(tmp_path, b'new').write()
+
+    assert last_screen.read(tmp_path) == last_screen.Saved(b'new', None, None, None)
+    assert not (tmp_path / 'last-screen.png').exists()
+
+
+def test_failed_picture_save_leaves_no_picture(tmp_path):
+    last_screen.Snapshot(tmp_path, b'old', Image(), (0, 0, 10, 10), 1.0).write()
+
+    last_screen.Snapshot(tmp_path, b'new', Image(ok=False), (0, 0, 10, 10), 1.0).write()
+
+    assert not (tmp_path / 'last-screen.png').exists()
+    assert last_screen.read(tmp_path).picture is None
+    assert not list(tmp_path.glob('*.tmp'))
+
+
+def test_forget_picture_keeps_window_place(tmp_path):
+    last_screen.Snapshot(tmp_path, b'place', Image(), (0, 0, 10, 10), 1.0).write()
+
+    last_screen.forget_picture(tmp_path)
+
+    assert last_screen.read(tmp_path) == last_screen.Saved(b'place', None, None, None)
+
+
+def test_unreadable_or_other_version_state_is_ignored(tmp_path):
+    state = tmp_path / 'last-screen.json'
+    assert last_screen.read(tmp_path) is None
+    state.write_text('not json', encoding='utf-8')
+    assert last_screen.read(tmp_path) is None
+    state.write_text(json.dumps({'version': 99, 'geometry': ''}), encoding='utf-8')
+    assert last_screen.read(tmp_path) is None
+    state.write_text(json.dumps({'version': 1, 'geometry': '!!'}), encoding='utf-8')
+    assert last_screen.read(tmp_path) is None
+
+
+def test_bad_picture_place_drops_only_the_picture(tmp_path):
+    (tmp_path / 'last-screen.png').write_bytes(b'png')
+    for rect, ratio in (([0, 0, 0, 10], 1.0), ([0, 0, 10], 1.0), ([0, 0, 10, 10.5], 1.0), ([0, 0, 10, 10], 0)):
+        (tmp_path / 'last-screen.json').write_text(
+            json.dumps({'version': 1, 'geometry': 'AQ==', 'rect': rect, 'ratio': ratio}), encoding='utf-8')
+        assert last_screen.read(tmp_path) == last_screen.Saved(b'\x01', None, None, None), (rect, ratio)
+
+
+def test_forget_picture_also_removes_half_written_picture(tmp_path):
+    (tmp_path / 'last-screen.png.tmp').write_bytes(b'half')
+
+    last_screen.forget_picture(tmp_path)
+
+    assert not (tmp_path / 'last-screen.png.tmp').exists()
