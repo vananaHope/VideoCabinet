@@ -436,6 +436,32 @@ def test_minute_memo_distinguishes_repeated_local_minute_fold():
     assert result.daily[-2].viewing_count == result.daily[-1].viewing_count == 1
 
 
+def test_dashboard_hour_follows_the_local_clock_on_a_day_the_offset_changes(library):
+    class Shifting(tzinfo):
+        """6월 10일 로컬 02시에 UTC+9에서 UTC+10으로 바뀌어 그날이 23시간인 시간대."""
+
+        def utcoffset(self, dt):
+            return timedelta(hours=9 if dt.replace(tzinfo=None) < datetime(2026, 6, 10, 2) else 10)
+
+        def dst(self, dt):
+            return timedelta(0)
+
+        def fromutc(self, dt):
+            return dt + timedelta(hours=9 if dt.replace(tzinfo=None) < datetime(2026, 6, 9, 17) else 10)
+
+    core, clock, (a, b, _) = library
+    clock.now = datetime(2026, 6, 9, 3, tzinfo=UTC)  # 바뀌기 전날 로컬 12시
+    watch(core, a.id, 30)
+    clock.now = datetime(2026, 6, 10, 3, tzinfo=UTC)  # 바뀐 날 로컬 13시. 자정부터는 12시간만 흘렀다.
+    watch(core, b.id, 50)
+    clock.now = datetime(2026, 6, 10, 12, tzinfo=UTC)
+    result = core.statistics_dashboard(7, tz=Shifting())
+    assert (result.hourly_seconds[12], result.hourly_seconds[13]) == (30, 50)
+    assert sum(result.hourly_seconds) == result.period.watched_seconds == 80
+    assert (result.weekday_seconds[2], result.weekday_seconds[3]) == (30, 50)  # 화요일, 수요일
+    assert [day.viewing_count for day in result.period.daily[-2:]] == [1, 1]
+
+
 @pytest.mark.parametrize("operation", ["snapshot", "video", "period", "dashboard"])
 def test_background_parsing_releases_lock_and_keeps_active_snapshot(library, monkeypatch, operation):
     core, clock, (a, b, _) = library

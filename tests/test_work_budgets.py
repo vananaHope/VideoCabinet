@@ -1,7 +1,8 @@
-"""자주 하는 조작의 작업량 예산(#488).
+"""자주 하는 조작의 작업량 예산(#488, #496).
 
-시간은 러너마다 흔들리므로 결정적인 작업량만 센다: 새로 연 DB 연결 수와 시청 표에서 읽은 행 수.
-시청 기록이 10배로 늘어도 예산이 그대로여야 한다. 예산을 넘기는 변경은 여기서 실패한다.
+시간은 러너마다 흔들리므로 결정적인 작업량만 센다: 새로 연 DB 연결 수, 시청 표에서 읽은 행 수,
+다시 들여다본 시청 기록 수, 다시 만든 영상 수.
+시청 기록이나 영상이 10배로 늘어도 예산이 그대로여야 한다. 예산을 넘기는 변경은 여기서 실패한다.
 """
 from contextlib import closing, contextmanager
 from dataclasses import dataclass
@@ -9,9 +10,12 @@ from datetime import datetime, timedelta, timezone
 import json
 import re
 import sqlite3
+import subprocess
+import sys
 
 import pytest
 
+from my_video_manager import viewing
 from my_video_manager.core import AppCore, MediaInfo
 from my_video_manager.viewing import ViewingSettings
 
@@ -104,6 +108,40 @@ def meter(monkeypatch):
     return measure
 
 
+@pytest.fixture
+def examined(monkeypatch):
+    """`with examined() as seen:` 안에서 다시 들여다본 시청 기록 수를 센다.
+
+    기록을 들여다보는 길은 둘이다: 틀어보기인지 가리는 분류, 그리고 전체 기록 목록을 통째로 꺼내기.
+    """
+    classify, records = viewing.classify_viewing, viewing.ViewingSnapshot.records
+    current: list[list[int]] = []
+
+    def counting_classify(*args):
+        for seen in current:
+            seen[0] += 1
+        return classify(*args)
+
+    def counting_records(self):
+        result = records(self)
+        for seen in current:
+            seen[0] += len(result)
+        return result
+
+    monkeypatch.setattr(viewing, "classify_viewing", counting_classify)
+    monkeypatch.setattr(viewing.ViewingSnapshot, "records", counting_records)
+
+    @contextmanager
+    def measure():
+        current.append([0])
+        try:
+            yield current[-1]
+        finally:
+            current.pop()
+
+    return measure
+
+
 @pytest.fixture(params=[40, 400], ids=["시청 40건", "시청 400건"])
 def library(request, tmp_path, meter):
     clock = Clock()
@@ -185,3 +223,85 @@ def test_ten_minutes_of_playback_saves_without_reconnecting(library, meter):
         core.playback.end()
     assert work == Work(connections=0, viewing_rows=0)
     assert core.viewing_status(ids[-1]).resume_point == 600
+
+
+def test_showing_recommendations_and_statistics_again_examines_no_viewings(library, examined):
+    core, _, _ = library
+    first = core.recommendations(), core.statistics_dashboard(30)  # 켠 뒤 처음에만 기록을 영상별로 합쳐 둔다.
+    with examined() as seen:
+        core.library_snapshot()
+        again = core.recommendations(), core.statistics_dashboard(30)
+    assert again == first
+    assert seen == [0]
+
+
+def test_watching_one_video_reexamines_only_its_viewings(library, examined):
+    core, clock, ids = library
+    core.recommendations(), core.statistics_dashboard(30)
+    before = core.statistics_dashboard(30).period.viewing_count
+    with examined() as seen:
+        core.playback.start(ids[-1], 0)
+        clock.now += timedelta(seconds=1)
+        core.playback.report(300)
+        core.playback.end()
+        core.recommendations()
+        dashboard = core.statistics_dashboard(30)
+    assert dashboard.period.viewing_count == before + 1
+    # 그 영상의 기록 1건을 두 번 본다: 상태·수치 요약에 한 번, 추천과 통계가 함께 쓰는 값에 한 번.
+    assert seen == [2]
+
+
+@pytest.mark.parametrize("count", [12, 120], ids=["영상 12개", "영상 120개"])
+def test_refreshing_the_library_rebuilds_only_changed_videos(tmp_path, count):
+    core = AppCore(media=Media(), clock=Clock(), database=tmp_path / "data/library.sqlite3")
+    try:
+        for index in range(count):
+            path = tmp_path / f"video{index:03d}.mkv"
+            path.write_bytes(str(index).encode())
+            core.add_file(path)
+        built = {video.id: video for video in core.library_snapshot().videos}
+
+        def rebuilt():
+            return [video.id for video in core.library_snapshot().videos if video is not built[video.id]]
+
+        assert rebuilt() == []
+        renamed = next(iter(built))
+        core.rename_video(renamed, "새 제목")
+        assert rebuilt() == [renamed]
+        assert core.video(renamed).title == "새 제목"
+        assert {video.id: video.title for video in core.library_snapshot().videos}[renamed] == "새 제목"
+    finally:
+        core.close()
+
+
+def test_changes_made_by_another_process_show_on_the_next_refresh(library, examined):
+    core, clock, ids = library
+    core.recommendations(), core.statistics_dashboard(30)
+    built = {video.id: video for video in core.library_snapshot().videos}
+    before = core.statistics_dashboard(30).period
+    at = (clock.now - timedelta(minutes=5)).isoformat()
+    # 다른 프로세스가 영상 하나의 제목과 위치를 바꾸고, 아직 안 본 영상의 시청 하나를 남긴다.
+    subprocess.run([sys.executable, "-c", """
+import json, sqlite3, sys
+database, renamed, moved, watched, at = sys.argv[1:]
+db = sqlite3.connect(database, timeout=30)
+with db:
+    db.execute("UPDATE videos SET title = '밖에서 바꾼 제목' WHERE id = ?", (renamed,))
+    db.execute("UPDATE locations SET mtime_ns = mtime_ns + 1 WHERE video_id = ?", (moved,))
+    db.execute("INSERT INTO viewings (video_id, duration, started_at, updated_at, ended_at, intervals, last_position) "
+               "VALUES (?, 1500, ?, ?, ?, ?, 1400)", (watched, at, at, at, json.dumps([[0, 1400]])))
+db.close()
+""", str(core.database), str(ids[0]), str(ids[1]), str(ids[-1]), at], check=True)
+    with examined() as seen:
+        snapshot = core.library_snapshot()
+        period = core.statistics_dashboard(30).period
+        core.recommendations()
+    videos = {video.id: video for video in snapshot.videos}
+    assert videos[ids[0]].title == "밖에서 바꾼 제목"
+    assert videos[ids[1]].locations[0].mtime_ns == built[ids[1]].locations[0].mtime_ns + 1
+    assert sorted(video.id for video in snapshot.videos if video is not built[video.id]) == sorted(ids[:2])
+    assert snapshot.statuses[ids[-1]].finished
+    assert period.viewing_count == before.viewing_count + 1
+    assert period.watched_seconds == before.watched_seconds + 1400
+    assert seen == [2]  # 새 시청 1건만 다시 본다.
+
