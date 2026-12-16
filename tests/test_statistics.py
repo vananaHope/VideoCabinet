@@ -4,7 +4,9 @@ from dataclasses import asdict, replace
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, timedelta, timezone, tzinfo
 import json
+import os
 import sqlite3
+import time
 from threading import Event, get_ident
 
 import pytest
@@ -460,6 +462,40 @@ def test_dashboard_hour_follows_the_local_clock_on_a_day_the_offset_changes(libr
     assert sum(result.hourly_seconds) == result.period.watched_seconds == 80
     assert (result.weekday_seconds[2], result.weekday_seconds[3]) == (30, 50)  # 화요일, 수요일
     assert [day.viewing_count for day in result.period.daily[-2:]] == [1, 1]
+
+
+@pytest.fixture
+def system_zone():
+    """시스템 시간대를 바꾸는 함수. 끝나면 되돌린다."""
+    before = os.environ.get("TZ")
+
+    def change(name):
+        os.environ["TZ"] = name
+        time.tzset()
+
+    yield change
+    if before is None:
+        os.environ.pop("TZ", None)
+    else:
+        os.environ["TZ"] = before
+    time.tzset()
+
+
+@pytest.mark.skipif(not hasattr(time, "tzset"), reason="실행 중에 시스템 시간대를 바꿀 수 없는 플랫폼")
+def test_dashboard_follows_a_system_time_zone_change_while_running(library, system_zone):
+    core, clock, (a, _, _) = library
+    system_zone("UTC")
+    clock.now = datetime(2026, 12, 15, 23, 30, tzinfo=UTC)
+    watch(core, a.id, 50)
+    clock.now = datetime(2026, 12, 16, 1, tzinfo=UTC)
+    before = core.statistics_dashboard(7)
+    assert before.hourly_seconds[23] == 50
+    assert [day.viewing_count for day in before.period.daily[-2:]] == [1, 0]
+    system_zone("KST-9")  # UTC+9. 같은 시청이 16일 08시 30분이 된다.
+    after = core.statistics_dashboard(7)
+    assert after.hourly_seconds[8] == 50 and after.hourly_seconds[23] == 0
+    assert [day.viewing_count for day in after.period.daily[-2:]] == [0, 1]
+    assert core.viewing_statistics(7).daily[-1].viewing_count == 1
 
 
 @pytest.mark.parametrize("operation", ["snapshot", "video", "period", "dashboard"])

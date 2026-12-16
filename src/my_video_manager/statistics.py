@@ -218,6 +218,11 @@ class _LocalStarts:
         return self._first + index, started.astimezone(tz).hour
 
 
+def _system_zone(today: date) -> tuple:
+    """지금의 시스템 시간대를 구별하는 값: 올해 네 시점의 UTC 오프셋."""
+    return tuple(datetime(today.year, month, 1, 12).astimezone().utcoffset() for month in (1, 4, 7, 10))
+
+
 @dataclass(frozen=True)
 class _VideoDays:
     """영상 하나의 틀어보기 아닌 시청을 시작한 로컬 날짜별로 미리 합친 것(#496).
@@ -297,7 +302,9 @@ def _period_statistics(viewings: ViewingSnapshot, videos, days, today, local_dat
     hours = activity is not None
     starts = _LocalStarts(local_date.tz, system_local=local_date.system_local, hours=hours)
     counted = counted_viewings(viewings, settings)
-    video_days = viewings.per_video(("days", settings, local_date.tz, local_date.system_local, hours),
+    # 시스템 시간대로 셀 때는 그 시간대의 표식을 키에 넣는다. 실행 중에 시스템 시간대가 바뀌면 다시 계산한다.
+    zone = local_date.tz if local_date.tz is not None else _system_zone(today)
+    video_days = viewings.per_video(("days", settings, zone, local_date.system_local, hours),
                                     lambda records: _video_days(counted[records[0].video_id], starts))
     if activity is not None:
         activity.all_time(video_id for video_id in summaries if video_id in videos)
