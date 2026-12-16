@@ -38,7 +38,7 @@ def main():
     apply_theme(app)
     app.setQuitOnLastWindowClosed(False)
     startup_timing.mark('qt_app')
-    instance = None
+    instance = cover = None
     try:
         data_directory = args.data_dir or default_data_directory()
         instance = SingleInstance(data_directory, app)
@@ -57,13 +57,19 @@ def main():
             instance.close()
             return 1
         startup_timing.mark('core')
+        # 웹 셸을 기다리는 동안 지난 목록 그림을 먼저 보인다(#518). 백업 복원 안내 창을 가리지 않게 코어를 연 뒤에 띄운다.
+        from . import last_screen
+        cover = last_screen.show_cover(data_directory)
         window = MainWindow(core)
         startup_timing.mark('window')
         startup_timing.watch(window)
+        last_screen.restore_geometry(window, data_directory)
         instance.activated.connect(window.tray.open)
     except Exception as error:
         import logging
         logging.getLogger(__name__).exception('앱 시작 실패')
+        if cover is not None:
+            cover.finish()
         message = str(error)
         QMessageBox.critical(None, DISPLAY_NAME, f"시작하지 못했습니다.\n{message}")
         if instance is not None:
@@ -71,6 +77,8 @@ def main():
         return 1
     window.show()
     startup_timing.mark('shown')
+    if cover is not None:
+        cover.follow(window)
     if getattr(sys, 'frozen', False):
         from .cuda_runtime import SubtitlePreparation
         SubtitlePreparation(data_directory).start_cleanup_if_ready()

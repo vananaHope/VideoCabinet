@@ -5,9 +5,8 @@
 영상이 아니므로 시작 검사·업데이트 확인과 백그라운드 해상도·썸네일 채우기는 끄고, 첫 목록을 그리면 바로 끈다.
 첫 실행은 디스크 캐시가 찬 뒤의 실행보다 느리므로 따로 보여 준다.
 
---cover-trial은 이슈의 두 번째 실험이다. 첫 실행이 끝날 때 찍은 웹 화면 그림을 다음 실행에서 네이티브 위젯으로
-먼저 보여 주고(Qt 앱 직후의 별도 창, 주 창의 웹 셸 위 덮개) 그 그림이 처음 그려진 시각을 함께 잰다. 기능이 아니라
-시험이므로 이 스크립트 안에서만 끼워 넣는다.
+--cover-trial은 지난 화면 먼저 보이기(#518, `my_video_manager.last_screen`)를 켠 실행과 끈 실행을 번갈아 잰다.
+끈 실행은 저장한 그림과 창 위치를 지우고 켜며, 앱은 끌 때 그림을 다시 저장하므로 다음 켠 실행이 그 그림을 쓴다.
 
     .venv/Scripts/python.exe scripts/measure_startup.py
     .venv/Scripts/python.exe scripts/measure_startup.py --videos 20,5000 --runs 7 --cover-trial
@@ -29,11 +28,8 @@ def run_child(arguments):
     from my_video_manager import __main__ as entry
 
     data, out = Path(arguments[0]), Path(arguments[1])
-    options = dict(zip(arguments[2::2], arguments[3::2]))
-    grab = Path(options['--grab']) if '--grab' in options else None
-    cover = Path(options['--cover']) if '--cover' in options else None
     original_mark = startup_timing.mark
-    state = {'window': None, 'covers': []}
+    state = {'window': None}
 
     def mark(name):
         original_mark(name)
@@ -41,8 +37,6 @@ def run_child(arguments):
             patch_window()
         elif name == 'qt_app':
             start_watch()
-            if cover:
-                show_cover_window()
 
     def patch_window():
         from my_video_manager.resolution_controls import ResolutionControls
@@ -54,52 +48,7 @@ def run_child(arguments):
         def wrapped(self, *args, **kwargs):
             init(self, *args, **kwargs)
             state['window'] = self
-            if cover:
-                cover_web_shell(self)
         MainWindow.__init__ = wrapped
-
-    def cover_label(name, parent=None):
-        from PySide6.QtCore import Qt
-        from PySide6.QtGui import QPixmap
-        from PySide6.QtWidgets import QLabel
-
-        class Cover(QLabel):
-            def paintEvent(self, event):
-                super().paintEvent(event)
-                original_mark(name)
-
-        label = Cover(parent)
-        label.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
-        label.setPixmap(QPixmap(str(cover)))
-        state['covers'].append(label)
-        return label
-
-    def show_cover_window():
-        # 코어와 주 창보다 먼저 띄울 수 있는 가장 이른 자리: Qt 앱을 만든 직후.
-        # 이벤트 루프는 주 창을 띄운 뒤에야 돌므로, 띄운 창을 한 번 그리게 이벤트를 처리한다.
-        from PySide6.QtWidgets import QApplication
-        label = cover_label('cover_window')
-        label.resize(label.pixmap().size())
-        label.show()
-        QApplication.processEvents()
-
-    def cover_web_shell(window):
-        # 주 창이 보일 때부터 첫 목록까지 웹 셸 자리를 지난 화면으로 덮는다.
-        from PySide6.QtCore import QEvent, QObject
-        host = window.web_host
-        label = cover_label('cover_overlay', host)
-
-        class Follow(QObject):
-            def eventFilter(self, watched, event):
-                if event.type() == QEvent.Type.Resize:
-                    label.setGeometry(host.rect())
-                return False
-
-        follow = Follow(label)
-        host.installEventFilter(follow)
-        label.setGeometry(host.rect())
-        label.raise_()
-        label.show()
 
     def start_watch():
         from PySide6.QtCore import QTimer
@@ -117,20 +66,9 @@ def run_child(arguments):
                     app.exit(3)
                 return
             timer.stop()
-            for label in state['covers']:
-                label.hide()
-            if grab:
-                # 썸네일이 들어올 틈을 둔 뒤 웹 셸 자리를 찍는다(닫을 때 찍어 둔 그림 대신).
-                QTimer.singleShot(1500, app, finish)
-            else:
-                finish()
-
-        def finish():
-            window = state['window']
-            if grab:
-                window.web_host.grab().save(str(grab))
             out.write_text(json.dumps(startup_timing.last_report, ensure_ascii=False), encoding='utf-8')
-            window.tray.quit()
+            # 완전 종료는 라이브러리 화면을 다음 시작용 그림으로 저장한다(last_screen).
+            state['window'].tray.quit()
 
         timer.timeout.connect(check)
         timer.start()
@@ -156,6 +94,7 @@ import subprocess
 import tempfile
 import zlib
 
+from my_video_manager import last_screen
 from my_video_manager.core import AppCore, MediaInfo
 from my_video_manager.startup_timing import POINTS, STAGES
 
@@ -200,14 +139,13 @@ def build_library(root: Path, count: int) -> Path:
     return data
 
 
-def launch(data: Path, *, offscreen: bool, grab: Path | None = None, cover: Path | None = None) -> dict:
+def launch(data: Path, *, offscreen: bool, cover: bool = False) -> dict:
     out = data.parent / 'result.json'
     out.unlink(missing_ok=True)
+    if not cover:
+        for name in (last_screen.PICTURE, last_screen.STATE):
+            (data / name).unlink(missing_ok=True)
     command = [sys.executable, str(Path(__file__).resolve()), CHILD_FLAG, str(data), str(out)]
-    if grab:
-        command += ['--grab', str(grab)]
-    if cover:
-        command += ['--cover', str(cover)]
     environment = dict(os.environ)
     if offscreen:
         environment['QT_QPA_PLATFORM'] = 'offscreen'
@@ -222,8 +160,7 @@ def launch(data: Path, *, offscreen: bool, grab: Path | None = None, cover: Path
 
 
 def print_runs(title: str, runs: list[dict]) -> None:
-    names = [name for name in (*POINTS, 'cover_window', 'cover_overlay') if any(name in run['points'] for run in runs)]
-    labels = {**POINTS, 'cover_window': '지난 화면 그림(별도 창)', 'cover_overlay': '지난 화면 그림(주 창 덮개)'}
+    names = [name for name in POINTS if any(name in run['points'] for run in runs)]
     print(f'\n{title}: {len(runs)}회, 시작점 {runs[0]["origin"]} 기준 ms (첫 실행 | 나머지 중앙값 | 나머지 범위)')
 
     def row(label, values):
@@ -232,7 +169,7 @@ def print_runs(title: str, runs: list[dict]) -> None:
         spread = f'{min(rest):>6.0f}~{max(rest):<6.0f}' if rest else ''
         print(f'  {label:<34}{"-" if first is None else f"{first:.0f}":>8} |{middle} | {spread}')
     for name in names:
-        row(labels[name], [run['points'].get(name) for run in runs])
+        row(POINTS[name], [run['points'].get(name) for run in runs])
     print('  단계')
     for label, _, _ in STAGES:
         row('  ' + label, [run['stages'].get(label) for run in runs])
@@ -244,7 +181,7 @@ def main() -> None:
     parser.add_argument('--videos', default='20,5000', help='쉼표로 나눈 라이브러리 크기(기본 20,5000)')
     parser.add_argument('--runs', type=int, default=5, help='크기마다 켤 횟수(기본 5)')
     parser.add_argument('--offscreen', action='store_true', help='실제 창 대신 offscreen으로 켠다(CI)')
-    parser.add_argument('--cover-trial', action='store_true', help='지난 화면 그림을 먼저 보여 주는 시험도 번갈아 잰다')
+    parser.add_argument('--cover-trial', action='store_true', help='지난 화면 먼저 보이기를 켠 실행도 번갈아 잰다')
     parser.add_argument('--root', type=Path, help='합성 라이브러리를 만들 폴더(기본: 임시 폴더). 끝나면 지운다.')
     parser.add_argument('--json', type=Path, help='모든 실행 결과를 JSON으로 남길 파일')
     arguments = parser.parse_args()
@@ -256,16 +193,18 @@ def main() -> None:
         root = Path(tempfile.mkdtemp(prefix='mvm-startup-', dir=arguments.root))
         try:
             data = build_library(root, count)
-            picture = root / 'last-screen.png' if arguments.cover_trial else None
             baseline, trial = [], []
-            for index in range(arguments.runs):
-                baseline.append(launch(data, offscreen=arguments.offscreen, grab=picture if index == 0 else None))
-                if picture:
-                    trial.append(launch(data, offscreen=arguments.offscreen, cover=picture))
+            for _ in range(arguments.runs):
+                baseline.append(launch(data, offscreen=arguments.offscreen))
+                if arguments.cover_trial:
+                    trial.append(launch(data, offscreen=arguments.offscreen, cover=True))
             results[str(count)] = {'baseline': baseline, 'cover_trial': trial}
-            print_runs(f'영상 {count}개', baseline)
+            print_runs(f'영상 {count}개, 지난 화면 없이', baseline)
             if trial:
-                print_runs(f'영상 {count}개, 지난 화면 먼저(시험)', trial)
+                print_runs(f'영상 {count}개, 지난 화면 먼저', trial)
+                missing = sum('cover' not in run['points'] for run in trial)
+                if missing:
+                    print(f'  지난 화면이 보이지 않은 실행 {missing}회(끌 때 그림을 찍지 못했거나 화면이 맞지 않음)')
         finally:
             shutil.rmtree(root, ignore_errors=True)
     if arguments.json:

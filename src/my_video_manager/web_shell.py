@@ -21,7 +21,7 @@ from .web_contract import CONTRACTS, TABS
 from .web_tokens import web_tokens
 from .web_update_data import shell_update_data, update_install_data
 from .web_thumbnail import ThumbnailHandler, register_thumbnail_scheme
-from .web_return_frame import WebReturnFrame
+from .web_return_frame import WebReturnFrame, has_frame_content
 from .web_return_cover import WebReturnCover
 
 
@@ -352,6 +352,12 @@ class WebShellHost(QWidget):
         except Exception:
             self.fail_return(token)
             raise
+
+    def current_frame(self):
+        """지금 화면에 그려진 웹 셸 그림. 아직 내용 없는 표면이면 None(지난 화면 저장용, #518)."""
+        renderers = self.view.findChildren(QQuickWidget)
+        image = renderers[0].grabFramebuffer() if renderers else self.view.grab().toImage()
+        return image if has_frame_content(image) else None
 
     def present_return(self, token, image=None):
         if token != self._return_token or not self.return_pending:

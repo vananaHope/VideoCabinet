@@ -26,6 +26,7 @@ POINTS = {
     'web_first_paint': '웹 첫 칠하기',
     'loaded': '셸·라이브러리 준비 알림',
     'first_list': '첫 목록 그림',
+    'cover': '지난 화면 그림',
 }
 
 # 이슈 #493의 단계: (이름, 시작 시각, 끝 시각). 시작 시각이 없으면 앞 대안을 쓴다.
@@ -42,12 +43,13 @@ _WEB_MARKS = """JSON.stringify((() => {
   return { web_document: performance.timeOrigin, web_first_paint: at('first-contentful-paint'), first_list: at('%s') }
 })())""" % FIRST_LIST_MARK
 # 첫 목록 표시는 준비 알림 뒤 두 프레임 안에 남는다. 창이 숨어 프레임이 멈추면 이만큼 기다린 뒤 없는 채로 남긴다.
-_WEB_ATTEMPTS = 60
-_WEB_RETRY_MS = 50
+_WEB_ATTEMPTS = 190
+_WEB_RETRY_MS = 16
 
 _marks = {}
 # 이번 실행의 마지막 요약. 첫 목록을 그린 뒤 채워진다.
 last_report = None
+_first_list_listeners = []
 
 
 def _precise_clock():
@@ -161,8 +163,20 @@ def watch(window):
     host.frontend_loaded.connect(loaded)
 
 
+def on_first_list(callback):
+    """watch()가 첫 목록 시각을 읽으면(못 읽고 상한에 닿아도) callback()을 한 번 부른다."""
+    _first_list_listeners.append(callback)
+
+
 def finish(web_marks):
     global last_report
+    # 화면 쪽 처리(지난 화면 걷기)를 요약보다 먼저 한다. 요약이 실패해도 막히지 않는다.
+    listeners, _first_list_listeners[:] = list(_first_list_listeners), []
+    for callback in listeners:
+        try:
+            callback()
+        except Exception:
+            logging.getLogger(__name__).exception('첫 목록 뒤 처리 실패')
     marks = dict(_marks)
     marks['process'] = process_created_ms()
     for name, value in web_marks.items():
