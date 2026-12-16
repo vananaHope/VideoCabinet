@@ -6,7 +6,7 @@ from PySide6.QtWidgets import QApplication
 
 from my_video_manager import last_screen, startup_timing
 from qt_wait import wait_for
-from test_emergency_hide_ui import app, emergency_key, window  # noqa: F401
+from test_emergency_hide_ui import app, window  # noqa: F401
 
 
 def data(window):
@@ -20,6 +20,8 @@ def host_rect(window):
 
 def close_on_library(window):
     wait_for(lambda: window.loaded)
+    # 준비 알림 직후에는 웹 셸 표면이 아직 비어 있을 수 있다. 사용자가 닫을 때처럼 목록이 그려진 뒤 닫는다.
+    wait_for(lambda: window.web_host.current_frame() is not None)
     expected = host_rect(window)
     window.close()
     assert not window.isVisible()
@@ -93,7 +95,7 @@ def test_emergency_hide_forgets_picture_even_after_quit(window):
     window.tray.open()
     wait_for(window.isVisible)
 
-    emergency_key(window)
+    window.tray.hide_for_emergency()
     assert not window.isVisible()
     window.tray.quit()
 
@@ -118,11 +120,12 @@ def test_saved_geometry_restores_window_place(window):
     close_on_library(window)
     window.tray.open()
     wait_for(window.isVisible)
-    window.resize(900, 640)
+    # offscreen 화면(800×600) 안에 들어가는 크기라야 복원 때 화면에 맞춰 줄지 않는다.
+    window.resize(700, 500)
     QApplication.processEvents()
     size = window.size()
     window.close()
-    window.resize(500, 400)
+    window.resize(500, 380)
 
     last_screen.restore_geometry(window, data(window))
 
