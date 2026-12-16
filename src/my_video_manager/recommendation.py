@@ -7,7 +7,7 @@ from math import isfinite
 from .library import Video
 from .series import next_episode
 from .tags import Tag
-from .viewing import ViewingKind, ViewingSettings, classify_viewing
+from .viewing import ViewingSettings, ViewingSnapshot, counted_viewings
 
 ROW_LIMIT = 20
 RECENT_VIEWING_DAYS = 14
@@ -143,11 +143,56 @@ def because_watched_title(title):
     return f"『{title}』{particle} 봤다면"
 
 
+@dataclass(frozen=True)
+class _Taste:
+    """영상 하나의 틀어보기 아닌 시청을 가장 늦은 시작 시각 기준으로 미리 합친 것(#496).
+
+    취향 점수는 시청마다 재생 시간에 반감기 감쇠를 곱해 더한다. 감쇠는 곱으로 나뉘므로
+    (0.5 ** ((now - t) / h) == 0.5 ** ((latest - t) / h) * 0.5 ** ((now - latest) / h))
+    영상 안의 합은 한 번만 구하고, 조회할 때는 영상마다 곱셈 한 번만 한다.
+    """
+    latest: datetime
+    weight: float
+    # (시작 시각, 재생 시간). 시작 시각이 지금보다 늦은 기록이 있을 때만 다시 본다.
+    viewings: tuple[tuple[datetime, float], ...]
+
+    def score(self, now) -> float:
+        if self.latest <= now:
+            return self.weight * _decay(now, self.latest)
+        # 미래의 시청은 지금 본 것으로 친다. 그런 기록이 낀 영상만 시청마다 계산한다.
+        return sum(played * _decay(now, min(started, now)) for started, played in self.viewings)
+
+    def recent(self, now) -> datetime | None:
+        """최근 시청 기간 안의 가장 늦은 시작 시각."""
+        since = now - timedelta(days=RECENT_VIEWING_DAYS)
+        if self.latest <= now:
+            return self.latest if since <= self.latest else None
+        return max((started for started, _ in self.viewings if since <= started <= now), default=None)
+
+
+def _decay(now, then) -> float:
+    return 0.5 ** ((now - then).total_seconds() / 86400 / TASTE_HALF_LIFE_DAYS)
+
+
+def _taste(viewings: tuple[tuple[datetime, float], ...]) -> _Taste | None:
+    """viewings는 틀어보기가 아닌 시청의 (시작 시각, 재생 시간)이다."""
+    if not viewings:
+        return None
+    latest = max(viewings)[0] if len(viewings) > 1 else viewings[0][0]
+    half_life = TASTE_HALF_LIFE_DAYS * 86400
+    return _Taste(latest, sum([played * 0.5 ** ((latest - started).total_seconds() / half_life)
+                               for started, played in viewings]), viewings)
+
+
 def select_recommendations(videos, statuses, tags, series, dismissed, revisit_times, *,
-                           now, viewing_records=(), viewing_settings=ViewingSettings(),
+                           now, viewing_records=(), viewings: ViewingSnapshot | None = None,
+                           viewing_settings=ViewingSettings(),
                            unwatched_days=30, revisit_days=30, continue_watching_days=30,
                            new_arrivals_days=14, rewatch_days=60) -> tuple[RecommendationRow, ...]:
-    """기준마다 후보 줄을 만들고 줄 배정 규칙을 적용한다. 틀어보기만 있으면 시청 없음이다."""
+    """기준마다 후보 줄을 만들고 줄 배정 규칙을 적용한다. 틀어보기만 있으면 시청 없음이다.
+
+    시청은 viewing_records(기록 목록)나 viewings(영상별로 묶은 스냅샷) 중 하나로 받는다.
+    """
     playable = {v.id: v for v in videos if not v.missing and not v.excluded}
     allowed = set(playable)
     continue_period = timedelta(days=continue_watching_days)
@@ -189,18 +234,21 @@ def select_recommendations(videos, statuses, tags, series, dismissed, revisit_ti
     allowed.difference_update(dismissed)
     visible = {v.id: v for v in videos if not v.excluded}
     latest_viewings, tag_scores = {}, {}
-    for record in viewing_records:
-        if record.video_id not in visible or classify_viewing(
-                record.counted_seconds, record.duration, viewing_settings) == ViewingKind.GLANCE:
+    if viewings is None:
+        viewings = ViewingSnapshot.of(viewing_records)
+    counted = counted_viewings(viewings, viewing_settings)
+    tastes = viewings.per_video(("taste", viewing_settings), lambda records: _taste(counted[records[0].video_id]))
+    for video_id, taste in tastes.items():
+        if taste is None or video_id not in visible:
             continue
-        started = (datetime.fromisoformat(record.started_at)
-                   if isinstance(record.started_at, str) else record.started_at)
-        if now - timedelta(days=RECENT_VIEWING_DAYS) <= started <= now:
-            latest_viewings[record.video_id] = max(started, latest_viewings.get(record.video_id, started))
-        elapsed = max(0, (now - started).total_seconds() / 86400)
-        score = record.played_seconds * 0.5 ** (elapsed / TASTE_HALF_LIFE_DAYS)
-        for tag in tags.get(record.video_id, ()):
-            tag_scores[tag.id] = tag_scores.get(tag.id, 0) + score
+        recent = taste.recent(now)
+        if recent is not None:
+            latest_viewings[video_id] = recent
+        video_tags = tags.get(video_id, ())
+        if video_tags:
+            score = taste.score(now)
+            for tag in video_tags:
+                tag_scores[tag.id] = tag_scores.get(tag.id, 0) + score
     # 먼저 최근 영상 세 개를 고른 뒤 태그 없는 영상은 건너뛴다. 다음 영상으로 채우지 않는다.
     source_ids = sorted(latest_viewings, key=lambda vid: (-latest_viewings[vid].timestamp(), vid))[:3]
     source_tags = {vid: {tag.id for tag in tags.get(vid, ())} for vid in source_ids if tags.get(vid)}

@@ -9,7 +9,7 @@ import math
 import os
 from pathlib import Path
 import stat
-from threading import RLock
+from threading import Lock, RLock
 from typing import Protocol
 
 from .external_subtitles import ExternalSubtitles
@@ -301,6 +301,51 @@ def migrate_library(db, *, before_upgrade=None) -> None:
 
 
 
+class _BuiltVideos:
+    """목록 조회가 만든 Video를 다시 쓴다(#496).
+
+    조회마다 영상과 위치 행은 다시 읽는다. 그래서 다른 연결이나 다른 프로세스가 바꾼 것도 다음 조회에 보인다.
+    읽은 값이 지난번과 같은 영상은 이미 만든 Video를 그대로 돌려주고, 달라진 영상만 새로 만든다.
+    경로 문자열을 pathlib로 푸는 비용이 목록 갱신의 대부분이었으므로 위치도 같은 방식으로 다시 쓴다.
+    """
+    COLUMNS = "id, title, fingerprint, duration, format, thumbnail, registered_at, excluded, width, height"
+
+    def __init__(self, thumbnails: Path):
+        self._thumbnails = thumbnails
+        self._lock = Lock()
+        # 영상 ID → (영상 행, 위치 행들, Video). 조회에 나오지 않은 영상은 다음 조회에서 빠진다.
+        self._videos: dict[int, tuple[tuple, tuple, Video]] = {}
+        self._locations: dict[tuple, Location] = {}
+
+    def build(self, video_rows, location_rows) -> tuple[Video, ...]:
+        """video_rows는 COLUMNS 순서, location_rows는 (video_id, path, mtime_ns)이며 경로 순이다."""
+        located: dict[int, list[tuple]] = {}
+        for video_id, path, mtime_ns in location_rows:
+            located.setdefault(video_id, []).append((path, mtime_ns))
+        with self._lock:
+            known, known_locations = self._videos, self._locations
+            videos, locations, result = {}, {}, []
+            for row in video_rows:
+                row = tuple(row)
+                video_id = row[0]
+                places = tuple(located.get(video_id, ()))
+                built = known.get(video_id)
+                if built is None or built[0] != row or built[1] != places:
+                    own = []
+                    for place in places:
+                        location = known_locations.get(place)
+                        own.append(Location(Path(place[0]), place[1]) if location is None else location)
+                    built = (row, places, Video(
+                        video_id, row[1], row[2], row[3], row[4], self._thumbnails / Path(row[5]).name,
+                        datetime.fromisoformat(row[6]), tuple(own), bool(row[7]), row[8], row[9]))
+                videos[video_id] = built
+                for place, location in zip(places, built[2].locations):
+                    locations[place] = location
+                result.append(built[2])
+            self._videos, self._locations = videos, locations
+        return tuple(result)
+
+
 class Library:
     def __init__(self, connect, media, clock, thumbnails, settings, *, on_registered=None):
         self._connect, self._media, self._clock = connect, media, clock
@@ -309,6 +354,8 @@ class Library:
         self._on_registered = on_registered or (lambda video_id: None)
         # 검사와 화면에서 하는 위치/제외 변경의 순서를 보장한다.
         self._lock = RLock()
+        # 목록(제외 아님)과 제외 목록은 따로 읽으므로 만든 Video도 따로 둔다.
+        self._built = {False: _BuiltVideos(thumbnails), True: _BuiltVideos(thumbnails)}
         with connect() as db:
             migrate_library(db)
             db.execute("CREATE INDEX IF NOT EXISTS locations_video_id ON locations(video_id)")
@@ -360,16 +407,13 @@ class Library:
                 raise ValueError("영상을 찾을 수 없습니다.")
 
     def videos(self, *, excluded: bool = False) -> tuple[Video, ...]:
+        """제목 순 영상 목록. 지난 조회와 값이 같은 영상은 같은 Video 객체를 돌려준다."""
         with self._connect() as db:
             db.execute("BEGIN")
-            locations: dict[int, list[Location]] = {}
-            for row in db.execute("SELECT video_id, path, mtime_ns FROM locations ORDER BY path"):
-                locations.setdefault(row["video_id"], []).append(Location(Path(row["path"]), row["mtime_ns"]))
-            return tuple(
-                Video(row["id"], row["title"], row["fingerprint"], row["duration"], row["format"],
-                      self._thumbnails / Path(row["thumbnail"]).name, datetime.fromisoformat(row["registered_at"]),
-                      tuple(locations.get(row["id"], [])), bool(row["excluded"]), row["width"], row["height"])
-                for row in db.execute("SELECT * FROM videos WHERE excluded=? ORDER BY title, id", (excluded,)))
+            location_rows = db.execute("SELECT video_id, path, mtime_ns FROM locations ORDER BY path").fetchall()
+            video_rows = db.execute(f"SELECT {_BuiltVideos.COLUMNS} FROM videos WHERE excluded=? ORDER BY title, id",
+                                    (excluded,)).fetchall()
+        return self._built[bool(excluded)].build(video_rows, location_rows)
 
     def _forget_location(self, path: Path) -> None:
         with self._connect() as db:

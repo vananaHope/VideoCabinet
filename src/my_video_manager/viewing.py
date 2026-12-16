@@ -188,11 +188,91 @@ class ViewingRecord(NamedTuple):
         return self.played_seconds if self.covered_seconds is None else self.covered_seconds
 
 
+class ViewingSnapshot:
+    """한 시점의 시청 기록을 영상별로 묶은 것. 추천과 통계가 이 위에서 계산한다(#496).
+
+    `per_video`는 영상마다 그 영상의 기록만으로 구하는 값을 돌려준다. 저장소가 만든 스냅샷은 그 값을 남겨 두고,
+    기록이 바뀐 영상만 다시 계산한다. 그래서 갱신 비용이 시청 기록 수가 아니라 바뀐 영상 수를 따른다.
+    """
+    __slots__ = ("by_video", "_records", "_stored", "_computed")
+
+    def __init__(self, by_video, records, *, stored=None, computed=None):
+        # 영상 ID → 그 영상의 기록. 기록이 없는 영상은 들어 있지 않다.
+        self.by_video: dict[int, tuple[ViewingRecord, ...]] = by_video
+        # 전체 기록(ID 순), 또는 처음 물을 때 그것을 만드는 함수.
+        self._records = records
+        # 저장된 그대로인 영상별 기록. 이 튜플로 계산한 값만 남겨 둔다(진행분을 겹친 기록은 남기지 않는다).
+        self._stored = stored if stored is not None else {}
+        self._computed: "_Computed | None" = computed
+
+    @classmethod
+    def of(cls, records: Iterable[ViewingRecord]) -> "ViewingSnapshot":
+        """저장소 없이 기록만으로 만든다. 계산한 값을 남겨 두지 않는다."""
+        records = tuple(records)
+        by_video: dict[int, list[ViewingRecord]] = {}
+        for record in records:
+            by_video.setdefault(record.video_id, []).append(record)
+        return cls({video_id: tuple(own) for video_id, own in by_video.items()}, records)
+
+    def records(self) -> tuple[ViewingRecord, ...]:
+        if callable(self._records):
+            self._records = self._records()
+        return self._records
+
+    def __eq__(self, other):
+        """담긴 기록이 같으면 같은 스냅샷이다."""
+        return self.by_video == other.by_video if isinstance(other, ViewingSnapshot) else NotImplemented
+
+    __hash__ = None
+
+    def per_video(self, key, compute) -> dict:
+        """기록이 있는 영상마다 compute(영상의 기록)의 값. key는 계산의 종류와 그 설정을 구별한다."""
+        table = self._computed.table(key) if self._computed is not None else None
+        if table is not None and len(table) > len(self._stored):
+            # 기록이 모두 사라진 영상의 값을 버린다. 다른 스레드가 같은 표에 값을 더하는 중일 수 있어 복사본을 돈다.
+            for video_id in list(table):
+                if video_id not in self._stored:
+                    table.pop(video_id, None)
+        values = {}
+        for video_id, records in self.by_video.items():
+            known = table.get(video_id) if table is not None else None
+            if known is None or known[0] is not records:
+                known = (records, compute(records))
+                if table is not None and self._stored.get(video_id) is records:
+                    table[video_id] = known
+            values[video_id] = known[1]
+        return values
+
+
+class _Computed:
+    """영상별 기록에서 계산해 둔 값. 그 영상의 기록 튜플이 바뀌면(새로 읽으면) 맞지 않는 값이 된다."""
+    _KINDS = 6  # 통계는 시간대마다 따로 계산한다. 시간대를 계속 바꿔 불러도 표가 쌓이지 않게 한다.
+
+    def __init__(self):
+        self._lock = Lock()
+        self._tables: dict[object, dict[int, tuple]] = {}
+
+    def table(self, key) -> dict[int, tuple]:
+        with self._lock:
+            table = self._tables.pop(key, None)
+            if table is None:
+                # 가장 오래 안 쓴 종류부터 버린다.
+                while len(self._tables) >= self._KINDS:
+                    del self._tables[next(iter(self._tables))]
+                table = {}
+            self._tables[key] = table
+            return table
+
+
 @dataclass(frozen=True)
 class ViewingSummary:
     statuses: dict[int, ViewingStatus]
     statistics: dict[int, VideoViewingStatistics]
-    records: tuple[ViewingRecord, ...] = ()
+    viewings: ViewingSnapshot
+
+    @property
+    def records(self) -> tuple[ViewingRecord, ...]:
+        return self.viewings.records()
 
 
 @dataclass(slots=True)
@@ -240,28 +320,57 @@ class _ViewingTotals(_ViewingState):
 
 def summarize_viewings(records: Iterable[ViewingRecord], video_ids: Iterable[int],
                        settings: ViewingSettings) -> ViewingSummary:
-    """전체 기간의 상태와 수치를 같은 순회에서 계산한다. DB·Qt와 무관하다."""
-    records = tuple(records)
-    by_video: dict[int, list[ViewingRecord]] = {vid: [] for vid in video_ids}
-    for record in records:
-        own = by_video.get(record.video_id)
-        if own is not None:
-            own.append(record)
+    """전체 기간의 상태와 수치를 영상별로 계산한다. DB·Qt와 무관하다."""
+    return _summary(ViewingSnapshot.of(records), video_ids, settings)
+
+
+def _summary(viewings: ViewingSnapshot, video_ids: Iterable[int], settings: ViewingSettings) -> ViewingSummary:
+    summaries = video_summaries(viewings, settings)
+    no_viewings = _ViewingState().status(settings)
     statuses, statistics = {}, {}
-    for vid, own in by_video.items():
-        statuses[vid], statistics[vid] = _video_summary(vid, own, settings)
-    return ViewingSummary(statuses, statistics, records)
+    for video_id in video_ids:
+        summary = summaries.get(video_id)
+        if summary is None:
+            statuses[video_id], statistics[video_id] = no_viewings, VideoViewingStatistics(video_id)
+        else:
+            statuses[video_id], statistics[video_id] = summary
+    return ViewingSummary(statuses, statistics, viewings)
 
 
-def _video_summary(video_id: int, records: Iterable[ViewingRecord],
+def video_summaries(viewings: ViewingSnapshot,
+                    settings: ViewingSettings) -> dict[int, tuple[ViewingStatus, VideoViewingStatistics]]:
+    """기록이 있는 영상마다 전체 기간의 상태와 수치."""
+    return viewings.per_video(("summary", settings), lambda records: _video_summary(records, settings))
+
+
+def counted_viewings(viewings: ViewingSnapshot,
+                     settings: ViewingSettings) -> dict[int, tuple[tuple[datetime, float], ...]]:
+    """기록이 있는 영상마다 틀어보기가 아닌 시청의 (시작 시각, 재생 시간). 기록 순서(ID 순)를 지킨다.
+
+    추천의 취향 점수와 기간 통계가 같은 값을 쓴다. 분류와 시각 해석은 영상의 기록이 바뀔 때만 다시 한다.
+    """
+    return viewings.per_video(("counted", settings), lambda records: _counted(records, settings))
+
+
+def _counted(records: tuple[ViewingRecord, ...], settings: ViewingSettings) -> tuple[tuple[datetime, float], ...]:
+    counted, parse, glance = [], datetime.fromisoformat, ViewingKind.GLANCE
+    # 기록 수만큼 도는 곳이라 필드를 한 번에 푼다. 판정 길이는 ViewingRecord.counted_seconds와 같다.
+    for _, _, duration, played, started, _, _, covered in records:
+        if classify_viewing(played if covered is None else covered, duration, settings) is glance:
+            continue
+        counted.append((parse(started) if type(started) is str else started, played))
+    return tuple(counted)
+
+
+def _video_summary(records: tuple[ViewingRecord, ...],
                    settings: ViewingSettings) -> tuple[ViewingStatus, VideoViewingStatistics]:
-    """영상 하나의 시청 기록(ID 순)으로 상태와 수치를 계산한다."""
+    """영상 하나의 시청 기록(하나 이상)으로 상태와 수치를 계산한다."""
     total = _ViewingTotals()
     for record in records:
         if total.add(record, settings) != ViewingKind.GLANCE:
             total.seconds += record.played_seconds
     return total.status(settings), VideoViewingStatistics(
-        video_id, total.viewing_count, total.seconds,
+        records[0].video_id, total.viewing_count, total.seconds,
         total.last_viewed_at.isoformat() if total.last_viewed_at is not None else None)
 
 
@@ -303,13 +412,14 @@ class _StoredViewings:
     """
     _COLUMNS = "id, video_id, duration, intervals, started_at, updated_at, last_position, skipped"
 
-    def __init__(self, settings: ViewingSettings):
-        self._settings = settings
+    def __init__(self):
         self._lock = Lock()
         self._marks: dict[int, int] | None = None
         self._records: dict[int, ViewingRecord] = {}
         self._by_video: dict[int, tuple[ViewingRecord, ...]] = {}
-        self._summaries: dict[int, tuple[ViewingStatus, VideoViewingStatistics]] = {}
+        # 바뀐 것이 없으면 같은 스냅샷을 돌려준다. 전체 기록 튜플도 바뀔 때만 다시 만든다.
+        self._snapshot = _StoredSnapshot(self._records, self._by_video)
+        self.computed = _Computed()
 
     def read(self, db) -> "_StoredSnapshot":
         """db의 읽기 트랜잭션이 보는 시점의 기록. 호출자가 트랜잭션을 연 채로 부른다."""
@@ -329,16 +439,15 @@ class _StoredViewings:
                 if changed:
                     self._replace(changed, rows)
             self._marks = marks
-            return _StoredSnapshot(tuple(self._records.values()), self._by_video, self._summaries)
+            return self._snapshot
 
     def _replace(self, video_ids, rows) -> None:
         """video_ids의 기록을 rows(ID 순)로 바꾼다."""
         # 스냅샷을 받아 간 호출자가 읽는 동안 바뀌지 않게 새 사전으로 바꿔 끼운다.
-        records, by_video, summaries = dict(self._records), dict(self._by_video), dict(self._summaries)
+        records, by_video = dict(self._records), dict(self._by_video)
         for video_id in video_ids:
             for record in by_video.pop(video_id, ()):
                 del records[record.id]
-            summaries.pop(video_id, None)
         last = next(reversed(records), 0)
         in_order = True
         fresh: dict[int, list[ViewingRecord]] = {}
@@ -353,15 +462,22 @@ class _StoredViewings:
             records = dict(sorted(records.items()))
         for video_id, stored in fresh.items():
             by_video[video_id] = tuple(stored)
-            summaries[video_id] = _video_summary(video_id, stored, self._settings)
-        self._records, self._by_video, self._summaries = records, by_video, summaries
+        self._records, self._by_video = records, by_video
+        self._snapshot = _StoredSnapshot(records, by_video)
 
 
-@dataclass(frozen=True)
 class _StoredSnapshot:
-    records: tuple[ViewingRecord, ...]
-    by_video: dict[int, tuple[ViewingRecord, ...]]
-    summaries: dict[int, tuple[ViewingStatus, VideoViewingStatistics]]
+    """읽어 둔 기록의 한 시점. 사전은 만든 뒤 바뀌지 않는다."""
+    __slots__ = ("by_video", "_by_id", "_records")
+
+    def __init__(self, by_id: dict[int, ViewingRecord], by_video: dict[int, tuple[ViewingRecord, ...]]):
+        self.by_video, self._by_id, self._records = by_video, by_id, None
+
+    def records(self) -> tuple[ViewingRecord, ...]:
+        """전체 기록(ID 순). 처음 물을 때 한 번 만든다."""
+        if self._records is None:
+            self._records = tuple(self._by_id.values())
+        return self._records
 
 
 class ViewingRecorder:
@@ -443,8 +559,7 @@ class ViewingStore:
                 END;
                 UPDATE viewings SET ended_at = updated_at WHERE ended_at IS NULL;
             """)
-        self._stored = _StoredViewings(self.settings)
-        self._no_viewings = _ViewingState().status(self.settings)
+        self._stored = _StoredViewings()
 
     def start(self, video_id: int, duration: float, position: float) -> Viewing:
         merge_intervals((), duration)
@@ -517,10 +632,22 @@ class ViewingStore:
             active = dict(self._active)
         return tuple(self._from_row(row, active) for row in rows)
 
-    def read_rows(self, *, connection=None) -> ViewingRows:
+    def snapshot(self, *, connection=None) -> ViewingSnapshot:
         """저장된 시청 기록과 저장 전 진행분을 같은 순간에 확보한다."""
-        stored, active = self._read(connection)
-        return ViewingRows(stored.records, active)
+        return self._snapshot(*self._read(connection))
+
+    def _snapshot(self, stored: _StoredSnapshot, active: dict[int, Viewing]) -> ViewingSnapshot:
+        if not active:
+            return ViewingSnapshot(stored.by_video, stored.records, stored=stored.by_video,
+                                   computed=self._stored.computed)
+        # 보고 있는 영상만 진행분을 겹친 새 기록으로 바꾼다. 그 영상의 값은 물을 때마다 다시 계산된다.
+        by_video = dict(stored.by_video)
+        for video_id in {viewing.video_id for viewing in active.values()}:
+            own = stored.by_video.get(video_id)
+            if own is not None:
+                by_video[video_id] = tuple(ViewingRows(own, active).records())
+        return ViewingSnapshot(by_video, lambda: tuple(ViewingRows(stored.records(), active).records()),
+                               stored=stored.by_video, computed=self._stored.computed)
 
     def _read(self, connection=None, *, with_video_ids=False):
         with (nullcontext(connection) if connection is not None else self._connect()) as db:
@@ -535,16 +662,7 @@ class ViewingStore:
     def summary(self) -> ViewingSummary:
         """시청 없는 영상과 저장 전 진행분을 포함한 상태·수치 일괄 조회."""
         stored, active, ids = self._read(with_video_ids=True)
-        watching = {viewing.video_id for viewing in active.values()}
-        statuses, statistics = {}, {}
-        for video_id in ids:
-            if video_id in watching:
-                summary = _video_summary(video_id, ViewingRows(stored.by_video.get(video_id, ()), active).records(),
-                                         self.settings)
-            else:
-                summary = stored.summaries.get(video_id) or (self._no_viewings, VideoViewingStatistics(video_id))
-            statuses[video_id], statistics[video_id] = summary
-        return ViewingSummary(statuses, statistics, tuple(ViewingRows(stored.records, active).records()))
+        return _summary(self._snapshot(stored, active), ids, self.settings)
 
     def status_map(self) -> dict[int, ViewingStatus]:
         """시청 없는 영상도 포함하며 저장 전의 진행 중 시청을 즉시 반영한다."""

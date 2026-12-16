@@ -4,7 +4,9 @@ from dataclasses import asdict, replace
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, timedelta, timezone, tzinfo
 import json
+import os
 import sqlite3
+import time
 from threading import Event, get_ident
 
 import pytest
@@ -434,6 +436,66 @@ def test_minute_memo_distinguishes_repeated_local_minute_fold():
     rows = [viewing(when=datetime(2026, 10, 14, 0, 30, tzinfo=repeated, fold=fold)) for fold in (0, 1)]
     result = calculate(rows, tz=UTC)
     assert result.daily[-2].viewing_count == result.daily[-1].viewing_count == 1
+
+
+def test_dashboard_hour_follows_the_local_clock_on_a_day_the_offset_changes(library):
+    class Shifting(tzinfo):
+        """6월 10일 로컬 02시에 UTC+9에서 UTC+10으로 바뀌어 그날이 23시간인 시간대."""
+
+        def utcoffset(self, dt):
+            return timedelta(hours=9 if dt.replace(tzinfo=None) < datetime(2026, 6, 10, 2) else 10)
+
+        def dst(self, dt):
+            return timedelta(0)
+
+        def fromutc(self, dt):
+            return dt + timedelta(hours=9 if dt.replace(tzinfo=None) < datetime(2026, 6, 9, 17) else 10)
+
+    core, clock, (a, b, _) = library
+    clock.now = datetime(2026, 6, 9, 3, tzinfo=UTC)  # 바뀌기 전날 로컬 12시
+    watch(core, a.id, 30)
+    clock.now = datetime(2026, 6, 10, 3, tzinfo=UTC)  # 바뀐 날 로컬 13시. 자정부터는 12시간만 흘렀다.
+    watch(core, b.id, 50)
+    clock.now = datetime(2026, 6, 10, 12, tzinfo=UTC)
+    result = core.statistics_dashboard(7, tz=Shifting())
+    assert (result.hourly_seconds[12], result.hourly_seconds[13]) == (30, 50)
+    assert sum(result.hourly_seconds) == result.period.watched_seconds == 80
+    assert (result.weekday_seconds[2], result.weekday_seconds[3]) == (30, 50)  # 화요일, 수요일
+    assert [day.viewing_count for day in result.period.daily[-2:]] == [1, 1]
+
+
+@pytest.fixture
+def system_zone():
+    """시스템 시간대를 바꾸는 함수. 끝나면 되돌린다."""
+    before = os.environ.get("TZ")
+
+    def change(name):
+        os.environ["TZ"] = name
+        time.tzset()
+
+    yield change
+    if before is None:
+        os.environ.pop("TZ", None)
+    else:
+        os.environ["TZ"] = before
+    time.tzset()
+
+
+@pytest.mark.skipif(not hasattr(time, "tzset"), reason="실행 중에 시스템 시간대를 바꿀 수 없는 플랫폼")
+def test_dashboard_follows_a_system_time_zone_change_while_running(library, system_zone):
+    core, clock, (a, _, _) = library
+    system_zone("UTC")
+    clock.now = datetime(2026, 12, 15, 23, 30, tzinfo=UTC)
+    watch(core, a.id, 50)
+    clock.now = datetime(2026, 12, 16, 1, tzinfo=UTC)
+    before = core.statistics_dashboard(7)
+    assert before.hourly_seconds[23] == 50
+    assert [day.viewing_count for day in before.period.daily[-2:]] == [1, 0]
+    system_zone("KST-9")  # UTC+9. 같은 시청이 16일 08시 30분이 된다.
+    after = core.statistics_dashboard(7)
+    assert after.hourly_seconds[8] == 50 and after.hourly_seconds[23] == 0
+    assert [day.viewing_count for day in after.period.daily[-2:]] == [0, 1]
+    assert core.viewing_statistics(7).daily[-1].viewing_count == 1
 
 
 @pytest.mark.parametrize("operation", ["snapshot", "video", "period", "dashboard"])

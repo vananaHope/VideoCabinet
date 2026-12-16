@@ -196,6 +196,19 @@ def test_taste_decay_uses_each_viewing_actual_seconds_and_top_two_tags():
     assert all(r.kind != "because_watched" for r in rows)  # 최근 틀어보기는 근거가 아니다.
 
 
+def test_taste_counts_a_viewing_dated_after_now_as_watched_now():
+    # PC 시계를 뒤로 돌리면 시작 시각이 지금보다 늦은 시청이 남는다. 감쇠 없이 세고, 최근 시청 근거로는 쓰지 않는다.
+    videos = [series_video(i) for i in range(1, 5)]
+    tags = {1: (Tag(1, "가"),), 2: (Tag(2, "나"),), 3: (Tag(1, "가"),), 4: (Tag(2, "나"),)}
+    # 가=40(30일 뒤, 감쇠 없음)+40/4(60일 전)=50, 나=99/2**0.5(15일 전)≈70.
+    rows = taste_rows(videos, tags, [record(1, -30, 40), record(1, 60, 40, record_id=8), record(2, 15, 99)])
+    assert placed(rows)[0] == ("taste", [4, 3])
+    assert all(row.kind != "because_watched" for row in rows)
+    # 지금보다 늦은 시청이 낀 영상도 기한 안의 다른 시청은 최근 시청 근거가 된다.
+    rows = taste_rows(videos, tags, [record(1, -30, 40), record(1, 3, 40, record_id=8)])
+    assert placed(rows)[0] == ("because_watched", [3])
+
+
 def test_taste_fractional_decay_and_zero_evidence():
     videos = [series_video(i) for i in range(1, 5)]
     tags = {1: (Tag(1, "가"),), 2: (Tag(2, "나"),), 3: (Tag(1, "가"),), 4: (Tag(2, "나"),)}
