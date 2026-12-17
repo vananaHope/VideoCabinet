@@ -160,3 +160,26 @@ def test_repeating_does_not_inflate_watched_time(ranges):
     viewing = core.viewings(a.id)[-1]
     assert viewing.played_seconds == pytest.approx(10)
     assert not core.viewing_status(a.id).finished
+
+
+def make_range(core, start, end):
+    at(core, start)
+    core.execute_highlight_command(RANGE)
+    at(core, end)
+    core.execute_highlight_command(RANGE)
+
+
+@pytest.mark.parametrize("position, expected", [
+    (20, (20, 30)),  # 붙은 구간의 경계면 거기서 시작하는 구간이다(앞 구간 끝은 그 구간 밖).
+    (45, (40, 50)),  # 큰 구간 안에 든 작은 구간에 서 있으면 작은 구간이다.
+    (5, (0, 100)),
+])
+def test_the_innermost_range_holding_the_position_is_repeated(setup, position, expected):  # noqa: F811
+    core, _, _, (a, _) = setup
+    core.switch_to(a.id, start=0)
+    for start, end in ((10, 20), (20, 30), (0, 100), (40, 50)):
+        make_range(core, start, end)
+    at(core, position)
+    target, _ = toggle(core)
+    repeat = core.highlight_repeat
+    assert target is None and (repeat.start, repeat.end) == expected

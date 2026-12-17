@@ -530,6 +530,12 @@ class Segments:
         self._undo = (segment, skip.end)
         return SegmentSkip(skip.kind, skip.start, skip.end, skip.reaches_end, action="auto")
 
+    def hold_auto_skip(self) -> None:
+        """구간 반복 중이라 자동으로 넘기지 않는다. 지금 들어선 구간은 탐색으로 들어온 것처럼 두어, 반복을 끈 자리에서
+        바로 넘기지 않고 구간을 나갔다가 다시 들어설 때부터 넘긴다."""
+        if self._due is not None:
+            self._seeked_into, self._due = self._due, None
+
     def _follow(self, position, *, seeked, started=False) -> None:
         playing = self._playing()
         if playing is None:

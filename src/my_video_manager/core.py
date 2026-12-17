@@ -710,7 +710,12 @@ class AppCore:
     def auto_skip_due(self) -> SegmentSkip | None:
         """위치 보고 뒤에 부른다. 자동으로 넘길 구간이면 넘어갈 자리(action="auto")를 돌려주고 건너뛴 구간을 남긴다.
         탐색은 화면이 한다. 자동 건너뛰기가 꺼졌거나, 탐색으로 들어온 구간이거나, 이번 재생에서 이미 넘기거나 되돌린 구간이면
-        None이다. 재생 시작 위치가 오프닝 안이면 오프닝 끝으로 넘긴다. 긴급 탈출로 보류된 동안 화면은 부르지 않는다."""
+        None이다. 재생 시작 위치가 오프닝 안이면 오프닝 끝으로 넘긴다. 긴급 탈출로 보류된 동안 화면은 부르지 않는다.
+        구간 반복 중에도 None이다."""
+        if self._highlight_loop.repeat is not None:
+            # 구간 반복 중에는 넘기지 않는다. 넘기면 반복 구간 밖으로 나가 반복이 꺼진다(예: 오프닝을 구간으로 반복).
+            self._segments.hold_auto_skip()
+            return None
         skip = self._segments.auto_due()
         if skip is not None:
             self._viewing_recorder.skipped(self.playback.position, skip.end)

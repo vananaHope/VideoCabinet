@@ -52,7 +52,11 @@ class HighlightLoop:
             self._loop.stop()
             return LineMove(None, REPEAT_OFF)
         ranges = sorted((h for h in highlights if h.end is not None), key=lambda h: (h.start, h.id))
-        target = nearest_highlight(ranges, self._position)
+        # 지금 위치가 든 구간이 여럿이면(붙은 구간·안에 든 구간) 가장 짧은 구간, 같으면 늦게 시작한 구간이다.
+        # 든 구간이 없을 때만 가장 가까운 구간을 고른다(구간 끝 자리는 그 구간 밖이다).
+        containing = [h for h in ranges if h.start <= self._position < h.end]
+        target = (min(containing, key=lambda h: (h.end - h.start, -h.start, h.id)) if containing
+                  else nearest_highlight(ranges, self._position))
         if target is None:
             return LineMove(None, NO_RANGES)
         index = ranges.index(target)

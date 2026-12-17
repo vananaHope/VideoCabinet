@@ -58,10 +58,10 @@
 
 반복 구간의 상태(시작·끝 고정, 구간 밖 탐색 보고 → 꺼짐 문구 한 번, 끝에 닿거나 EOF면 돌아갈 시각)는 `span_loop.py`의 `SpanLoop`이
 맡고, 대사 반복과 구간 반복이 함께 씁니다. `highlight_repeat.py`의 `HighlightLoop`은 `PlaybackHub` 리스너로 붙어 구간 하이라이트(끝이 있는
-하이라이트를 (시작, id) 순으로) 가운데 `nearest_highlight`로 대상을 고르고, 켤 때의 (시작, 끝)을 `SpanLoop`에 넘깁니다. 돌아갈 시각은
+하이라이트를 (시작, id) 순으로) 가운데 지금 위치가 든 가장 짧은 구간을, 없으면 `nearest_highlight`로 대상을 고르고, 켤 때의 (시작, 끝)을 `SpanLoop`에 넘깁니다. 돌아갈 시각은
 `LEAD`·`TAIL` 없이 구간 시작 그대로입니다. 공개 API는 `toggle_highlight_repeat()`(`LineMove`), `highlight_repeat_due(eof=False)`,
 `highlight_repeat`(`HighlightRepeat`: 하이라이트 id·번호·구간 수·구간)이고, 명령은 `TOGGLE_HIGHLIGHT_REPEAT`(기본 Ctrl+↑)입니다.
-대사 반복과 구간 반복은 한쪽을 켜면 다른 쪽을 끕니다. 화면은 `MainWindow._repeat_line`에서 두 반복을 함께 묻고, 모아보기 중에는 켜지
+대사 반복과 구간 반복은 한쪽을 켜면 다른 쪽을 끕니다. 구간 반복 중에는 `auto_skip_due()`가 None이고, 그동안 들어선 오프닝·엔딩은 `Segments.hold_auto_skip()`으로 탐색으로 들어온 구간처럼 두어 반복을 끈 자리에서 바로 넘기지 않습니다. 화면은 `MainWindow._repeat_line`에서 두 반복을 함께 묻고, 모아보기 중에는 켜지
 않습니다(모아보기 반복과 겹치지 않게).
 
 ## 자막 시간 맞추기
