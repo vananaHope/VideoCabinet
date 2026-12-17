@@ -42,6 +42,7 @@ class SingleInstance(QObject):
         self.lock = QLockFile(str(self.lock_path))
         self.lock.setStaleLockTime(0)  # 살아 있는 장시간 실행 프로세스를 오래됐다고 제거하지 않는다.
         self.server = QLocalServer(self)
+        self._paused = False
         self.server.setSocketOptions(QLocalServer.SocketOption.UserAccessOption)
         self.server.newConnection.connect(self.activate)
 
@@ -65,6 +66,10 @@ class SingleInstance(QObject):
             if dropped == 2:
                 return False
             if time.monotonic() >= deadline:
+                # 응답을 기다리던 사이 종료 정리가 끝났을 수도 있다.
+                if self.lock.tryLock(0):
+                    self._listen()
+                    return True
                 raise RuntimeError("같은 데이터 폴더의 앱에 연결할 수 없습니다. 잠시 뒤 다시 실행하세요.\n"
                                    f"계속 실패하면 작업 관리자에서 {DISPLAY_NAME} 프로세스가 모두 종료됐는지 확인한 뒤, "
                                    f"아래 잠금 파일만 삭제하고 다시 실행하세요.\n잠금 파일: {self.lock_path}")
@@ -99,14 +104,21 @@ class SingleInstance(QObject):
                 if socket.state() != QLocalSocket.LocalSocketState.ConnectedState:
                     return _DROPPED
                 if time.monotonic() >= deadline:
-                    # 연결은 받아 두었지만 이벤트 루프가 오래 바쁜 앱이다. 여유가 생기면 이 연결로 창을 올린다.
-                    return _ACTIVE
+                    return _ABSENT
                 socket.waitForReadyRead(_POLL_MS)
         finally:
             socket.abort()
 
+    def pause_answering(self):
+        """종료 결정 전까지 연결을 서버 대기열에 둔다. 끊으면 구버전의 활성화 응답으로 오인할 수 있다."""
+        self._paused = True
+
+    def resume_answering(self):
+        self._paused = False
+        self.activate()
+
     def activate(self):
-        while self.server.hasPendingConnections():
+        while not self._paused and self.server.hasPendingConnections():
             socket = self.server.nextPendingConnection()
             # 응답을 읽은 쪽이 연결을 끊는다. 이쪽에서 먼저 끊으면 아직 읽지 않은 응답이 버려질 수 있다.
             socket.disconnected.connect(socket.deleteLater)

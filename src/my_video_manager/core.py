@@ -460,6 +460,11 @@ class AppCore:
         self.set_backup_restore_startup_result(result)
         return result
 
+    def has_pending_backup_restore(self) -> bool:
+        """창을 닫는 경로에서는 ZIP을 풀어 검증하지 않고 예약 여부만 본다."""
+        from .backup import pending_backup_restore_path
+        return pending_backup_restore_path(self.database).exists()
+
     def pending_backup_restore(self):
         from .backup import inspect_backup, pending_backup_restore_path
         pending = pending_backup_restore_path(self.database)

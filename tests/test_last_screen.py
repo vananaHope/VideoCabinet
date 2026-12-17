@@ -30,11 +30,61 @@ def test_write_then_read_keeps_geometry_picture_place_and_ratio(tmp_path):
 
 def test_snapshot_without_picture_keeps_geometry_and_removes_old_picture(tmp_path):
     last_screen.Snapshot(tmp_path, b'old', Image(), (0, 0, 10, 10), 1.0).write()
+    (tmp_path / 'last-screen.png.tmp').write_bytes(b'half')
 
     last_screen.Snapshot(tmp_path, b'new').write()
 
     assert last_screen.read(tmp_path) == last_screen.Saved(b'new', None, None, None)
     assert not (tmp_path / 'last-screen.png').exists()
+    assert not (tmp_path / 'last-screen.png.tmp').exists()
+
+
+def test_forget_without_saved_geometry_does_not_create_window_state(tmp_path):
+    last_screen.forget_picture(tmp_path)
+
+    assert last_screen.read(tmp_path) is None
+
+
+def test_locked_picture_loses_permission_before_deletion(tmp_path, monkeypatch):
+    from pathlib import Path
+
+    last_screen.Snapshot(tmp_path, b'place', Image(), (0, 0, 10, 10), 1.0).write()
+    picture = tmp_path / 'last-screen.png'
+    attempts = []
+    unlink = Path.unlink
+
+    def locked(path, **kwargs):
+        if path == picture:
+            attempts.append(last_screen.read(tmp_path).picture)
+            raise PermissionError
+        return unlink(path, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, 'unlink', locked)
+        last_screen.forget_picture(tmp_path)
+
+    assert picture.exists() and last_screen.read(tmp_path).picture is None
+    assert len(attempts) >= 2 and not any(attempts)
+    assert last_screen.show_cover(tmp_path) is None
+    assert not picture.exists()
+
+
+def test_locked_state_and_picture_stay_revoked_until_a_new_snapshot(tmp_path, monkeypatch):
+    from pathlib import Path
+
+    snapshot = last_screen.Snapshot(tmp_path, b'place', Image(), (0, 0, 10, 10), 1.0)
+    snapshot.write()
+    with monkeypatch.context() as patch:
+        def locked(*args, **kwargs):
+            raise PermissionError
+        patch.setattr(last_screen.os, 'replace', locked)
+        patch.setattr(Path, 'unlink', locked)
+        last_screen.forget_picture(tmp_path)
+
+    assert (tmp_path / 'last-screen.png').exists()
+    assert last_screen.read(tmp_path).picture is None
+    snapshot.write()
+    assert last_screen.read(tmp_path).picture is not None
 
 
 def test_failed_picture_save_leaves_no_picture(tmp_path):

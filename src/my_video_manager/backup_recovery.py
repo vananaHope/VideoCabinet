@@ -67,6 +67,10 @@ def open_with_backup_recovery(database, instance, create_core):
     """단일 인스턴스 잠금을 유지하며 재시도한다. DB 연결 전 적용 순서는 동일하다."""
     previous_failure = None
     while True:
+        if pending_backup_restore_path(database).exists():
+            # 예약 뒤 강제 종료했거나 적용 도중 다시 중단돼도 이전 DB의 그림을 남기지 않는다.
+            from .last_screen import forget_picture
+            forget_picture(Path(database).parent)
         result = apply_pending_backup_restore(database, instance=instance)
         try:
             core = create_core()

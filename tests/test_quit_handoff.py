@@ -48,6 +48,22 @@ from PySide6.QtCore import QRunnable, QThreadPool, QTimer
 from PySide6.QtWidgets import QApplication, QMessageBox
 from my_video_manager import __main__, adapters, backup_recovery, single_instance, ui, update_check, update_http
 from my_video_manager.core import AppCore, MediaInfo
+from my_video_manager import last_screen
+
+
+if mode == 'restarted':
+    # 예약 직후 프로세스가 죽어 정상 종료의 그림 정리가 생략된 상태를 재현한다.
+    (data / 'last-screen.png').write_bytes(b'old')
+    (data / 'last-screen.json').write_text(json.dumps(
+        dict(version=1, geometry='', rect=[0, 0, 20, 20], ratio=1)))
+    apply_restore = backup_recovery.apply_pending_backup_restore
+
+    def apply(database, *, instance):
+        state['picture_before_restore'] = last_screen.read(data).picture is not None
+        return apply_restore(database, instance=instance)
+
+    backup_recovery.apply_pending_backup_restore = apply
+    last_screen.show_cover = lambda directory: note('show cover')
 
 
 class Media:
@@ -263,4 +279,5 @@ def test_restart_with_scheduled_restore_applies_it_in_new_process(app_process):
     assert (old['events'], old['wal_after_close'], old['errors']) == (QUIT_ORDER, [], [])
     # 이전 프로세스가 DB와 소유권을 놓은 뒤 새 프로세스가 곧바로 소유자가 되어 예약된 복원을 적용했다.
     assert (new['owner'], new.get('started'), new['restore'], new['titles']) == (True, True, 'applied', app_process.titles)
+    assert not new['picture_before_restore']
     assert (new['events'], new['wal'], new['errors'], new['status']) == (QUIT_ORDER, [], [], 0)

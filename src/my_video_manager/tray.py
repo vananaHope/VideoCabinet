@@ -33,6 +33,7 @@ class TrayControls(QObject):
     def __init__(self, window):
         super().__init__(window)
         self.window, self.core = window, window.core
+        self.instance = None
         self.quitting = False
         self._confirmed = False
         self._emergency_hidden = False
@@ -137,18 +138,18 @@ class TrayControls(QObject):
 
         focus는 복귀 때 되돌릴 숨기기 전 초점 위젯이다.
         """
-        # 숨겨야 할 화면이다. 다음 시작 때 지난 화면으로 다시 보이지 않게 저장한 그림을 지운다(#518).
-        last_screen.forget_shown(self.window)
         if not QSystemTrayIcon.isSystemTrayAvailable():
             # 트레이가 없으면 숨긴 창을 다시 열 곳이 없으므로 작업표시줄로 내린다.
             # 창 모달 대화상자는 운영체제가 소유 창과 함께 내리고 복원한다.
             self.window.showMinimized()
-            return
-        self._emergency_hidden = True
-        self._emergency_focus = focus
-        # 재생 중 옮겨 띄운 대화상자는 별도 창이므로 함께 감추고, 열기에서 다시 보인다.
-        self.window.web_host.dialogs.hide_for_emergency()
-        self.window.hide()
+        else:
+            self._emergency_hidden = True
+            self._emergency_focus = focus
+            # 재생 중 옮겨 띄운 대화상자는 별도 창이므로 함께 감추고, 열기에서 다시 보인다.
+            self.window.web_host.dialogs.hide_for_emergency()
+            self.window.hide()
+        # 파일 잠금 때문에 그림 삭제가 늦어져도 창은 즉시 감춘다.
+        last_screen.forget_shown(self.window)
 
     def notify(self, message):
         """창이 숨었을 때 알릴 일. 트레이 풍선으로 보인다."""
@@ -163,6 +164,8 @@ class TrayControls(QObject):
                                   f"이번 처리: 완료 {counts.completed}개{no_speech}{no_text} · 실패 {counts.failed}개")
 
     def resume(self):
+        if self.instance is not None:
+            self.instance.resume_answering()
         self.window.subtitles.stopping = False
         self.window.onscreen_subtitles.stopping = False
         self.core.resume_subtitle_processing()
@@ -199,6 +202,9 @@ class TrayControls(QObject):
         was_playing = window.logical_page() is window.playback_page
         try:
             if self.quitting:
+                # 종료 확인과 mpv 해제 대기 중에도 중첩 이벤트 루프가 IPC를 처리한다.
+                if self.instance is not None:
+                    self.instance.pause_answering()
                 if blocker := self.quit_blocker():
                     raise RuntimeError(blocker)
                 # 업데이트 설치 전 확인에서 이미 물었으면 받아쓰기 중 종료를 다시 묻지 않는다.

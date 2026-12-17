@@ -1,12 +1,13 @@
 """지난 화면 먼저 보이기(#518): 실제 창으로 닫을 때 저장하고, 다음 시작 그림 창이 같은 자리에 떴다가 걷힌다."""
 
+import pytest
 from PySide6.QtCore import QPoint, QRect, Qt
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 
 from my_video_manager import last_screen, startup_timing
 from qt_wait import wait_for
-from test_emergency_hide_ui import app, window  # noqa: F401
+from test_emergency_hide_ui import app, key, play_to_twenty_seconds, window  # noqa: F401
 
 
 def data(window):
@@ -64,6 +65,18 @@ def test_cover_leaves_on_first_list(window):
     assert cover.done and not cover.surface.isVisible()
 
 
+def test_cover_is_dismissible_before_main_window_is_ready(window):
+    close_on_library(window)
+    cover = last_screen.show_cover(data(window))
+    try:
+        assert cover.surface.isVisible()
+        assert not cover.surface.flags() & Qt.WindowType.WindowStaysOnTopHint
+        QTest.keyClick(window, Qt.Key.Key_Down)
+        assert cover.done
+    finally:
+        cover.finish()
+
+
 def test_cover_leaves_when_main_window_moves_away(window):
     close_on_library(window)
     cover = last_screen.show_cover(data(window))
@@ -105,12 +118,40 @@ def test_quit_with_backup_restore_pending_drops_picture(window, monkeypatch):
     close_on_library(window)
     window.tray.open()
     wait_for(window.isVisible)
-    monkeypatch.setattr(window.core, 'pending_backup_restore', lambda: object())
+    from my_video_manager import backup
+    backup.pending_backup_restore_path(window.core.database).write_bytes(b'pending')
+    inspected = []
+    monkeypatch.setattr(backup, 'inspect_backup', lambda path: inspected.append(path) or object())
 
     window.tray.quit()
 
     saved = last_screen.read(data(window))
     assert saved is not None and saved.picture is None
+    assert not inspected
+
+
+@pytest.mark.parametrize('cause', ['fullscreen', 'capture_error'])
+def test_visible_quit_discards_stale_picture(window, monkeypatch, cause):
+    close_on_library(window)
+    saved = last_screen.read(data(window))
+    assert saved.picture is not None
+    staged = data(window) / 'last-screen.png.tmp'
+    staged.write_bytes(b'partial')
+    window.tray.open()
+    wait_for(window.isVisible)
+    if cause == 'fullscreen':
+        play_to_twenty_seconds(window)
+        key(window, Qt.Key.Key_Apostrophe)
+        assert window.isFullScreen()
+    else:
+        def fail():
+            raise RuntimeError('capture failed')
+        monkeypatch.setattr(window.web_host, 'current_frame', fail)
+
+    window.tray.quit()
+
+    assert last_screen.read(data(window)).picture is None
+    assert not saved.picture.exists() and not staged.exists()
 
 
 def test_closing_on_other_tab_keeps_place_without_picture(window):
@@ -126,12 +167,19 @@ def test_closing_on_other_tab_keeps_place_without_picture(window):
     assert last_screen.show_cover(data(window)) is None
 
 
-def test_emergency_hide_forgets_picture_even_after_quit(window):
+def test_emergency_hide_forgets_picture_even_after_quit(window, monkeypatch):
     close_on_library(window)
     window.tray.open()
     wait_for(window.isVisible)
 
+    visible = []
+    forget = last_screen.forget_picture
+    def record(directory):
+        visible.append(window.isVisible())
+        forget(directory)
+    monkeypatch.setattr(last_screen, 'forget_picture', record)
     window.tray.hide_for_emergency()
+    assert visible == [False]
     assert not window.isVisible()
     window.tray.quit()
 
