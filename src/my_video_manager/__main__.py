@@ -59,11 +59,13 @@ def main():
         startup_timing.mark('core')
         # 웹 셸을 기다리는 동안 지난 목록 그림을 먼저 보인다(#518). 백업 복원 안내 창을 가리지 않게 코어를 연 뒤에 띄운다.
         from . import last_screen
-        cover = last_screen.show_cover(data_directory)
+        if core.backup_restore_status() is None:
+            cover = last_screen.show_cover(data_directory)
         window = MainWindow(core)
         startup_timing.mark('window')
         startup_timing.watch(window)
         last_screen.restore_geometry(window, data_directory)
+        window.tray.instance = instance
         instance.activated.connect(window.tray.open)
     except Exception as error:
         import logging

@@ -29,6 +29,15 @@ def test_second_launch_raises_running_app_and_exits(owner, tmp_path):
     assert owner.activations == [True]
 
 
+def test_connected_but_unresponsive_owner_is_not_activation(owner, tmp_path):
+    process = start_relaunch(tmp_path, handoff_wait=0.5)
+    # 서버는 연결을 받지만 이벤트를 처리하지 않아 응답하지 못한다.
+    process.wait(timeout=10)
+    result = finish_relaunch(process)
+    assert result['outcome'] == 'failed'
+    assert str(owner.lock_path) in result['error']
+
+
 def test_second_launch_waits_for_closing_owner_then_becomes_owner(owner, tmp_path):
     owner.stop_answering()
     process = start_relaunch(tmp_path)

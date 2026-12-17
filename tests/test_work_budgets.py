@@ -304,4 +304,3 @@ db.close()
     assert period.viewing_count == before.viewing_count + 1
     assert period.watched_seconds == before.watched_seconds + 1400
     assert seen == [2]  # 새 시청 1건만 다시 본다.
-

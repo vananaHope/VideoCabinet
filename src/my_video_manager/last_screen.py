@@ -14,6 +14,7 @@ import functools
 import json
 import logging
 import os
+import time
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -21,6 +22,7 @@ from . import startup_timing
 
 PICTURE = 'last-screen.png'
 STATE = 'last-screen.json'
+REVOKED = 'last-screen.revoked'
 VERSION = 1
 # 첫 목록 알림이 끝내 오지 않아도(웹 로드 실패 등) 지난 그림이 실제 화면을 가리지 않게 하는 상한.
 COVER_TIMEOUT_MS = 10_000
@@ -55,18 +57,48 @@ def read(directory: Path) -> Saved | None:
     rect, ratio = state.get('rect'), state.get('ratio')
     valid = (isinstance(rect, list) and len(rect) == 4 and all(type(value) is int for value in rect)
              and rect[2] > 0 and rect[3] > 0 and type(ratio) in (int, float) and ratio > 0 and picture.is_file())
-    if not valid:
+    if not valid or (picture.parent / REVOKED).exists():
         return Saved(geometry, None, None, None)
     return Saved(geometry, picture, tuple(rect), float(ratio))
 
 
-def forget_picture(directory: Path):
-    """그림만 지운다(저장하다 멈춰 남은 임시 그림까지). 창 위치는 남긴다. 실패해도 호출한 동작을 막지 않는다."""
+def _write_state(directory, geometry, **picture):
+    state = {'version': VERSION, 'geometry': base64.b64encode(geometry).decode('ascii'), **picture}
+    staged = directory / (STATE + '.tmp')
+    staged.write_text(json.dumps(state), encoding='utf-8')
+    os.replace(staged, directory / STATE)
+
+
+def _remove_pictures(directory):
     for name in (PICTURE, PICTURE + '.tmp'):
+        for attempt in range(3):
+            try:
+                (directory / name).unlink(missing_ok=True)
+                break
+            except OSError:
+                if attempt == 2:
+                    log.exception('지난 화면 그림을 지우지 못함')
+                else:
+                    time.sleep(0.01)
+
+
+def forget_picture(directory: Path, geometry=None):
+    """PNG가 잠겨도 다음 시작 때 보이지 않게 먼저 JSON에서 그림 정보를 뺀다."""
+    directory = Path(directory)
+    try:
+        if geometry is None and (directory / STATE).exists():
+            saved = read(directory)
+            geometry = saved.geometry if saved is not None else b''
+        if geometry is not None:
+            _write_state(directory, geometry)
+    except OSError:
+        # JSON도 잠겼으면 새 그림과 상태를 모두 저장할 때까지 표시를 막는다.
+        log.exception('지난 화면 그림 참조를 지우지 못함')
         try:
-            (Path(directory) / name).unlink(missing_ok=True)
+            (directory / REVOKED).touch()
         except OSError:
-            log.exception('지난 화면 그림을 지우지 못함')
+            log.exception('지난 화면 표시 금지 파일을 만들지 못함')
+    _remove_pictures(directory)
 
 
 def forget_shown(window):
@@ -85,10 +117,10 @@ def _directory(window) -> Path:
 
 def _picture_allowed(window) -> bool:
     host = window.web_host
-    return (window.isVisible() and not window.isMinimized() and not window.isFullScreen()
+    return (not window.isMinimized()
             and window.pages.currentWidget() is host and not host.return_pending
             and host.active_tab == 'library' and not host.dialogs.blocks_shell_actions
-            and window.core.pending_backup_restore() is None)
+            and not window.core.has_pending_backup_restore())
 
 
 class Snapshot:
@@ -99,45 +131,46 @@ class Snapshot:
         self.image, self.rect, self.ratio = image, rect, ratio
 
     def write(self):
+        if self.image is None:
+            forget_picture(self.directory, self.geometry)
+            return
         try:
             picture = self.directory / PICTURE
-            state = {'version': VERSION, 'geometry': base64.b64encode(self.geometry).decode('ascii')}
-            if self.image is not None:
-                staged = self.directory / (PICTURE + '.tmp')
-                if not self.image.save(str(staged), 'PNG'):
-                    raise OSError(f'{staged}에 그림을 저장하지 못했습니다.')
-                os.replace(staged, picture)
-                state.update(rect=list(self.rect), ratio=self.ratio)
-            else:
-                picture.unlink(missing_ok=True)
-            staged = self.directory / (STATE + '.tmp')
-            staged.write_text(json.dumps(state), encoding='utf-8')
-            os.replace(staged, self.directory / STATE)
+            staged = self.directory / (PICTURE + '.tmp')
+            if not self.image.save(str(staged), 'PNG'):
+                raise OSError(f'{staged}에 그림을 저장하지 못했습니다.')
+            os.replace(staged, picture)
+            _write_state(self.directory, self.geometry, rect=list(self.rect), ratio=self.ratio)
+            (self.directory / REVOKED).unlink(missing_ok=True)
         except Exception:
             log.exception('지난 화면을 저장하지 못함')
-            forget_picture(self.directory)
+            forget_picture(self.directory, self.geometry)
 
 
 def snapshot(window) -> Snapshot | None:
-    """창을 숨기기 직전에 부른다. 이미 숨었거나 전체 화면이면 저장한 것을 그대로 둔다(None)."""
+    """이미 숨은 창만 그대로 둔다. 전체 화면은 이전 창 위치만 남기고 그림을 폐기한다."""
+    directory = _directory(window)
+    geometry = None
     try:
-        if not window.isVisible() or window.isFullScreen():
+        if not window.isVisible():
             return None
+        if window.isFullScreen():
+            return Snapshot(directory, None)
         geometry = bytes(window.saveGeometry())
         if not _picture_allowed(window):
-            return Snapshot(_directory(window), geometry)
+            return Snapshot(directory, geometry)
         host = window.web_host
         image = host.current_frame()
         if image is None:
-            return Snapshot(_directory(window), geometry)
+            return Snapshot(directory, geometry)
         from PySide6.QtCore import QPoint
         origin = host.mapToGlobal(QPoint(0, 0))
         # 그림 자체의 배율 정보는 렌더러마다 다를 수 있어 창이 놓인 화면의 배율을 남긴다.
-        return Snapshot(_directory(window), geometry, image, (origin.x(), origin.y(), host.width(), host.height()),
+        return Snapshot(directory, geometry, image, (origin.x(), origin.y(), host.width(), host.height()),
                         host.devicePixelRatioF())
     except Exception:
         log.exception('지난 화면을 찍지 못함')
-        return None
+        return Snapshot(directory, geometry)
 
 
 def restore_geometry(window, directory: Path):
@@ -153,6 +186,7 @@ def show_cover(directory: Path):
     try:
         saved = read(directory)
         if saved is None or saved.picture is None:
+            _remove_pictures(Path(directory))
             return None
         from PySide6.QtCore import QRect
         from PySide6.QtGui import QGuiApplication, QPixmap
@@ -187,7 +221,8 @@ def _cover_class():
             super().__init__()
             self.owner = owner
             self.setObjectName('last-screen-cover')
-            self.setFlags(Qt.WindowType.Tool | Qt.WindowType.FramelessWindowHint | Qt.WindowType.WindowStaysOnTopHint
+            # 주 창을 만드는 동안 이벤트 루프가 멎어도 다른 앱으로 전환할 수 있게 전역 최상단은 쓰지 않는다.
+            self.setFlags(Qt.WindowType.Tool | Qt.WindowType.FramelessWindowHint
                           | Qt.WindowType.WindowDoesNotAcceptFocus | Qt.WindowType.WindowTransparentForInput
                           | Qt.WindowType.NoDropShadowWindowHint)
             self.setGeometry(rect)
@@ -216,6 +251,7 @@ def _cover_class():
             self.deadline.timeout.connect(self.finish)
 
         def start(self):
+            QApplication.instance().installEventFilter(self)
             self.deadline.start()
             self.surface.show()
             # 이벤트 루프는 주 창을 띄운 뒤에야 돈다. 코어를 여는 동안 보이도록 지금 한 번 그린다.
@@ -235,7 +271,6 @@ def _cover_class():
                 self.finish()
                 return
             self.surface.raise_()
-            QApplication.instance().installEventFilter(self)
             window.web_host.view.loadFinished.connect(self.load_finished)
             startup_timing.on_first_list(self.finish)
             if QApplication.applicationState() != Qt.ApplicationState.ApplicationActive:

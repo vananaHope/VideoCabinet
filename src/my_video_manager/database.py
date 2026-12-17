@@ -1,12 +1,25 @@
 """라이브러리 DB 연결. 스레드마다 하나를 열어 두고 호출마다 다시 쓴다(ADR-0007)."""
+from contextlib import contextmanager
+from contextvars import ContextVar
 from pathlib import Path
 import sqlite3
 from threading import Lock, RLock, local
 from weakref import WeakSet
 
 BUSY_TIMEOUT = 30
+_busy_timeout = ContextVar("busy_timeout")
 _registry_lock = Lock()
 _registry: "WeakSet[ThreadConnections]" = WeakSet()
+
+
+@contextmanager
+def busy_timeout(seconds: float):
+    """이 구간에서 시작하는 트랜잭션의 잠금 대기만 줄인다. 다른 스레드와 기존 트랜잭션은 그대로 둔다."""
+    token = _busy_timeout.set(seconds)
+    try:
+        yield
+    finally:
+        _busy_timeout.reset(token)
 
 
 def close_connections(database: Path) -> None:
@@ -28,9 +41,9 @@ class _Scope:
         self._depth = 0
         self._close_on_exit = False
 
-    def _open(self) -> sqlite3.Connection:
+    def _open(self, timeout) -> sqlite3.Connection:
         # close()가 다른 스레드의 연결도 닫을 수 있게 스레드 검사를 끈다. 쓰는 스레드는 연결마다 하나뿐이다.
-        connection = sqlite3.connect(self.database, timeout=BUSY_TIMEOUT, check_same_thread=False)
+        connection = sqlite3.connect(self.database, timeout=timeout, check_same_thread=False)
         try:
             connection.row_factory = sqlite3.Row
             connection.execute("PRAGMA foreign_keys = ON")
@@ -44,10 +57,12 @@ class _Scope:
     def __enter__(self) -> sqlite3.Connection:
         self._lock.acquire()
         try:
-            if self.connection is None:
-                self.connection = self._open()
             if not self._depth:
-                self.connection.execute(f"PRAGMA busy_timeout = {int(BUSY_TIMEOUT * 1000)}")
+                timeout = _busy_timeout.get(BUSY_TIMEOUT)
+                if self.connection is None:
+                    self.connection = self._open(timeout)
+                else:
+                    self.connection.execute(f"PRAGMA busy_timeout = {int(timeout * 1000)}")
             self._depth += 1
             return self.connection
         except BaseException:

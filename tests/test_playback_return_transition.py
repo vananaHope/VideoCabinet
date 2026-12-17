@@ -263,6 +263,44 @@ def test_shutdown_timeout_keeps_resources_until_completion(window):
         window.player_shutdown.finish()
 
 
+@pytest.mark.parametrize('cancel', [False, True])
+def test_relaunch_during_player_shutdown_waits_for_quit_decision(window, monkeypatch, cancel):
+    from PySide6.QtWidgets import QMessageBox
+    from my_video_manager.single_instance import SingleInstance
+    from relaunch import finish_relaunch, start_relaunch
+
+    window.player_factory = SlowPlayer
+    window.play_video(window.core.videos()[0].id)
+    player = window.player
+    directory = window.core.database.parent
+    instance = SingleInstance(directory)
+    assert instance.start()
+    window.tray.instance = instance
+    activations = []
+    instance.activated.connect(lambda: activations.append(window.tray.quitting))
+    warnings = []
+    monkeypatch.setattr(QMessageBox, 'warning', lambda *args: warnings.append(args[-1]))
+    finish = window.player_shutdown.finish
+    if cancel:
+        monkeypatch.setattr(window.player_shutdown, 'finish', lambda: finish(timeout_ms=500))
+    else:
+        instance.server.newConnection.connect(player.release.set)
+    process = start_relaunch(directory)
+    try:
+        window.tray.quit()
+        if not cancel:
+            instance.close()
+        result = finish_relaunch(process)
+        assert bool(warnings) == cancel
+        assert activations == ([False] if cancel else [])
+        assert result['outcome'] == ('activated' if cancel else 'owner')
+    finally:
+        player.release.set()
+        finish()
+        window.tray.instance = None
+        instance.close()
+
+
 def test_close_failure_is_reported_without_affecting_next_viewing(window):
     class FailingPlayer(Player):
         def prepare_close(self):

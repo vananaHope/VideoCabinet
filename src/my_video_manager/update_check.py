@@ -9,6 +9,7 @@ from typing import Callable, Literal, Protocol
 
 from . import update_manifest
 from .app_version import RELEASE_REPOSITORY, RELEASES_URL, current_version
+from .database import busy_timeout
 from .runtime_fingerprint import installed_runtime_fingerprint
 from .settings import Settings
 from .update_http import UpdateCheckError, UrllibUpdateHttp
@@ -20,6 +21,8 @@ AUTO_CHECK_INTERVAL = timedelta(days=1)
 TRANSIENT_FAILURE_CHECK_INTERVAL = timedelta(hours=3)
 AUTO_CHECK_KEY = 'updates.check_on_startup'
 LAST_CHECK_KEY = 'updates.last_check'
+# cancel()도 저장 잠금을 기다린다. 종료 시 작업자 대기 상한(1초)보다 짧게 쓴다.
+RESULT_SAVE_TIMEOUT_SECONDS = 0.2
 SKIPPED_VERSION_KEY = 'updates.skipped_version'
 METADATA_LIMIT = 1024 * 1024
 MANIFEST_LIMIT = 64 * 1024
@@ -360,7 +363,8 @@ class UpdateChecker:
         del record['stale']
 
         def save():
-            self._settings.set(LAST_CHECK_KEY, {**record, 'checked_at': checked_at.isoformat()})
+            with busy_timeout(RESULT_SAVE_TIMEOUT_SECONDS):
+                self._settings.set(LAST_CHECK_KEY, {**record, 'checked_at': checked_at.isoformat()})
 
         if cancellation is None:
             save()

@@ -502,6 +502,32 @@ def test_cancel_waits_for_a_save_that_already_began_and_blocks_later_saves():
     assert written == ['first']
 
 
+def test_cancel_does_not_wait_for_default_busy_timeout(core, http):
+    import sqlite3
+    from concurrent.futures import ThreadPoolExecutor
+    from contextlib import closing
+    from threading import Event
+
+    saving = Event()
+
+    class ObservedCancellation(CheckCancellation):
+        def save(self, write):
+            def started():
+                saving.set()
+                write()
+            return super().save(started)
+
+    cancellation = ObservedCancellation()
+    with ThreadPoolExecutor(2) as pool, closing(sqlite3.connect(core.database)) as writer:
+        writer.execute('BEGIN IMMEDIATE')
+        check = pool.submit(core.check_for_update, http=http, cancellation=cancellation)
+        assert saving.wait(10)
+        pool.submit(cancellation.cancel).result(timeout=1)
+        with pytest.raises(sqlite3.OperationalError, match='locked'):
+            check.result(timeout=1)
+    assert core.settings.get(LAST_CHECK_KEY) is None
+
+
 class FakeOpener:
     def __init__(self, *steps):
         self.steps = iter(steps)
