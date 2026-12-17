@@ -1,7 +1,8 @@
 """지난 화면 먼저 보이기(#518): 실제 창으로 닫을 때 저장하고, 다음 시작 그림 창이 같은 자리에 떴다가 걷힌다."""
 
 import pytest
-from PySide6.QtCore import QPoint, QRect, Qt
+from PySide6.QtCore import QEvent, QPoint, QRect, Qt
+from PySide6.QtGui import QMoveEvent, QResizeEvent
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 
@@ -88,6 +89,62 @@ def test_cover_leaves_when_main_window_moves_away(window):
     QApplication.processEvents()
 
     assert cover.done
+
+
+@pytest.mark.filterwarnings('error::RuntimeWarning')
+def test_cover_rejects_misaligned_normal_window_without_disconnect_warning(window):
+    close_on_library(window)
+    cover = last_screen.show_cover(data(window))
+    window.tray.open()
+    wait_for(window.isVisible)
+    window.move(window.pos() + QPoint(40, 30))
+
+    try:
+        cover.follow(window)
+        assert cover.done and not cover.surface.isVisible()
+    finally:
+        cover.finish()
+
+
+@pytest.mark.parametrize('cause', ['first_list', 'restore', 'move', 'minimize', 'hide', 'deactivate'])
+def test_cover_during_maximized_restore(window, monkeypatch, cause):
+    window.showMaximized()
+    wait_for(lambda: host_rect(window) == window.windowHandle().geometry())
+    expected = host_rect(window)
+    cover = last_screen.StartupCover(window.grab(), expected)
+    cover.start()
+    try:
+        # Windows에서는 네이티브 창이 최대화된 뒤에도 웹 셸은 잠시 일반 크기다.
+        window.web_host.resize(expected.width() - 100, expected.height() - 80)
+        assert window.isMaximized() and host_rect(window) != expected
+        cover.follow(window)
+        QApplication.sendEvent(window, QMoveEvent(window.pos(), QPoint()))
+        assert not cover.done and cover.surface.geometry() == expected
+
+        old_size = window.web_host.size()
+        window.web_host.resize(expected.size())
+        QApplication.sendEvent(window, QResizeEvent(expected.size(), old_size))
+        assert host_rect(window) == expected and not cover.done
+        if cause == 'first_list':
+            startup_timing.finish({})
+        elif cause == 'restore':
+            window.showNormal()
+        elif cause == 'move':
+            # offscreen은 최대화된 창의 move()를 무시하므로 셸의 화면 좌표를 옮긴다.
+            window.web_host.move(40, 30)
+            assert host_rect(window) != expected
+            QApplication.sendEvent(window, QMoveEvent(window.pos() + QPoint(40, 30), window.pos()))
+        elif cause == 'minimize':
+            window.showMinimized()
+        elif cause == 'hide':
+            window.hide()
+        else:
+            monkeypatch.setattr(QApplication, 'applicationState',
+                                staticmethod(lambda: Qt.ApplicationState.ApplicationInactive))
+            QApplication.sendEvent(QApplication.instance(), QEvent(QEvent.Type.ApplicationStateChange))
+        assert cover.done
+    finally:
+        cover.finish()
 
 
 def test_cover_leaves_soon_when_app_is_not_active(window, monkeypatch):

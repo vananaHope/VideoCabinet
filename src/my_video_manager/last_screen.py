@@ -244,6 +244,7 @@ def _cover_class():
             self.done = False
             self.marked = False
             self.main = None
+            self.load_connection = None
             self.surface = Surface(self, rect)
             self.deadline = QTimer(self)
             self.deadline.setSingleShot(True)
@@ -267,11 +268,12 @@ def _cover_class():
             if self.done:
                 return
             self.main = window
+            self.restoring_maximized = window.isMaximized()
             if not self.aligned():
                 self.finish()
                 return
             self.surface.raise_()
-            window.web_host.view.loadFinished.connect(self.load_finished)
+            self.load_connection = window.web_host.view.loadFinished.connect(self.load_finished)
             startup_timing.on_first_list(self.finish)
             if QApplication.applicationState() != Qt.ApplicationState.ApplicationActive:
                 QTimer.singleShot(INACTIVE_GRACE_MS, self, self.finish_if_inactive)
@@ -283,6 +285,14 @@ def _cover_class():
         def aligned(self):
             host = self.main.web_host
             target = QRect(host.mapToGlobal(QPoint(0, 0)), host.size())
+            if self.restoring_maximized:
+                # Windows show() 직후에는 네이티브 창만 최대화되고 웹 셸은 아직 일반 크기다.
+                # 셸이 따라올 때까지만 실제 창의 클라이언트 영역으로 정렬을 검사한다.
+                client = self.main.windowHandle().geometry()
+                if target.size() == client.size():
+                    self.restoring_maximized = False
+                else:
+                    target = client
             current = self.surface.geometry()
             if any(abs(a - b) > ALIGN_TOLERANCE for a, b in zip(
                     (target.x(), target.y(), target.width(), target.height()),
@@ -303,9 +313,12 @@ def _cover_class():
             if watched is self.main:
                 if kind in (QEvent.Type.Move, QEvent.Type.Resize) and not self.aligned():
                     self.finish()
-                elif kind in (QEvent.Type.Hide, QEvent.Type.Close) or (
-                        kind == QEvent.Type.WindowStateChange and self.main.isMinimized()):
+                elif kind in (QEvent.Type.Hide, QEvent.Type.Close):
                     self.finish()
+                elif kind == QEvent.Type.WindowStateChange:
+                    if self.main.isMinimized() or (
+                            event.oldState() & Qt.WindowState.WindowMaximized and not self.main.isMaximized()):
+                        self.finish()
             elif (kind == QEvent.Type.ApplicationStateChange
                     and QApplication.applicationState() != Qt.ApplicationState.ApplicationActive):
                 # 다른 앱으로 넘어가면 맨 위에 떠 있는 그림을 남기지 않는다.
@@ -321,11 +334,9 @@ def _cover_class():
             self.done = True
             self.deadline.stop()
             QApplication.instance().removeEventFilter(self)
-            if self.main is not None:
-                try:
-                    self.main.web_host.view.loadFinished.disconnect(self.load_finished)
-                except (RuntimeError, TypeError):
-                    pass
+            if self.load_connection is not None:
+                QObject.disconnect(self.load_connection)
+                self.load_connection = None
             self.surface.hide()
             self.surface.deleteLater()
             self.deleteLater()
