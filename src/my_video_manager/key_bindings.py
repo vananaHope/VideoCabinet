@@ -80,6 +80,7 @@ def command_label(command: Command) -> str:
         "skip_segment": "오프닝·엔딩 건너뛰기",
         "previous_line": "이전 대사", "next_line": "다음 대사",
         "toggle_line_repeat": "대사 반복 켜기 / 끄기",
+        "toggle_highlight_repeat": "구간 반복 켜기 / 끄기",
         "reset_subtitle_delay": "자막 시간 원래대로",
     }.get(kind, kind)
 

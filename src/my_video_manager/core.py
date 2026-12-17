@@ -16,6 +16,7 @@ from .database import ThreadConnections
 from .settings import Settings
 from .audio import AudioTrack, AudioTrackChoice, AudioTrackMemory, PlaybackAudio, match_audio_track
 from .highlights import Highlight, Highlights
+from .highlight_repeat import HighlightLoop, HighlightRepeat
 from .key_bindings import KeyBinding, KeyBindings
 from .recommendation import (
     RECOMMENDATION_PERIODS, RecommendationRow, RecommendationStore, select_recommendations)
@@ -89,6 +90,8 @@ class CommandType(str, Enum):
     TOGGLE_LINE_REPEAT = "toggle_line_repeat"
     # 자막 시간 맞추기. 양은 초이고 mpv sub-delay와 같은 뜻이다(양수면 자막이 늦게). 값은 영상마다 기억한다.
     CHANGE_SUBTITLE_DELAY = "change_subtitle_delay"
+    # 재생 메뉴의 '구간 반복'과 같은 명령. 지금(없으면 가장 가까운) 구간 하이라이트를 끝날 때마다 처음부터 다시 본다.
+    TOGGLE_HIGHLIGHT_REPEAT = "toggle_highlight_repeat"
     # 이 영상의 자막 시간을 원래대로(0초) 돌린다. 기본 키는 없고 키 배치와 자막 메뉴에서 쓴다.
     RESET_SUBTITLE_DELAY = "reset_subtitle_delay"
 
@@ -126,6 +129,7 @@ DEFAULT_KEY_BINDINGS = {
     "Ctrl+Left": Command(CommandType.PREVIOUS_LINE),
     "Ctrl+Right": Command(CommandType.NEXT_LINE),
     "Ctrl+Down": Command(CommandType.TOGGLE_LINE_REPEAT),
+    "Ctrl+Up": Command(CommandType.TOGGLE_HIGHLIGHT_REPEAT),
     "Z": Command(CommandType.CHANGE_SUBTITLE_DELAY, -SUBTITLE_DELAY_STEP),
     "X": Command(CommandType.CHANGE_SUBTITLE_DELAY, SUBTITLE_DELAY_STEP),
     "Ctrl+Shift+H": Command(CommandType.EMERGENCY_HIDE),
@@ -276,6 +280,8 @@ class AppCore:
             self._line_navigation = LineNavigation(self._transcript_spans, self._onscreen_spans,
                                                    lambda video_id: self.video(video_id).duration)
             self.playback.subscribe(self._line_navigation)
+            self._highlight_loop = HighlightLoop()
+            self.playback.subscribe(self._highlight_loop)
             self._search = Search(self._connect)
             self._resolution = ResolutionBackfill(self._connect, media)
             self._thumbnail_backfill = ThumbnailBackfill(self._connect, media, self._thumbnails, self.settings)
@@ -765,7 +771,10 @@ class AppCore:
         if self.reel_playback is not None:
             return LineMove(None, "모아보기에서는 대사 이동을 쓸 수 없습니다")
         if command.kind == CommandType.TOGGLE_LINE_REPEAT:
-            return self._line_navigation.toggle_repeat()
+            move = self._line_navigation.toggle_repeat()
+            if self._line_navigation.repeat is not None:
+                self._highlight_loop.stop()  # 두 반복은 함께 켜지지 않는다.
+            return move
         return self._line_navigation.move(forward=command.kind == CommandType.NEXT_LINE)
 
     def line_repeat_due(self, *, eof: bool = False) -> LineMove | None:
@@ -778,6 +787,30 @@ class AppCore:
     def line_repeat(self) -> LineRepeat | None:
         """켜진 대사 반복(대상 대사 번호·전체 대사 수). 꺼졌으면 None이다. 재생 세션이 끝나면 꺼진다."""
         return self._line_navigation.repeat
+
+    def toggle_highlight_repeat(self) -> LineMove:
+        """구간 반복 켜기/끄기. 탐색할 시각(지금 위치가 대상 구간 밖이면 구간 시작, 아니면 None)과 재생 상태 표시 문구를
+        돌려준다. 탐색은 화면이 한다. 대상은 지금 위치가 든 구간 하이라이트, 없으면 가장 가까운 구간 하이라이트다. 켜면 대사 반복은
+        꺼진다. 모아보기에서는 아무것도 하지 않는다(모아보기 반복이 그 일을 한다)."""
+        session = self.playback.session
+        if session is None:
+            raise ValueError("재생 중인 영상이 없습니다.")
+        if self.reel_playback is not None:
+            return LineMove(None, "모아보기에서는 모아보기 반복을 씁니다")
+        move = self._highlight_loop.toggle(self._highlights.list(session.video_id))
+        if self._highlight_loop.repeat is not None:
+            self._line_navigation.stop_repeat()  # 두 반복은 함께 켜지지 않는다.
+        return move
+
+    def highlight_repeat_due(self, *, eof: bool = False) -> LineMove | None:
+        """대사 반복 확인(line_repeat_due)과 같은 자리에서 부른다. 반복 중 구간 끝이나 영상 끝(eof)에 닿았으면 구간 시작을,
+        탐색으로 구간을 벗어나 반복이 꺼졌으면 target 없이 꺼짐 문구를 돌려준다."""
+        return self._highlight_loop.due(eof=eof)
+
+    @property
+    def highlight_repeat(self) -> HighlightRepeat | None:
+        """켜진 구간 반복(대상 하이라이트·번호·구간). 꺼졌으면 None이다. 재생 세션이 끝나면 꺼진다."""
+        return self._highlight_loop.repeat
 
     def playback_has_lines(self) -> bool:
         """지금 재생 중인 영상에 대사 줄(받아쓰기 자막 줄, 없으면 화면 자막 줄)이 있는지."""

@@ -314,6 +314,11 @@ class PlaybackPage(QWidget):
             "구간 시작", "구간 하이라이트 시작", CommandType.RANGE_HIGHLIGHT, "brackets")
         self.range_button.setCheckable(True)
         self.range_button.set_label("구간 시작", "")
+        # 구간 반복: 지금(없으면 가장 가까운) 구간 하이라이트를 반복한다. 대사 반복처럼 메뉴에만 두고 켜짐은 체크로 보인다.
+        self.highlight_repeat_button = self._command_button(
+            "구간 반복", "구간 반복", CommandType.TOGGLE_HIGHLIGHT_REPEAT, "repeat")
+        self.highlight_repeat_button.setCheckable(True)
+        self.highlight_repeat_button.set_label("구간 반복", "")
         self.open_range_label = CompactLabel()
         self.open_range_label.setAccessibleName("열린 구간 시작")
         self.open_range_label.hide()
@@ -387,7 +392,7 @@ class PlaybackPage(QWidget):
         self._menu_only = QWidget(self.controls)
         self._menu_only.hide()
         for widget in (*self.line_buttons, self.random_button, self.random_scope_button, self.point_button,
-                       self.range_button, self.speed_button):
+                       self.range_button, self.highlight_repeat_button, self.speed_button):
             widget.setParent(self._menu_only)
         self.dividers = (GroupDivider(),)
         for widget in (self.list_button, self.previous_button, self.pause_button, self.next_button, *self.reel_buttons,
@@ -418,7 +423,8 @@ class PlaybackPage(QWidget):
         self.button_actions = {}
         for button, name in ((self.line_previous_button, "이전 대사"), (self.line_repeat_button, "대사 반복"),
                              (self.line_next_button, "다음 대사"), (None, None),
-                             (self.point_button, "지점 하이라이트 추가"), (self.range_button, None), (None, None),
+                             (self.point_button, "지점 하이라이트 추가"), (self.range_button, None),
+                             (self.highlight_repeat_button, "구간 반복"), (None, None),
                              (self.random_button, "무작위 이어 재생"), (self.random_scope_button, None)):
             if button is None:
                 self.menu.addSeparator()
@@ -775,6 +781,7 @@ class PlaybackPage(QWidget):
         self.point_button.setToolTip(f'지점 하이라이트 추가 · {bindings[CommandType.POINT_HIGHLIGHT]}')
         self.update_range_button()
         self.update_line_buttons()
+        self.update_highlight_repeat_button()
         # 속도는 올리기·내리기 두 명령이라 명령 종류 하나로 묶은 bindings 대신 명령마다 읽는다.
         speed_keys = {row.command.amount > 0: display_keys(row.keys) for row in self.core.key_bindings()
                       if row.command.kind == CommandType.CHANGE_SPEED}
@@ -817,6 +824,7 @@ class PlaybackPage(QWidget):
             self.progress.highlights = highlights
             self.highlights_panel.show_highlights(highlights, self.core.playback.position, video_id=session.video_id)
             self.progress.update()
+            self.update_highlight_repeat_button()  # 구간을 지우거나 만들면 구간 반복을 누를 수 있는지가 바뀐다.
 
     def jump_highlight(self, highlight):
         window = self.shell
@@ -1231,6 +1239,18 @@ class PlaybackPage(QWidget):
             button.setEnabled(usable)
             button.setToolTip(f"{name} · {self._keys[button.command.kind]}{reason}")
 
+    def update_highlight_repeat_button(self):
+        """구간 반복은 구간 하이라이트가 있는 일반 재생에서만 누를 수 있고, 켜짐을 눌림 상태로 보인다. 모아보기에서는 숨긴다."""
+        button = self.highlight_repeat_button
+        repeat = self.core.highlight_repeat
+        usable = not self._reel and any(h.end is not None for h in self.progress.highlights)
+        button.setChecked(repeat is not None)
+        button.setAccessibleName("구간 반복 " + ("켜짐" if repeat is not None else "꺼짐"))
+        button.setVisible(not self._reel)
+        button.setEnabled(usable or repeat is not None)
+        reason = "" if usable else " · 구간 하이라이트가 없습니다"
+        button.setToolTip(f"구간 반복 켜기/끄기 · {self._keys[button.command.kind]}{reason}")
+
     def show_reel_repeat(self, repeat):
         self.reel_repeat_button.setChecked(repeat)
         self.reel_repeat_button.set_label(f"반복 {'켜짐' if repeat else '꺼짐'}", "")
@@ -1243,6 +1263,7 @@ class PlaybackPage(QWidget):
         # 명령이 실행되지 않은 단추 누름이 눌림 상태만 바꿔 두지 않게 코어 상태로 되돌린다.
         self.show_reel_repeat(self._reel and self.core.reel_repeat)
         self.update_line_buttons()
+        self.update_highlight_repeat_button()
         self.update_volume_button()
         player = self.shell.player
         # stop_player는 엔진을 닫은 뒤 마지막 위치 보고를 저장한다.
@@ -1412,6 +1433,7 @@ class PlaybackPage(QWidget):
         self.show_reel_repeat(bool(current and repeat))
         self.update_reel_buttons()
         self.update_line_buttons()
+        self.update_highlight_repeat_button()
         self.update_random_buttons()
         if self._help_requested:
             self.refresh_key_help()
@@ -1518,6 +1540,17 @@ class PlaybackPage(QWidget):
                     self.seek(move.target)
                 status = move.status
                 self.update_line_buttons()
+                self.update_highlight_repeat_button()
+            elif command.kind == CommandType.TOGGLE_HIGHLIGHT_REPEAT:
+                # 켜기/끄기라 되풀이 입력을 무시한다. 지금 위치가 대상 구간 밖이면 구간 시작으로 간다.
+                if repeated or window.sync_position() is None or window.core.playback.session is None:
+                    return True
+                move = window.core.toggle_highlight_repeat()
+                if move.target is not None:
+                    self.seek(move.target)
+                status = move.status
+                self.update_line_buttons()
+                self.update_highlight_repeat_button()
             elif command.kind == CommandType.TOGGLE_SUBTITLE_LANGUAGE:
                 if not repeated:
                     changed = window.translations.toggle()

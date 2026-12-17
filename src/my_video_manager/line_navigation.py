@@ -2,13 +2,15 @@
 
 대사 줄은 받아쓰기 자막 줄이고, 하나도 없으면 화면 자막 줄이다. 명령마다 지금 저장된 줄을 다시 읽는다.
 반복 대상은 켤 때의 (시작, 끝)으로 고정해, 반복 도중 줄이 바뀌어도 다른 자리로 튀지 않는다.
-`PlaybackHub` 리스너로 붙어 위치·탐색 보고로 반복 구간 끝 도달과 구간 이탈을 판단한다. 탐색은 화면이 한다.
+`PlaybackHub` 리스너로 붙어 위치·탐색 보고로 반복 구간 끝 도달과 구간 이탈을 판단한다(`SpanLoop`). 탐색은 화면이 한다.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass
 from typing import Callable, Iterable
+
+from .span_loop import Span, SpanLoop
 
 # 대사 앞뒤 여유(초). 받아쓰기 시각이 조금 어긋나도 첫 마디·끝 마디가 잘리지 않게 한다.
 LEAD = 0.2
@@ -19,15 +21,11 @@ SAME_START = 0.05
 PREVIOUS_WINDOW = 1.0
 # 엔진이 이동·반복 탐색의 목표 근처에 도착했다고 보는 거리. 이때는 목표 대사의 시작을 지금 위치로 본다.
 ARRIVAL = 0.25
-# 정확 탐색의 도착 오차. 반복 구간 경계에서 이만큼은 구간 안으로 본다.
-SEEK_TOLERANCE = 0.05
 
 NO_LINES = "대사가 없습니다"
 FIRST_LINE = "첫 대사입니다"
 LAST_LINE = "마지막 대사입니다"
 REPEAT_OFF = "대사 반복 꺼짐"
-
-Span = tuple[float, float]
 
 
 @dataclass(frozen=True)
@@ -66,16 +64,25 @@ class LineNavigation:
     def __init__(self, transcript: Callable[[int], Iterable[Span]], onscreen: Callable[[int], Iterable[Span]],
                  duration: Callable[[int], float | None]):
         self._transcript, self._onscreen, self._duration = transcript, onscreen, duration
+        self._loop = SpanLoop(REPEAT_OFF)
         self._reset(None, 0.0)
 
     def _reset(self, video_id, position):
         self._video_id = video_id
         self._position = position
-        self.repeat: LineRepeat | None = None
-        self._due = False
-        self._notice: str | None = None
+        self._repeat: LineRepeat | None = None
+        self._loop.reset()
         # (탐색 목표, 그 대사의 시작). 엔진이 목표 근처에 있으면 그 대사 위에 있는 것으로 본다.
         self._anchor: Span | None = None
+
+    @property
+    def repeat(self) -> LineRepeat | None:
+        """켜진 대사 반복. 탐색으로 구간을 벗어나 꺼졌으면 None이다."""
+        return self._repeat if self._loop.active else None
+
+    def stop_repeat(self) -> None:
+        """대사 반복을 문구 없이 끈다. 구간 반복을 켤 때 쓴다."""
+        self._loop.stop()
 
     def lines(self, video_id: int) -> tuple[Span, ...]:
         return dialogue_lines(self._transcript(video_id), self._onscreen(video_id))
@@ -110,8 +117,7 @@ class LineNavigation:
 
     def toggle_repeat(self) -> LineMove:
         if self.repeat is not None:
-            self.repeat = None
-            self._due = False
+            self._loop.stop()
             return LineMove(None, REPEAT_OFF)
         lines = self._current_lines()
         if not lines:
@@ -120,9 +126,8 @@ class LineNavigation:
         index = next((i for i in reversed(range(len(lines))) if lines[i][0] <= reference < lines[i][1]), None)
         if index is None:
             index = next((i for i in reversed(range(len(lines))) if lines[i][1] <= reference), 0)
-        self._repeat_line(lines, index)
         # 이미 구간 끝을 지난 자리(대사 사이 빈 자리)에서 켜면 다음 확인에서 바로 그 대사 시작으로 돌아간다.
-        self._due = self._position >= self.repeat.end
+        self._repeat_line(lines, index, due_past_end=True)
         return LineMove(None, f"대사 반복 켜짐 {index + 1}/{len(lines)}")
 
     def _current_lines(self):
@@ -130,46 +135,35 @@ class LineNavigation:
             raise ValueError("재생 중인 영상이 없습니다.")
         return self.lines(self._video_id)
 
-    def _repeat_line(self, lines, index):
+    def _repeat_line(self, lines, index, *, due_past_end=False):
         start, end = lines[index]
         self._repeat_origin = start
         end += TAIL
         duration = self._duration(self._video_id)
         if duration:
             end = min(end, duration)
-        self.repeat = LineRepeat(index + 1, len(lines), max(0.0, start - LEAD), end)
-        self._due = False
+        self._repeat = LineRepeat(index + 1, len(lines), max(0.0, start - LEAD), end)
+        self._loop.start(self._repeat.start, end, due=due_past_end and self._position >= end)
 
     def due(self, *, eof: bool = False) -> LineMove | None:
         """위치 보고를 모두 반영한 뒤 부른다. 반복 구간 끝(또는 영상 끝)에 닿았으면 구간 시작을 돌려준다.
 
         탐색으로 반복 구간을 벗어나 반복이 꺼졌으면 탐색 없이 "대사 반복 꺼짐"을 한 번 돌려준다.
         """
-        if self._notice is not None:
-            notice, self._notice = self._notice, None
-            return LineMove(None, notice)
-        repeat = self.repeat
-        if repeat is None or not (self._due or eof):
+        taken = self._loop.take(eof=eof)
+        if taken is None:
             return None
-        self._due = False
-        self._anchor = (repeat.start, self._repeat_origin)
-        return LineMove(repeat.start, None)
+        target, notice = taken
+        if target is not None:
+            self._anchor = (target, self._repeat_origin)
+        return LineMove(target, notice)
 
     def playback_started(self, session, position):
         self._reset(session.video_id, position)
 
     def playback_position(self, session, position, seeked):
         self._position = position
-        repeat = self.repeat
-        if repeat is None:
-            return
-        if seeked:
-            if not repeat.start - SEEK_TOLERANCE <= position <= repeat.end + SEEK_TOLERANCE:
-                self.repeat = None
-                self._notice = REPEAT_OFF
-            self._due = False
-        elif position >= repeat.end:
-            self._due = True
+        self._loop.report(position, seeked)
 
     def playback_ended(self, session, position):
         self._reset(None, 0.0)
