@@ -1461,8 +1461,11 @@ class PlaybackPage(QWidget):
                 else:
                     window.back_to_list()
             return True
+        command = window.core.command_for_key(key_name(event) or "")
         focus = QApplication.focusWidget()
-        if focus is self.highlights_panel.list:
+        # 목록 탐색과 항목 열기는 그대로 두되, 수정키를 조합해 등록한 재생 명령이 우선한다.
+        plain_key = event.modifiers() in (Qt.KeyboardModifier.NoModifier, Qt.KeyboardModifier.KeypadModifier)
+        if focus is self.highlights_panel.list and (plain_key or command is None):
             if event.key() in (Qt.Key.Key_Tab, Qt.Key.Key_Backtab, Qt.Key.Key_Up, Qt.Key.Key_Down,
                                Qt.Key.Key_Home, Qt.Key.Key_End, Qt.Key.Key_PageUp, Qt.Key.Key_PageDown):
                 return False
@@ -1483,7 +1486,6 @@ class PlaybackPage(QWidget):
             if not event.isAutoRepeat():
                 self.menu.popup(self.menu_button.mapToGlobal(self.menu_button.rect().topRight()))
             return True
-        command = window.core.command_for_key(key_name(event) or "")
         return command is not None and self.run_command(command, repeated=event.isAutoRepeat())
 
     def run_command(self, command, *, repeated=False) -> bool:
@@ -1547,7 +1549,9 @@ class PlaybackPage(QWidget):
                     return True
                 move = window.core.toggle_highlight_repeat()
                 if move.target is not None:
-                    self.seek(move.target)
+                    # 다시 동기화하면 직전 탐색의 늦은 위치 보고가 방금 켠 반복을 해제할 수 있다.
+                    window.user_seeking()
+                    window.player.seek_to(move.target)
                 status = move.status
                 self.update_line_buttons()
                 self.update_highlight_repeat_button()

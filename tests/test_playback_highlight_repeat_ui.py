@@ -59,6 +59,47 @@ def test_key_outside_a_range_jumps_to_the_nearest_range_and_holding_it_does_not_
     assert window.core.highlight_repeat is not None and page.highlight_repeat_button.isChecked()
 
 
+def test_late_restart_from_previous_seek_does_not_cancel_range_entry(window, monkeypatch):
+    page, player = window.playback_page, window.player
+    make_range(window, 10, 20)
+    window.position_timer.stop()
+    # 첫 동기화 직후 직전 탐색의 playback-restart가 도착한다.
+    reports = iter([[(30, True)], [(31, True)]])
+    take_positions = player.take_positions
+
+    def take_with_late_restart():
+        # mpv 어댑터는 새 탐색을 시작할 때 대기 중인 이전 보고를 버린다.
+        return take_positions() if player.seeks else next(reports, [])
+
+    monkeypatch.setattr(player, "take_positions", take_with_late_restart)
+    key(window, Qt.Key.Key_Up, CTRL)
+    assert seeks(window) == [(10, False)]
+    assert menu_entry(page).isChecked()
+    assert player.statuses[-1] == ("구간 반복 켜짐 1/1", 1.5)
+    play_to(window, 10, seeked=True)
+    play_to(window, 20)
+    assert seeks(window) == [(10, False), (10, False)]
+
+
+def test_focused_highlights_list_navigates_with_arrows_and_runs_ctrl_up(window):
+    page = window.playback_page
+    make_range(window, 10, 20)
+    make_range(window, 40, 50)
+    play_to(window, 12, seeked=True)
+    highlights = page.highlights_panel.list
+    highlights.setFocus()
+    highlights.setCurrentRow(0)
+    key(window, Qt.Key.Key_Down)
+    assert highlights.currentRow() == 1
+    key(window, Qt.Key.Key_Up)
+    assert highlights.currentRow() == 0
+    assert highlights.hasFocus() and not window.player.commands
+    key(window, Qt.Key.Key_Up, CTRL)
+    assert menu_entry(page).isChecked()
+    play_to(window, 20)
+    assert seeks(window) == [(10, False)]
+
+
 def test_line_repeat_and_range_repeat_turn_each_other_off(window):
     page = window.playback_page
     make_range(window, 10, 25)
