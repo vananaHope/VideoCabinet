@@ -92,7 +92,7 @@ def test_folder_shows_subfolder_cards_before_its_own_videos(open_window, library
     page = window.library_page
     wait_cards(window, 2, 2)
     # 하위 폴더는 폴더 패널과 같은 순서(숫자를 수로 읽음)의 폴더 카드로 영상 앞에 놓이고, 정보 칸 네 줄이 모두 차 있다.
-    added = datetime(2026, 1, 1, tzinfo=timezone.utc).astimezone().strftime('최근 추가 %Y. %m. %d.')
+    added = '최근 추가 ' + datetime(2026, 1, 1, tzinfo=timezone.utc).astimezone().strftime('%Y. %m. %d.')  # Windows의 strftime은 형식 문자열의 한글을 받지 못한다
     assert cards(window) == [['폴더', '2화', '영상 3개', '하위 폴더 없음', added],
                              ['폴더', '10화', '영상 3개', '하위 폴더 없음', added], ['영상'], ['영상']]
     # 영상은 이 폴더에 바로 든 것만이고, "표시 N개"는 영상만 센다.
