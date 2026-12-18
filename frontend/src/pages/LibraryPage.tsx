@@ -521,7 +521,7 @@ export default function LibraryPage() {
       if (!["ArrowLeft", "ArrowRight", "ArrowUp"].includes(event.key)) return
       // 다른 탭이 보이는 동안에는 이 페이지가 hidden이다.
       if (!page.current || page.current.offsetParent === null) return
-      if (event.target instanceof Element && event.target.closest('[role="dialog"], [role="menu"], [role="listbox"], [role="combobox"]')) return
+      if (event.target instanceof Element && event.target.closest('[role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"], [role="combobox"]')) return
       event.preventDefault()
       if (event.repeat) return
       if (event.key === "ArrowUp") goUp()
