@@ -7,6 +7,7 @@ from .onscreen_series import OnScreenSeriesChanged
 from .onscreen_subtitles import (ONSCREEN_LANGUAGES, OcrLanguageUnavailable, OnScreenRegionChanged, RegionEdit,
                                  RegionOrigin, default_onscreen_language, onscreen_language_name)
 from .review import ReviewConfirmationRequired
+from .runtime_assets import scene_model_download_label
 from .subtitle_queue_kind import ONSCREEN_SUBTITLE
 from .translation_kind import ONSCREEN_TRANSLATION
 from .translation_source import ONSCREEN, TRANSCRIPT
@@ -20,7 +21,7 @@ TITLES = {
     'highlight': '하이라이트 시각·메모 편집', 'subtitles': '원어 자막 만들기',
     'review': '자막 검수 · SRT 내보내기', 'line': '자막 줄 수정',
     'range': '구간 원어 자막 다시 생성', 'translation': '번역 방식 / 재시도',
-    'video-rename': '제목 변경', 'video-exclude': '영상 제외',
+    'video-rename': '제목 변경', 'video-exclude': '영상 제외', 'scene-index': '장면 색인 만들기',
     'random-scope': '무작위 이어 재생 범위', 'onscreen-region': '화면 자막 영역 · 읽을 언어',
     'onscreen-region-delete': '화면 자막 영역 지우기', 'segments': '오프닝·엔딩 구간',
 }
@@ -173,6 +174,16 @@ class DialogModel:
                 self.owner.pop(accepted=True)
             self.confirm(f"'{video.title}'을 제외할까요?\n실제 파일과 기록은 남으며 제외 목록에서 되돌릴 수 있습니다.",
                          exclude, title='영상 제외', destructive=True)
+        elif kind == 'scene-index':
+            video = self.core.video(context['video_id'])
+            def index_scenes():
+                self.core.request_scene_index((video.id,))
+                self.owner.pop(accepted=True)
+            download = ('' if self.core.scene_model_ready else
+                        f'처음 한 번 장면 검색 모델({scene_model_download_label()})을 내려받습니다.\n')
+            self.confirm(f"'{video.title}'의 장면을 색인할까요?\n{download}"
+                         '색인은 뒤에서 하며 재생하는 동안은 쉽니다. 진행 상황은 검색 화면 아래에 보입니다.',
+                         index_scenes, title='장면 색인 만들기')
 
     def ask_region_delete(self, notice=''):
         """지우기 확인 창. 확인할 때 창이 보인 수(self.reviewed)를 넘겨, 그 사이 바뀌었으면 지우지 않고 다시 묻는다."""
@@ -625,7 +636,7 @@ class DialogModel:
         if action == 'cancel-confirm':
             self.keep_pending = None
             self.pending, self.confirmation = None, ''
-            if kind in ('video-exclude', 'onscreen-region-delete'):
+            if kind in ('video-exclude', 'onscreen-region-delete', 'scene-index'):
                 self.owner.pop()
             return
         if self.pending:

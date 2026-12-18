@@ -6,6 +6,7 @@ from .web_contract_types import Argument, BridgeContract
 SEARCH = BridgeContract(name='search', interface='SearchBridge', slots={
     'ready': (), 'snapshot': (), 'find': (Argument('query', str, 'string'),),
     'select': (Argument('index', int, 'number'),),
-    'play': (Argument('index', int, 'number'),),
+    'play': (Argument('index', int, 'number'),), 'stopScenes': (),
 }, signals={'changed': str, 'focusRequested': str, 'error': str},
-    data_types=(web_search_data.SearchTextData, web_search_data.SearchResultData, web_search_data.SearchData))
+    data_types=(web_search_data.SearchTextData, web_search_data.SearchResultData, web_search_data.SceneStatusData,
+                web_search_data.SearchData))

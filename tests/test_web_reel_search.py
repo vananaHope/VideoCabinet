@@ -350,3 +350,78 @@ def test_dismissed_reel_completion_reappears_after_next_web_play(window_factory,
     page.refresh_guidance = lambda: original() if page.status else None
     complete_from_web()
     wait_for(lambda: js(success) == 1)
+
+
+def test_scene_results_follow_text_results_play_early_and_update_while_indexing(window_factory, core, monkeypatch):
+    from my_video_manager.scene_index import SceneIndexStatus
+
+    core.prepare_search()
+    video = core.videos()[0]
+    version = {'value': 1}
+    scenes = [SearchResult(video.id, video.title, 'scene', '', 30.0, False, score=0.2)]
+    status = {'value': SceneIndexStatus('indexing', video.title, 0.5, 1)}
+    stopped = []
+    monkeypatch.setattr(core, 'scene_indexed_video_count', lambda: 1)
+    monkeypatch.setattr(type(core), 'scene_search_ready', property(lambda self: True))
+    monkeypatch.setattr(type(core), 'scene_index_version', property(lambda self: version['value']))
+    monkeypatch.setattr(core, 'scene_search', lambda query: tuple(scenes))
+    monkeypatch.setattr(core, 'scene_index_status', lambda: status['value'])
+    monkeypatch.setattr(core, 'stop_scene_index', lambda: stopped.append(True))
+    window = window_factory()
+    window.player_factory = Player
+    window.show_search()
+    page = window.web_host.controllers['search']
+    assert page.scene_timer.isActive()
+    page.bridge.find(video.title)
+    data = snapshot(page)
+    groups = [result['group'] for result in data['results']]
+    assert groups[0] == 'text' and groups[-1] == 'scene' and groups.count('scene') == 1
+    assert data['results'][-1]['source'] == '장면' and data['results'][-1]['start'] == 30.0
+    assert data['scenes']['running'] and '50%' in data['scenes']['line'] and '남은 영상 1개' in data['scenes']['line']
+
+    # 새 장면이 저장되면 글자 결과와 고르던 결과는 그대로 두고 장면 결과만 다시 찾는다.
+    page.bridge.select(0)
+    scenes.append(SearchResult(video.id, video.title, 'scene', '', 90.0, False, score=0.1))
+    version['value'] = 2
+    page.poll_scenes()
+    data = snapshot(page)
+    assert [r['start'] for r in data['results'] if r['group'] == 'scene'] == [30.0, 90.0]
+    assert data['selectedIndex'] == 0 and len(data['results']) == len(groups) + 1
+
+    assert json.loads(page.bridge.stopScenes()) == {'ok': True} and stopped == [True]
+    status['value'] = SceneIndexStatus()
+    page.poll_scenes()
+    assert snapshot(page)['scenes'] == {'line': '장면 색인한 영상 1개', 'running': False, 'indexed': 1, 'preparing': False}
+
+    # 모델 받기 진행과 실패는 색인 버전이 그대로여도 화면에 보낸다.
+    changes = []
+    page.bridge.changed.connect(changes.append)
+    for fraction in (0.1, 0.2):
+        status['value'] = SceneIndexStatus('download', fraction=fraction)
+        page.poll_scenes()
+    status['value'] = SceneIndexStatus('error', message='모델을 받지 못했습니다.')
+    page.poll_scenes()
+    page.poll_scenes()
+    lines = [state(change)['scenes']['line'] for change in changes]
+    assert len(lines) == 3 and '10%' in lines[0] and '20%' in lines[1] and '모델을 받지 못했습니다.' in lines[2]
+
+    # 색인한 영상이 0개로 기억된 뒤 첫 영상이 저장되면, 다음 확인 전에 찾아도 그 영상의 장면이 나온다.
+    indexed = {'value': 0}
+    monkeypatch.setattr(core, 'scene_indexed_video_count', lambda: indexed['value'])
+    page.activated()
+    page.bridge.find(video.title + ' ')
+    assert not [r for r in snapshot(page)['results'] if r['group'] == 'scene']
+    indexed['value'], version['value'] = 1, 3
+    page.bridge.find(video.title)
+    assert [r['start'] for r in snapshot(page)['results'] if r['group'] == 'scene'] == [30.0, 90.0]
+    page.poll_scenes()
+    assert snapshot(page)['scenes']['indexed'] == 1
+
+    # 장면은 2초마다 한 장이라 조금 앞에서 튼다.
+    assert json.loads(page.bridge.play(len(data['results']) - 2)) == {'ok': True}
+    QApplication.processEvents()
+    assert core.playback.position == 28.0
+    window.back_to_list()
+    wait_for(lambda: not window.web_host.return_pending)
+    window.navigate_web_tab('library')
+    assert not page.scene_timer.isActive()

@@ -15,6 +15,8 @@ class SearchTextData(TypedDict):
 
 class SearchResultData(TypedDict):
     videoId: int
+    group: str  # 'text' 또는 'scene'
+    score: float | None
     title: list[SearchTextData]
     source: str
     language: str | None
@@ -22,6 +24,13 @@ class SearchResultData(TypedDict):
     text: list[SearchTextData]
     start: float | None
     missing: bool
+
+
+class SceneStatusData(TypedDict):
+    line: str
+    running: bool
+    indexed: int
+    preparing: bool
 
 
 class SearchData(GenerationData):
@@ -32,6 +41,7 @@ class SearchData(GenerationData):
     truncated: bool
     error: str
     limit: int
+    scenes: SceneStatusData
 
 
 def matched_parts(text, query) -> list[SearchTextData]:
@@ -45,8 +55,29 @@ def matched_parts(text, query) -> list[SearchTextData]:
 
 
 def result_data(result, query) -> SearchResultData:
-    return dict(videoId=result.video_id, title=matched_parts(result.title, query),
+    return dict(videoId=result.video_id, group='scene' if result.source == 'scene' else 'text',
+                score=result.score, title=matched_parts(result.title, query),
                 source=SOURCE_LABELS[result.source], text=matched_parts(result.text, query),
                 language=result.language,
                 languageLabel=language_label(result.language) if result.source == 'external' else None,
                 start=result.start, missing=result.missing)
+
+
+def scene_status_data(status, indexed: int, *, preparing: bool, error: str) -> SceneStatusData:
+    """검색 화면 아래의 장면 색인 한 줄. 진행 중이면 멈추기 단추를 함께 보인다."""
+    remaining = f' · 남은 영상 {status.queued}개' if status.queued else ''
+    if status.phase == 'download':
+        line = f'장면 검색 모델 받는 중 {status.fraction:.0%}{remaining}'
+    elif status.phase == 'waiting':
+        line = f"재생하는 동안 장면 색인을 쉽니다: '{status.title}'{remaining}"
+    elif status.phase == 'indexing':
+        line = f"장면 색인 중: '{status.title}' {status.fraction:.0%}{remaining}"
+    elif status.phase == 'error':
+        line = status.message
+    elif error:
+        line = error
+    elif preparing:
+        line = '장면 검색 준비 중… 처음 한 번 몇 초 걸립니다.'
+    else:
+        line = f'장면 색인한 영상 {indexed}개' if indexed else ''
+    return dict(line=line, running=status.running, indexed=indexed, preparing=preparing)

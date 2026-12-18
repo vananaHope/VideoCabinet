@@ -9,7 +9,7 @@ from .web_contract_types import Argument, BridgeContract, Constant, TypeAlias
 
 MENU_ACTIONS = MappingProxyType({
     'play': '재생', 'tags': '태그 편집', 'subtitles': '자막 만들기 / 원어 지정',
-    'review': '자막 검수 / SRT 내보내기', 'series': '시리즈 편집',
+    'review': '자막 검수 / SRT 내보내기', 'scenes': '장면 색인 만들기', 'series': '시리즈 편집',
     'rename': '제목 변경', 'reconnect': '파일 다시 연결', 'exclude': '제외',
 })
 SCAN_LOCKED_ACTIONS = ('rename', 'reconnect', 'exclude')

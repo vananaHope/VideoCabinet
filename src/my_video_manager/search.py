@@ -11,11 +11,12 @@ import unicodedata
 
 
 SearchSource = Literal["title", "filename", "tag", "note", "transcript", "translation", "refinement", "external",
-                       "onscreen", "onscreen_translation"]
+                       "onscreen", "onscreen_translation", "scene"]
 SEARCH_LIMIT = 500
 SOURCE_LABELS = {"title": "제목", "filename": "파일 이름", "tag": "태그", "note": "메모",
                  "transcript": "원어 자막", "translation": "번역 자막", "refinement": translation_task("ko").subtitle_label,
-                 "external": "외부 자막", "onscreen": "화면 자막", "onscreen_translation": ONSCREEN_TRANSLATION.subtitle_label}
+                 "external": "외부 자막", "onscreen": "화면 자막", "onscreen_translation": ONSCREEN_TRANSLATION.subtitle_label,
+                 "scene": "장면"}
 # (검색 출처, 표, 줄 ID 열, 번역 출처). 번역 출처가 있으면 translation_lines에서 그 출처의 줄만 색인한다.
 SUBTITLE_SOURCES = (("transcript", "transcript_lines", "id", None),
                     ("translation", "translation_lines", "line_id", TRANSCRIPT),
@@ -42,6 +43,8 @@ class SearchResult:
     start: float | None = None
     missing: bool = False
     language: str | None = None
+    # 장면 결과만: 검색어와 장면의 유사도(코사인). 클수록 닮았다.
+    score: float | None = None
 
 
 @dataclass(frozen=True)

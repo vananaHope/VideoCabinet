@@ -58,8 +58,10 @@ Pretendard (font): SIL Open Font License 1.1; https://github.com/orioncactus/pre
 PyInstaller bootloader: GPLv2+ with the bootloader distribution exception;
   https://pyinstaller.org/en/stable/license.html
 
-CUDA libraries and Whisper models are not included in this installer.
-Their download sources and terms apply separately when subtitle preparation runs.
+CUDA libraries, Whisper models and the scene search model are not included in this installer.
+Their download sources and terms apply separately when subtitle preparation or scene indexing runs.
+The scene search model is SigLIP 2 ViT-B/16 (Google; OpenCLIP weights timm/ViT-B-16-SigLIP2,
+Apache-2.0) in the ONNX export published by Immich (immich-app/ViT-B-16-SigLIP2__webli on Hugging Face).
 
 Complete collected Python license texts: licenses/python/<package>/.
 The manifest lists the distributions actually included by PyInstaller.
