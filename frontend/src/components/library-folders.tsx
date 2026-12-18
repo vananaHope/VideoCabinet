@@ -28,7 +28,8 @@ const rootSize = () => parseFloat(getComputedStyle(document.documentElement).fon
 /** 지금 넓힐 수 있는 폭(rem). 격자에 카드 한 열이 남는 데까지다. */
 function widthLimit(panel: HTMLElement) {
   const room = document.getElementById("library-grid")?.parentElement
-  const spare = room ? room.getBoundingClientRect().width - (parseFloat(getComputedStyle(room).minWidth) || 0) : 0
+  // 격자 자리의 기준 폭(flex-basis)이 카드 한 열이다(index.css의 library-grid-room).
+  const spare = room ? room.getBoundingClientRect().width - (parseFloat(getComputedStyle(room).flexBasis) || 0) : 0
   return Math.min(folderPanelWidth.max, Math.max(folderPanelWidth.min, (panel.getBoundingClientRect().width + Math.max(0, spare)) / rootSize()))
 }
 const clampWidth = (width: number, limit: number) => Math.round(Math.min(limit, Math.max(folderPanelWidth.min, width)) * 100) / 100
@@ -139,7 +140,7 @@ export function LibraryFolders({ folders, total, selected, toggledIds, width, on
     }
   }
 
-  return <><aside ref={panelRef} id="library-folder-panel" className="folder-panel flex shrink flex-col gap-2 rounded-lg border p-2"
+  return <><aside ref={panelRef} id="library-folder-panel" className="folder-panel flex flex-col gap-2 rounded-lg border p-2"
     style={{ '--folder-panel-width': `${width}rem`, '--folder-panel-min': `${folderPanelWidth.min}rem` } as CSSProperties}>
     <h2 className="text-label-strong">폴더 · 하위 폴더 포함</h2>
     <KeyHints wrap label="폴더 패널 키" items={folderHints} />

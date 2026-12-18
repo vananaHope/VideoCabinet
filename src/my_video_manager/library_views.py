@@ -134,6 +134,10 @@ class LibraryFolder(TypedDict):
     kind: str
 
 
+# 위치로 만든 폴더가 아닌 묶음. 폴더 ID이자 kind이고, 값은 화면에 보이는 이름이다.
+FOLDER_GROUPS = {'direct': '직접 추가', 'missing': '파일 없음'}
+
+
 def nearest_folder(folder_id, known):
     """사라진 폴더 대신 고를 폴더. 같은 감시 폴더 안에서 남아 있는 가장 가까운 상위 폴더이고, 없으면 영상 전체('')다."""
     root, separator, path = folder_id.partition('|')
@@ -311,6 +315,29 @@ def name_watched_folders(roots):
                 node['name'] = node['path']
 
 
+def folder_trail(folder_id, watched_folders) -> list[LibraryFolder]:
+    """맨 위 폴더부터 그 폴더까지의 길을 폴더 ID와 감시 폴더 목록만으로 낸다. 인덱스를 만들기 전인 첫 화면에서 쓴다.
+    디스크와 DB의 영상을 읽지 않으므로 영상 수는 0이고, 그 폴더에 지금도 영상이 있는지는 보지 않는다.
+    영상 전체('')이거나 감시 폴더가 아니게 된 위치면 비어 있다."""
+    if folder_id in FOLDER_GROUPS:
+        label = FOLDER_GROUPS[folder_id]
+        return [dict(id=folder_id, parent='', name=label, path=label, count=0, depth=0, kind=folder_id)]
+    root, separator, target = folder_id.partition('|')
+    roots = [dict(name=folder.path.name or str(folder.path), path=str(folder.path)) for folder in watched_folders]
+    names = {node['path']: node for node in roots}
+    if not separator or root not in names or not PurePath(target).is_relative_to(root):
+        return []
+    name_watched_folders(roots)
+    trail, parent, path = [], '', PurePath(root)
+    for depth, part in enumerate(('', *PurePath(target).relative_to(root).parts)):
+        if depth:
+            path /= part
+        key = f'{root}|{path}'
+        trail.append(dict(id=key, parent=parent, name=path.name if depth else names[root]['name'], path=str(path), count=0, depth=depth, kind='folder'))
+        parent = key
+    return trail
+
+
 def build_index(snapshot, watched_folders, connect):
     """디스크와 자막 본문을 읽지 않는다. 각 존재 검사는 인덱스에서 첫 행만 찾는다."""
     with connect() as db:
@@ -341,9 +368,9 @@ def build_index(snapshot, watched_folders, connect):
                     nodes[key] = dict(id=key, parent=parent, name=path.name or str(path), path=str(path), count=0, depth=depth, kind='folder')
                     members.setdefault(key, set()).add(video.id)
                     parent = key
-        for key, label, include in (('direct', '직접 추가', direct), ('missing', '파일 없음', video.missing)):
+        for key, include in (('direct', direct), ('missing', video.missing)):
             if include:
-                nodes[key] = dict(id=key, parent='', name=label, path=label, count=0, depth=0, kind=key)
+                nodes[key] = dict(id=key, parent='', name=FOLDER_GROUPS[key], path=FOLDER_GROUPS[key], count=0, depth=0, kind=key)
                 members.setdefault(key, set()).add(video.id)
     name_watched_folders([node for node in nodes.values() if node['kind'] == 'folder' and not node['parent']])
     children = {}

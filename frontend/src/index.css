@@ -121,9 +121,11 @@
 /* 상세 정보 같은 정의 목록. 라벨 열은 가장 긴 라벨 폭이고 값 열이 나머지를 채워 줄마다 라벨과 값의 시작이 맞는다. */
 @utility definition-list { display: grid; grid-template-columns: max-content minmax(0, 1fr); }
 /* 폴더 트리 행의 들여쓰기. 단계마다 0.5rem이고 단계 수에 제한이 없다. 다만 패널이 좁아 이름 자리가 없어지지 않게,
-   화살표·아이콘·영상 수와 짧은 이름이 들어갈 9rem은 남긴다(그보다 깊은 폴더는 같은 들여쓰기에 놓인다). */
-@utility folder-tree-row { padding-left: max(0rem, min(calc(var(--folder-depth) * 2 * var(--spacing)), calc(100% - 9rem))); }
-/* 폴더 패널 폭은 저장된 값이다. 창이 좁으면 격자에 카드 한 열이 남도록(library-grid-room) 패널이 최소 폭까지 먼저 줄어든다. */
-@utility folder-panel { width: var(--folder-panel-width); min-width: var(--folder-panel-min); }
-/* 격자 자리의 최소 폭: 카드 한 열 + 격자 안쪽 여백·스크롤바·상세 패널과의 간격. */
-@utility library-grid-room { min-width: calc(var(--grid-card-width) + 8 * var(--spacing)); }
+   화살표·아이콘·영상 수와 짧은 이름이 들어갈 6.5rem은 남긴다(그보다 깊은 폴더는 같은 들여쓰기에 놓인다).
+   가장 좁은 패널(10rem)에서 네 단계, 처음 폭(12rem)에서 여덟 단계까지 구별된다. */
+@utility folder-tree-row { padding-left: max(0rem, min(calc(var(--folder-depth) * 2 * var(--spacing)), calc(100% - 6.5rem))); }
+/* 폴더 패널 폭은 저장된 값이다. 자리가 모자라면 격자에 카드 한 열이 남도록(library-grid-room) 패널이 최소 폭까지 먼저 줄어든다. */
+@utility folder-panel { width: var(--folder-panel-width); min-width: var(--folder-panel-min); flex-shrink: 9999; }
+/* 격자 자리의 기준 폭: 카드 한 열 + 격자 안쪽 여백·스크롤바·상세 패널과의 간격. 남는 폭은 모두 격자가 갖는다.
+   최소 폭이 아니라 기준 폭이라, 패널이 최소 폭까지 줄어도 모자라는 좁은 창에서는 격자가 더 줄고 상세 패널이 창 밖으로 밀리지 않는다. */
+@utility library-grid-room { flex: 1 1 calc(var(--grid-card-width) + 8 * var(--spacing)); min-width: 0; }

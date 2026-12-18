@@ -4,7 +4,7 @@ from PySide6.QtCore import Signal
 from .library_operations import LibraryOperations
 from .library_controls import LibraryControls
 from .web_library_data import LibraryEntryData, key_bindings_data, snapshot_data, tag_usage_data
-from .library_views import filter_chips, nearest_folder
+from .library_views import filter_chips, folder_trail, nearest_folder
 from .web_library_bridge import LibraryBridge
 from .web_json import encode
 from .web_page import WebPageController
@@ -75,7 +75,8 @@ class WebLibraryPage(LibraryOperations, WebPageController):
         """웹이 처음 그릴 때 쓰는 저장된 보기 조건(#267). 첫 데이터 전의 자리 표시가 같은 카드 크기·칩·폴더 패널로 그려진다."""
         names = ({t['id']: t['name'] for t in self.tags} if self.index
                  else {usage.tag.id: usage.tag.name for usage in self.core.tag_usage()})
-        return LibraryEntryData(options=self.options, chips=filter_chips(self.options, names))
+        return LibraryEntryData(options=self.options, chips=filter_chips(self.options, names),
+                                trail=folder_trail(self.options['folder'], self.core.watched_folders()))
 
     def view_payload(self):
         return dict(visibleIds=self.visible_ids, selectedId=self.selected_id, options=self.options,

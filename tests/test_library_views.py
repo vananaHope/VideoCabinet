@@ -8,7 +8,7 @@ import pytest
 
 from my_video_manager.library import LIBRARY_DB_VERSION
 from my_video_manager.core import AppCore, Command, CommandType
-from my_video_manager.library_views import (FILTER_DEFAULTS, FOLDER_PANEL_WIDTH, default_options, filter_chips,
+from my_video_manager.library_views import (FILTER_DEFAULTS, FOLDER_PANEL_WIDTH, default_options, filter_chips, folder_trail,
                                             nearest_folder, normalize_options)
 from test_library_details import Media, Transcriber, Translator
 
@@ -156,7 +156,9 @@ def test_folder_tree_orders_numbers_as_numbers_and_keeps_direct_and_missing_last
     c.locations[0].path.unlink()
     core.scan()
     folders = core.library_view_index().folders
-    assert [(n['name'], n['kind']) for n in folders if n['depth'] == 0] == [('영상', 'folder'), ('직접 추가', 'direct'), ('파일 없음', 'missing')]
+    # Windows에서는 감시 폴더 이름에 드라이브가 붙는다.
+    watched = f'영상 ({root.drive})' if root.drive else '영상'
+    assert [(n['name'], n['kind']) for n in folders if n['depth'] == 0] == [(watched, 'folder'), ('직접 추가', 'direct'), ('파일 없음', 'missing')]
     assert [n['name'] for n in folders if n['depth'] == 1] == ['1화', '2화', '10화', 'Extra']
 
 
@@ -180,6 +182,29 @@ def test_watched_folder_names_carry_the_drive(monkeypatch):
              ('D:\\영상', 'E:\\강의', 'F:\\', '\\\\nas\\share\\영상', 'D:\\보관\\강의', 'E:\\보관\\강의')]
     library_views.name_watched_folders(roots)
     assert [root['name'] for root in roots] == ['영상 (D:)', 'E:\\강의', 'F:\\', '영상 (\\\\nas\\share)', '강의 (D:)', 'E:\\보관\\강의']
+
+
+def test_folder_trail_before_the_index_matches_the_tree(library, tmp_path):
+    # 첫 화면은 인덱스를 만들기 전이라 폴더 ID와 감시 폴더 목록만으로 폴더 위치 줄을 그린다. 그 이름·ID가 나중에 오는 트리와 같아야 글자가 바뀌어 보이지 않는다.
+    core = library
+    root = tmp_path / '영상'
+    (root / '애니' / '2024').mkdir(parents=True)
+    (root / '애니' / '2024' / 'clip.mp4').write_bytes(b'trail')
+    core.add_watched_folder(root)
+    core.scan()
+    folders = {node['id']: node for node in core.library_view_index().folders}
+    deep = f'{root}|{root / "애니" / "2024"}'
+    trail = folder_trail(deep, core.watched_folders())
+    assert [node['id'] for node in trail] == [f'{root}|{root}', f'{root}|{root / "애니"}', deep]
+    assert [(node['name'], node['path'], node['parent'], node['depth']) for node in trail] == [
+        (folders[node['id']]['name'], folders[node['id']]['path'], folders[node['id']]['parent'], folders[node['id']]['depth']) for node in trail]
+    assert [node['name'] for node in folder_trail('direct', core.watched_folders())] == ['직접 추가']
+    assert [node['name'] for node in folder_trail('missing', ())] == ['파일 없음']
+    # 영상 전체, 감시 폴더가 아니게 된 위치, 모양이 틀린 ID는 길이 없다.
+    assert folder_trail('', core.watched_folders()) == []
+    assert folder_trail(deep, ()) == []
+    assert folder_trail(f'{root}|{tmp_path / "other"}', core.watched_folders()) == []
+    assert folder_trail('nonsense', core.watched_folders()) == []
 
 
 def test_missing_folder_falls_back_to_nearest_remaining_parent(tmp_path):

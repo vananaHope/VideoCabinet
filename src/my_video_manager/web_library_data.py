@@ -121,9 +121,11 @@ class LibraryVideosData(GenerationData):
 
 
 class LibraryEntryData(TypedDict):
-    """웹이 처음 그리기 전에 받는 라이브러리 보기 조건(#267). 자리 표시를 저장된 카드 크기·칩·폴더 패널로 그린다."""
+    """웹이 처음 그리기 전에 받는 라이브러리 보기 조건(#267). 자리 표시를 저장된 카드 크기·칩·폴더 패널·폴더 위치 줄로 그린다."""
     options: LibraryViewOptions
     chips: list[LibraryChip]
+    # 고른 폴더까지의 길(폴더 위치 줄). 첫 데이터 전이라 영상 수는 채우지 않는다.
+    trail: list[LibraryFolder]
 
 
 def snapshot_data(snapshot, subtitled_ids=frozenset()) -> list[VideoData]:

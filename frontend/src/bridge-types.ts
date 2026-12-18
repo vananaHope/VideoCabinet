@@ -256,6 +256,7 @@ export interface LibraryVideosData {
 export interface LibraryEntryData {
   options: LibraryViewOptions
   chips: Array<LibraryChip>
+  trail: Array<LibraryFolder>
 }
 
 export type Action = "play" | "tags" | "subtitles" | "review" | "series" | "rename" | "reconnect" | "exclude"

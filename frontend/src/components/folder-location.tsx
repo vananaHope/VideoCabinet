@@ -19,7 +19,7 @@ export const locationKeyRows: readonly KeyGuideRow[] = [
 const crumbButton = cva(["inline-flex h-6 items-center rounded-md px-2 text-label whitespace-nowrap transition-colors disabled:pointer-events-none disabled:opacity-50",
   selectableItem({ selected: false, tone: "quiet" })])
 
-type Crumb = Pick<LibraryFolder, "id" | "name" | "path">
+export type Crumb = Pick<LibraryFolder, "id" | "name" | "path">
 const root: Crumb = { id: ALL_VIDEOS, name: "영상 전체", path: "영상 전체" }
 
 /**
@@ -28,7 +28,7 @@ const root: Crumb = { id: ALL_VIDEOS, name: "영상 전체", path: "영상 전�
  */
 export function FolderLocation({ trail, disabled, canBack, canForward, onBack, onForward, onNavigate }: {
   /** 맨 위 폴더부터 고른 폴더까지의 길. 비어 있으면 영상 전체다. */
-  trail: readonly LibraryFolder[]
+  trail: readonly Crumb[]
   disabled?: boolean
   canBack: boolean
   canForward: boolean
@@ -43,6 +43,16 @@ export function FolderLocation({ trail, disabled, canBack, canForward, onBack, o
   const hidden = fit.key === key ? fit.hidden : 0
   const list = useRef<HTMLOListElement>(null)
   const current = useRef<HTMLSpanElement>(null)
+  const picked = useRef(false)
+  // 누른 단추가 사라지거나(위쪽 폴더 이름, "…" 메뉴) 더 갈 곳이 없어 꺼지면 초점이 페이지 밖으로 떨어진다.
+  // 그때는 지금 폴더 이름으로 옮겨 Tab 자리와 이 줄의 키(Alt+←·→·↑)가 이어지게 한다.
+  const holdFocus = () => current.current?.focus({ preventScroll: true })
+  // 이 줄에서 마지막으로 초점을 가졌던 요소. 초점이 다른 곳으로 옮겨 가면 잊는다(꺼져서 초점을 잃을 때는 옮겨 갈 곳이 없다).
+  const focused = useRef<Element | null>(null)
+  useLayoutEffect(() => {
+    const was = focused.current
+    if (was instanceof HTMLButtonElement && was.disabled && (document.activeElement === was || document.activeElement === document.body)) holdFocus()
+  })
   useLayoutEffect(() => {
     const label = current.current
     if (label && label.scrollWidth > label.clientWidth && hidden < crumbs.length - 1) setFit({ key, hidden: hidden + 1 })
@@ -62,7 +72,7 @@ export function FolderLocation({ trail, disabled, canBack, canForward, onBack, o
   }, [])
   const parent = crumbs[crumbs.length - 2]
   const last = crumbs[crumbs.length - 1]
-  return <nav aria-label="폴더 위치" className="flex h-8 shrink-0 items-center gap-1">
+  return <nav aria-label="폴더 위치" onFocus={event => { focused.current = event.target }} onBlur={event => { if (event.relatedTarget) focused.current = null }} className="flex h-8 shrink-0 items-center gap-1">
     <Button size="icon-sm" variant="ghost" aria-label="뒤로" title="뒤로 (Alt+←)" disabled={disabled || !canBack} onClick={onBack}><ArrowLeft /></Button>
     <Button size="icon-sm" variant="ghost" aria-label="앞으로" title="앞으로 (Alt+→)" disabled={disabled || !canForward} onClick={onForward}><ArrowRight /></Button>
     <Button size="icon-sm" variant="ghost" aria-label="상위 폴더" title="상위 폴더 (Alt+↑)" disabled={disabled || !parent} onClick={() => { if (parent) onNavigate(parent.id) }}><ArrowUp /></Button>
@@ -70,18 +80,23 @@ export function FolderLocation({ trail, disabled, canBack, canForward, onBack, o
       {hidden > 0 && <li className="flex shrink-0 items-center gap-0.5">
         <DropdownMenu>
           <DropdownMenuTrigger asChild><Button size="icon-xs" variant="ghost" aria-label="접힌 상위 폴더" title="접힌 상위 폴더" disabled={disabled}><Ellipsis /></Button></DropdownMenuTrigger>
-          <DropdownMenuContent align="start">
-            {crumbs.slice(0, hidden).map(crumb => <DropdownMenuItem key={crumb.id} title={crumb.path} onSelect={() => onNavigate(crumb.id)}>{crumb.name}</DropdownMenuItem>)}
+          <DropdownMenuContent align="start" onCloseAutoFocus={event => {
+            if (!picked.current) return
+            picked.current = false
+            event.preventDefault()
+            holdFocus()
+          }}>
+            {crumbs.slice(0, hidden).map(crumb => <DropdownMenuItem key={crumb.id} title={crumb.path} onSelect={() => { picked.current = true; onNavigate(crumb.id) }}>{crumb.name}</DropdownMenuItem>)}
           </DropdownMenuContent>
         </DropdownMenu>
         <ChevronRight aria-hidden="true" className="size-3 text-muted-foreground" />
       </li>}
       {crumbs.slice(hidden, -1).map(crumb => <li key={crumb.id} className="flex shrink-0 items-center gap-0.5">
-        <button type="button" title={crumb.path} disabled={disabled} onClick={() => onNavigate(crumb.id)} className={crumbButton()}>{crumb.name}</button>
+        <button type="button" title={crumb.path} disabled={disabled} onClick={() => { holdFocus(); onNavigate(crumb.id) }} className={crumbButton()}>{crumb.name}</button>
         <ChevronRight aria-hidden="true" className="size-3 text-muted-foreground" />
       </li>)}
       <li className="flex min-w-0 items-center px-2">
-        <span ref={current} aria-current="location" title={last.path} className="min-w-0 truncate text-label-strong">{last.name}</span>
+        <span ref={current} tabIndex={-1} aria-current="location" title={last.path} className="min-w-0 truncate rounded-sm text-label-strong">{last.name}</span>
       </li>
     </ol>
   </nav>

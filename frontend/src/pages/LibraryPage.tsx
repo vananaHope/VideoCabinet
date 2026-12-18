@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent } from "react"
+import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent } from "react"
 import { cva } from "class-variance-authority"
 import { ArrowDownWideNarrow, ArrowUpNarrowWide, PanelLeftClose, PanelLeftOpen } from "lucide-react"
 import { Input } from "@/components/ui/input"
@@ -8,7 +8,7 @@ import { FolderLocation, locationKeyRows } from "@/components/folder-location"
 import { Button } from "@/components/ui/button"
 import { NoticeStack } from "@/components/ui/notice"
 import { PendingStatus } from "@/components/ui/pending-status"
-import { LibraryGrid, gridKeyRows, type FirstLoad } from "@/components/library-grid"
+import { LibraryGrid, gridKeyRows, shownCardOffset, type FirstLoad, type ScrollRequest } from "@/components/library-grid"
 import type { HighlightSnapshot } from "@/components/highlight-panel"
 import { DetailPanel } from "@/components/detail-panel"
 import { RandomPlayButton } from "@/components/random-play-button"
@@ -21,7 +21,7 @@ import { useGenerationGuard } from "@/lib/generation"
 import { focusPage } from "@/lib/page-focus"
 import { entryData, startTabShown } from "@/lib/entry"
 import { markFirstList } from "@/lib/startup-timing"
-import { ALL_VIDEOS, emptyFolderHistory, folderHistoryTarget, folderTrail, pushFolderStop, revealFolder, type FolderStop } from "@/lib/library-folders"
+import { ALL_VIDEOS, emptyFolderHistory, folderHistoryTarget, folderTrail, freshStop, pushFolderStop, revealFolder, type FolderStop } from "@/lib/library-folders"
 
 // 이 화면에서만 쓰는 키. pages/index.ts의 pageKeyGuides에 등록해 키 안내 '지금 화면'에 보인다.
 export const keyGuide: readonly KeyGuideGroup[] = [
@@ -50,7 +50,7 @@ const entry = entryData<LibraryEntryData>("library")
 // 여닫기·펼침·폭처럼 결과를 바꾸지 않는 보기 조건. 이것만 바꾼 요청은 응답이 와도 보던 자리를 지킨다.
 const LAYOUT_OPTIONS: readonly string[] = ["folders_open", "toggled_folders", "folder_panel_width"]
 // 격자 자리. 폴더 패널이 넓어져도 카드 한 열은 남도록 카드 크기에 맞는 최소 폭을 가진다(index.css의 library-grid-room).
-const gridRoom = cva("library-grid-room relative mr-2 flex flex-1", {
+const gridRoom = cva("library-grid-room relative mr-2 flex", {
   variants: { cardSize: { small: "library-grid-small", medium: "library-grid-medium", large: "library-grid-large" } },
 })
 // 화면을 그린 뒤 나머지 카드를 한 번에 받는 수. 받는 사이사이 입력과 그리기가 끼어들 수 있게 나눈다.
@@ -99,8 +99,11 @@ export default function LibraryPage() {
   const [folderHistory, setFolderHistory] = useState(emptyFolderHistory)
   // 지금 기록 칸이 폴더 패널의 방향키 이동으로 생겼는지. 연달아 옮기면 그 칸을 바꿔 한 칸으로 친다.
   const keyedStop = useRef(false)
+  // 옮겨 간 폴더의 결과가 화면에 왔는가. 오기 전에 또 옮기면 화면의 스크롤·선택은 그 폴더의 것이 아니다.
+  const folderSettled = useRef(true)
+  const page = useRef<HTMLElement>(null)
   // 뒤로·앞으로로 돌아간 칸의 보던 자리. 격자가 그 결과를 그릴 때 한 번 되살린다.
-  const [scrollRequest, setScrollRequest] = useState<{ top: number } | null>(null)
+  const [scrollRequest, setScrollRequest] = useState<ScrollRequest | null>(null)
   // 경계선을 끄는 동안의 폴더 패널 폭(rem). 놓으면 보기 조건에 저장하고 비운다.
   const [draggedWidth, setDraggedWidth] = useState<number | null>(null)
   // 받은 카드(#267). 전체 상태는 첫 화면이나 바뀐 카드만 담고, 나머지는 화면을 그린 뒤 결과 순서대로 나눠 받는다.
@@ -333,10 +336,11 @@ export default function LibraryPage() {
   const options = data?.options ?? entry?.options ?? libraryViewDefaults
   const foldersOpen = options.folders_open
   const folders = useMemo(() => data?.folders ?? [], [data?.folders])
-  const trail = useMemo(() => folderTrail(folders, options.folder), [folders, options.folder])
+  // 첫 데이터 전에는 셸이 넣어 준 길을 보여, 저장된 폴더가 있을 때 폴더 위치 줄 글자가 "영상 전체"에서 바뀌어 보이지 않게 한다.
+  const trail = useMemo(() => data ? folderTrail(folders, options.folder) : entry?.trail ?? [], [data, folders, options.folder])
   const folderIds = useMemo(() => new Set(folders.map(folder => folder.id)), [folders])
-  const backTarget = folderHistoryTarget(folderHistory, -1, folderIds)
-  const forwardTarget = folderHistoryTarget(folderHistory, 1, folderIds)
+  const backTarget = folderHistoryTarget(folderHistory, -1, folderIds, options.folder)
+  const forwardTarget = folderHistoryTarget(folderHistory, 1, folderIds, options.folder)
   const resultScope = useMemo(() => data?.visibleIds.join(",") ?? "", [data?.visibleIds])
 
   // 빈 상태의 다음 동작. 폴더 관리 탭으로 가거나(영상 0개), 걸린 조건을 모두 지운다(결과 0개).
@@ -350,29 +354,37 @@ export default function LibraryPage() {
     document.getElementById("library-grid")?.focus({ preventScroll: true })
   }
   // 요청에는 늘 입력란 초안을 담는다. 칩의 X나 모두 지우기처럼 검색어를 바꾸는 조건은 입력란 초안도 함께 바꾼다.
-  // revisit는 뒤로·앞으로로 돌아가는 칸이다. 응답의 결과를 보일 때 그 칸의 고른 카드와 보던 자리를 되살린다.
-  function filter(patch: Partial<LibraryViewOptions>, revisit?: FolderStop) {
+  // arrive는 폴더를 옮길 때 도착하는 칸이다. 응답의 결과를 보일 때 그 칸의 자리로 간다.
+  // 새로 들어서는 폴더는 맨 위와 코어가 고른 첫 카드이고, 뒤로·앞으로는 그 칸에 적어 둔 카드와 보던 자리다.
+  // undo는 요청이 실패해 보기 조건을 되돌릴 때 함께 되돌릴 것(쌓아 둔 기록)이다.
+  function filter(patch: Partial<LibraryViewOptions>, arrive?: FolderStop, undo?: () => void) {
     if (!bridge || !optionsRef.current) return
     if (patch.query !== undefined) setDraftValue(patch.query)
     const previous = optionsRef.current
     const next = { ...previous, query: draftRef.current, ...patch }
     optionsRef.current = next
+    if (next.folder !== previous.folder) folderSettled.current = false
     setData(data => data && { ...data, options: next })
     const revision = ++filterRevision.current
     awaitView(true)
     // 요청 번호는 입력 중인 보기 조건보다 먼저 보낸 요청의 응답을, 보기 세대는 그 뒤 도착한 새 전체 상태보다 오래된 응답을 버린다.
     // 기다리는 동안 미뤄 둔 전체 상태가 이 응답보다 새것이면(코어가 이 요청을 받은 뒤 보낸 것) 그 보기가 마지막 조건의 최신 결과다.
-    // 기록해 둔 카드가 결과에 없으면(그사이 검색어나 필터가 달라짐) 코어가 고른 첫 카드를 둔다.
+    // 기록해 둔 카드가 결과에 없으면(그사이 검색어나 필터가 달라짐) 코어가 고른 첫 카드를 두고 그 카드가 보이게 맨 위로 간다.
     const restore = <View extends Pick<LibraryData, "visibleIds" | "selectedId">>(view: View): View => {
-      if (!revisit) return view
-      setScrollRequest({ top: revisit.top })
-      const id = revisit.selectedId
-      if (id === null || id === view.selectedId || !view.visibleIds.includes(id)) return view
+      if (!arrive) return view
+      const id = arrive.selectedId
+      if (id === null || !view.visibleIds.includes(id)) {
+        setScrollRequest({ top: id === null ? arrive.top : 0 })
+        return view
+      }
+      setScrollRequest({ top: arrive.top, anchor: arrive.offset === null ? null : { id, offset: arrive.offset } })
+      if (id === view.selectedId) return view
       request(reply => bridge.select(id, reply)).catch(showError)
       return { ...view, selectedId: id }
     }
     request<Pick<LibraryData, "visibleIds" | "selectedId" | "options" | "chips" | "generation">>(reply => bridge.view(JSON.stringify(next), reply)).then(result => {
       if (revision !== filterRevision.current) return
+      folderSettled.current = true
       const pushed = settleView()
       if (pushed && pushed.generation > result.generation) { if (freshView(pushed)) showPushedView(restore(follow(pushed, bridge))) }
       else if (freshView(result)) { optionsRef.current = result.options; const shown = restore(follow(result, bridge)); setData(data => data && { ...data, ...shown }); setKeepPlace(Object.keys(patch).every(key => LAYOUT_OPTIONS.includes(key))) }
@@ -380,16 +392,22 @@ export default function LibraryPage() {
       pickedWhileWaiting.current = null
     }).catch(error => {
       if (revision !== filterRevision.current) return
+      folderSettled.current = true
       const pushed = settleView()
       if (pushed && freshView(pushed)) showPushedView(restore(follow(pushed, bridge)))
-      else { optionsRef.current = previous; setData(data => data && { ...data, options: previous }) }
+      else { optionsRef.current = previous; setData(data => data && { ...data, options: previous }); undo?.() }
       pickedWhileWaiting.current = null
       showError(error)
     })
   }
   // 지금 폴더에서 보던 자리와 고른 카드. 다른 폴더로 옮기기 전에 기록 칸에 적는다.
+  // 옮겨 간 폴더의 결과가 아직 오지 않았으면 화면은 이전 폴더의 것이라, 그 폴더의 칸은 들어설 때 그대로(맨 위) 적는다.
   function folderStop(): FolderStop {
-    return { folder: optionsRef.current?.folder ?? ALL_VIDEOS, top: document.getElementById("library-grid")?.scrollTop ?? 0, selectedId: data?.selectedId ?? null }
+    const folder = optionsRef.current?.folder ?? ALL_VIDEOS
+    if (!folderSettled.current) return freshStop(folder)
+    const grid = document.getElementById("library-grid")
+    const selectedId = data?.selectedId ?? null
+    return { folder, top: grid?.scrollTop ?? 0, selectedId, offset: shownCardOffset(grid, data?.visibleIds ?? [], selectedId) }
   }
   // 폴더 패널·폴더 위치 줄에서 다른 폴더로 옮긴다. 기록에 한 칸 쌓고, 그 폴더가 트리에 보이게 상위 폴더를 펼친다.
   // keys는 폴더 패널의 방향키 이동이다. 연달아 옮긴 것은 기록에서 한 칸으로 친다.
@@ -401,40 +419,56 @@ export default function LibraryPage() {
       if (toggled) filter({ toggled_folders })
       return
     }
-    setFolderHistory(pushFolderStop(folderHistory, folderStop(), folder, via === "keys" && keyedStop.current))
+    const before = folderHistory
+    setFolderHistory(pushFolderStop(before, folderStop(), folder, via === "keys" && keyedStop.current))
     keyedStop.current = via === "keys"
-    filter({ folder, toggled_folders })
+    // 결과가 이전 폴더와 같아도(하위 폴더가 하나뿐인 폴더 등) 새 폴더는 맨 위에서 시작한다.
+    filter({ folder, toggled_folders }, freshStop(folder), () => setFolderHistory(before))
   }
   // 뒤로·앞으로. 기록의 그 칸으로 가서 그때 보던 자리와 고른 카드를 되살린다. 사라진 폴더의 칸은 건너뛴다.
   function travel(target: number) {
     const current = optionsRef.current
     const stop = folderHistory.stops[target]
     if (!bridge || !current || !stop) return
-    const stops = folderHistory.stops.slice()
-    stops[folderHistory.index] = folderStop()
+    const before = folderHistory
+    const stops = before.stops.slice()
+    stops[before.index] = folderStop()
     setFolderHistory({ stops, index: target })
     keyedStop.current = false
-    filter({ folder: stop.folder, toggled_folders: revealFolder(folders, current.toggled_folders, stop.folder) }, stop)
+    filter({ folder: stop.folder, toggled_folders: revealFolder(folders, current.toggled_folders, stop.folder) }, stop, () => setFolderHistory(before))
   }
   function goUp() {
     if (trail.length) navigate(trail[trail.length - 2]?.id ?? ALL_VIDEOS)
   }
-  // 페이지 어디에 초점이 있든 Alt+←·→·↑로 뒤로·앞으로·상위 폴더로 간다. 대화상자·메뉴·선택 목록 안에서는 받지 않는다.
-  function pageKeyDown(event: KeyboardEvent<HTMLElement>) {
-    if (!event.altKey || event.ctrlKey || event.metaKey || event.shiftKey || event.nativeEvent.isComposing) return
-    if (!["ArrowLeft", "ArrowRight", "ArrowUp"].includes(event.key)) return
-    if ((event.target as HTMLElement).closest('[role="dialog"], [role="menu"], [role="listbox"], [role="combobox"]')) return
-    event.preventDefault()
-    if (event.repeat) return
-    if (event.key === "ArrowUp") goUp()
-    else travel(event.key === "ArrowLeft" ? backTarget : forwardTarget)
-  }
+  // 라이브러리가 보이는 동안 초점이 어디에 있든(초점이 없어 문서에 있을 때도) Alt+←·→·↑로 뒤로·앞으로·상위 폴더로 간다.
+  // 대화상자·메뉴·선택 목록 안에서는 받지 않는다. 문서에서 듣는 까닭: 누른 단추가 사라지거나 꺼지면 초점이 페이지 밖으로 떨어진다.
+  const pageKeys = useRef<(event: globalThis.KeyboardEvent) => void>(() => {})
+  useEffect(() => {
+    pageKeys.current = event => {
+      if (!event.altKey || event.ctrlKey || event.metaKey || event.shiftKey || event.isComposing) return
+      if (!["ArrowLeft", "ArrowRight", "ArrowUp"].includes(event.key)) return
+      // 다른 탭이 보이는 동안에는 이 페이지가 hidden이다.
+      if (!page.current || page.current.offsetParent === null) return
+      if (event.target instanceof Element && event.target.closest('[role="dialog"], [role="menu"], [role="listbox"], [role="combobox"]')) return
+      event.preventDefault()
+      if (event.repeat) return
+      if (event.key === "ArrowUp") goUp()
+      else travel(event.key === "ArrowLeft" ? backTarget : forwardTarget)
+    }
+  })
+  useEffect(() => {
+    const listener = (event: globalThis.KeyboardEvent) => pageKeys.current(event)
+    document.addEventListener("keydown", listener)
+    return () => document.removeEventListener("keydown", listener)
+  }, [])
   // 마우스 옆 단추(뒤로·앞으로)도 같은 기록을 오간다. 누를 때 초점이 포인터 아래 카드로 옮겨 가지 않게 한다.
+  // 이 페이지 위에 뜬 대화상자·팝오버·메뉴(문서의 다른 자리에 그려진다) 위에서 누른 것은 받지 않는다.
+  const onPage = (event: MouseEvent<HTMLElement>) => (event.button === 3 || event.button === 4) && event.currentTarget.contains(event.target as Node)
   function pageMouseDown(event: MouseEvent<HTMLElement>) {
-    if (event.button === 3 || event.button === 4) event.preventDefault()
+    if (onPage(event)) event.preventDefault()
   }
   function pageMouseUp(event: MouseEvent<HTMLElement>) {
-    if (event.button !== 3 && event.button !== 4) return
+    if (!onPage(event)) return
     event.preventDefault()
     travel(event.button === 3 ? backTarget : forwardTarget)
   }
@@ -515,7 +549,7 @@ export default function LibraryPage() {
       showError(error)
     })
   }
-  return <main aria-label="라이브러리" className="flex h-full flex-col gap-2 p-2" onKeyDown={pageKeyDown} onMouseDown={pageMouseDown} onMouseUp={pageMouseUp}>
+  return <main aria-label="라이브러리" ref={page} className="flex h-full flex-col gap-2 p-2" onMouseDown={pageMouseDown} onMouseUp={pageMouseUp}>
     {/* 툴바는 첫 데이터 전에도 같은 자리에 그리고, 데이터가 올 때까지 누를 수 없다.
         테두리 조작은 검색·보기 선택·필터·무작위 재생만 두고, 폴더 패널과 정렬 방향은 테두리 없는 아이콘 단추다. */}
     <div className="flex shrink-0 items-center gap-2">

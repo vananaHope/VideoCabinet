@@ -277,6 +277,28 @@ def test_folder_panel_keeps_selected_card_at_same_height(open_window):
     assert window.library_page.selected_id == selected
 
 
+def test_pushed_change_keeps_scroll_near_when_selected_card_leaves_result(open_window, library):
+    # 사용자가 하지 않은 갱신(숨어 있던 동안의 변경 등)으로 선택 영상이 결과에서 빠져도 목록은 맨 위로 올라가지 않는다.
+    # 보이던 카드 가운데 결과에 남은 카드가 기준이 되어 이전 스크롤 근처를 지킨다.
+    window = open_window()
+    page = window.library_page
+    selected = choose_middle_card(window)
+    shown = json.loads(js(window, f"""JSON.stringify((() => {{ const g = {GRID}.getBoundingClientRect()
+      return [...document.querySelectorAll('#library-grid [role=gridcell]')].filter(cell => {{ const r = cell.getBoundingClientRect(); return r.bottom > g.top && r.top < g.bottom }})
+        .map(cell => [Number(cell.id.slice(6)), Math.round(cell.getBoundingClientRect().y - g.y)]) }})())"""))
+    first, first_y = shown[0]
+    assert first != selected and place(window, selected)['top'] > 0
+    library.exclude_video(selected)
+    page.rebuild()
+    page.publish_library(preserve_selection=True)
+    wait_for(lambda: js(window, f"!document.getElementById('video-{selected}')"))
+    # 선택은 코어의 규칙(결과의 첫 영상)을 따른다.
+    chosen = page.visible_ids[0]
+    wait_for(lambda: js(window, f"{GRID}.getAttribute('aria-activedescendant')") == f'video-{chosen}')
+    after = place(window, first)
+    assert selected not in page.visible_ids and after['top'] > 0 and after['shown'] and near(after['y'], first_y), (shown, after)
+
+
 def test_folder_panel_toggle_keeps_selected_folder_result_and_card(open_window):
     # 패널 여닫기는 자리만 바꾼다. 고른 폴더(직접 추가)는 닫혀 있어도 적용되고, 열어도 결과·선택·세로 위치가 그대로다.
     window = open_window(folder='direct', card_size='medium')

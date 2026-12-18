@@ -8,7 +8,12 @@ export interface FolderStop {
   folder: string
   top: number
   selectedId: number | null
+  /** 고른 카드가 보이고 있었으면 그 줄 위쪽이 격자 위쪽에서 떨어져 있던 거리. 열 수가 달라져도 그 카드를 같은 높이에 되살린다. */
+  offset: number | null
 }
+
+/** 그 폴더에 처음 들어설 때의 칸. 맨 위에서 시작하고 고른 카드는 코어가 정한다(첫 카드). */
+export const freshStop = (folder: string): FolderStop => ({ folder, top: 0, selectedId: null, offset: null })
 
 /** 뒤로·앞으로 기록. 앱을 끄면 지워진다. 검색어·필터는 담지 않는다. */
 export interface FolderHistory {
@@ -45,12 +50,14 @@ export function revealFolder(folders: readonly LibraryFolder[], toggled: readonl
 }
 
 /**
- * 기록에서 방향(-1 뒤로, 1 앞으로)으로 갈 수 있는 가장 가까운 칸. 사라진 폴더는 건너뛴다. 갈 곳이 없으면 -1이다.
+ * 기록에서 방향(-1 뒤로, 1 앞으로)으로 갈 수 있는 가장 가까운 칸. 갈 곳이 없으면 -1이다.
+ * 사라진 폴더는 건너뛴다. 지금 보는 폴더(current)와 같은 칸도 건너뛴다. 가도 달라지는 것이 없기 때문이다
+ * (방향키로 돌아다니다 제자리로 왔거나, 보던 폴더가 사라져 상위 폴더로 옮겨진 경우).
  */
-export function folderHistoryTarget(history: FolderHistory, direction: -1 | 1, known: ReadonlySet<string>) {
+export function folderHistoryTarget(history: FolderHistory, direction: -1 | 1, known: ReadonlySet<string>, current: string) {
   for (let index = history.index + direction; index >= 0 && index < history.stops.length; index += direction) {
     const { folder } = history.stops[index]
-    if (folder === ALL_VIDEOS || known.has(folder)) return index
+    if (folder !== current && (folder === ALL_VIDEOS || known.has(folder))) return index
   }
   return -1
 }
@@ -61,8 +68,11 @@ export function folderHistoryTarget(history: FolderHistory, direction: -1 | 1, k
  */
 export function pushFolderStop(history: FolderHistory, here: FolderStop, folder: string, replace: boolean): FolderHistory {
   const stops = history.stops.length ? history.stops.slice(0, history.index + 1) : [here]
-  const next: FolderStop = { folder, top: 0, selectedId: null }
-  if (replace && stops.length > 1) stops[stops.length - 1] = next
-  else { stops[stops.length - 1] = here; stops.push(next) }
+  const next = freshStop(folder)
+  if (replace && stops.length > 1) {
+    stops[stops.length - 1] = next
+    // 방향키로 돌아다니다 떠난 폴더로 돌아왔으면 같은 폴더 칸을 둘 두지 않는다.
+    if (stops[stops.length - 2].folder === folder) stops.pop()
+  } else { stops[stops.length - 1] = here; stops.push(next) }
   return { stops, index: stops.length - 1 }
 }

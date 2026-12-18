@@ -211,15 +211,15 @@ def test_back_and_forward_restore_folder_scroll_and_selected_card(open_window, l
     assert near(place(window, picked)['y'], before['y']) and disabled(back) and not disabled(forward)
     assert js(window, f"{GRID}.getAttribute('aria-activedescendant')") == f'video-{picked}'
 
-    # 앞으로(Alt+→): 영화 폴더의 자리와 카드도 되살린다. 격자에 초점이 있어도 페이지가 받는다.
-    js(window, f'{GRID}.focus(); true')
+    # 앞으로(Alt+→): 영화 폴더의 자리와 카드도 되살린다. 방금 누른 뒤로 단추가 꺼졌어도(더 갈 곳 없음) 키가 듣는다.
     QTest.keyClick(view(window), Qt.Key.Key_Right, Qt.KeyboardModifier.AltModifier)
     wait_folder(window, movies)
     wait_for(lambda: page.selected_id == inside)
     wait_for(lambda: place(window, inside)['top'] == inside_place['top'])
     assert near(place(window, inside)['y'], inside_place['y']) and disabled(forward)
 
-    # Alt+←도 뒤로다. Alt+↑는 상위 폴더로 가며 새 기록 칸을 쌓아, 앞으로 기록은 사라진다.
+    # 격자에 초점이 있어도 페이지가 받는다. Alt+←도 뒤로다. Alt+↑는 상위 폴더로 가며 새 기록 칸을 쌓아, 앞으로 기록은 사라진다.
+    js(window, f'{GRID}.focus(); true')
     QTest.keyClick(view(window), Qt.Key.Key_Left, Qt.KeyboardModifier.AltModifier)
     wait_folder(window, '')
     wait_for(lambda: page.selected_id == picked)
@@ -357,3 +357,189 @@ def test_location_folds_and_unfolds_when_window_width_changes(open_window, libra
     assert last['right'] <= nav['right'] + 0.5
     window.resize(1100, 720)
     wait_for(lambda: crumbs(window) == whole)
+
+
+ON_LOCATION = "document.activeElement?.getAttribute('aria-current') ?? ''"
+
+
+def settle(window, milliseconds=300):
+    """아무 일도 일어나지 않아야 하는 조작 뒤에, 일어났다면 화면에 왔을 만큼 기다린다."""
+    QTest.qWait(milliseconds)
+    return window
+
+
+def alt(window, key):
+    QTest.keyClick(view(window), key, Qt.KeyboardModifier.AltModifier)
+
+
+def test_location_bar_keys_keep_working_after_the_pressed_button_goes_away(open_window, library):
+    anime = folder_id(library, '애니')
+    window = open_window(folder=anime)
+    up, back = 'button[aria-label="상위 폴더"]', 'button[aria-label="뒤로"]'
+    # 위쪽 폴더 이름을 누르면 그 단추는 사라진다. 초점은 지금 폴더 이름으로 옮겨 가고, 이어서 누른 Alt+←가 듣는다.
+    click(window, 'nav[aria-label="폴더 위치"] li:first-child button')
+    wait_folder(window, '')
+    wait_for(lambda: js(window, ON_LOCATION) == 'location')
+    alt(window, Qt.Key.Key_Left)
+    wait_folder(window, anime)
+
+    # 상위 폴더 단추는 영상 전체에 닿으면 꺼진다. 그 뒤에도 초점이 페이지에 남아 키가 듣는다.
+    press(window, up)
+    wait_folder(window, folder_id(library))
+    press(window, up)
+    wait_folder(window, '')
+    wait_for(lambda: js(window, f"document.querySelector('{up}').disabled") is True)
+    wait_for(lambda: js(window, ON_LOCATION) == 'location')
+    alt(window, Qt.Key.Key_Left)
+    wait_folder(window, folder_id(library))
+
+    # 뒤로 단추도 맨 처음 칸에 닿으면 꺼진다.
+    click(window, back)
+    wait_folder(window, anime)
+    wait_for(lambda: js(window, f"document.querySelector('{back}').disabled") is True)
+    wait_for(lambda: js(window, ON_LOCATION) == 'location')
+    alt(window, Qt.Key.Key_Right)
+    wait_folder(window, folder_id(library))
+
+    # 초점이 아무 데도 없어(문서) 도 라이브러리가 보이는 동안에는 받는다.
+    js(window, 'document.activeElement.blur(); true')
+    wait_for(lambda: js(window, 'document.activeElement === document.body'))
+    alt(window, Qt.Key.Key_Left)
+    wait_folder(window, anime)
+
+
+def test_mouse_side_buttons_do_nothing_over_an_open_popover(open_window, library):
+    window = open_window()
+    movies = folder_id(library, '영화')
+    click(window, 'button[aria-label="폴더 패널"]')
+    wait_for(lambda: js(window, '!!document.getElementById("library-folder-panel")'))
+    click_folder(window, '영화')
+    wait_folder(window, movies)
+    # 필터 패널이 열려 있으면 그 위에서 누른 마우스 뒤로 단추는 폴더를 바꾸지 않는다.
+    panel = '[aria-label="라이브러리 필터 패널"]'
+    js(window, "[...document.querySelectorAll('main[aria-label=\"라이브러리\"] button')].find(b => b.innerText.trim() === '필터').click(); true")
+    wait_for(lambda: js(window, f"!!document.querySelector('{panel}')"))
+    area = box(window, panel)
+    inside = QPoint(round(area['left'] + 20), round(area['top'] + 10))
+    QTest.mouseClick(view(window), Qt.MouseButton.BackButton, Qt.KeyboardModifier.NoModifier, inside)
+    assert settle(window).library_page.options['folder'] == movies and js(window, f"!!document.querySelector('{panel}')")
+    # Alt+←도 필터 패널 안에서는 받지 않는다.
+    alt(window, Qt.Key.Key_Left)
+    assert settle(window).library_page.options['folder'] == movies
+    # 패널을 닫고 격자 위에서 누르면 뒤로 간다.
+    QTest.keyClick(view(window), Qt.Key.Key_Escape)
+    wait_for(lambda: not js(window, f"!!document.querySelector('{panel}')"))
+    grid = box(window, '#library-grid')
+    QTest.mouseClick(view(window), Qt.MouseButton.BackButton, Qt.KeyboardModifier.NoModifier, QPoint(round(grid['left'] + 100), round(grid['top'] + 100)))
+    wait_folder(window, '')
+
+
+def test_folder_with_the_same_videos_as_the_one_left_still_starts_at_the_top(open_window, library):
+    # 하위 폴더가 하나뿐인 폴더와 그 하위 폴더는 결과가 같다. 그래도 옮기면 첫 카드를 고르고 맨 위에서 시작한다.
+    inner = library.watched / '혼자' / '안쪽'
+    inner.mkdir(parents=True)
+    for index in range(30):
+        path = inner / f'alone {index:02}.mkv'
+        path.write_bytes(f'alone {index}'.encode())
+        library.add_file(path)
+    outer = folder_id(library, '혼자')
+    window = open_window(folders_open=True, folder=outer, toggled_folders=[outer])
+    page = window.library_page
+    wait_for(lambda: js(window, '!!document.getElementById("library-folder-panel")'))
+    ids = list(page.visible_ids)
+    picked = scroll_and_pick(window, 400)
+    assert picked != ids[0]
+    click_folder(window, '안쪽')
+    wait_folder(window, folder_id(library, '혼자', '안쪽'))
+    assert list(page.visible_ids) == ids
+    wait_for(lambda: page.selected_id == ids[0])
+    wait_for(lambda: js(window, f'{GRID}.scrollTop') == 0)
+    wait_for(lambda: js(window, f"{GRID}.getAttribute('aria-activedescendant')") == f'video-{ids[0]}')
+    assert place(window, ids[0])['full']
+
+
+def test_back_puts_the_selected_card_at_the_same_height_after_the_column_count_changed(open_window, library):
+    window = open_window(folders_open=True)
+    page = window.library_page
+    wait_for(lambda: js(window, '!!document.getElementById("library-folder-panel")'))
+    picked = scroll_and_pick(window, 700)
+    before = place(window, picked)
+    click_folder(window, '영화')
+    wait_folder(window, folder_id(library, '영화'))
+    # 폴더를 고른 뒤 패널을 닫으면 열이 늘어난다. 같은 스크롤 픽셀은 이제 다른 줄이다.
+    click(window, 'button[aria-label="폴더 패널"]')
+    wait_for(lambda: not page.options['folders_open'])
+    wait_for(lambda: place(window, page.selected_id)['columns'] > before['columns'])
+    alt(window, Qt.Key.Key_Left)
+    wait_folder(window, '')
+    wait_for(lambda: page.selected_id == picked)
+    wait_for(lambda: place(window, picked)['shown'] and near(place(window, picked)['y'], before['y']))
+    after = place(window, picked)
+    assert after['columns'] > before['columns'] and after['top'] != before['top'] and after['full'], (before, after)
+
+
+def test_back_starts_at_the_top_when_the_recorded_card_left_the_folder(open_window, library):
+    window = open_window(folders_open=True)
+    page = window.library_page
+    wait_for(lambda: js(window, '!!document.getElementById("library-folder-panel")'))
+    picked = scroll_and_pick(window, 700)
+    click_folder(window, '직접 추가')
+    wait_folder(window, 'direct')
+    # 그사이 기록해 둔 카드가 라이브러리에서 빠졌다. 돌아가면 코어가 고른 첫 카드가 보이게 맨 위에서 시작한다.
+    library.exclude_video(picked)
+    page.refresh()
+    wait_for(lambda: f'등록 영상 {len(page.video_ids)}개' in js(window, "document.querySelector('[aria-label=\"라이브러리 등록·표시 개수\"]').innerText"))
+    alt(window, Qt.Key.Key_Left)
+    wait_folder(window, '')
+    first = page.visible_ids[0]
+    wait_for(lambda: page.selected_id == first)
+    wait_for(lambda: js(window, f'{GRID}.scrollTop') == 0)
+    assert picked not in page.visible_ids and place(window, first)['full']
+
+
+def test_history_skips_stops_that_would_not_move(open_window, library):
+    window = open_window(folders_open=True)
+    page = window.library_page
+    wait_for(lambda: js(window, '!!document.getElementById("library-folder-panel")'))
+    anime, movies = folder_id(library, '애니'), folder_id(library, '영화')
+    back = "document.querySelector('button[aria-label=\"뒤로\"]').disabled"
+    click_folder(window, '영화')
+    wait_folder(window, movies)
+    wait_for(lambda: js(window, "document.activeElement?.id ?? ''") == 'library-folders')
+    # 방향키로 옆 폴더에 갔다가 제자리로 돌아오면 같은 폴더 칸이 둘 생기지 않는다. 뒤로는 그 전 폴더(영상 전체)로 간다.
+    QTest.keyClick(view(window), Qt.Key.Key_Up)
+    wait_folder(window, anime)
+    QTest.keyClick(view(window), Qt.Key.Key_Down)
+    wait_folder(window, movies)
+    alt(window, Qt.Key.Key_Left)
+    wait_folder(window, '')
+    assert js(window, back) is True
+
+    # 기록에 있는 폴더가 사라지면 그 칸은 건너뛴다(영상 전체 → 애니 → 영화에서 애니가 사라짐 → 뒤로는 영상 전체).
+    click_folder(window, '애니')
+    wait_folder(window, anime)
+    click_folder(window, '영화')
+    wait_folder(window, movies)
+    for video_id in list(page.index.members[anime]):
+        library.exclude_video(video_id)
+    page.refresh()
+    wait_for(lambda: not any(row.startswith('애니 ') for row in tree(window)))
+    alt(window, Qt.Key.Key_Left)
+    wait_folder(window, '')
+    assert js(window, back) is True
+
+
+def test_narrow_panel_still_indents_levels_and_narrow_window_keeps_detail_panel_inside(open_window, library):
+    deep = folder_id(library, '애니', '2화')
+    window = open_window(folders_open=True, folder=deep, folder_panel_width=FOLDER_PANEL_WIDTH['min'], card_size='large')
+    wait_for(lambda: js(window, '!!document.getElementById("library-folder-panel")'))
+    # 가장 좁은 패널에서도 단계마다 들여쓰기가 달라 계층이 보인다(감시 폴더 → 애니 → 2화).
+    indents = json.loads(js(window, """JSON.stringify([...document.querySelectorAll('#library-folders [role=treeitem]')].slice(1, 4)
+      .map(row => [Number(row.getAttribute('aria-level')), parseFloat(getComputedStyle(row).paddingLeft)]))"""))
+    assert [level for level, _ in indents] == [1, 2, 3] and indents[0][1] < indents[1][1] < indents[2][1], indents
+    # 기준 창보다 좁아도 상세 패널이 창 밖으로 밀리지 않는다. 격자가 카드 한 열보다 좁아질 뿐이다.
+    window.resize(800, 720)
+    wait_for(lambda: js(window, 'window.innerWidth') <= 800)
+    wait_for(lambda: box(window, 'aside[aria-label="선택 영상 상세"]')['right'] <= js(window, 'window.innerWidth'))
+    assert js(window, 'document.documentElement.scrollWidth - document.documentElement.clientWidth') <= 0
+    assert box(window, '#library-folder-panel')['width'] == FOLDER_PANEL_WIDTH['min'] * js(window, 'parseFloat(getComputedStyle(document.documentElement).fontSize)')
