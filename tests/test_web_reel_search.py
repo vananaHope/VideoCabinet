@@ -405,6 +405,18 @@ def test_scene_results_follow_text_results_play_early_and_update_while_indexing(
     lines = [state(change)['scenes']['line'] for change in changes]
     assert len(lines) == 3 and '10%' in lines[0] and '20%' in lines[1] and '모델을 받지 못했습니다.' in lines[2]
 
+    # 색인한 영상이 0개로 기억된 뒤 첫 영상이 저장되면, 다음 확인 전에 찾아도 그 영상의 장면이 나온다.
+    indexed = {'value': 0}
+    monkeypatch.setattr(core, 'scene_indexed_video_count', lambda: indexed['value'])
+    page.activated()
+    page.bridge.find(video.title + ' ')
+    assert not [r for r in snapshot(page)['results'] if r['group'] == 'scene']
+    indexed['value'], version['value'] = 1, 3
+    page.bridge.find(video.title)
+    assert [r['start'] for r in snapshot(page)['results'] if r['group'] == 'scene'] == [30.0, 90.0]
+    page.poll_scenes()
+    assert snapshot(page)['scenes']['indexed'] == 1
+
     # 장면은 2초마다 한 장이라 조금 앞에서 튼다.
     assert json.loads(page.bridge.play(len(data['results']) - 2)) == {'ok': True}
     QApplication.processEvents()

@@ -122,7 +122,11 @@ class WebSearchPage(WebPageController):
 
     def find_scenes(self):
         """장면 결과. 색인된 영상이 없으면 찾지 않고, 검색어 모델이 아직이면 뒤에서 연 뒤 다음 확인 때 찾는다."""
-        self.scene_version = self.core.scene_index_version
+        # 새 버전을 적기 전에 영상 수를 비운다. 옛 수(예: 0)를 남기면 다음 확인도 버전이 같아 다시 세지 않는다.
+        version = self.core.scene_index_version
+        if version != self.scene_version:
+            self.scene_indexed = None
+        self.scene_version = version
         if not self.query.strip() or self.scene_error:
             return []
         if self.scene_indexed is None:
