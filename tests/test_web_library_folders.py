@@ -14,6 +14,7 @@ from PySide6.QtTest import QTest
 
 from qt_wait import wait_for
 from test_library_return_ui import Player
+from test_web_dialogs import within
 from test_web_library_data import Media
 from test_web_library_loading import click, js
 from test_web_library_place import box, near, place, press, view
@@ -642,3 +643,25 @@ def test_back_restores_place_and_card_when_a_pushed_state_arrives_before_the_rep
     # 오래된 응답이 늦게 도착해도 그대로다.
     release(window, reply)
     assert page.selected_id == picked and active() == f'video-{picked}' and place(window, picked)['top'] == before['top']
+
+
+def test_alt_arrows_do_nothing_while_a_confirm_dialog_is_open(open_window, library):
+    window = open_window(folders_open=True)
+    wait_for(lambda: js(window, '!!document.getElementById("library-folder-panel")'))
+    movies = folder_id(library, '영화')
+    click_folder(window, '영화')
+    wait_folder(window, movies)
+
+    # 영상 제외 확인 창(alertdialog)이 떠 있는 동안 Alt+←·↑는 뒤의 폴더를 옮기지 않는다.
+    def confirm():
+        wait_for(lambda: js(window, "!!document.querySelector('[role=alertdialog]')"))
+        wait_for(lambda: js(window, "!!document.activeElement?.closest('[role=alertdialog]')"))
+        alt(window, Qt.Key.Key_Left)
+        alt(window, Qt.Key.Key_Up)
+        assert settle(window).library_page.options['folder'] == movies
+    within(window.library_page.library_controls.exclude, window.web_host.dialogs, confirm)
+    wait_for(lambda: not js(window, "!!document.querySelector('[role=alertdialog]')"))
+    assert window.library_page.options['folder'] == movies
+    # 확인 창을 닫으면 다시 받는다.
+    alt(window, Qt.Key.Key_Left)
+    wait_folder(window, '')
