@@ -616,3 +616,30 @@ def test_card_picked_while_waiting_for_back_wins_over_the_recorded_card(open_win
     wait_folder(window, movies)
     wait_for(lambda: page.selected_id == inside and active() == f'video-{inside}')
     wait_for(lambda: near(place(window, inside)['y'], inside_place['y']))
+
+
+def test_back_restores_place_and_card_when_a_pushed_state_arrives_before_the_reply(open_window, library):
+    window = open_window(folders_open=True)
+    page = window.library_page
+    wait_for(lambda: js(window, '!!document.getElementById("library-folder-panel")'))
+    js(window, RECORDER)
+    active = lambda: js(window, f"{GRID}.getAttribute('aria-activedescendant')")
+    picked = scroll_and_pick(window, 700)
+    before = place(window, picked)
+    click_folder(window, '영화')
+    wait_folder(window, folder_id(library, '영화'))
+    # 영화에서 고른 카드는 영상 전체에도 있다. 화면의 선택을 지키라는 전체 상태가 기록보다 앞서면 이 카드가 남는다.
+    inside = scroll_and_pick(window, 400)
+    assert inside != picked
+    # 뒤로 간 응답보다 먼저 같은 보기 조건의 전체 상태(자막·번역 완료 등)가 도착한다. 그 상태가 기록해 둔 카드와 자리를 되살린다.
+    reply = hold(window, VIEW_REPLY)
+    alt(window, Qt.Key.Key_Left)
+    wait_for(lambda: held(window, reply))
+    page.publish_library(preserve_selection=True)
+    wait_folder(window, '')
+    wait_for(lambda: page.selected_id == picked and active() == f'video-{picked}')
+    wait_for(lambda: place(window, picked)['top'] == before['top'])
+    assert near(place(window, picked)['y'], before['y'])
+    # 오래된 응답이 늦게 도착해도 그대로다.
+    release(window, reply)
+    assert page.selected_id == picked and active() == f'video-{picked}' and place(window, picked)['top'] == before['top']

@@ -105,6 +105,8 @@ export default function LibraryPage() {
   const pickedWhileWaiting = useRef<CardKey | null>(null)
   // 응답을 기다리는 폴더 이동이 도착할 기록 칸. 그 응답(또는 그 칸을 이어받은 요청의 응답)을 받으면 비운다.
   const pendingArrive = useRef<FolderStop | null>(null)
+  // 그 칸의 자리와 카드를 전체 상태에 되살리는 함수. 폴더 이동의 응답보다 같은 조건의 전체 상태가 먼저 오면 그 상태에 쓴다.
+  const pendingLand = useRef<((view: LibraryData) => LibraryData) | null>(null)
   const [viewPending, setViewPending] = useState(false)
   // 결과가 바뀔 때 목록을 맨 위로 올리지 않고 보던 카드의 자리를 지킬지. 결과를 바꾸지 않는 조건(폴더 패널 여닫기·펼침·폭)만 자리를 지킨다.
   const [keepPlace, setKeepPlace] = useState(false)
@@ -205,7 +207,13 @@ export default function LibraryPage() {
         if (waiting && !(optionsRef.current && sameOptions(next.options, optionsRef.current))) {
           if (!deferredView.current || next.generation > deferredView.current.generation) deferredView.current = next
           setData(keepView(next))
-        } else if (freshView(next)) showPushedView(waiting ? follow(next, api) : next)
+        } else if (freshView(next)) {
+          // 폴더 이동의 응답보다 같은 조건의 전체 상태(자막·번역 완료 등)가 먼저 왔다. 이 상태가 이동의 결과를 보이고 응답은 오래된 것으로 버려지므로,
+          // 도착할 칸의 자리와 카드를 여기서 되살린다.
+          const land = waiting ? pendingLand.current : null
+          if (land) { pendingLand.current = pendingArrive.current = null; folderSettled.current = true }
+          showPushedView(land ? land(next) : waiting ? follow(next, api) : next)
+        }
         else setData(keepView(next))
         setDetailRevision(n => n + 1)
       }
@@ -413,13 +421,20 @@ export default function LibraryPage() {
       return { ...view, ...withSelectedCard(id) }
     }
     // 기다리는 동안 고른 카드가 도착한 결과에 있으면 그 선택이 기록보다 앞선다. 기록한 자리 대신 고른 카드가 보이게 한다.
+    // 되살리기는 한 번만 한다(전체 상태가 먼저 와 되살린 뒤 응답이 또 와도 다시 옮기지 않는다).
+    let landed = false
     const land = <View extends ShownView>(view: View): View => {
       const picked = pickedWhileWaiting.current
       const followed = follow(view, bridge)
-      if (!arrive || picked === null || selectedCard(followed) !== picked) return restore(followed)
+      if (!arrive || landed) return followed
+      landed = true
+      if (picked === null || selectedCard(followed) !== picked) return restore(followed)
       setRevealRequest(request => request + 1)
       return followed
     }
+    // 전체 상태는 화면의 선택을 지키라고 할 수 있다(preserveSelection). 폴더를 옮겨 도착할 때는 기록해 둔 카드가 그보다 앞선다.
+    const landPushed = (view: LibraryData): LibraryData => arrive ? { ...land(view), preserveSelection: false } : land(view)
+    pendingLand.current = arrive ? landPushed : null
     // 폴더가 그대로인데 폴더 카드 줄이 생기거나 사라지는 변경("하위 폴더 포함" 켜고 끄기, 검색어 지우기, 필터 바꾸기)은
     // 맨 위로 올리지 않고 보던 카드를 같은 세로 위치에 둔다(#263). 검색어를 넣어 폴더 카드가 사라질 때와 정렬은 지금처럼 맨 위에서 다시 본다.
     // 칩의 X나 "모두 지우기"는 보기 조건 전체를 patch로 넘기므로, 넘긴 키가 아니라 실제로 값이 달라진 조건으로 가린다.
@@ -433,9 +448,9 @@ export default function LibraryPage() {
     request<ShownView & Pick<LibraryData, "options" | "chips" | "generation">>(reply => bridge.view(JSON.stringify(next), reply)).then(result => {
       if (revision !== filterRevision.current) return
       folderSettled.current = true
-      pendingArrive.current = null
+      pendingArrive.current = pendingLand.current = null
       const pushed = settleView()
-      if (pushed && pushed.generation > result.generation) { if (freshView(pushed)) showPushedView(land(pushed)) }
+      if (pushed && pushed.generation > result.generation) { if (freshView(pushed)) showPushedView(landPushed(pushed)) }
       else if (freshView(result)) { optionsRef.current = result.options; const shown = land(result); setData(data => data && { ...data, ...shown }); const kept = !arrive && keeps(shown); setKeepPlace(kept)
         // 자리를 지켰는데 고른 카드가 결과에서 빠져 다른 카드로 바뀌었으면("하위 폴더 포함"을 꺼서 고른 영상이 폴더 카드 안으로 들어갔을 때) 그 카드까지 보이게 한다.
         if (kept && selectedCard(shown) !== selectedBefore) setRevealRequest(n => n + 1) }
@@ -444,9 +459,9 @@ export default function LibraryPage() {
     }).catch(error => {
       if (revision !== filterRevision.current) return
       folderSettled.current = true
-      pendingArrive.current = null
+      pendingArrive.current = pendingLand.current = null
       const pushed = settleView()
-      if (pushed && freshView(pushed)) showPushedView(land(pushed))
+      if (pushed && freshView(pushed)) showPushedView(landPushed(pushed))
       else { optionsRef.current = previous; setData(data => data && { ...data, options: previous }); undo?.() }
       pickedWhileWaiting.current = null
       showError(error)
