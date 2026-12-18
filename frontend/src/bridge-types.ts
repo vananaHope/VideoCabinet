@@ -144,6 +144,7 @@ export interface LibraryViewOptions {
   query: string
   folders_open: boolean
   folder: string
+  include_subfolders: boolean
   tags: Array<number>
   viewing: string
   original: string
@@ -175,6 +176,15 @@ export interface LibraryFolder {
   count: number
   depth: number
   kind: string
+}
+
+export interface LibraryFolderCard {
+  id: string
+  name: string
+  path: string
+  count: number
+  folders: number
+  added: string
 }
 
 export interface LibraryChipRange {
@@ -239,7 +249,9 @@ export interface LibraryData {
   videoCount: number
   tags: Array<TagUsageData>
   visibleIds: Array<number>
+  folderCards: Array<LibraryFolderCard>
   selectedId: number | null
+  selectedFolder: string | null
   preserveSelection: boolean
   scanning: boolean
   options: LibraryViewOptions
@@ -264,8 +276,9 @@ export const actions = [["play", "재생"], ["tags", "태그 편집"], ["subtitl
 export const scanLockedActions: readonly Action[] = ["rename", "reconnect", "exclude"]
 export const libraryChoices = {"viewing": [["", "모든 시청 상태"], ["unwatched", "안 봄"], ["abandoned", "보다 만"], ["finished", "다 봄"], ["favorite", "즐겨 보는 영상"]], "original": [["", "원어 자막 전체"], ["yes", "원어 자막 있음"], ["no", "원어 자막 없음"]], "translated": [["", "번역·다듬은 자막 전체"], ["yes", "번역·다듬은 자막 있음"], ["no", "번역·다듬은 자막 없음"]], "added_preset": [["", "추가일 전체"], ["today", "오늘"], ["7", "최근 7일"], ["30", "최근 30일"], ["custom", "직접 지정"]], "modified_preset": [["", "수정한 날짜 전체"], ["today", "오늘"], ["7", "최근 7일"], ["30", "최근 30일"], ["custom", "직접 지정"]], "viewed_preset": [["", "마지막 시청 전체"], ["today", "오늘"], ["7", "최근 7일"], ["30", "최근 30일"], ["custom", "직접 지정"]], "sort": [["title", "제목"], ["added", "추가일"], ["modified", "수정한 날짜"], ["viewed", "마지막 시청"], ["duration", "길이"], ["count", "시청 횟수"]], "card_size": [["small", "작게"], ["medium", "보통"], ["large", "크게"]]} as const
 export const libraryFilterDefaults = {"query": "", "tags": [], "viewing": "", "original": "", "translated": "", "external": false, "highlights": false, "missing": false, "added_preset": "", "added_from": "", "added_to": "", "modified_preset": "", "modified_from": "", "modified_to": "", "viewed_preset": "", "viewed_from": "", "viewed_to": ""} as const
-export const libraryViewDefaults: LibraryViewOptions = {"query": "", "folders_open": false, "folder": "", "tags": [], "viewing": "", "original": "", "translated": "", "external": false, "highlights": false, "missing": false, "added_preset": "", "added_from": "", "added_to": "", "modified_preset": "", "modified_from": "", "modified_to": "", "viewed_preset": "", "viewed_from": "", "viewed_to": "", "sort": "title", "descending": false, "card_size": "medium", "toggled_folders": [], "folder_panel_width": 12.0}
+export const libraryViewDefaults: LibraryViewOptions = {"query": "", "folders_open": false, "folder": "", "include_subfolders": false, "tags": [], "viewing": "", "original": "", "translated": "", "external": false, "highlights": false, "missing": false, "added_preset": "", "added_from": "", "added_to": "", "modified_preset": "", "modified_from": "", "modified_to": "", "viewed_preset": "", "viewed_from": "", "viewed_to": "", "sort": "title", "descending": false, "card_size": "medium", "toggled_folders": [], "folder_panel_width": 12.0}
 export const folderPanelWidth = {"default": 12.0, "min": 10.0, "max": 40.0} as const
+export const folderGroups = {"direct": "직접 추가", "missing": "파일 없음"} as const
 export interface LibraryBridge {
   ready: (reply: Reply) => void
   snapshot: (reply: Reply) => void
@@ -273,6 +286,7 @@ export interface LibraryBridge {
   filter: (query: string, tag: number, reply: Reply) => void
   view: (options: string, reply: Reply) => void
   select: (id: number, reply: Reply) => void
+  selectFolder: (folder: string, reply: Reply) => void
   clearSelection: (reply: Reply) => void
   details: (id: number, reply: Reply) => void
   action: (name: Action, id: number, reply: Reply) => void
@@ -298,6 +312,7 @@ export function publicLibraryBridge(raw: LibraryBridge): LibraryBridge {
     filter: raw.filter.bind(raw),
     view: raw.view.bind(raw),
     select: raw.select.bind(raw),
+    selectFolder: raw.selectFolder.bind(raw),
     clearSelection: raw.clearSelection.bind(raw),
     details: raw.details.bind(raw),
     action: raw.action.bind(raw),

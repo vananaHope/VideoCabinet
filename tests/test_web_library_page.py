@@ -1,6 +1,7 @@
 """실제 웹 페이지와 셸의 공개 동작을 offscreen에서 검증한다."""
 import json
 import os
+from pathlib import Path
 
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 
@@ -204,6 +205,120 @@ def test_moving_to_another_folder_selects_its_first_video(window_factory, core, 
     json.loads(page.bridge.select(inside[1]))
     for same_folder in ({'folders_open': True}, {'descending': True}):
         assert json.loads(page.bridge.view(json.dumps({**page.options, **same_folder})))['selectedId'] == inside[1]
+
+
+@pytest.fixture
+def nested(window_factory, core, tmp_path):
+    """감시 폴더 watched 아래 keep.mp4, season/s1.mp4, season/extras/clip.mp4. 반환은 (page, 경로→폴더 ID, 이름→영상 ID)."""
+    watched = tmp_path / 'watched'
+    files = {'keep': watched / 'keep.mp4', 's1': watched / 'season' / 's1.mp4', 'clip': watched / 'season' / 'extras' / 'clip.mp4'}
+    for name, path in files.items():
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(name.encode())
+    core.add_watched_folder(watched)
+    core.scan()
+    page = window_factory().library_page
+    folders = {Path(n['path']).relative_to(watched).as_posix(): n['id'] for n in page.index.folders if n['kind'] == 'folder'}
+    videos = {v.locations[0].path.stem: v.id for v in core.videos() if v.locations[0].path.stem in files}
+    return page, folders, videos
+
+
+def show(page, **changes):
+    state = json.loads(page.bridge.view(json.dumps({**page.options, **changes})))
+    return state['visibleIds'], [card['id'] for card in state['folderCards']], state['selectedId'], state['selectedFolder']
+
+
+def test_folder_view_carries_folder_cards_and_selects_the_first_card(nested):
+    page, folders, videos = nested
+    # 폴더 카드가 영상보다 앞이라 폴더에 들어가면 첫 폴더 카드를 고른다. 폴더 카드를 고르면 고른 영상은 없다.
+    assert show(page, folder=folders['.']) == ([videos['keep']], [folders['season']], None, folders['season'])
+    assert page.selected_video_id() is None
+    assert show(page, folder=folders['season']) == ([videos['s1']], [folders['season/extras']], None, folders['season/extras'])
+    # 폴더 카드가 없으면 첫 영상을 고른다.
+    assert show(page, folder=folders['season/extras']) == ([videos['clip']], [], videos['clip'], None)
+    assert json.loads(page.bridge.snapshot())['folderCards'] == []
+
+
+def test_going_up_selects_the_folder_card_just_left(nested):
+    page, folders, videos = nested
+    show(page, folder=folders['season/extras'])
+    # 두 단계 위로 올라가도 방금 있던 폴더 쪽의 폴더 카드를 고른다(탐색기와 같다).
+    assert show(page, folder=folders['.'])[2:] == (None, folders['season'])
+    show(page, folder=folders['season/extras'])
+    assert show(page, folder=folders['season'])[2:] == (None, folders['season/extras'])
+    # 영상 전체에는 폴더 카드가 없으니 첫 영상을 고른다.
+    visible, cards, selected, selected_folder = show(page, folder='')
+    assert cards == [] and selected == visible[0] and selected_folder is None
+
+
+def test_select_folder_and_select_video_replace_each_other(nested):
+    page, folders, videos = nested
+    show(page, folder=folders['.'])
+    assert json.loads(page.bridge.select(videos['keep'])) == {'selectedId': videos['keep']}
+    assert (page.selected_id, page.selected_folder) == (videos['keep'], None)
+    assert json.loads(page.bridge.selectFolder(folders['season'])) == {'selectedFolder': folders['season']}
+    assert (page.selected_id, page.selected_folder, page.selected_video_id()) == (None, folders['season'], None)
+    assert 'error' in json.loads(page.bridge.selectFolder('없는 폴더'))
+    assert page.selected_folder == folders['season']
+    # 정렬처럼 폴더가 그대로인 변경에는 고른 폴더 카드가 그대로다.
+    assert show(page, descending=True)[2:] == (None, folders['season'])
+    assert json.loads(page.bridge.clearSelection()) == {'selectedId': None, 'selectedFolder': folders['season']}
+    # 검사·태그처럼 목록을 다시 읽는 변경과 자막 작업 뒤의 상세 갱신에도 폴더 카드 선택은 영상으로 튕기지 않는다.
+    page.core.add_video_tag(videos['keep'], '태그')
+    page.refresh()
+    page.refresh_details(videos['keep'])
+    assert (page.selected_id, page.selected_folder) == (None, folders['season'])
+    assert page.payload()['selectedFolder'] == folders['season'] and page.payload()['selectedId'] is None
+
+
+def test_selection_moved_by_core_lands_on_the_folder_card_holding_that_video(nested):
+    page, folders, videos = nested
+    show(page, folder=folders['.'])
+    page.bridge.select(videos['keep'])
+    # 무작위 이어 재생이 끝난 영상이 지금 폴더에 바로 들어 있지 않으면 그 영상이 든 폴더 카드를 고른다.
+    page.move_selection(videos['clip'])
+    assert (page.selected_id, page.selected_folder) == (None, folders['season'])
+    # 바로 든 영상이면 그 영상을 고른다.
+    page.move_selection(videos['keep'])
+    assert (page.selected_id, page.selected_folder) == (videos['keep'], None)
+
+
+def test_turning_off_include_subfolders_selects_the_card_holding_the_selected_video(nested):
+    page, folders, videos = nested
+    visible, cards, _selected, _folder = show(page, folder=folders['.'], include_subfolders=True)
+    assert sorted(visible) == sorted(videos.values()) and cards == []
+    page.bridge.select(videos['clip'])
+    # 고른 영상이 하위 폴더로 들어가 화면에서 사라지면 그 영상이 든 폴더 카드를 고른다.
+    assert show(page, include_subfolders=False) == ([videos['keep']], [folders['season']], None, folders['season'])
+    # 다시 켜면 폴더 카드가 사라지고 첫 영상을 고른다.
+    visible, cards, selected, selected_folder = show(page, include_subfolders=True)
+    assert cards == [] and selected == visible[0] and selected_folder is None
+
+
+def test_query_hides_folder_cards_and_filter_drops_empty_ones(nested):
+    page, folders, videos = nested
+    tag = page.core.add_video_tag(videos['keep'], '고름')
+    page.refresh()
+    show(page, folder=folders['.'])
+    assert show(page, query='clip') == ([videos['clip']], [], videos['clip'], None)
+    # 필터에 맞는 영상이 하위에 없는 폴더 카드는 사라지고, 고른 카드가 사라지면 첫 카드를 고른다.
+    assert show(page, query='', tags=[tag.id]) == ([videos['keep']], [], videos['keep'], None)
+
+
+def test_random_play_list_is_this_folder_only_while_folder_cards_show(nested):
+    page, folders, videos = nested
+    show(page, folder=folders['.'])
+    ids, name = page.random_play_list()
+    # 하위 폴더까지 합친 영상을 지금 정렬(제목)로 줄 세운 목록이다.
+    assert (ids, name) == ((videos['clip'], videos['keep'], videos['s1']), '이 폴더')
+    # 영상이 바로 든 게 없는 폴더에서도 하위 폴더의 영상에서 고른다.
+    tag = page.core.add_video_tag(videos['clip'], '특전')
+    page.refresh()
+    show(page, folder=folders['season'], tags=[tag.id])
+    assert page.visible_ids == [] and page.random_play_list() == ((videos['clip'],), '이 폴더')
+    for other in ({'include_subfolders': True}, {'include_subfolders': False, 'query': 'clip'}, {'query': '', 'tags': [], 'folder': ''}):
+        show(page, **other)
+        assert page.random_play_list() == (tuple(page.visible_ids), '현재 결과')
 
 
 def test_vanished_folder_moves_to_nearest_remaining_parent(window_factory, core, tmp_path):

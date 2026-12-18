@@ -8,7 +8,8 @@ import { VideoTags } from "@/components/video-tags"
 import type { VideoData } from "@/bridge-types"
 import { formatDate } from "@/lib/dates"
 
-const cardVariants = cva("group flex h-full min-w-0 flex-col overflow-hidden rounded-lg border text-left transition-colors", {
+// 폴더 카드(folder-card.tsx)도 같은 면·호버·선택 모양을 쓴다.
+export const cardVariants = cva("group flex h-full min-w-0 flex-col overflow-hidden rounded-lg border text-left transition-colors", {
   variants: { variant: { default: ["border-border bg-card", selectableItem({ selected: false, inner: "muted" })], selected: "border-ring bg-card ring-1 ring-ring", placeholder: "border-border bg-card" } },
   defaultVariants: { variant: "default" },
 })

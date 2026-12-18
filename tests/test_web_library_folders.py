@@ -122,7 +122,8 @@ def scroll_and_pick(window, top):
 
 def test_closed_panel_keeps_selected_folder_and_location_bar_shows_it(open_window, library):
     anime = folder_id(library, '애니')
-    window = open_window(folder=anime)
+    # "하위 폴더 포함"을 켜 두어 폴더 카드 없이 애니 아래의 영상 8개가 한데 보인다(폴더 카드는 test_web_library_folder_cards.py).
+    window = open_window(folder=anime, include_subfolders=True)
     page = window.library_page
     # 패널이 닫혀 있어도 고른 폴더의 영상만 보이고, 폴더 위치 줄이 지금 폴더를 알린다.
     assert not js(window, '!!document.getElementById("library-folder-panel")')
@@ -438,7 +439,7 @@ def test_mouse_side_buttons_do_nothing_over_an_open_popover(open_window, library
 
 
 def test_folder_with_the_same_videos_as_the_one_left_still_starts_at_the_top(open_window, library):
-    # 하위 폴더가 하나뿐인 폴더와 그 하위 폴더는 결과가 같다. 그래도 옮기면 첫 카드를 고르고 맨 위에서 시작한다.
+    # "하위 폴더 포함"을 켜면 하위 폴더가 하나뿐인 폴더와 그 하위 폴더는 결과가 같다. 그래도 옮기면 첫 카드를 고르고 맨 위에서 시작한다.
     inner = library.watched / '혼자' / '안쪽'
     inner.mkdir(parents=True)
     for index in range(30):
@@ -446,7 +447,7 @@ def test_folder_with_the_same_videos_as_the_one_left_still_starts_at_the_top(ope
         path.write_bytes(f'alone {index}'.encode())
         library.add_file(path)
     outer = folder_id(library, '혼자')
-    window = open_window(folders_open=True, folder=outer, toggled_folders=[outer])
+    window = open_window(folders_open=True, folder=outer, toggled_folders=[outer], include_subfolders=True)
     page = window.library_page
     wait_for(lambda: js(window, '!!document.getElementById("library-folder-panel")'))
     ids = list(page.visible_ids)

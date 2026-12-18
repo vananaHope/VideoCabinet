@@ -315,9 +315,11 @@ class MainWindow(QMainWindow):
         self.playback_list = video_ids
         self.playback_list_name = name
 
-    def play(self, video_id, *, random_scope=None):
-        self.set_playback_list(random_scope.video_ids if random_scope is not None and random_scope.kind == "list"
-                               else self.library_page.visible_video_ids(), "현재 결과")
+    def play(self, video_id, *, random_scope=None, source_name="현재 결과"):
+        # source_name은 목록 범위로 시작한 무작위 재생의 목록 이름이다(라이브러리의 "현재 결과", 폴더 안의 "이 폴더").
+        ranged = random_scope is not None and random_scope.kind == "list"
+        self.set_playback_list(random_scope.video_ids if ranged else self.library_page.visible_video_ids(),
+                               source_name if ranged else "현재 결과")
         self.play_video(video_id, random_scope=random_scope, new_playback=True)
 
     def random_play(self):

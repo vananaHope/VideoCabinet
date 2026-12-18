@@ -24,16 +24,20 @@ class Page(QWidget):
         self.video_ids = {v['id'] for v in self.cards}
         self.visible_ids = list(self.video_ids)
         self.selected_id = self.visible_ids[0]
+        self.selected_folder, self.folder_cards = None, []
         self.query, self.tag_id = '', None
         self.worker = None
         self.played = []
         self.played_all = []
         self.played_scopes = []
+        self.played_names = []
+        self.random_list = None
         self.window = SimpleNamespace(play=self.play, play_random_video=self.played_all.append)
 
-    def play(self, video_id, *, random_scope=None):
+    def play(self, video_id, *, random_scope=None, source_name='현재 결과'):
         self.played.append(video_id)
         self.played_scopes.append(random_scope)
+        self.played_names.append(source_name)
 
     def is_active(self):
         return self.isVisible()
@@ -54,6 +58,9 @@ class Page(QWidget):
 
     def visible_video_ids(self):
         return tuple(self.visible_ids)
+
+    def random_play_list(self):
+        return self.random_list or (self.visible_video_ids(), '현재 결과')
 
     def refresh_details(self, video_id):
         pass
@@ -83,7 +90,7 @@ def test_clear_selection_keeps_a_selection_in_the_result(bridge):
     bridge, page, app = bridge
     # 늦게 도착해도 지금 결과에 든 선택은 지우지 않는다.
     video_id = page.selected_id
-    assert json.loads(bridge.clearSelection()) == {'selectedId': video_id}
+    assert json.loads(bridge.clearSelection()) == {'selectedId': video_id, 'selectedFolder': None}
     assert page.selected_id == video_id
 
 
@@ -93,9 +100,19 @@ def test_clear_selection_clears_a_selection_outside_the_result(bridge):
     picked = page.selected_id
     assert json.loads(bridge.filter('없는 제목', 0))['visibleIds'] == []
     assert json.loads(bridge.select(picked)) == {'selectedId': picked}
-    assert json.loads(bridge.clearSelection()) == {'selectedId': None}
+    assert json.loads(bridge.clearSelection()) == {'selectedId': None, 'selectedFolder': None}
     assert page.selected_id is None
-    assert json.loads(bridge.clearSelection()) == {'selectedId': None}
+    assert json.loads(bridge.clearSelection()) == {'selectedId': None, 'selectedFolder': None}
+
+
+def test_clear_selection_keeps_a_shown_folder_card_and_clears_one_that_left(bridge):
+    bridge, page, app = bridge
+    # 폴더 카드를 골랐으면 영상이 아니라 폴더 카드가 지금 결과에 있는지로 가린다.
+    page.selected_id, page.selected_folder, page.folder_cards = None, 'root|안쪽', [{'id': 'root|안쪽'}]
+    assert json.loads(bridge.clearSelection()) == {'selectedId': None, 'selectedFolder': 'root|안쪽'}
+    page.folder_cards = []
+    assert json.loads(bridge.clearSelection()) == {'selectedId': None, 'selectedFolder': None}
+    assert (page.selected_id, page.selected_folder) == (None, None)
 
 
 def test_details_include_external_tracks_partial_success_and_failure(bridge, monkeypatch):
@@ -207,6 +224,19 @@ def test_random_play_picks_from_current_results_and_queues_existing_play(bridge)
     # 후보가 둘이면 직전 영상을 다시 고르지 않는다.
     assert all(a != b for a, b in zip(picked, picked[1:]))
     assert not bridge.busy
+
+
+def test_random_play_inside_folder_picks_from_whole_folder_and_names_the_list(bridge):
+    # 폴더 카드를 보이는 폴더 안에서는 화면에 보이는 영상이 아니라 페이지가 알려 준 "이 폴더"(하위 폴더까지)에서 고른다.
+    bridge, page, app = bridge
+    inside = tuple(sorted(page.video_ids)[:2])
+    page.visible_ids = []
+    page.random_list = (inside, '이 폴더')
+    reply = json.loads(bridge.randomPlay())
+    assert reply['videoId'] in inside
+    app.processEvents()
+    assert page.played == [reply['videoId']] and page.played_names == ['이 폴더']
+    assert page.played_scopes[0].kind == 'list' and page.played_scopes[0].video_ids == inside
 
 
 def test_random_play_without_candidates_is_info_not_error(bridge):

@@ -142,7 +142,7 @@ export function LibraryFolders({ folders, total, selected, toggledIds, width, on
 
   return <><aside ref={panelRef} id="library-folder-panel" className="folder-panel flex flex-col gap-2 rounded-lg border p-2"
     style={{ '--folder-panel-width': `${width}rem`, '--folder-panel-min': `${folderPanelWidth.min}rem` } as CSSProperties}>
-    <h2 className="text-label-strong">폴더 · 하위 폴더 포함</h2>
+    <h2 className="text-label-strong">폴더</h2>
     <KeyHints wrap label="폴더 패널 키" items={folderHints} />
     <div id="library-folders" role="tree" aria-label="라이브러리 폴더" aria-activedescendant={`folder-${positions.get(selected)}`} tabIndex={0} onKeyDown={keyDown} onBlur={onKeysEnd} className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto rounded-md">
       {visible.map(node => {

@@ -32,7 +32,11 @@ class WebLibraryPage(LibraryOperations, WebPageController):
         # 웹에 아직 알리지 않은 바뀐 카드. 다음 전체 상태가 담거나 다시 받으라고 알린다.
         self.unsent = set()
         self.visible_ids = []
-        self.selected_id = None
+        # 격자에서 영상 앞에 놓이는 폴더 카드(고른 폴더의 하위 폴더).
+        self.folder_cards = []
+        # 고른 것은 영상 하나(selected_id)이거나 폴더 카드 하나(selected_folder)다. 둘 다 없을 수는 있어도 둘 다 있지는 않다.
+        self._selected_id = None
+        self.selected_folder = None
         # 코어가 바꾼 선택을 웹이 아직 받지 않았다. 다음 전체 상태는 웹의 이전 선택을 보존하지 않는다.
         self.selection_moved = False
         # 목록 데이터를 마지막으로 다시 만든 때의 호스트 변경 번호. 숨어 있던 동안 이미 만든 목록은 다시 만들지 않는다.
@@ -47,6 +51,20 @@ class WebLibraryPage(LibraryOperations, WebPageController):
         host.register_page(self)
         window.subtitles.video_changed.connect(self.refresh_subtitle_details)
         window.translations.video_changed.connect(self.refresh_subtitle_details)
+
+    @property
+    def selected_id(self):
+        return self._selected_id
+
+    @selected_id.setter
+    def selected_id(self, video_id):
+        # 영상을 고르면(재생·작업·웹의 선택) 폴더 카드 선택은 풀린다.
+        self._selected_id = video_id
+        self.selected_folder = None
+
+    def select_folder(self, folder_id):
+        self._selected_id = None
+        self.selected_folder = folder_id
 
     def payload(self, *, preserve_selection=False, changed=None):
         """changed가 없으면 결과 첫 화면의 카드를, 있으면 그중 바뀐 카드를 담는다. 담지 못한 바뀐 카드는 staleIds로 알린다."""
@@ -79,15 +97,37 @@ class WebLibraryPage(LibraryOperations, WebPageController):
                                 trail=folder_trail(self.options['folder'], self.core.watched_folders()))
 
     def view_payload(self):
-        return dict(visibleIds=self.visible_ids, selectedId=self.selected_id, options=self.options,
+        return dict(visibleIds=self.visible_ids, folderCards=self.folder_cards, selectedId=self.selected_id,
+                    selectedFolder=self.selected_folder, options=self.options,
                     chips=filter_chips(self.options, {t['id']: t['name'] for t in self.tags}))
 
     def set_view(self, options):
         previous = self.options['folder']
         self.options = self.core.save_library_view_options(options)
         self.apply_filters()
-        # 다른 폴더로 옮기면 맨 위에서 시작하도록 첫 카드를 고른다. 웹이 뒤로·앞으로에서 기록해 둔 카드를 되살릴 때는 그 뒤에 따로 고른다.
+        # 다른 폴더로 옮기면 맨 위에서 시작하도록 첫 카드를 고른다. 상위 폴더로 올라갔으면 방금 있던 폴더 쪽의 폴더 카드를 고른다.
+        # 웹이 뒤로·앞으로에서 기록해 둔 카드를 되살릴 때는 그 뒤에 따로 고른다.
         if previous != self.options['folder']:
+            came_from = self.child_toward(self.options['folder'], previous)
+            if came_from in {card['id'] for card in self.folder_cards}:
+                self.select_folder(came_from)
+            else:
+                self.select_first()
+
+    def child_toward(self, folder, descendant):
+        """folder 바로 아래 폴더 가운데 descendant로 가는 길에 있는 것. descendant가 folder 아래가 아니면 None이다."""
+        parents = {node['id']: node['parent'] for node in self.index.folders} if self.index else {}
+        while descendant in parents:
+            if parents[descendant] == folder:
+                return descendant
+            descendant = parents[descendant]
+        return None
+
+    def select_first(self):
+        """격자의 첫 카드를 고른다. 폴더 카드가 영상보다 앞이다."""
+        if self.folder_cards:
+            self.select_folder(self.folder_cards[0]['id'])
+        else:
             self.selected_id = next(iter(self.visible_ids), None)
 
     # 이전 공개 filter 슬롯도 동일한 코어 판정으로 통한다.
@@ -149,13 +189,29 @@ class WebLibraryPage(LibraryOperations, WebPageController):
     def move_selection(self, video_id):
         """코어가 웹 모르게 바꾼 선택(무작위 연속 재생의 마지막 영상 등). 보이면 지금, 숨었으면 다시 보일 때 알린다."""
         self.selected_id = video_id
+        # 그 영상이 지금 폴더에 바로 들어 있지 않으면("이 폴더에서" 무작위 재생) 그 영상이 든 폴더 카드를 고른다.
+        if video_id not in self.visible_ids and (holder := self.holding_card(video_id)) is not None:
+            self.select_folder(holder)
         self.selection_moved = True
         self.publish_library()
 
     def apply_filters(self):
-        self.visible_ids = self.core.library_view_ids(self.options, index=self.index) if self.index else []
-        if self.selected_id not in self.visible_ids:
-            self.selected_id = next(iter(self.visible_ids), None)
+        self.visible_ids, self.folder_cards = self.core.library_view(self.options, index=self.index) if self.index else ([], [])
+        if self.selected_folder is not None:
+            if any(card['id'] == self.selected_folder for card in self.folder_cards):
+                return
+        elif self.selected_id in self.visible_ids:
+            return
+        # 고른 영상이 지금 폴더에 바로 들어 있지 않으면(재생하고 돌아왔거나 "하위 폴더 포함"을 껐을 때) 그 영상이 든 하위 폴더의 카드를 고른다.
+        holder = self.holding_card(self.selected_id) if self.selected_folder is None else None
+        if holder is not None:
+            self.select_folder(holder)
+        else:
+            self.select_first()
+
+    def holding_card(self, video_id):
+        """그 영상이 (하위 어디에든) 든 폴더 카드의 폴더 ID. 없으면 None이다."""
+        return next((card['id'] for card in self.folder_cards if video_id in self.index.members[card['id']]), None)
 
     def return_from_playback(self):
         self.refresh(focus=True)
@@ -213,7 +269,15 @@ class WebLibraryPage(LibraryOperations, WebPageController):
         self.publish_library()
 
     def selected_video_id(self):
+        # 폴더 카드를 골랐으면 고른 영상은 없다. 영상에 하는 작업(재생·태그·자막 등)은 아무것도 하지 않는다.
         return self.selected_id
 
     def visible_video_ids(self):
         return tuple(self.visible_ids)
+
+    def random_play_list(self):
+        """무작위 재생의 첫 범위와 그 이름. 폴더 카드를 보이는 폴더 안에서는 "이 폴더"(하위 폴더까지 합친 영상 중 조건에 맞는 것,
+        지금 정렬 순서)이고, 그 밖에는 "현재 결과"(격자에 보이는 영상)다."""
+        if self.index and self.index.shows_folder_cards(self.options):
+            return tuple(self.core.library_folder_scope(self.options, index=self.index)), '이 폴더'
+        return self.visible_video_ids(), '현재 결과'

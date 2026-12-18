@@ -163,10 +163,38 @@ def layout(name):
     metrics.setdefault('layout', {})[name] = value
 
 
+def check_folder_cards():
+    """폴더 안에서는 하위 폴더가 폴더 카드로 영상 앞에 놓인다. "하위 폴더 포함"을 켜면 폴더 카드 대신 하위 폴더의 영상까지 보인다."""
+    folder_cards = "document.querySelectorAll('#library-grid [data-folder]').length"
+    parent = next(n for n in page.index.folders if not n['parent'] and n['kind'] == 'folder')
+    children = [n for n in page.index.folders if n['parent'] == parent['id']]
+    assert children, '하위 폴더가 있는 감시 폴더가 없음'
+    view(folders_open=True, folder=parent['id'])
+    js("document.getElementById('library-grid').scrollTop=0")
+    settle()
+    assert [card['id'] for card in page.folder_cards] == [n['id'] for n in children]
+    assert js(folder_cards) > 0 and js("document.getElementById('library-grid').getAttribute('aria-activedescendant')") == 'folder-card-0'
+    assert page.selected_folder == children[0]['id'] and page.selected_video_id() is None
+    assert js("document.querySelector('#library-include-subfolders').getAttribute('aria-checked')") == 'false'
+    # 폴더 카드는 영상 카드와 같은 크기라 줄 높이가 같다.
+    sizes = json.loads(js("JSON.stringify([...document.querySelectorAll('#library-grid [role=gridcell]')].map(e => [Math.round(e.getBoundingClientRect().width), Math.round(e.getBoundingClientRect().height)]))"))
+    assert len({tuple(size) for size in sizes}) == 1, sizes
+    capture(f'{args.count}-folder-cards')
+    layout(f'{args.count}-folder-cards')
+    view(folders_open=True, folder=parent['id'], include_subfolders=True)
+    assert page.folder_cards == [] and js(folder_cards) == 0 and len(page.visible_ids) == parent['count']
+    assert js("document.querySelector('#library-include-subfolders').getAttribute('aria-checked')") == 'true'
+    view(folders_open=True)
+    assert js("!document.querySelector('#library-include-subfolders')") and js(folder_cards) == 0
+    metrics['checks'].append(f'폴더 카드 {len(children)}개가 영상 앞에 같은 크기로 놓임·"하위 폴더 포함" 켜면 영상 {parent["count"]}개·영상 전체에는 없음')
+
+
 def check_folder_toggle():
     """아이콘 버튼은 Tab으로 닿고 Enter·Space로 패널을 여닫는다. 여닫기는 자리만 바꾸고 고른 폴더는 그대로 적용된다(#194의 "닫으면 영상 전체"를 뒤집음)."""
     # 전체와 같은 결과를 내는 폴더로는 폴더가 적용됐는지 구별할 수 없으므로 일부만 담은 폴더를 고른다.
-    subset = next((n['id'] for n in page.index.folders if 0 < len(page.index.members.get(n['id'], ())) < args.count), '')
+    # "하위 폴더 포함"이 꺼져 있으면 폴더에 바로 든 영상만 보이므로, 바로 든 영상이 있는 폴더여야 한다.
+    subset = next((n['id'] for n in page.index.folders
+                   if page.index.direct.get(n['id']) and len(page.index.members.get(n['id'], ())) < args.count), '')
     assert subset or not args.count, '일부 영상만 담은 폴더가 없음'
     view(folders_open=True, folder=subset, toggled_folders=page.options['toggled_folders'])
     assert not args.count or 0 < len(page.visible_ids) < args.count, (subset, len(page.visible_ids))
@@ -260,6 +288,7 @@ try:
         metrics['checks'].append('트리 Tab 격자 이동')
         check_folder_toggle()
         if args.count:
+            check_folder_cards()
             view(viewing='unwatched', tags=[t.id for t in core.tags()])
             capture(f'{args.count}-filter-chips')
             js("[...document.querySelectorAll('button')].find(b=>b.textContent==='필터').click()")
