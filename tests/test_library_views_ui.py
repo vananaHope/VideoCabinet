@@ -26,7 +26,7 @@ def test_card_resize_rebuilds_virtual_offsets_and_keyboard_scroll(window_factory
         return result[0]
     wait_for(lambda: js("!!document.getElementById('library-grid')"))
     for size in ('medium', 'large', 'medium', 'small'):
-        page.bridge.view(json.dumps({**default_options(), 'mode': 'folders', 'card_size': size}))
+        page.bridge.view(json.dumps({**default_options(), 'folders_open': True, 'card_size': size}))
         page.selection_changed()
         wait_for(lambda: js("document.querySelector('[aria-label=\"카드 크기\"]').dataset.value") == size)
         QTest.qWait(80)

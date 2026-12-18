@@ -93,7 +93,7 @@ def test_view_channel_composes_filters_persists_and_refreshes_presence(window_fa
     page.refresh()
     assert json.loads(page.bridge.snapshot())['tags'] == [
         {'id': tag.id, 'name': '고른 태그', 'key': '고른 태그', 'videoCount': 1}]
-    options ={**default_options(), 'mode': 'folders', 'folder': 'direct', 'tags': [tag.id],
+    options ={**default_options(), 'folders_open': True, 'folder': 'direct', 'tags': [tag.id],
                'card_size': 'large', 'sort': 'added', 'descending': True}
     result = json.loads(page.bridge.view(json.dumps(options)))
     assert result['visibleIds'] == [video.id]
@@ -171,16 +171,59 @@ def test_thumbnails_send_only_ids_and_batch_while_hidden(window_factory):
     assert changes == []
 
 
-def test_collapsed_folders_survive_view_switch_and_settings_reload(window_factory, core):
+def test_folder_expansion_and_panel_width_survive_panel_close_and_settings_reload(window_factory, core):
     from my_video_manager.library_views import default_options
     window = window_factory()
     page = window.library_page
-    options = {**default_options(), 'mode': 'folders', 'collapsed_folders': ['root|child']}
+    options = {**default_options(), 'folders_open': True, 'toggled_folders': ['root|child'], 'folder_panel_width': 16}
     page.bridge.view(json.dumps(options))
-    page.bridge.view(json.dumps({**page.options, 'mode': 'all'}))
-    assert core.library_view_options()['collapsed_folders'] == ['root|child']
-    page.bridge.view(json.dumps({**core.library_view_options(), 'mode': 'folders'}))
-    assert page.options['collapsed_folders'] == ['root|child']
+    page.bridge.view(json.dumps({**page.options, 'folders_open': False}))
+    saved = core.library_view_options()
+    assert (saved['toggled_folders'], saved['folder_panel_width']) == (['root|child'], 16.0)
+    page.bridge.view(json.dumps({**saved, 'folders_open': True}))
+    assert (page.options['toggled_folders'], page.options['folder_panel_width']) == (['root|child'], 16.0)
+
+
+def test_moving_to_another_folder_selects_its_first_video(window_factory, core, tmp_path):
+    # 다른 폴더로 옮기면 맨 위에서 시작하도록 첫 카드를 고른다. 패널 여닫기나 정렬처럼 폴더가 그대로면 선택도 그대로다.
+    from my_video_manager.library_views import default_options
+    watched = tmp_path / 'watched'
+    watched.mkdir()
+    for name in ('one', 'two'):
+        (watched / f'{name}.mp4').write_bytes(name.encode())
+    core.add_watched_folder(watched)
+    core.scan()
+    window = window_factory()
+    page = window.library_page
+    folder = next(n['id'] for n in page.index.folders if n['path'] == str(watched))
+    inside = page.core.library_view_ids({**default_options(), 'folder': folder})
+    assert len(inside) == 2
+    json.loads(page.bridge.select(inside[1]))
+    moved = json.loads(page.bridge.view(json.dumps({**page.options, 'folder': folder})))
+    assert moved['visibleIds'] == inside and moved['selectedId'] == inside[0]
+    json.loads(page.bridge.select(inside[1]))
+    for same_folder in ({'folders_open': True}, {'descending': True}):
+        assert json.loads(page.bridge.view(json.dumps({**page.options, **same_folder})))['selectedId'] == inside[1]
+
+
+def test_vanished_folder_moves_to_nearest_remaining_parent(window_factory, core, tmp_path):
+    import shutil
+    watched = tmp_path / 'watched'
+    (watched / 'season' / 'extras').mkdir(parents=True)
+    (watched / 'keep.mp4').write_bytes(b'keep')
+    (watched / 'season' / 'extras' / 'clip.mp4').write_bytes(b'clip')
+    core.add_watched_folder(watched)
+    core.scan()
+    window = window_factory()
+    page = window.library_page
+    ids = {n['path']: n['id'] for n in page.index.folders}
+    page.bridge.view(json.dumps({**page.options, 'folder': ids[str(watched / 'season' / 'extras')]}))
+    shutil.rmtree(watched / 'season')
+    core.scan()
+    page.refresh()
+    # 고른 폴더와 그 위 폴더(season)가 사라졌다. 영상 전체가 아니라 남아 있는 감시 폴더로 간다.
+    assert page.options['folder'] == ids[str(watched)]
+    assert json.loads(page.bridge.snapshot())['options']['folder'] == ids[str(watched)]
 
 
 def test_detail_panel_shows_no_speech_and_translation_skip_reason(window_factory, core):

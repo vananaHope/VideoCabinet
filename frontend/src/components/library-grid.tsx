@@ -57,7 +57,24 @@ function placeOf(ids: readonly number[], selectedId: number | null, { columns, r
   return { cards, top }
 }
 
-export function LibraryGrid({ cardSize, ids, cards, selectedId, scanning, total, onSelect, onAction, onRange, layoutPaused, revealRequest = 0, load = "ready", keepPlace = false, emptyAction }: {
+/** 뒤로·앞으로에서 되살릴 자리. anchor의 카드가 결과에 있으면 그 카드의 줄을 그 높이(offset)에 두고, 없으면 top으로 간다. */
+export type ScrollRequest = { top: number; anchor?: { id: number; offset: number } | null }
+
+/**
+ * 고른 카드가 격자에 (일부라도) 보이면 그 줄 위쪽이 격자 스크롤 위쪽에서 떨어진 거리, 아니면 null.
+ * 열 수와 줄 높이는 격자가 자기 요소에 적어 둔 값(aria-colcount, --grid-row-height)을 읽는다.
+ */
+export function shownCardOffset(grid: HTMLElement | null, ids: readonly number[], selectedId: number | null) {
+  const index = selectedId === null ? -1 : ids.indexOf(selectedId)
+  if (!grid || index < 0) return null
+  const columns = Number(grid.getAttribute("aria-colcount")) || 1
+  const rowHeight = parseFloat(grid.style.getPropertyValue("--grid-row-height")) * parseFloat(getComputedStyle(document.documentElement).fontSize)
+  if (!Number.isFinite(rowHeight)) return null
+  const offset = Math.floor(index / columns) * rowHeight - grid.scrollTop
+  return offset + rowHeight > 0 && offset < grid.clientHeight ? offset : null
+}
+
+export function LibraryGrid({ cardSize, ids, cards, selectedId, scanning, total, onSelect, onAction, onRange, layoutPaused, revealRequest = 0, load = "ready", keepPlace = false, scrollRequest = null, emptyAction }: {
   /** 결과가 없을 때 빈 상태에 보일 다음 동작 단추. */
   emptyAction?: ReactNode
   /** 결과의 영상 ID 순서. 줄 수와 스크롤 높이는 이것으로 정한다. */
@@ -75,6 +92,8 @@ export function LibraryGrid({ cardSize, ids, cards, selectedId, scanning, total,
   load?: FirstLoad;
   /** 결과가 바뀌어도 맨 위로 올리지 않고 보던 카드를 같은 세로 위치에 둔다. 선택 카드가 결과에서 빠지면 보이던 다른 카드로 이전 스크롤 근처를 지킨다. */
   keepPlace?: boolean;
+  /** 새 값이 올 때마다 그 자리로 한 번 옮긴다(뒤로·앞으로에서 기록해 둔 자리, 다른 폴더로 옮길 때의 맨 위). keepPlace와 맨 위로 올리기보다 먼저다. */
+  scrollRequest?: ScrollRequest | null;
 }) {
   const loading = load === "pending"
   const scroll = useRef<HTMLDivElement>(null)
@@ -135,14 +154,24 @@ export function LibraryGrid({ cardSize, ids, cards, selectedId, scanning, total,
     restore(place)
   }, [dimensions])
   const selectedIndex = selectedId === null ? -1 : ids.indexOf(selectedId)
+  const scrolled = useRef(scrollRequest)
   useLayoutEffect(() => {
     const key = ids.join(",")
     const before = shown.current
     shown.current = { ...before, key, ids, selectedId }
+    if (scrollRequest && scrolled.current !== scrollRequest && scroll.current) {
+      scrolled.current = scrollRequest
+      // 기록한 카드가 결과에 있으면 픽셀이 아니라 그 카드 기준으로 되살린다. 그사이 패널·카드 크기·창 폭으로 열 수가 달라져도 카드가 같은 높이에 온다.
+      const { columns, rowHeight } = before.dimensions
+      const index = scrollRequest.anchor ? ids.indexOf(scrollRequest.anchor.id) : -1
+      scroll.current.scrollTop = index >= 0 ? Math.floor(index / columns) * rowHeight - scrollRequest.anchor!.offset : scrollRequest.top
+      shown.current.top = scroll.current.scrollTop
+      return
+    }
     if (key === before.key || !before.key || layoutPaused.current) return
     if (keepPlace) restore(placeOf(before.ids, before.selectedId, before.dimensions, before.top, scroll.current?.clientHeight ?? 0))
     else { scroll.current?.scrollTo({ top: 0 }); shown.current.top = 0 }
-  }, [ids, selectedId, keepPlace, layoutPaused])
+  }, [ids, selectedId, keepPlace, layoutPaused, scrollRequest])
   const rows = virtual.getVirtualItems()
   const rangeStart = rows.length ? rows[0].index * columns : 0
   const rangeEnd = rows.length ? (rows[rows.length - 1].index + 1) * columns : 0

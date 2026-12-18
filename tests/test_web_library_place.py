@@ -245,7 +245,7 @@ def test_filter_chip_row_keeps_grid_and_selected_card_in_place(open_window):
 def toggle_folders(window, expanded):
     click(window, 'button[aria-label="폴더 패널"]')
     wait_for(lambda: js(window, "document.querySelector('button[aria-label=\"폴더 패널\"]').getAttribute('aria-expanded')") == str(expanded).lower())
-    wait_for(lambda: (window.library_page.options['mode'] == 'folders') == expanded)
+    wait_for(lambda: window.library_page.options['folders_open'] == expanded)
 
 
 def test_folder_panel_keeps_selected_card_at_same_height(open_window):
@@ -277,39 +277,53 @@ def test_folder_panel_keeps_selected_card_at_same_height(open_window):
     assert window.library_page.selected_id == selected
 
 
-def test_folder_panel_keeps_scroll_near_when_selected_card_leaves_result(open_window):
-    # 패널을 닫아도 남아 있던 폴더(직접 추가)가 열면 다시 적용되어, 감시 폴더의 선택 영상이 결과에서 빠진다.
-    # 보통 카드는 이 창에서 패널을 열면 2열, 닫으면 3열이다(#381 전의 작게와 같은 열 수).
-    window = open_window(folder='direct', card_size='medium')
+def test_pushed_change_keeps_scroll_near_when_selected_card_leaves_result(open_window, library):
+    # 사용자가 하지 않은 갱신(숨어 있던 동안의 변경 등)으로 선택 영상이 결과에서 빠져도 목록은 맨 위로 올라가지 않는다.
+    # 보이던 카드 가운데 결과에 남은 카드가 기준이 되어 이전 스크롤 근처를 지킨다.
+    window = open_window()
+    page = window.library_page
     selected = choose_middle_card(window)
-    if selected not in window.library_page.visible_ids[1::2]:
-        QTest.keyClick(view(window), Qt.Key.Key_Right)
-        wait_for(lambda: window.library_page.selected_id != selected)
-        selected = window.library_page.selected_id
-    before = place(window, selected)
-    assert before['top'] > 0
     shown = json.loads(js(window, f"""JSON.stringify((() => {{ const g = {GRID}.getBoundingClientRect()
       return [...document.querySelectorAll('#library-grid [role=gridcell]')].filter(cell => {{ const r = cell.getBoundingClientRect(); return r.bottom > g.top && r.top < g.bottom }})
         .map(cell => [Number(cell.id.slice(6)), Math.round(cell.getBoundingClientRect().y - g.y)]) }})())"""))
+    first, first_y = shown[0]
+    assert first != selected and place(window, selected)['top'] > 0
+    library.exclude_video(selected)
+    page.rebuild()
+    page.publish_library(preserve_selection=True)
+    wait_for(lambda: js(window, f"!document.getElementById('video-{selected}')"))
+    # 선택은 코어의 규칙(결과의 첫 영상)을 따른다.
+    chosen = page.visible_ids[0]
+    wait_for(lambda: js(window, f"{GRID}.getAttribute('aria-activedescendant')") == f'video-{chosen}')
+    after = place(window, first)
+    assert selected not in page.visible_ids and after['top'] > 0 and after['shown'] and near(after['y'], first_y), (shown, after)
+
+
+def test_folder_panel_toggle_keeps_selected_folder_result_and_card(open_window):
+    # 패널 여닫기는 자리만 바꾼다. 고른 폴더(직접 추가)는 닫혀 있어도 적용되고, 열어도 결과·선택·세로 위치가 그대로다.
+    window = open_window(folder='direct', card_size='medium')
+    assert len(window.library_page.visible_ids) == 30
+    js(window, f'{GRID}.scrollTop = 900')
+    wait_for(lambda: js(window, f'{GRID}.scrollTop') == 900)
+    wait_for(lambda: len(json.loads(js(window, FULL_CELLS))) >= 2)
+    selected = json.loads(js(window, FULL_CELLS))[1]
+    click(window, f'#video-{selected}')
+    wait_for(lambda: window.library_page.selected_id == selected)
+    before = place(window, selected)
 
     toggle_folders(window, True)
-    wait_for(lambda: len(window.library_page.visible_ids) == 30)
-    # 선택은 코어의 규칙(결과의 첫 영상)을 따른다.
-    first = window.library_page.visible_ids[0]
-    assert window.library_page.selected_id == first
-    wait_for(lambda: js(window, f"{GRID}.getAttribute('aria-activedescendant')") == f'video-{first}')
-    wait_for(lambda: js(window, f"{GRID}.getAttribute('aria-rowcount')") == str(15))
-    # 목록은 맨 위가 아니라 이전 스크롤 근처에 남는다. 보이던 카드 중 결과에 남은 카드가 그대로 보인다.
-    remaining = [id for id, _ in shown if id in window.library_page.visible_ids]
-    assert remaining and selected not in window.library_page.visible_ids
-    after = [place(window, id) for id in remaining]
-    assert after[0]['top'] > 0 and any(card['shown'] for card in after), (before, shown, after)
-    # 근처의 상한: 보이던 카드 중 결과에 남은 카드가 이전 세로 위치에서 한 줄 높이 안에 있다.
-    # (패널이 열리며 결과 변경과 열 수 변경으로 두 번 자리를 맞추므로 한 번에 맞출 때보다 한 줄 안쪽까지 어긋날 수 있다.)
-    row = js(window, f"parseFloat(getComputedStyle({GRID}).getPropertyValue('--grid-row-height')) * parseFloat(getComputedStyle(document.documentElement).fontSize)")
-    previous = dict(shown)
-    drift = min(abs(card['y'] - previous[id]) for id, card in zip(remaining, after) if card['y'] is not None)
-    assert drift <= row, (row, shown, after)
+    wait_for(lambda: js(window, '!!document.getElementById("library-folder-panel")'))
+    wait_for(lambda: place(window, selected)['columns'] < before['columns'])
+    opened = place(window, selected)
+    assert len(window.library_page.visible_ids) == 30 and window.library_page.selected_id == selected
+    assert opened['shown'] and near(opened['y'], before['y']), (before, opened)
+    assert js(window, "document.querySelector('#library-folders [role=treeitem][aria-selected=true]').innerText").startswith('직접 추가')
+
+    toggle_folders(window, False)
+    wait_for(lambda: place(window, selected)['columns'] == before['columns'])
+    closed = place(window, selected)
+    assert len(window.library_page.visible_ids) == 30 and window.library_page.selected_id == selected
+    assert closed['shown'] and near(closed['y'], before['y']), (before, closed)
 
 
 def test_shell_notices_move_off_fixed_page_controls(open_window):
@@ -343,7 +357,7 @@ FULL_CELLS = f"""JSON.stringify((() => {{ const grid = {GRID}, g = grid.getBound
 def test_folder_panel_close_from_open_panel_keeps_card_or_clamps_scroll(open_window, start, row_index):
     # 저장된 열린 패널(보통 카드, 폴더별·폴더 미선택이라 결과는 60개 그대로, 2열)에서 시작해 패널 안에서 고른 카드로 닫는다(3열).
     # top: 맨 위에서 둘째 줄 카드(결과 index 2·3). middle: 몇 줄 내린 뒤 완전히 보이는 첫 줄의 카드. bottom: 맨 끝에서 마지막 카드.
-    window = open_window(mode='folders', card_size='medium')
+    window = open_window(folders_open=True, card_size='medium')
     wait_for(lambda: js(window, '!!document.getElementById("library-folder-panel")'))
     wait_for(lambda: js(window, f"{GRID}.getAttribute('aria-colcount')") == '2')
     if start != 'top':
@@ -375,8 +389,8 @@ def test_folder_panel_close_from_open_panel_keeps_card_or_clamps_scroll(open_win
     if before['full']:
         assert closed['full'], (before, closed)
     else:
-        # 줄 높이가 소수 픽셀이라 1px까지 반올림 차이를 둔다.
-        assert closed['visible'] >= before['visible'] - 1, (before, closed)
+        # 줄 높이가 소수 픽셀이라 1px까지 반올림 차이를 둔다. 3열의 카드는 2열보다 낮아, 완전히 보이면 보이는 길이가 줄어도 된다.
+        assert closed['full'] or closed['visible'] >= before['visible'] - 1, (before, closed)
     actual = 'same' if 0 <= desired <= closed['max'] else 'clamp-top' if desired < 0 else 'clamp-bottom'
     if actual == 'same':
         assert near(closed['y'], before['y']), (before, closed)

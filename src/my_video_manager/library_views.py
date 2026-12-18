@@ -1,13 +1,18 @@
 """라이브러리 보기 정책. 목록 갱신 때 만든 인덱스를 조건 변경마다 재사용한다."""
+from .reel import natural_title_key
 from .translation_source import TRANSCRIPT
 
 from dataclasses import dataclass
 from datetime import date, timedelta
+from pathlib import PurePath
 from typing import TypedDict
 
 
+# 폴더 패널 폭(rem). 화면은 이 범위 안에서 격자에 카드 한 열이 남는 폭까지만 넓힌다.
+# 기본 폭은 기본 창(1100px)에서 작은 카드가 3열로 남는 가장 넓은 폭이다. 13rem이면 2열로 준다.
+FOLDER_PANEL_WIDTH = {'default': 12.0, 'min': 10.0, 'max': 40.0}
+
 CHOICES = {
-    'mode': (('all', '영상 전체'), ('folders', '폴더별')),
     'viewing': (('', '모든 시청 상태'), ('unwatched', '안 봄'), ('abandoned', '보다 만'),
                 ('finished', '다 봄'), ('favorite', '즐겨 보는 영상')),
     'original': (('', '원어 자막 전체'), ('yes', '원어 자막 있음'), ('no', '원어 자막 없음')),
@@ -22,7 +27,9 @@ CHOICES = {
 
 class LibraryViewOptions(TypedDict):
     query: str
-    mode: str
+    # 폴더 패널이 열려 있는지. 여닫기는 자리만 바꾸고 고른 폴더(folder)는 그대로 적용된다.
+    folders_open: bool
+    # 고른 폴더. 비어 있으면 영상 전체다.
     folder: str
     tags: list[int]
     viewing: str
@@ -43,18 +50,39 @@ class LibraryViewOptions(TypedDict):
     sort: str
     descending: bool
     card_size: str
-    collapsed_folders: list[str]
+    # 기본 펼침(감시 폴더는 펼침, 그 아래 폴더는 접힘)과 반대로 둔 폴더. 새로 생긴 폴더는 기본 펼침을 따른다.
+    toggled_folders: list[str]
+    folder_panel_width: float
 
 
 def default_options() -> LibraryViewOptions:
-    return dict(query='', mode='all', folder='', tags=[], viewing='', original='', translated='',
+    return dict(query='', folders_open=False, folder='', tags=[], viewing='', original='', translated='',
                 external=False, highlights=False, missing=False, added_preset='', added_from='', added_to='',
                 modified_preset='', modified_from='', modified_to='',
-                viewed_preset='', viewed_from='', viewed_to='', sort='title', descending=False, card_size='medium', collapsed_folders=[])
+                viewed_preset='', viewed_from='', viewed_to='', sort='title', descending=False, card_size='medium',
+                toggled_folders=[], folder_panel_width=FOLDER_PANEL_WIDTH['default'])
 
 
 FILTER_DEFAULTS = {key: value for key, value in default_options().items()
-                   if key not in ('mode', 'folder', 'sort', 'descending', 'card_size', 'collapsed_folders')}
+                   if key not in ('folders_open', 'folder', 'sort', 'descending', 'card_size', 'toggled_folders', 'folder_panel_width')}
+
+
+def upgrade_options(value):
+    """v1.2.0까지의 보기 조건(mode·collapsed_folders)을 지금 모양으로 바꿔 읽는다.
+
+    옛 보기 조건은 패널을 닫으면(mode='all') 고른 폴더를 적용하지 않았다. 지금은 닫아도 적용하므로, 닫혀 있던 값은
+    고른 폴더를 비워 업데이트 뒤에도 같은 영상이 보이게 한다. 접힌 폴더 목록은 버려 새 기본 펼침으로 시작한다.
+    저장된 값을 한 번 옮기지 않고 읽을 때마다 바꾼다. 보기 조건은 백업에 함께 담겨, 옛 백업을 복원하면 옛 모양이 다시 들어온다.
+    """
+    if not isinstance(value, dict) or not value.keys() & {'mode', 'collapsed_folders'}:
+        return value
+    value = dict(value)
+    opened = value.pop('mode', 'all') == 'folders'
+    value.pop('collapsed_folders', None)
+    value.setdefault('folders_open', opened)
+    if not opened:
+        value['folder'] = ''
+    return value
 
 
 def normalize_options(value) -> LibraryViewOptions:
@@ -68,10 +96,15 @@ def normalize_options(value) -> LibraryViewOptions:
             if not isinstance(item, list) or any(type(t) is not int or t <= 0 for t in item):
                 raise ValueError('태그 목록이 올바르지 않습니다.')
             item = sorted(set(item))
-        elif key == 'collapsed_folders':
+        elif key == 'toggled_folders':
             if not isinstance(item, list) or any(not isinstance(t, str) for t in item):
-                raise ValueError('접힌 폴더 목록이 올바르지 않습니다.')
+                raise ValueError('폴더 펼침 목록이 올바르지 않습니다.')
             item = sorted(set(item))
+        elif key == 'folder_panel_width':
+            # JSON은 13.0을 13으로 보낸다. 정수도 받되 참·거짓과 유한하지 않은 값은 받지 않는다.
+            if type(item) not in (int, float) or item != item or item in (float('inf'), float('-inf')):
+                raise ValueError('폴더 패널 폭이 올바르지 않습니다.')
+            item = min(FOLDER_PANEL_WIDTH['max'], max(FOLDER_PANEL_WIDTH['min'], float(item)))
         elif type(item) is not type(result[key]):
             raise ValueError('라이브러리 조건의 형식이 올바르지 않습니다.')
         if key in CHOICES and item not in dict(CHOICES[key]):
@@ -97,6 +130,25 @@ class LibraryFolder(TypedDict):
     path: str
     count: int
     depth: int
+    # folder: 등록된 위치로 만든 폴더. direct·missing: 위치로 만든 폴더가 아닌 묶음(직접 추가·파일 없음)으로, 트리 맨 아래에 따로 놓인다.
+    kind: str
+
+
+# 위치로 만든 폴더가 아닌 묶음. 폴더 ID이자 kind이고, 값은 화면에 보이는 이름이다.
+FOLDER_GROUPS = {'direct': '직접 추가', 'missing': '파일 없음'}
+
+
+def nearest_folder(folder_id, known):
+    """사라진 폴더 대신 고를 폴더. 같은 감시 폴더 안에서 남아 있는 가장 가까운 상위 폴더이고, 없으면 영상 전체('')다."""
+    root, separator, path = folder_id.partition('|')
+    if not separator:
+        return ''
+    root, path = PurePath(root), PurePath(path)
+    while path != root and root in path.parents:
+        path = path.parent
+        if f'{root}|{path}' in known:
+            return f'{root}|{path}'
+    return ''
 
 
 class LibraryChipRange(TypedDict):
@@ -184,7 +236,8 @@ class LibraryViewIndex:
         options = normalize_options(options)
         query = options['query'].strip().casefold()
         required_tags = set(options['tags'])
-        members = self.members.get(options['folder'], set()) if options['mode'] == 'folders' and options['folder'] else None
+        # 고른 폴더는 폴더 패널이 닫혀 있어도 적용한다.
+        members = self.members.get(options['folder'], set()) if options['folder'] else None
         ranges = {}
         today = now.astimezone().date()
         for prefix in ('added', 'modified', 'viewed'):
@@ -246,6 +299,45 @@ class LibraryViewIndex:
         return [v.id for v in videos]
 
 
+def name_watched_folders(roots):
+    """감시 폴더 이름에 드라이브를 붙인다('영상 (D:)'). 그래도 같은 이름이 있으면 그 폴더들은 위치 전체를 이름으로 쓴다."""
+    for node in roots:
+        path = PurePath(node['path'])
+        drive = path.drive.rstrip('\\/')
+        if path.name and drive:
+            node['name'] = f'{path.name} ({drive})'
+    names = {}
+    for node in roots:
+        names.setdefault(node['name'].casefold(), []).append(node)
+    for same in names.values():
+        if len(same) > 1:
+            for node in same:
+                node['name'] = node['path']
+
+
+def folder_trail(folder_id, watched_folders) -> list[LibraryFolder]:
+    """맨 위 폴더부터 그 폴더까지의 길을 폴더 ID와 감시 폴더 목록만으로 낸다. 인덱스를 만들기 전인 첫 화면에서 쓴다.
+    디스크와 DB의 영상을 읽지 않으므로 영상 수는 0이고, 그 폴더에 지금도 영상이 있는지는 보지 않는다.
+    영상 전체('')이거나 감시 폴더가 아니게 된 위치면 비어 있다."""
+    if folder_id in FOLDER_GROUPS:
+        label = FOLDER_GROUPS[folder_id]
+        return [dict(id=folder_id, parent='', name=label, path=label, count=0, depth=0, kind=folder_id)]
+    root, separator, target = folder_id.partition('|')
+    roots = [dict(name=folder.path.name or str(folder.path), path=str(folder.path)) for folder in watched_folders]
+    names = {node['path']: node for node in roots}
+    if not separator or root not in names or not PurePath(target).is_relative_to(root):
+        return []
+    name_watched_folders(roots)
+    trail, parent, path = [], '', PurePath(root)
+    for depth, part in enumerate(('', *PurePath(target).relative_to(root).parts)):
+        if depth:
+            path /= part
+        key = f'{root}|{path}'
+        trail.append(dict(id=key, parent=parent, name=path.name if depth else names[root]['name'], path=str(path), count=0, depth=depth, kind='folder'))
+        parent = key
+    return trail
+
+
 def build_index(snapshot, watched_folders, connect):
     """디스크와 자막 본문을 읽지 않는다. 각 존재 검사는 인덱스에서 첫 행만 찾는다."""
     with connect() as db:
@@ -273,20 +365,22 @@ def build_index(snapshot, watched_folders, connect):
                     if depth:
                         path /= parts[depth - 1]
                     key = f'{root}|{path}'
-                    nodes[key] = dict(id=key, parent=parent, name=path.name or str(path), path=str(path), count=0, depth=depth)
+                    nodes[key] = dict(id=key, parent=parent, name=path.name or str(path), path=str(path), count=0, depth=depth, kind='folder')
                     members.setdefault(key, set()).add(video.id)
                     parent = key
-        for key, label, include in (('direct', '직접 추가', direct), ('missing', '파일 없음', video.missing)):
+        for key, include in (('direct', direct), ('missing', video.missing)):
             if include:
-                nodes[key] = dict(id=key, parent='', name=label, path=label, count=0, depth=0)
+                nodes[key] = dict(id=key, parent='', name=FOLDER_GROUPS[key], path=FOLDER_GROUPS[key], count=0, depth=0, kind=key)
                 members.setdefault(key, set()).add(video.id)
+    name_watched_folders([node for node in nodes.values() if node['kind'] == 'folder' and not node['parent']])
     children = {}
     for node in nodes.values():
         node['count'] = len(members[node['id']])
         children.setdefault(node['parent'], []).append(node)
     folders = []
     def visit(parent):
-        for node in sorted(children.get(parent, []), key=lambda n: (n['name'].casefold(), n['id'])):
+        # 직접 추가·파일 없음은 감시 폴더 사이에 섞지 않고 맨 아래에 둔다.
+        for node in sorted(children.get(parent, []), key=lambda n: (n['kind'] != 'folder', natural_title_key(n['name'].casefold()), n['id'])):
             folders.append(node)
             visit(node['id'])
     visit('')

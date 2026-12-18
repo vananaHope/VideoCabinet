@@ -3,7 +3,7 @@
 from types import MappingProxyType
 
 from . import web_library_data
-from .library_views import CHOICES, FILTER_DEFAULTS, LibraryViewOptions, default_options, LibraryFolder, LibraryChipRange, LibraryChip
+from .library_views import CHOICES, FILTER_DEFAULTS, FOLDER_PANEL_WIDTH, LibraryViewOptions, default_options, LibraryFolder, LibraryChipRange, LibraryChip
 from .web_contract_types import Argument, BridgeContract, Constant, TypeAlias
 
 MENU_ACTIONS = MappingProxyType({
@@ -33,6 +33,7 @@ LIBRARY = BridgeContract(name='library', interface='LibraryBridge', slots={
     Constant('libraryFilterDefaults', FILTER_DEFAULTS),
     # 첫 데이터가 오기 전 툴바를 같은 자리에 그릴 때 쓰는 기본 보기 조건(#260).
     Constant('libraryViewDefaults', default_options(), 'LibraryViewOptions'),
+    Constant('folderPanelWidth', FOLDER_PANEL_WIDTH),
 ), data_types=(web_library_data.TagData, web_library_data.TagUsageData, web_library_data.TagCandidatesData, web_library_data.VideoData,
                LibraryViewOptions, LibraryFolder, LibraryChipRange, LibraryChip,
                web_library_data.ExternalSubtitleTrackData, web_library_data.ExternalSubtitleFileData,

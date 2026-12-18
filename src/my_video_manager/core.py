@@ -48,7 +48,7 @@ from .statistics import StatisticsReader, VideoViewingStatistics, ViewingStatist
 from .statistics import StatisticsDashboard
 from .external_subtitles import ExternalSubtitleFile, ExternalSubtitleFileSummary
 from .resolution import ResolutionBackfill, ResolutionResult
-from .library_views import build_index, default_options, normalize_options
+from .library_views import build_index, default_options, normalize_options, upgrade_options
 from .thumbnails import ThumbnailBackfill
 from .seek_preview import PreviewFrame, SeekPreviews
 from .subtitle_delay import STEP as SUBTITLE_DELAY_STEP, SubtitleDelays
@@ -410,7 +410,7 @@ class AppCore:
 
     def library_view_options(self):
         try:
-            return normalize_options(self.settings.get('library.view', {}))
+            return normalize_options(upgrade_options(self.settings.get('library.view', {})))
         except (ValueError, TypeError):
             return default_options()
 
