@@ -3,17 +3,35 @@ import type { LibraryFolder } from "@/bridge-types"
 /** 고른 폴더가 없는 상태(영상 전체)의 폴더 ID. */
 export const ALL_VIDEOS = ""
 
+/** 격자의 카드 하나. 영상 카드는 영상 ID(수), 폴더 카드는 폴더 ID(문자열)다. */
+export type CardKey = number | string
+
+/** 격자에 놓이는 순서의 카드. 폴더 카드가 영상보다 앞이다. */
+export const cardKeys = (folderCards: readonly { id: string }[], ids: readonly number[]): readonly CardKey[] =>
+  folderCards.length ? [...folderCards.map(card => card.id), ...ids] : ids
+
+type Shown = { visibleIds: readonly number[]; folderCards: readonly { id: string }[] }
+type Selected = { selectedId: number | null; selectedFolder: string | null }
+/** 고른 카드. 고른 것은 영상 하나이거나 폴더 카드 하나다. */
+export const selectedCard = (view: Selected): CardKey | null => view.selectedFolder ?? view.selectedId
+/** 그 카드를 고른 상태. 영상을 고르면 폴더 카드 선택이 풀리고 그 반대도 같다. */
+export const withSelectedCard = (key: CardKey | null): Selected =>
+  typeof key === "string" ? { selectedId: null, selectedFolder: key } : { selectedId: key, selectedFolder: null }
+/** 그 카드가 이 결과에 있는가. */
+export const showsCard = (view: Shown, key: CardKey) =>
+  typeof key === "string" ? view.folderCards.some(card => card.id === key) : view.visibleIds.includes(key)
+
 /** 폴더 위치 줄과 뒤로·앞으로 기록의 한 칸. 그 폴더를 떠날 때 보던 자리와 고른 카드를 함께 적어 둔다. */
 export interface FolderStop {
   folder: string
   top: number
-  selectedId: number | null
+  selected: CardKey | null
   /** 고른 카드가 보이고 있었으면 그 줄 위쪽이 격자 위쪽에서 떨어져 있던 거리. 열 수가 달라져도 그 카드를 같은 높이에 되살린다. */
   offset: number | null
 }
 
 /** 그 폴더에 처음 들어설 때의 칸. 맨 위에서 시작하고 고른 카드는 코어가 정한다(첫 카드). */
-export const freshStop = (folder: string): FolderStop => ({ folder, top: 0, selectedId: null, offset: null })
+export const freshStop = (folder: string): FolderStop => ({ folder, top: 0, selected: null, offset: null })
 
 /** 뒤로·앞으로 기록. 앱을 끄면 지워진다. 검색어·필터는 담지 않는다. */
 export interface FolderHistory {

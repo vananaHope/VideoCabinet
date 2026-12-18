@@ -68,13 +68,25 @@ class LibraryBridge(QObject):
         self.page.selected_id = video_id
         return encode({'selectedId': video_id})
 
+    @LIBRARY.slot('selectFolder')
+    def selectFolder(self, folder_id):
+        # 폴더 카드를 고른다. 영상 선택과 같은 까닭(#266)으로 지금 결과의 카드인지가 아니라 라이브러리에 있는 폴더인지로 받는다.
+        if self.page.index is None or folder_id not in self.page.index.members:
+            return encode({'error': '현재 라이브러리에 없는 폴더입니다.'})
+        self.page.select_folder(folder_id)
+        return encode({'selectedFolder': folder_id})
+
     @LIBRARY.slot('clearSelection')
     def clearSelection(self):
-        # 기다리는 동안 이전 결과에서 고른 영상이 0개가 된 마지막 결과에 없으면 웹은 선택을 비운다. 코어도 따라 비운다.
+        # 기다리는 동안 이전 결과에서 고른 카드가 0개가 된 마지막 결과에 없으면 웹은 선택을 비운다. 코어도 따라 비운다.
         # 늦게 도착해도 그사이 결과에 든 선택은 지우지 않는다(#266).
-        if self.page.selected_id not in self.page.visible_ids:
-            self.page.selected_id = None
-        return encode({'selectedId': self.page.selected_id})
+        page = self.page
+        if page.selected_folder is not None:
+            if not any(card['id'] == page.selected_folder for card in page.folder_cards):
+                page.selected_id = None
+        elif page.selected_id not in page.visible_ids:
+            page.selected_id = None
+        return encode({'selectedId': page.selected_id, 'selectedFolder': page.selected_folder})
 
     @LIBRARY.slot('details')
     def details(self, video_id):
@@ -100,7 +112,11 @@ class LibraryBridge(QObject):
     @LIBRARY.slot('randomPlay')
     def randomPlay(self):
         # 범위는 페이지의 현재 결과다. 조건이 없으면 현재 결과가 곧 영상 전체다.
-        return self.random_play(lambda: {'video_ids': self.page.visible_video_ids()})
+        # 폴더 카드를 보이는 폴더 안에서는 "이 폴더"(하위 폴더의 영상까지)다. 화면에 폴더 카드만 있어도 고를 영상이 있다.
+        def scope():
+            video_ids, name = self.page.random_play_list()
+            return {'video_ids': video_ids, 'source_name': name}
+        return self.random_play(scope)
 
     @LIBRARY.slot('randomPlayAll')
     def randomPlayAll(self):
@@ -135,6 +151,7 @@ class LibraryBridge(QObject):
         try:
             from .random_continuous_play import RandomPlayScope
             selected_scope = scope()
+            source_name = selected_scope.pop('source_name', '현재 결과')
             video_id = self.page.core.pick_random_video(**selected_scope)
             if 'tag_ids' in selected_scope:
                 random_scope = RandomPlayScope("tags", tag_ids=tuple(selected_scope['tag_ids']))
@@ -148,7 +165,7 @@ class LibraryBridge(QObject):
             return encode({'videoId': None, 'message': NO_CANDIDATE_MESSAGE})
         self.busy = True
         self.page.selected_id = video_id
-        QTimer.singleShot(0, lambda: self.perform(action, video_id, random_scope=random_scope))
+        QTimer.singleShot(0, lambda: self.perform(action, video_id, random_scope=random_scope, source_name=source_name))
         return encode({'videoId': video_id})
 
     @LIBRARY.slot('highlights')
@@ -206,7 +223,7 @@ class LibraryBridge(QObject):
             if not edit and page.is_active():
                 page.focus_content()
 
-    def perform(self, action, video_id, *, random_scope=None):
+    def perform(self, action, video_id, *, random_scope=None, source_name='현재 결과'):
         page = self.page
         try:
             page.selected_id = video_id
@@ -214,7 +231,7 @@ class LibraryBridge(QObject):
                 if random_scope is None:
                     page.window.play(video_id)
                 else:
-                    page.window.play(video_id, random_scope=random_scope)
+                    page.window.play(video_id, random_scope=random_scope, source_name=source_name)
             elif action == 'play_all':
                 page.window.play_random_video(video_id)
             else:

@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react"
 import { ArrowLeft, ArrowRight, ArrowUp, ChevronRight, Ellipsis } from "lucide-react"
 import { cva } from "class-variance-authority"
 import { Button } from "@/components/ui/button"
+import { Switch } from "@/components/ui/switch"
 import { selectableItem } from "@/components/ui/selectable-item"
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu"
 import type { LibraryFolder } from "@/bridge-types"
@@ -26,7 +27,7 @@ const root: Crumb = { id: ALL_VIDEOS, name: "영상 전체", path: "영상 전�
  * 폴더 위치 줄. 지금 보는 폴더까지의 길과 뒤로·앞으로·상위 폴더 단추다. 폴더 패널을 닫아도, 폴더를 고르지 않아도 같은 높이로 남는다.
  * 길이 길면 앞쪽 폴더부터 "…" 메뉴로 접고 마지막 폴더는 늘 보인다. 마지막 폴더 이름만으로도 넘치면 그 이름을 줄여 쓴다.
  */
-export function FolderLocation({ trail, disabled, canBack, canForward, onBack, onForward, onNavigate }: {
+export function FolderLocation({ trail, disabled, canBack, canForward, onBack, onForward, onNavigate, subfolders = null, onSubfolders, onClearQuery }: {
   /** 맨 위 폴더부터 고른 폴더까지의 길. 비어 있으면 영상 전체다. */
   trail: readonly Crumb[]
   disabled?: boolean
@@ -35,6 +36,13 @@ export function FolderLocation({ trail, disabled, canBack, canForward, onBack, o
   onBack: () => void
   onForward: () => void
   onNavigate: (id: string) => void
+  /**
+   * "하위 폴더 포함". 하위 폴더가 있을 수 있는 폴더에서만 보인다(영상 전체와 직접 추가·파일 없음에서는 null).
+   * included는 기억해 둔 켜고 끄기 값이다. searching이면 검색어가 있어 하위 폴더까지 찾는 중이라, 켜진 채 잠기고 기억해 둔 값은 바뀌지 않는다.
+   */
+  subfolders?: { included: boolean; searching: boolean } | null
+  onSubfolders?: (included: boolean) => void
+  onClearQuery?: () => void
 }) {
   const crumbs = [root, ...trail]
   const key = crumbs.map(crumb => crumb.id).join("\n")
@@ -44,6 +52,7 @@ export function FolderLocation({ trail, disabled, canBack, canForward, onBack, o
   const list = useRef<HTMLOListElement>(null)
   const current = useRef<HTMLSpanElement>(null)
   const picked = useRef(false)
+  const toggle = useRef<HTMLButtonElement>(null)
   // 누른 단추가 사라지거나(위쪽 폴더 이름, "…" 메뉴) 더 갈 곳이 없어 꺼지면 초점이 페이지 밖으로 떨어진다.
   // 그때는 지금 폴더 이름으로 옮겨 Tab 자리와 이 줄의 키(Alt+←·→·↑)가 이어지게 한다.
   const holdFocus = () => current.current?.focus({ preventScroll: true })
@@ -99,5 +108,17 @@ export function FolderLocation({ trail, disabled, canBack, canForward, onBack, o
         <span ref={current} tabIndex={-1} aria-current="location" title={last.path} className="min-w-0 truncate rounded-sm text-label-strong">{last.name}</span>
       </li>
     </ol>
+    {/* 켜면 하위 폴더의 영상까지 한데, 끄면 하위 폴더는 폴더 카드로 보인다. 잠긴 동안에도 초점은 받을 수 있게 aria-disabled로 잠근다. */}
+    {subfolders && <div className="flex shrink-0 items-center gap-2 pl-2">
+      {subfolders.searching && <>
+        <span className="text-label text-muted-foreground">하위 폴더까지 찾는 중</span>
+        {/* 누르면 이 단추가 사라지므로 초점을 풀린 "하위 폴더 포함"으로 옮긴다. */}
+        <Button size="xs" variant="ghost" disabled={disabled} onClick={() => { toggle.current?.focus({ preventScroll: true }); onClearQuery?.() }}>검색어 지우기</Button>
+      </>}
+      <Switch ref={toggle} id="library-include-subfolders" checked={subfolders.searching || subfolders.included} disabled={disabled} aria-disabled={subfolders.searching || undefined}
+        title={subfolders.searching ? "검색어가 있는 동안에는 하위 폴더까지 찾습니다" : undefined}
+        onCheckedChange={included => { if (!subfolders.searching) onSubfolders?.(included) }} />
+      <label htmlFor="library-include-subfolders" className="text-label whitespace-nowrap">하위 폴더 포함</label>
+    </div>}
   </nav>
 }

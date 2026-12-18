@@ -426,6 +426,14 @@ class AppCore:
     def library_view_ids(self, options, *, index=None):
         return (index if index is not None else self.library_view_index()).select(options, self._clock())
 
+    def library_view(self, options, *, index=None):
+        """격자에 보일 영상 ID와 그 앞에 놓일 폴더 카드."""
+        return (index if index is not None else self.library_view_index()).view(options, self._clock())
+
+    def library_folder_scope(self, options, *, index=None):
+        """고른 폴더와 그 하위 폴더의 영상 가운데 조건에 맞는 것(지금 정렬 순서). 무작위 재생 "이 폴더에서"의 범위다."""
+        return (index if index is not None else self.library_view_index()).folder_scope(options, self._clock())
+
     def prepare_subtitle_support(self, *, cancellation=None, progress=None, preparation=None):
         """작업자 스레드용 자막 준비 API. progress 콜백은 예외를 던지지 않아야 한다."""
         from .cuda_runtime import SubtitlePreparation

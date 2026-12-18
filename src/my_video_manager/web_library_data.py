@@ -9,7 +9,7 @@ from .web_external_subtitle_data import subtitle_file_data
 from .translation_kind import translation_task
 from .core import CommandType
 from .key_display import display_keys
-from .library_views import LibraryViewOptions, LibraryFolder, LibraryChip, matches_title_tags
+from .library_views import LibraryViewOptions, LibraryFolder, LibraryFolderCard, LibraryChip, matches_title_tags
 
 
 class TagData(TypedDict):
@@ -105,7 +105,11 @@ class LibraryData(GenerationData):
     videoCount: int
     tags: list[TagUsageData]
     visibleIds: list[int]
+    # 격자에서 영상 앞에 놓이는 폴더 카드. 영상 목록과 같은 응답에 담아, 새 폴더의 카드와 옛 폴더의 영상이 섞여 보이지 않게 한다.
+    folderCards: list[LibraryFolderCard]
+    # 고른 것은 영상 하나이거나 폴더 카드 하나다. 폴더 카드를 골랐으면 selectedId는 없고 selectedFolder가 그 폴더 ID다.
     selectedId: int | None
+    selectedFolder: str | None
     preserveSelection: bool
     scanning: bool
     options: LibraryViewOptions

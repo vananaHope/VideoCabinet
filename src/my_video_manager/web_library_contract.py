@@ -3,7 +3,8 @@
 from types import MappingProxyType
 
 from . import web_library_data
-from .library_views import CHOICES, FILTER_DEFAULTS, FOLDER_PANEL_WIDTH, LibraryViewOptions, default_options, LibraryFolder, LibraryChipRange, LibraryChip
+from .library_views import (CHOICES, FILTER_DEFAULTS, FOLDER_GROUPS, FOLDER_PANEL_WIDTH, LibraryViewOptions, default_options,
+                            LibraryFolder, LibraryFolderCard, LibraryChipRange, LibraryChip)
 from .web_contract_types import Argument, BridgeContract, Constant, TypeAlias
 
 MENU_ACTIONS = MappingProxyType({
@@ -17,7 +18,7 @@ LIBRARY = BridgeContract(name='library', interface='LibraryBridge', slots={
     'ready': (), 'snapshot': (), 'videos': (Argument('ids', str, 'string'),),
     'filter': (Argument('query', str, 'string'), Argument('tag', int, 'number')),
     'view': (Argument('options', str, 'string'),),
-    'select': (Argument('id', int, 'number'),), 'clearSelection': (), 'details': (Argument('id', int, 'number'),),
+    'select': (Argument('id', int, 'number'),), 'selectFolder': (Argument('folder', str, 'string'),), 'clearSelection': (), 'details': (Argument('id', int, 'number'),),
     'action': (Argument('name', str, 'Action'), Argument('id', int, 'number')),
     'highlights': (Argument('videoId', int, 'number'),),
     'playHighlight': (Argument('videoId', int, 'number'), Argument('highlightId', int, 'number')),
@@ -34,8 +35,10 @@ LIBRARY = BridgeContract(name='library', interface='LibraryBridge', slots={
     # 첫 데이터가 오기 전 툴바를 같은 자리에 그릴 때 쓰는 기본 보기 조건(#260).
     Constant('libraryViewDefaults', default_options(), 'LibraryViewOptions'),
     Constant('folderPanelWidth', FOLDER_PANEL_WIDTH),
+    # 위치로 만든 폴더가 아닌 묶음(폴더 ID → 이름). 하위 폴더가 없어 폴더 카드와 "하위 폴더 포함"이 없다.
+    Constant('folderGroups', FOLDER_GROUPS),
 ), data_types=(web_library_data.TagData, web_library_data.TagUsageData, web_library_data.TagCandidatesData, web_library_data.VideoData,
-               LibraryViewOptions, LibraryFolder, LibraryChipRange, LibraryChip,
+               LibraryViewOptions, LibraryFolder, LibraryFolderCard, LibraryChipRange, LibraryChip,
                web_library_data.ExternalSubtitleTrackData, web_library_data.ExternalSubtitleFileData,
                web_library_data.DetailsData, web_library_data.HighlightData, web_library_data.LibraryKeyBindingsData,
                web_library_data.LibraryData, web_library_data.LibraryVideosData, web_library_data.LibraryEntryData))

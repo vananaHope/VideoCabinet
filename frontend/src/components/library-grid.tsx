@@ -1,13 +1,15 @@
 import { cva } from "class-variance-authority"
 import { useVirtualizer } from "@tanstack/react-virtual"
-import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactNode, type RefObject } from "react"
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactNode, type RefObject } from "react"
 import { flushSync } from "react-dom"
 import { VideoCard, VideoCardPlaceholder } from "@/components/video-card"
+import { FolderCard } from "@/components/folder-card"
 import { VideoMenu } from "@/components/video-menu"
 import { EmptyState } from "@/components/page-parts"
-import type { VideoData } from "@/bridge-types"
+import type { LibraryFolderCard, VideoData } from "@/bridge-types"
 import type { Action } from "@/bridge"
 import { menuKeyRow, type KeyGuideRow } from "@/lib/key-guide"
+import { cardKeys, type CardKey } from "@/lib/library-folders"
 
 export function openKeyboardMenu(event: KeyboardEvent, element: HTMLElement | null) {
   if (event.key !== "ContextMenu" && !(event.key === "F10" && event.shiftKey)) return false
@@ -21,8 +23,8 @@ export function openKeyboardMenu(event: KeyboardEvent, element: HTMLElement | nu
 
 // 아래 keyDown과 같은 키. 키 안내 '지금 화면'에 보인다.
 export const gridKeyRows: readonly KeyGuideRow[] = [
-  { keys: ["← → ↑ ↓"], label: "영상 선택" },
-  { keys: ["Enter"], label: "선택한 영상 재생 (더블클릭과 같음)" },
+  { keys: ["← → ↑ ↓"], label: "영상·폴더 카드 선택" },
+  { keys: ["Enter"], label: "선택한 영상 재생, 선택한 폴더 카드로 들어가기 (더블클릭과 같음)" },
   menuKeyRow,
 ]
 
@@ -43,9 +45,9 @@ type Dimensions = { columns: number; rowHeight: number; visibleRows: number }
  * 보던 자리. 기준 카드마다 그 줄 위쪽이 격자 보기 영역 위쪽에서 얼마나 떨어져 있었는지와 그때의 스크롤.
  * 보이던 선택 카드가 먼저이고, 그 카드가 결과에서 빠지면 보이던 다른 카드를 왼쪽 위부터 차례로 쓴다.
  */
-type Place = { cards: { id: number; offset: number }[]; top: number }
+type Place = { cards: { id: CardKey; offset: number }[]; top: number }
 
-function placeOf(ids: readonly number[], selectedId: number | null, { columns, rowHeight }: Dimensions, top: number, height: number): Place | null {
+function placeOf(ids: readonly CardKey[], selectedId: CardKey | null, { columns, rowHeight }: Dimensions, top: number, height: number): Place | null {
   if (!ids.length) return null
   const rowTop = (index: number) => Math.floor(index / columns) * rowHeight
   const card = (index: number) => ({ id: ids[index], offset: rowTop(index) - top })
@@ -58,13 +60,13 @@ function placeOf(ids: readonly number[], selectedId: number | null, { columns, r
 }
 
 /** 뒤로·앞으로에서 되살릴 자리. anchor의 카드가 결과에 있으면 그 카드의 줄을 그 높이(offset)에 두고, 없으면 top으로 간다. */
-export type ScrollRequest = { top: number; anchor?: { id: number; offset: number } | null }
+export type ScrollRequest = { top: number; anchor?: { id: CardKey; offset: number } | null }
 
 /**
  * 고른 카드가 격자에 (일부라도) 보이면 그 줄 위쪽이 격자 스크롤 위쪽에서 떨어진 거리, 아니면 null.
  * 열 수와 줄 높이는 격자가 자기 요소에 적어 둔 값(aria-colcount, --grid-row-height)을 읽는다.
  */
-export function shownCardOffset(grid: HTMLElement | null, ids: readonly number[], selectedId: number | null) {
+export function shownCardOffset(grid: HTMLElement | null, ids: readonly CardKey[], selectedId: CardKey | null) {
   const index = selectedId === null ? -1 : ids.indexOf(selectedId)
   if (!grid || index < 0) return null
   const columns = Number(grid.getAttribute("aria-colcount")) || 1
@@ -74,15 +76,25 @@ export function shownCardOffset(grid: HTMLElement | null, ids: readonly number[]
   return offset + rowHeight > 0 && offset < grid.clientHeight ? offset : null
 }
 
-export function LibraryGrid({ cardSize, ids, cards, selectedId, scanning, total, onSelect, onAction, onRange, layoutPaused, revealRequest = 0, load = "ready", keepPlace = false, scrollRequest = null, emptyAction }: {
-  /** 결과가 없을 때 빈 상태에 보일 다음 동작 단추. */
+const noFolders: readonly LibraryFolderCard[] = []
+/** 격자 칸의 요소 ID. 폴더 ID에는 위치 글자가 들어 있어 폴더 카드는 놓인 순서로 부른다. */
+const cardId = (key: CardKey, index: number) => typeof key === "string" ? `folder-card-${index}` : `video-${key}`
+
+export function LibraryGrid({ cardSize, ids: videoIds, folders = noFolders, cards, selectedId: selectedVideo, selectedFolder = null, scanning, total, onSelect, onEnter, onAction, onRange, layoutPaused, revealRequest = 0, load = "ready", keepPlace = false, scrollRequest = null, emptyAction }: {
+  /** 영상도 폴더 카드도 없을 때 빈 상태에 보일 다음 동작 단추. */
   emptyAction?: ReactNode
-  /** 결과의 영상 ID 순서. 줄 수와 스크롤 높이는 이것으로 정한다. */
+  /** 결과의 영상 ID 순서. 폴더 카드 뒤에 놓인다. 줄 수와 스크롤 높이는 폴더 카드와 영상을 합쳐 정한다. */
   ids: readonly number[];
+  /** 영상 앞에 놓이는 폴더 카드. 영상 카드와 같은 크기라 같은 줄·같은 방향키 이동을 쓴다. */
+  folders?: readonly LibraryFolderCard[];
+  /** 고른 폴더 카드의 폴더 ID. 있으면 고른 영상은 없다. */
+  selectedFolder?: string | null;
+  /** 폴더 카드를 더블클릭하거나 고른 채 Enter를 눌렀다. */
+  onEnter?: (folder: string) => void;
   /** 받은 카드. 결과에 들었지만 아직 받지 못한 영상은 같은 크기의 자리 표시로 그리고, 고르고 이동할 수 있다(#267). */
   cards: ReadonlyMap<number, VideoData>;
   cardSize: string; selectedId: number | null; scanning: boolean; total: number;
-  onSelect: (id: number) => void; onAction: (action: Action, id: number) => void;
+  onSelect: (key: CardKey) => void; onAction: (action: Action, id: number) => void;
   /** 그린 줄(보이는 줄과 위아래 여유 줄)의 영상 ID. 그 칸의 카드를 먼저 받는 데 쓴다. */
   onRange?: (ids: readonly number[]) => void;
   layoutPaused: RefObject<boolean>;
@@ -96,6 +108,9 @@ export function LibraryGrid({ cardSize, ids, cards, selectedId, scanning, total,
   scrollRequest?: ScrollRequest | null;
 }) {
   const loading = load === "pending"
+  // 격자의 칸은 폴더 카드와 영상을 한 줄로 이은 것이다. 보던 자리 지키기와 방향키 이동은 이 줄로 한다.
+  const ids = useMemo(() => cardKeys(folders, videoIds), [folders, videoIds])
+  const selectedId: CardKey | null = selectedFolder ?? selectedVideo
   const scroll = useRef<HTMLDivElement>(null)
   const [dimensions, setDimensions] = useState<Dimensions>({ columns: 2, rowHeight: 256, visibleRows: 1 })
   // 그린 결과와 마지막 스크롤 위치. 목록이 줄어 브라우저가 스크롤을 깎기 전의 위치로 보던 자리를 찾는다.
@@ -175,7 +190,8 @@ export function LibraryGrid({ cardSize, ids, cards, selectedId, scanning, total,
   const rows = virtual.getVirtualItems()
   const rangeStart = rows.length ? rows[0].index * columns : 0
   const rangeEnd = rows.length ? (rows[rows.length - 1].index + 1) * columns : 0
-  useEffect(() => { if (load === "ready") onRange?.(ids.slice(rangeStart, rangeEnd)) }, [ids, rangeStart, rangeEnd, load, onRange])
+  // 카드 정보는 영상 칸만 받는다. 폴더 카드는 결과와 함께 온다.
+  useEffect(() => { if (load === "ready") onRange?.(ids.slice(rangeStart, rangeEnd).filter((key): key is number => typeof key === "number")) }, [ids, rangeStart, rangeEnd, load, onRange])
 
   const revealed = useRef(revealRequest)
   useEffect(() => {
@@ -186,8 +202,8 @@ export function LibraryGrid({ cardSize, ids, cards, selectedId, scanning, total,
 
   function keyDown(event: KeyboardEvent<HTMLDivElement>) {
     if ((event.target as HTMLElement).closest('[role="menu"]') || event.nativeEvent.isComposing) return
-    const element = document.getElementById(`video-${selectedId}`)
-    if (openKeyboardMenu(event, element)) return
+    // 폴더 카드에는 아직 메뉴가 없다. 메뉴 키는 받되 아무것도 열지 않는다.
+    if (openKeyboardMenu(event, typeof selectedId === "number" ? document.getElementById(`video-${selectedId}`) : null)) return
     if (event.ctrlKey || event.altKey || event.metaKey || event.shiftKey) return
     const offsets: Record<string, number> = { ArrowLeft: -1, ArrowRight: 1, ArrowUp: -columns, ArrowDown: columns }
     if (event.key in offsets && ids.length) {
@@ -197,11 +213,14 @@ export function LibraryGrid({ cardSize, ids, cards, selectedId, scanning, total,
       virtual.scrollToIndex(Math.floor(index / columns), { align: "auto" })
     } else if (event.key === "Enter" && selectedId !== null) {
       event.preventDefault()
-      if (!event.repeat) onAction("play", selectedId)
+      // 누르고 있는 동안의 반복은 무시해 재생은 한 번, 폴더는 한 번에 한 단계만 들어간다.
+      if (event.repeat) return
+      if (typeof selectedId === "string") onEnter?.(selectedId)
+      else onAction("play", selectedId)
     }
   }
 
-  return <div ref={scroll} id="library-grid" role="grid" aria-label="라이브러리 영상 격자" aria-rowcount={Math.ceil(ids.length / columns)} aria-colcount={columns} aria-activedescendant={selectedId === null ? undefined : `video-${selectedId}`} aria-busy={loading} tabIndex={0} onKeyDown={keyDown} onScroll={event => { shown.current.top = event.currentTarget.scrollTop }} className={gridVariants({ cardSize: cardSize as "small" | "medium" | "large", loading })}>
+  return <div ref={scroll} id="library-grid" role="grid" aria-label="라이브러리 영상 격자" aria-rowcount={Math.ceil(ids.length / columns)} aria-colcount={columns} aria-activedescendant={selectedId === null || (typeof selectedId === "string" && selectedIndex < 0) ? undefined : cardId(selectedId, selectedIndex)} aria-busy={loading} tabIndex={0} onKeyDown={keyDown} onScroll={event => { shown.current.top = event.currentTarget.scrollTop }} className={gridVariants({ cardSize: cardSize as "small" | "medium" | "large", loading })}>
     {loading ? <div aria-hidden="true" className="virtual-canvas" style={{ "--virtual-height": `${visibleRows * rowHeight}px` } as CSSProperties}>
       {Array.from({ length: visibleRows }, (_, row) => <div key={row} className="virtual-row gap-3 pb-3" style={{ "--virtual-top": `${row * rowHeight}px`, "--virtual-columns": columns } as CSSProperties}>
         {Array.from({ length: columns }, (_, column) => <VideoCardPlaceholder key={column} />)}
@@ -213,8 +232,14 @@ export function LibraryGrid({ cardSize, ids, cards, selectedId, scanning, total,
     : <div className="virtual-canvas" style={{ "--virtual-height": `${Math.ceil(ids.length / columns) * rowHeight}px` } as CSSProperties}>
       {rows.map(row => <div key={row.key} role="row" aria-rowindex={row.index + 1} className="virtual-row gap-3 pb-3" style={{ "--virtual-top": `${row.start}px`, "--virtual-columns": columns } as CSSProperties}>
         {ids.slice(row.index * columns, (row.index + 1) * columns).map((id, index) => {
-          const video = cards.get(id)
           const choose = () => { onSelect(id); scroll.current?.focus({ preventScroll: true }) }
+          if (typeof id === "string") {
+            // 폴더 카드는 늘 영상보다 앞이라 칸의 순번이 곧 폴더 카드 목록의 순번이다.
+            const position = row.index * columns + index
+            return <FolderCard key={`folder:${id}`} id={cardId(id, position)} data-folder={id} folder={folders[position]} variant={selectedId === id ? "selected" : "default"} role="gridcell" aria-colindex={index + 1} aria-selected={selectedId === id} tabIndex={-1}
+              onClick={choose} onDoubleClick={() => onEnter?.(id)} onContextMenu={() => onSelect(id)} />
+          }
+          const video = cards.get(id)
           return video ? <VideoMenu key={id} id={id} scanning={scanning} onAction={onAction}>
             <VideoCard id={`video-${id}`} video={video} cardSize={cardSize} variant={selectedId === id ? "selected" : "default"} role="gridcell" aria-colindex={index + 1} aria-selected={selectedId === id} tabIndex={-1}
               onClick={choose} onDoubleClick={() => onAction("play", id)} onContextMenu={() => onSelect(id)} />

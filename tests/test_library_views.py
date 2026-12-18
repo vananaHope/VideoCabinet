@@ -97,7 +97,11 @@ def test_folder_counts_descendants_copies_direct_and_missing_without_disk_io(lib
     index = core.library_view_index()
     node = next(n for n in index.folders if n['path'] == str(root))
     assert node['count'] == 2
-    assert core.library_view_ids({**default_options(), 'folder': node['id']}, index=index) == [a.id, b.id]
+    assert core.library_view_ids({**default_options(), 'folder': node['id'], 'include_subfolders': True}, index=index) == [a.id, b.id]
+    # "하위 폴더 포함"이 꺼져 있으면 폴더에 바로 든 영상만 보이고, 하위 폴더는 폴더 카드로 나온다.
+    shown, cards = core.library_view({**default_options(), 'folder': node['id']}, index=index)
+    assert shown == [b.id]
+    assert [(card['name'], card['count'], card['folders']) for card in cards] == [('긴 이름', 1, 1)]
     assert len([n for n in index.folders if n['path'] == str(nested)]) == 2
     assert index.members['direct'] == {a.id, b.id}
     assert index.members['missing'] == {c.id}
@@ -407,3 +411,104 @@ def test_modified_date_chip_resets_condition_and_is_in_filter_defaults(dated_lib
     chip, = filter_chips(custom, {})
     assert chip['label'] == '수정한 날짜' and chip['range'] == {'start': '2026-10-01', 'end': None}
     assert chip['reset']['modified_preset'] == chip['reset']['modified_from'] == ''
+
+
+@pytest.fixture
+def tree(library, tmp_path):
+    """감시 폴더 root 아래: top.mp4, 시즌/s1.mp4, 시즌/특전/extra.mp4, 빈 줄기/잎/leaf.mp4. 반환은 (core, 경로→폴더 ID, 이름→영상 ID)."""
+    core = library
+    root = tmp_path / 'root'
+    files = {'top': root / 'top.mp4', 's1': root / '시즌' / 's1.mp4', 'extra': root / '시즌' / '특전' / 'extra.mp4',
+             'leaf': root / '빈 줄기' / '잎' / 'leaf.mp4'}
+    for name, path in files.items():
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(name.encode())
+    core.add_watched_folder(root)
+    core.scan()
+    index = core.library_view_index()
+    folders = {Path(node['path']).relative_to(root).as_posix(): node['id'] for node in index.folders if node['kind'] == 'folder'}
+    videos = {video.locations[0].path.stem: video.id for video in core.videos() if video.locations[0].path.stem in files}
+    return core, folders, videos
+
+
+def view(core, **changes):
+    shown, cards = core.library_view({**default_options(), **changes})
+    return shown, [(card['name'], card['count'], card['folders']) for card in cards]
+
+
+def test_folder_shows_only_its_own_videos_with_subfolders_as_cards_in_panel_order(tree):
+    core, folders, videos = tree
+    # 하위 폴더는 폴더 패널과 같은 순서의 폴더 카드로, 영상은 그 폴더에 바로 든 것만. 수는 하위 폴더까지 합친 것이다.
+    assert view(core, folder=folders['.']) == ([videos['top']], [('빈 줄기', 1, 1), ('시즌', 2, 1)])
+    assert view(core, folder=folders['시즌']) == ([videos['s1']], [('특전', 1, 0)])
+    # 영상이 바로 든 게 없는 폴더는 폴더 카드만 보인다.
+    assert view(core, folder=folders['빈 줄기']) == ([], [('잎', 1, 0)])
+    assert view(core, folder=folders['시즌/특전']) == ([videos['extra']], [])
+
+
+def test_include_subfolders_and_query_replace_folder_cards_with_descendant_videos(tree):
+    core, folders, videos = tree
+    everything = sorted(videos[name] for name in ('s1', 'extra'))
+    shown, cards = view(core, folder=folders['시즌'], include_subfolders=True)
+    assert (sorted(shown), cards) == (everything, [])
+    # 검색어가 있으면 "하위 폴더 포함"이 꺼져 있어도 하위 폴더의 영상까지 찾고 폴더 카드는 없다. 공백뿐인 검색어는 검색어가 아니다.
+    assert view(core, folder=folders['.'], query='extra') == ([videos['extra']], [])
+    assert view(core, folder=folders['.'], query='  ') == ([videos['top']], [('빈 줄기', 1, 1), ('시즌', 2, 1)])
+
+
+def test_filters_keep_folder_cards_and_count_only_matching_videos(tree):
+    core, folders, videos = tree
+    tag = core.add_video_tag(videos['extra'], '고름')
+    # 필터는 폴더 카드를 둔 채 거른다. 맞는 영상이 하위 어디에도 없는 폴더는 카드가 없고, 수는 맞는 영상만 센다.
+    assert view(core, folder=folders['.'], tags=[tag.id]) == ([], [('시즌', 1, 1)])
+    assert view(core, folder=folders['시즌'], tags=[tag.id]) == ([], [('특전', 1, 0)])
+    core.add_video_tag(videos['top'], '고름')
+    assert view(core, folder=folders['.'], tags=[tag.id]) == ([videos['top']], [('시즌', 1, 1)])
+
+
+def test_all_videos_and_groups_have_no_folder_cards(tree):
+    core, folders, videos = tree
+    # 영상 전체에는 감시 폴더 카드가 없고(모든 영상이 그대로), 직접 추가·파일 없음은 하위 폴더가 없는 묶음이다.
+    shown, cards = view(core)
+    assert (len(shown), cards) == (len(core.videos()), [])
+    shown, cards = view(core, folder='direct')
+    assert (len(shown), cards) == (3, [])
+
+
+def test_folder_card_shows_latest_added_date_of_everything_inside(tree):
+    core, folders, videos = tree
+    cards = core.library_view({**default_options(), 'folder': folders['.']})[1]
+    latest = max(video.registered_at for video in core.videos() if video.id in (videos['s1'], videos['extra']))
+    assert next(card for card in cards if card['name'] == '시즌')['added'] == latest.astimezone().date().isoformat()
+    assert all(card['id'] == folders[name] and Path(card['path']).name == name for card, name in zip(cards, ('빈 줄기', '시즌')))
+
+
+def test_folder_scope_covers_descendants_whatever_include_subfolders_says(tree):
+    core, folders, videos = tree
+    tag = core.add_video_tag(videos['extra'], '고름')
+    for include in (False, True):
+        options = {**default_options(), 'folder': folders['.'], 'include_subfolders': include}
+        assert sorted(core.library_folder_scope(options)) == sorted(videos.values())
+        assert core.library_folder_scope({**options, 'tags': [tag.id]}) == [videos['extra']]
+
+
+def test_video_in_two_folders_is_directly_in_each(tree, tmp_path):
+    core, folders, videos = tree
+    # 같은 영상의 복사본이 두 폴더에 있으면 두 폴더 모두에 바로 든 영상이다.
+    copy = tmp_path / 'root' / '시즌' / '특전' / 'top-copy.mp4'
+    copy.write_bytes(b'top')
+    core.scan()
+    assert videos['top'] in core.library_view({**default_options(), 'folder': folders['.']})[0]
+    assert videos['top'] in core.library_view({**default_options(), 'folder': folders['시즌/특전']})[0]
+    assert videos['top'] not in core.library_view({**default_options(), 'folder': folders['시즌']})[0]
+    assert view(core, folder=folders['.'])[1] == [('빈 줄기', 1, 1), ('시즌', 3, 1)]
+
+
+def test_include_subfolders_is_saved_and_is_not_a_filter(library):
+    core = library
+    assert default_options()['include_subfolders'] is False and 'include_subfolders' not in FILTER_DEFAULTS
+    saved = core.save_library_view_options({**default_options(), 'include_subfolders': True})
+    assert saved['include_subfolders'] is True and core.library_view_options()['include_subfolders'] is True
+    assert filter_chips(saved, {}) == []
+    with pytest.raises(ValueError):
+        normalize_options({**default_options(), 'include_subfolders': 'yes'})
