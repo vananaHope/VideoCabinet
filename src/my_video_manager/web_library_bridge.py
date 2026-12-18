@@ -83,7 +83,7 @@ class LibraryBridge(QObject):
         page = self.page
         if page.selected_folder is not None:
             if not any(card['id'] == page.selected_folder for card in page.folder_cards):
-                page.selected_id = None
+                page.selected_id = page.selected_folder = None
         elif page.selected_id not in page.visible_ids:
             page.selected_id = None
         return encode({'selectedId': page.selected_id, 'selectedFolder': page.selected_folder})

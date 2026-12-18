@@ -105,6 +105,16 @@ def test_clear_selection_clears_a_selection_outside_the_result(bridge):
     assert json.loads(bridge.clearSelection()) == {'selectedId': None, 'selectedFolder': None}
 
 
+def test_clear_selection_keeps_a_shown_folder_card_and_clears_one_that_left(bridge):
+    bridge, page, app = bridge
+    # 폴더 카드를 골랐으면 영상이 아니라 폴더 카드가 지금 결과에 있는지로 가린다.
+    page.selected_id, page.selected_folder, page.folder_cards = None, 'root|안쪽', [{'id': 'root|안쪽'}]
+    assert json.loads(bridge.clearSelection()) == {'selectedId': None, 'selectedFolder': 'root|안쪽'}
+    page.folder_cards = []
+    assert json.loads(bridge.clearSelection()) == {'selectedId': None, 'selectedFolder': None}
+    assert (page.selected_id, page.selected_folder) == (None, None)
+
+
 def test_details_include_external_tracks_partial_success_and_failure(bridge, monkeypatch):
     bridge, page, app = bridge
     core = page.core

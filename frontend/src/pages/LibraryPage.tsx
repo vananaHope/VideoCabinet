@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent } from "react"
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent } from "react"
 import { cva } from "class-variance-authority"
 import { ArrowDownWideNarrow, ArrowUpNarrowWide, PanelLeftClose, PanelLeftOpen } from "lucide-react"
 import { Input } from "@/components/ui/input"
@@ -354,8 +354,9 @@ export default function LibraryPage() {
   const folderIds = useMemo(() => new Set(folders.map(folder => folder.id)), [folders])
   const backTarget = folderHistoryTarget(folderHistory, -1, folderIds, options.folder)
   const forwardTarget = folderHistoryTarget(folderHistory, 1, folderIds, options.folder)
-  const resultScope = useMemo(() => data?.visibleIds.join(",") ?? "", [data?.visibleIds])
   const folderCards = useMemo(() => data?.folderCards ?? [], [data?.folderCards])
+  // 폴더 카드만 있는 폴더끼리는 영상 결과가 똑같이 비어 있으므로 폴더 카드도 함께 본다.
+  const resultScope = useMemo(() => cardKeys(folderCards, data?.visibleIds ?? []).join(","), [folderCards, data?.visibleIds])
   const selectedFolderCard = data?.selectedFolder != null ? folderCards.find(card => card.id === data.selectedFolder) : undefined
 
   // 빈 상태의 다음 동작. 폴더 관리 탭으로 가거나(영상 0개), 걸린 조건을 모두 지운다(결과 0개).
@@ -392,12 +393,19 @@ export default function LibraryPage() {
     const restore = <View extends ShownView>(view: View): View => {
       if (!arrive) return view
       const id = arrive.selected
-      if (id === null || !showsCard(view, id)) {
-        const top = id === null ? arrive.top : 0
-        setScrollRequest({ top })
+      if (id === null) {
+        setScrollRequest({ top: arrive.top })
         // 맨 위에서 시작할 때 코어가 고른 카드가 첫 화면 밖이면(상위 폴더로 올라와 방금 있던 폴더의 카드를 골랐을 때) 그 카드까지 보이게 한다.
-        if (!top) setRevealRequest(n => n + 1)
+        if (!arrive.top) setRevealRequest(n => n + 1)
         return view
+      }
+      if (!showsCard(view, id)) {
+        // 기록해 둔 카드가 지금은 없다. 코어는 상위 폴더로 옮겨 올 때 방금 있던 폴더의 카드를 고르지만, 뒤로·앞으로는 첫 카드에서 다시 시작한다.
+        setScrollRequest({ top: 0 })
+        const first = cardKeys(view.folderCards, view.visibleIds)[0] ?? null
+        if (first === selectedCard(view)) return view
+        sendSelection(bridge, first).catch(showError)
+        return { ...view, ...withSelectedCard(first) }
       }
       setScrollRequest({ top: arrive.top, anchor: arrive.offset === null ? null : { id, offset: arrive.offset } })
       if (id === selectedCard(view)) return view
@@ -414,16 +422,23 @@ export default function LibraryPage() {
     }
     // 폴더가 그대로인데 폴더 카드 줄이 생기거나 사라지는 변경("하위 폴더 포함" 켜고 끄기, 검색어 지우기, 필터 바꾸기)은
     // 맨 위로 올리지 않고 보던 카드를 같은 세로 위치에 둔다(#263). 검색어를 넣어 폴더 카드가 사라질 때와 정렬은 지금처럼 맨 위에서 다시 본다.
+    // 칩의 X나 "모두 지우기"는 보기 조건 전체를 patch로 넘기므로, 넘긴 키가 아니라 실제로 값이 달라진 조건으로 가린다.
+    const changed = (Object.keys(next) as (keyof LibraryViewOptions)[]).filter(key => JSON.stringify(next[key]) !== JSON.stringify(previous[key]))
+    const hadFolderCards = (data?.folderCards.length ?? 0) > 0
+    const selectedBefore = data ? selectedCard(data) : null
+    const typedQuery = changed.includes("query") && next.query.trim() !== ""
     const keeps = (view: ShownView) => Object.keys(patch).every(key => LAYOUT_OPTIONS.includes(key))
-      || (next.folder === previous.folder && !Object.keys(patch).some(key => ORDER_OPTIONS.includes(key))
-        && ("include_subfolders" in patch || view.folderCards.length > 0))
+      || (next.folder === previous.folder && !changed.some(key => ORDER_OPTIONS.includes(key)) && !typedQuery
+        && (changed.includes("include_subfolders") || hadFolderCards || view.folderCards.length > 0))
     request<ShownView & Pick<LibraryData, "options" | "chips" | "generation">>(reply => bridge.view(JSON.stringify(next), reply)).then(result => {
       if (revision !== filterRevision.current) return
       folderSettled.current = true
       pendingArrive.current = null
       const pushed = settleView()
       if (pushed && pushed.generation > result.generation) { if (freshView(pushed)) showPushedView(land(pushed)) }
-      else if (freshView(result)) { optionsRef.current = result.options; const shown = land(result); setData(data => data && { ...data, ...shown }); setKeepPlace(!arrive && keeps(shown)) }
+      else if (freshView(result)) { optionsRef.current = result.options; const shown = land(result); setData(data => data && { ...data, ...shown }); const kept = !arrive && keeps(shown); setKeepPlace(kept)
+        // 자리를 지켰는데 고른 카드가 결과에서 빠져 다른 카드로 바뀌었으면("하위 폴더 포함"을 꺼서 고른 영상이 폴더 카드 안으로 들어갔을 때) 그 카드까지 보이게 한다.
+        if (kept && selectedCard(shown) !== selectedBefore) setRevealRequest(n => n + 1) }
       // 응답이 이미 보인 더 새 상태보다 오래돼 버려졌으면 기다리는 동안의 선택은 화면 그대로 코어에도 있다.
       pickedWhileWaiting.current = null
     }).catch(error => {
@@ -514,6 +529,14 @@ export default function LibraryPage() {
     event.preventDefault()
     travel(event.button === 3 ? backTarget : forwardTarget)
   }
+  // 초점을 가진 조작 요소가 화면에서 빠지면(폴더를 옮겨 "하위 폴더 포함"이 사라지거나 상세 패널이 영상과 폴더 사이에서 바뀔 때)
+  // 초점이 문서로 떨어져 Tab 자리와 방향키가 끊긴다. 그때는 격자로 옮긴다. 렌더할 때는 아직 화면을 바꾸기 전이라
+  // 이번에 사라질 요소가 초점을 갖고 있다(초점 이벤트는 창이 뒤에 있으면 오지 않아 쓰지 않는다).
+  const focused = document.activeElement?.closest('main[aria-label="라이브러리"]') ? document.activeElement : null
+  useLayoutEffect(() => {
+    if (!focused || focused.isConnected || document.activeElement !== document.body) return
+    if (page.current?.offsetParent != null) document.getElementById("library-grid")?.focus({ preventScroll: true })
+  })
   function resizeFolders(width: number, commit: boolean) {
     setDraggedWidth(commit ? null : width)
     if (commit && width !== optionsRef.current?.folder_panel_width) filter({ folder_panel_width: width })

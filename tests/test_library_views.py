@@ -24,6 +24,8 @@ def library(tmp_path):
         path.write_bytes(name.encode())
         core.add_file(path)
     now[0] = datetime(2026, 10, 15, 12, tzinfo=timezone.utc)
+    # 시계를 옮겨 가며 영상을 더하는 테스트가 쓴다.
+    core.now = now
     return core
 
 
@@ -415,15 +417,21 @@ def test_modified_date_chip_resets_condition_and_is_in_filter_defaults(dated_lib
 
 @pytest.fixture
 def tree(library, tmp_path):
-    """감시 폴더 root 아래: top.mp4, 시즌/s1.mp4, 시즌/특전/extra.mp4, 빈 줄기/잎/leaf.mp4. 반환은 (core, 경로→폴더 ID, 이름→영상 ID)."""
+    """감시 폴더 root 아래: top.mp4, 시즌/s1.mp4, 시즌/특전/extra.mp4, 빈 줄기/잎/leaf.mp4. 반환은 (core, 경로→폴더 ID, 이름→영상 ID).
+
+    extra만 사흘 뒤에 추가해, 가장 깊은 폴더의 영상이 가장 최근에 추가한 영상이다."""
     core = library
     root = tmp_path / 'root'
-    files = {'top': root / 'top.mp4', 's1': root / '시즌' / 's1.mp4', 'extra': root / '시즌' / '특전' / 'extra.mp4',
-             'leaf': root / '빈 줄기' / '잎' / 'leaf.mp4'}
+    files = {'top': root / 'top.mp4', 's1': root / '시즌' / 's1.mp4', 'leaf': root / '빈 줄기' / '잎' / 'leaf.mp4',
+             'extra': root / '시즌' / '특전' / 'extra.mp4'}
+    root.mkdir()
+    core.add_watched_folder(root)
     for name, path in files.items():
+        if name == 'extra':
+            core.scan()
+            core.now[0] += timedelta(days=3)
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(name.encode())
-    core.add_watched_folder(root)
     core.scan()
     index = core.library_view_index()
     folders = {Path(node['path']).relative_to(root).as_posix(): node['id'] for node in index.folders if node['kind'] == 'folder'}
@@ -473,22 +481,36 @@ def test_all_videos_and_groups_have_no_folder_cards(tree):
     assert (len(shown), cards) == (len(core.videos()), [])
     shown, cards = view(core, folder='direct')
     assert (len(shown), cards) == (3, [])
+    # 파일 없음도 든 영상 전부가 바로 든 영상이다. 감시 폴더 아래에 있던 영상이어도 폴더 카드로 나뉘지 않는다.
+    (Path(next(n['path'] for n in core.library_view_index().folders if n['id'] == folders['시즌'])) / 's1.mp4').unlink()
+    core.scan()
+    assert view(core, folder='missing') == ([videos['s1']], [])
 
 
 def test_folder_card_shows_latest_added_date_of_everything_inside(tree):
     core, folders, videos = tree
     cards = core.library_view({**default_options(), 'folder': folders['.']})[1]
-    latest = max(video.registered_at for video in core.videos() if video.id in (videos['s1'], videos['extra']))
-    assert next(card for card in cards if card['name'] == '시즌')['added'] == latest.astimezone().date().isoformat()
+    added = {video.id: video.registered_at.astimezone().date() for video in core.videos()}
+    # 시즌에 바로 든 s1보다 그 하위 폴더(특전)의 extra가 사흘 뒤에 추가됐다. 카드는 하위 폴더까지 본 가장 최근 날이다.
+    assert added[videos['extra']] == added[videos['s1']] + timedelta(days=3)
+    assert next(card for card in cards if card['name'] == '시즌')['added'] == added[videos['extra']].isoformat()
+    assert next(card for card in cards if card['name'] == '빈 줄기')['added'] == added[videos['leaf']].isoformat()
+    # 필터가 걸려 맞는 영상이 s1뿐이어도 날짜는 폴더에 든 영상 전체에서 본다(폴더의 사실이지 결과의 사실이 아니다).
+    core.add_video_tag(videos['s1'], '고름')
+    tagged = core.library_view({**default_options(), 'folder': folders['.'], 'tags': [core.tags()[0].id]})[1]
+    assert [(card['name'], card['count'], card['added']) for card in tagged] == [('시즌', 1, added[videos['extra']].isoformat())]
     assert all(card['id'] == folders[name] and Path(card['path']).name == name for card, name in zip(cards, ('빈 줄기', '시즌')))
 
 
 def test_folder_scope_covers_descendants_whatever_include_subfolders_says(tree):
     core, folders, videos = tree
     tag = core.add_video_tag(videos['extra'], '고름')
+    by_title = [videos[name] for name in ('extra', 'leaf', 's1', 'top')]
     for include in (False, True):
         options = {**default_options(), 'folder': folders['.'], 'include_subfolders': include}
-        assert sorted(core.library_folder_scope(options)) == sorted(videos.values())
+        # 묶음에는 순서가 없으므로 지금 정렬로 줄 세워 넘긴다(다음·이전 영상이 이 순서를 따른다).
+        assert core.library_folder_scope(options) == by_title
+        assert core.library_folder_scope({**options, 'descending': True}) == by_title[::-1]
         assert core.library_folder_scope({**options, 'tags': [tag.id]}) == [videos['extra']]
 
 

@@ -3,6 +3,7 @@
 폴더 안에서는 하위 폴더가 폴더 카드로 영상 앞에 놓이고 영상은 그 폴더에 바로 든 것만 보인다. 폴더 카드는 영상 카드와 같은 크기라
 방향키가 둘을 한 줄로 이어 옮겨 다니고, 더블클릭·Enter·상세 패널의 "들어가기"로 들어간다.
 """
+from datetime import datetime, timezone
 import json
 import os
 
@@ -12,9 +13,10 @@ from PySide6.QtCore import QPoint, Qt
 from PySide6.QtTest import QTest
 
 from qt_wait import wait_for
+from test_web_library_data import Media
 from test_web_library_loading import click, js
 from test_web_library_place import box, near, place, view
-from test_web_library_folders import GRID, crumbs, folder_id, library, open_window, root_name, wait_folder
+from test_web_library_folders import GRID, click_folder, crumbs, folder_id, library, open_window, root_name, wait_folder
 
 CARDS = """JSON.stringify([...document.querySelectorAll('#library-grid [role=gridcell]')].map(e => e.dataset.folder !== undefined ? ['폴더', ...e.innerText.split('\\n').slice(1)] : ['영상']))"""
 ACTIVE = f"{GRID}.getAttribute('aria-activedescendant')"
@@ -42,14 +44,57 @@ def key(window, key, modifier=Qt.KeyboardModifier.NoModifier):
     QTest.keyClick(view(window), key, modifier)
 
 
+def add_direct_videos(core, count=60, subtitles=False):
+    """애니에 바로 든 영상을 넉넉히 더해, 스크롤한 자리에서 폴더 카드 줄이 생기고 사라지게 한다. subtitles면 외부 자막도 함께 둔다."""
+    for index in range(count):
+        path = core.watched / '애니' / f'extra {index:03}.mkv'
+        path.write_bytes(f'extra {index}'.encode())
+        if subtitles:
+            path.with_suffix('.srt').write_text('1\n00:00:01,000 --> 00:00:02,000\nhello\n', encoding='utf-8')
+        core.add_file(path)
+    if subtitles:
+        # 시험용 Media는 무엇이든 영상으로 읽는다. 검사가 자막 파일까지 영상으로 등록하지 않게 한다.
+        read = Media.read
+        Media.read = lambda self, path: None if path.suffix == '.srt' else read(self, path)
+        try:
+            core.scan()
+        finally:
+            Media.read = read
+
+
+def scroll_to(window, video_id):
+    """그 영상의 줄이 격자 위쪽 가까이에 오게 내리고, 그때의 자리를 돌려준다."""
+    page = window.library_page
+    keys = [card['id'] for card in page.folder_cards] + list(page.visible_ids)
+    columns = int(js(window, f"Number({GRID}.getAttribute('aria-colcount'))"))
+    height = js(window, f"parseFloat({GRID}.style.getPropertyValue('--grid-row-height')) * parseFloat(getComputedStyle(document.documentElement).fontSize)")
+    js(window, f'{GRID}.scrollTop = {round(keys.index(video_id) // columns * height - 60)}; true')
+    wait_for(lambda: place(window, video_id)['shown'])
+    before = place(window, video_id)
+    assert before['top'] > 0
+    return before
+
+
+def pick(window, video_id):
+    page = window.library_page
+    page.bridge.select(video_id)
+    page.publish_library()
+    wait_for(lambda: js(window, ACTIVE) == f'video-{video_id}')
+
+
+def focus_is(window, selector):
+    return js(window, f"document.activeElement === document.querySelector({json.dumps(selector)})")
+
+
 def test_folder_shows_subfolder_cards_before_its_own_videos(open_window, library):
     anime, two, ten = folder_id(library, '애니'), folder_id(library, '애니', '2화'), folder_id(library, '애니', '10화')
     window = open_window(folder=anime)
     page = window.library_page
     wait_cards(window, 2, 2)
     # 하위 폴더는 폴더 패널과 같은 순서(숫자를 수로 읽음)의 폴더 카드로 영상 앞에 놓이고, 정보 칸 네 줄이 모두 차 있다.
-    assert cards(window) == [['폴더', '2화', '영상 3개', '하위 폴더 없음', '최근 추가 2026. 01. 01.'],
-                             ['폴더', '10화', '영상 3개', '하위 폴더 없음', '최근 추가 2026. 01. 01.'], ['영상'], ['영상']]
+    added = datetime(2026, 1, 1, tzinfo=timezone.utc).astimezone().strftime('최근 추가 %Y. %m. %d.')
+    assert cards(window) == [['폴더', '2화', '영상 3개', '하위 폴더 없음', added],
+                             ['폴더', '10화', '영상 3개', '하위 폴더 없음', added], ['영상'], ['영상']]
     # 영상은 이 폴더에 바로 든 것만이고, "표시 N개"는 영상만 센다.
     assert len(page.visible_ids) == 2 and '표시 2개' in js(window, "document.querySelector('[aria-label=\"라이브러리 등록·표시 개수\"]').innerText")
     # 폴더 카드는 영상 카드와 같은 크기다.
@@ -79,8 +124,8 @@ def test_folder_shows_subfolder_cards_before_its_own_videos(open_window, library
     json.loads(page.bridge.view(json.dumps({**page.options, 'folder': 'direct'})))
     page.publish_library()
     wait_folder(window, 'direct')
-    assert toggle(window) is None and len(page.visible_ids) == 4
-    assert ten in page.index.members
+    assert toggle(window) is None and len(page.visible_ids) == 4 and cards(window) == [['영상']] * 4
+    assert js(window, RANDOM_TITLE).startswith('무작위 재생 (현재 결과에서)')
 
 
 def test_arrow_keys_cross_folder_and_video_cards_and_enter_goes_in_one_level(open_window, library):
@@ -97,12 +142,10 @@ def test_arrow_keys_cross_folder_and_video_cards_and_enter_goes_in_one_level(ope
     wait_for(lambda: page.selected_folder == two)
     press('true')
     press('true')
-    QTest.qWait(200)
-    assert page.options['folder'] == anime and crumbs(window) == ['영상 전체', root_name(library), '애니']
-
-    # 방향키는 폴더 카드와 영상 카드를 한 줄로 이어 옮겨 다닌다.
+    # 방향키는 폴더 카드와 영상 카드를 한 줄로 이어 옮겨 다닌다. 반복 Enter가 2화로 들어갔다면 거기에는 폴더 카드가 없어 아래 선택이 오지 않는다.
     key(window, Qt.Key.Key_Right)
     wait_for(lambda: (page.selected_folder, js(window, ACTIVE)) == (ten, 'folder-card-1'))
+    assert page.options['folder'] == anime and crumbs(window) == ['영상 전체', root_name(library), '애니']
     key(window, Qt.Key.Key_Right)
     first = page.visible_ids[0]
     wait_for(lambda: (page.selected_folder, page.selected_id, js(window, ACTIVE)) == (None, first, f'video-{first}'))
@@ -154,11 +197,7 @@ def test_click_selects_double_click_and_detail_button_enter(open_window, library
 
 
 def test_include_subfolders_toggle_keeps_selected_card_in_place_and_is_saved(open_window, library):
-    # 애니에 바로 든 영상을 넉넉히 더해, 스크롤한 자리에서 폴더 카드 줄이 생기고 사라지게 한다.
-    for index in range(60):
-        path = library.watched / '애니' / f'extra {index:03}.mkv'
-        path.write_bytes(f'extra {index}'.encode())
-        library.add_file(path)
+    add_direct_videos(library)
     anime = folder_id(library, '애니')
     window = open_window(folder=anime, include_subfolders=True)
     page = window.library_page
@@ -168,16 +207,9 @@ def test_include_subfolders_toggle_keeps_selected_card_in_place_and_is_saved(ope
     direct = library.library_view({**page.options, 'include_subfolders': False})[0]
     # 몇 줄 내려 애니에 바로 든 영상을 고른다.
     picked = direct[40]
-    page.bridge.select(picked)
-    page.publish_library()
-    wait_for(lambda: js(window, ACTIVE) == f'video-{picked}')
-    columns = place(window, picked)['columns']
-    row = page.visible_ids.index(picked) // columns
-    height = js(window, f"parseFloat({GRID}.style.getPropertyValue('--grid-row-height')) * parseFloat(getComputedStyle(document.documentElement).fontSize)")
-    js(window, f'{GRID}.scrollTop = {round(row * height - 60)}; true')
-    wait_for(lambda: place(window, picked)['shown'])
-    before = place(window, picked)
-    assert before['top'] > 0
+    pick(window, picked)
+    before = scroll_to(window, picked)
+    columns = before['columns']
 
     # 끄면 폴더 카드 줄이 위에 생기지만 고른 카드는 같은 세로 위치에 남는다. 값은 다음 실행에도 기억한다.
     click(window, TOGGLE)
@@ -210,9 +242,8 @@ def test_search_finds_in_subfolders_and_locks_the_toggle_until_cleared(open_wind
     assert page.visible_ids == [inside[0]] and toggle(window) == ['true', 'true']
     assert '하위 폴더까지 찾는 중' in js(window, f"document.querySelector('{LOCATION}').innerText")
     assert js(window, RANDOM_TITLE).startswith('무작위 재생 (현재 결과에서)')
+    # 잠긴 동안 눌러도 기억해 둔 값은 바뀌지 않는다. 바뀌었다면 아래에서 검색어를 지워도 폴더 카드가 돌아오지 않는다.
     click(window, TOGGLE)
-    QTest.qWait(200)
-    assert page.options['include_subfolders'] is False and page.options['query'] == title and toggle(window) == ['true', 'true']
 
     # "검색어 지우기"를 누르면 폴더 카드가 돌아온다. 단추가 사라지므로 초점은 풀린 "하위 폴더 포함"으로 간다.
     index = int(js(window, f"[...document.querySelectorAll('{LOCATION} button')].findIndex(e => e.innerText === '검색어 지우기')"))
@@ -221,6 +252,7 @@ def test_search_finds_in_subfolders_and_locks_the_toggle_until_cleared(open_wind
     QTest.mouseClick(view(window), Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, QPoint(*map(round, position)))
     wait_for(lambda: page.options['query'] == '')
     wait_cards(window, 2, 2)
+    assert page.options['include_subfolders'] is False
     assert toggle(window) == ['false', None] and js(window, "document.querySelector('[aria-label=\"영상 제목 빠른 검색\"]').value") == ''
     assert js(window, f"document.activeElement === document.querySelector('{TOGGLE}')")
     assert '하위 폴더까지 찾는 중' not in js(window, f"document.querySelector('{LOCATION}').innerText")
@@ -260,3 +292,115 @@ def test_random_play_inside_folder_picks_from_subfolders_and_returns_to_the_hold
     wait_for(lambda: page.selected_folder == holder)
     wait_for(lambda: js(window, ACTIVE) == f'folder-card-{0 if holder == anime else 1}')
     assert page.selected_id is None and page.options['folder'] == root
+
+
+def test_filter_and_chip_keep_selected_card_in_place_when_folder_card_row_goes_and_comes(open_window, library):
+    # 애니에 바로 든 영상 60개에만 외부 자막이 있다. "외부 자막 있음" 필터를 켜면 폴더 카드 줄이 사라지고, 끄면 돌아온다.
+    add_direct_videos(library, subtitles=True)
+    anime = folder_id(library, '애니')
+    window = open_window(folder=anime)
+    page = window.library_page
+    wait_for(lambda: len(page.folder_cards) == 2 and len(page.visible_ids) == 62)
+    shown = lambda: js(window, "document.querySelector('[aria-label=\"라이브러리 등록·표시 개수\"]').innerText")
+    picked = page.visible_ids[42]
+    pick(window, picked)
+    before = scroll_to(window, picked)
+
+    # 필터 패널에서 켠다. 폴더 카드 줄과 맞지 않는 영상이 사라져도 고른 카드는 같은 세로 위치에 남는다.
+    js(window, "[...document.querySelectorAll('main[aria-label=\"라이브러리\"] button')].find(b => b.innerText.trim() === '필터').click(); true")
+    panel = '[aria-label="라이브러리 필터 패널"]'
+    wait_for(lambda: js(window, f"!!document.querySelector('{panel}')"))
+    js(window, f"[...document.querySelectorAll('{panel} button')].find(b => b.innerText.trim() === '외부 자막 있음').click(); true")
+    wait_for(lambda: page.options['external'] is True)
+    wait_for(lambda: len(page.folder_cards) == 0 and '표시 60개' in shown())
+    wait_for(lambda: near(place(window, picked)['y'], before['y']))
+    assert page.selected_id == picked and place(window, picked)['top'] != before['top']
+    key(window, Qt.Key.Key_Escape)
+    wait_for(lambda: not js(window, f"!!document.querySelector('{panel}')"))
+
+    # 조건 칩의 X로 지운다(칩은 보기 조건 전체를 보낸다). 폴더 카드 줄이 돌아와도 같은 자리다.
+    chip = '[aria-label="적용한 검색 조건"] button[aria-label$="지우기"]'
+    wait_for(lambda: js(window, f"!!document.querySelector('{chip}')"))
+    click(window, chip)
+    wait_for(lambda: page.options['external'] is False)
+    wait_for(lambda: len(page.folder_cards) == 2 and '표시 62개' in shown())
+    wait_for(lambda: near(place(window, picked)['y'], before['y']))
+    assert page.selected_id == picked and near(place(window, picked)['top'], before['top'])
+
+
+def test_turning_off_include_subfolders_shows_the_folder_card_that_took_the_selection(open_window, library):
+    add_direct_videos(library)
+    anime, ten = folder_id(library, '애니'), folder_id(library, '애니', '10화')
+    # 내림차순이라 10화의 영상(clip …)은 맨 아래쪽이다.
+    window = open_window(folder=anime, include_subfolders=True, descending=True)
+    page = window.library_page
+    inside = library.library_view({**page.options, 'folder': ten})[0][0]
+    pick(window, inside)
+    scroll_to(window, inside)
+    # 끄면 고른 영상이 폴더 카드 안으로 들어가 코어가 그 폴더 카드를 고른다. 맨 위에 생긴 그 카드까지 보이게 한다.
+    click(window, TOGGLE)
+    wait_for(lambda: page.selected_folder == ten)
+    wait_for(lambda: js(window, ACTIVE) == 'folder-card-1' and js(window, "!!document.getElementById('folder-card-1')"))
+    grid, card = box(window, '#library-grid'), box(window, '#folder-card-1')
+    assert card['top'] >= grid['top'] and card['bottom'] <= grid['bottom']
+
+
+def test_focus_goes_to_the_grid_when_the_focused_control_leaves_the_screen(open_window, library):
+    root, anime = folder_id(library), folder_id(library, '애니')
+    window = open_window(folder=anime)
+    page = window.library_page
+    wait_cards(window, 2, 2)
+    on_grid = lambda: js(window, "document.activeElement?.id ?? ''") == 'library-grid'
+    up = lambda: key(window, Qt.Key.Key_Up, Qt.KeyboardModifier.AltModifier)
+
+    # "하위 폴더 포함"에 초점을 둔 채 영상 전체로 올라가면 그 단추가 사라진다. 초점은 문서로 떨어지지 않고 격자로 간다.
+    js(window, f"document.querySelector('{TOGGLE}').focus(); true")
+    up()
+    wait_folder(window, root)
+    assert focus_is(window, TOGGLE)
+    up()
+    wait_folder(window, '')
+    wait_for(on_grid)
+    # 영상 상세의 "재생"에 초점을 둔 채 폴더 카드가 골라지는 폴더로 가면 상세 패널이 폴더 상세로 바뀐다.
+    play = '[aria-label="영상 작업"] button'
+    wait_for(lambda: js(window, f"!!document.querySelector('{play}')"))
+    js(window, f"document.querySelector('{play}').focus(); true")
+    key(window, Qt.Key.Key_Left, Qt.KeyboardModifier.AltModifier)
+    wait_folder(window, root)
+    wait_for(lambda: page.selected_folder == anime)
+    wait_for(on_grid)
+    # 폴더 상세의 "들어가기"에 초점을 둔 채 영상이 골라지는 폴더로 가도 같다.
+    enter = '[aria-label="폴더 작업"] button'
+    js(window, f"document.querySelector('{enter}').focus(); true")
+    assert focus_is(window, enter)
+    up()
+    wait_folder(window, '')
+    wait_for(on_grid)
+    # 격자에서 방향키가 이어진다.
+    first, second = page.visible_ids[:2]
+    wait_for(lambda: page.selected_id == first)
+    key(window, Qt.Key.Key_Right)
+    wait_for(lambda: page.selected_id == second)
+
+
+def test_back_selects_the_first_card_when_the_recorded_card_left_the_folder(open_window, library):
+    anime, two, ten = folder_id(library, '애니'), folder_id(library, '애니', '2화'), folder_id(library, '애니', '10화')
+    tags = [library.add_video_tag(library.library_view({**library.library_view_options(), 'folder': folder})[0][0], '고름') for folder in (two, ten)]
+    window = open_window(folders_open=True, folder=anime, toggled_folders=[anime])
+    page = window.library_page
+    wait_cards(window, 2, 2)
+    # 애니에 바로 든 영상을 고른 채 폴더 패널에서 10화로 간다. 기록에는 그 영상이 남는다.
+    recorded = page.visible_ids[0]
+    click(window, f'#video-{recorded}')
+    wait_for(lambda: page.selected_id == recorded)
+    click_folder(window, '10화')
+    wait_folder(window, ten)
+    # 그사이 필터가 걸려 기록해 둔 영상이 애니의 결과에서 빠진다(폴더 카드 둘은 맞는 영상이 있어 남는다).
+    json.loads(page.bridge.view(json.dumps({**page.options, 'tags': [tags[0].id]})))
+    page.publish_library()
+    wait_for(lambda: '표시 1개' in js(window, "document.querySelector('[aria-label=\"라이브러리 등록·표시 개수\"]').innerText"))
+    # 뒤로: 기록해 둔 카드가 없으니 방금 있던 폴더(10화)의 카드가 아니라 첫 카드(2화)를 고르고 맨 위에서 시작한다.
+    key(window, Qt.Key.Key_Left, Qt.KeyboardModifier.AltModifier)
+    wait_folder(window, anime)
+    wait_for(lambda: (page.selected_folder, js(window, ACTIVE)) == (two, 'folder-card-0'))
+    assert [card[1] for card in cards(window) if card[0] == '폴더'] == ['2화', '10화'] and js(window, f'{GRID}.scrollTop') == 0

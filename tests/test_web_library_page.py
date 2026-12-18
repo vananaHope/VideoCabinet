@@ -263,6 +263,24 @@ def test_select_folder_and_select_video_replace_each_other(nested):
     # 정렬처럼 폴더가 그대로인 변경에는 고른 폴더 카드가 그대로다.
     assert show(page, descending=True)[2:] == (None, folders['season'])
     assert json.loads(page.bridge.clearSelection()) == {'selectedId': None, 'selectedFolder': folders['season']}
+    # 검사·태그처럼 목록을 다시 읽는 변경과 자막 작업 뒤의 상세 갱신에도 폴더 카드 선택은 영상으로 튕기지 않는다.
+    page.core.add_video_tag(videos['keep'], '태그')
+    page.refresh()
+    page.refresh_details(videos['keep'])
+    assert (page.selected_id, page.selected_folder) == (None, folders['season'])
+    assert page.payload()['selectedFolder'] == folders['season'] and page.payload()['selectedId'] is None
+
+
+def test_selection_moved_by_core_lands_on_the_folder_card_holding_that_video(nested):
+    page, folders, videos = nested
+    show(page, folder=folders['.'])
+    page.bridge.select(videos['keep'])
+    # 무작위 이어 재생이 끝난 영상이 지금 폴더에 바로 들어 있지 않으면 그 영상이 든 폴더 카드를 고른다.
+    page.move_selection(videos['clip'])
+    assert (page.selected_id, page.selected_folder) == (None, folders['season'])
+    # 바로 든 영상이면 그 영상을 고른다.
+    page.move_selection(videos['keep'])
+    assert (page.selected_id, page.selected_folder) == (videos['keep'], None)
 
 
 def test_turning_off_include_subfolders_selects_the_card_holding_the_selected_video(nested):
@@ -291,7 +309,8 @@ def test_random_play_list_is_this_folder_only_while_folder_cards_show(nested):
     page, folders, videos = nested
     show(page, folder=folders['.'])
     ids, name = page.random_play_list()
-    assert (sorted(ids), name) == (sorted(videos.values()), '이 폴더')
+    # 하위 폴더까지 합친 영상을 지금 정렬(제목)로 줄 세운 목록이다.
+    assert (ids, name) == ((videos['clip'], videos['keep'], videos['s1']), '이 폴더')
     # 영상이 바로 든 게 없는 폴더에서도 하위 폴더의 영상에서 고른다.
     tag = page.core.add_video_tag(videos['clip'], '특전')
     page.refresh()
