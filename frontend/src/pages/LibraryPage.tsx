@@ -92,6 +92,8 @@ export default function LibraryPage() {
   const deferredView = useRef<LibraryData | null>(null)
   // 응답을 기다리는 동안 화면에 남은 이전 결과에서 고른 영상. 새 결과에 있으면 그 선택을 지키고, 없으면 코어가 보낸 선택으로 바꾸어 코어에도 알린다.
   const pickedWhileWaiting = useRef<number | null>(null)
+  // 응답을 기다리는 폴더 이동이 도착할 기록 칸. 그 응답(또는 그 칸을 이어받은 요청의 응답)을 받으면 비운다.
+  const pendingArrive = useRef<FolderStop | null>(null)
   const [viewPending, setViewPending] = useState(false)
   // 결과가 바뀔 때 목록을 맨 위로 올리지 않고 보던 카드의 자리를 지킬지. 결과를 바꾸지 않는 조건(폴더 패널 여닫기·펼침·폭)만 자리를 지킨다.
   const [keepPlace, setKeepPlace] = useState(false)
@@ -357,8 +359,12 @@ export default function LibraryPage() {
   // arrive는 폴더를 옮길 때 도착하는 칸이다. 응답의 결과를 보일 때 그 칸의 자리로 간다.
   // 새로 들어서는 폴더는 맨 위와 코어가 고른 첫 카드이고, 뒤로·앞으로는 그 칸에 적어 둔 카드와 보던 자리다.
   // undo는 요청이 실패해 보기 조건을 되돌릴 때 함께 되돌릴 것(쌓아 둔 기록)이다.
-  function filter(patch: Partial<LibraryViewOptions>, arrive?: FolderStop, undo?: () => void) {
+  function filter(patch: Partial<LibraryViewOptions>, arriving?: FolderStop, undo?: () => void) {
     if (!bridge || !optionsRef.current) return
+    // 폴더를 옮긴 응답을 기다리는 동안 자리만 바꾸는 요청(패널 여닫기·폭·펼침)을 보내면 앞선 응답은 버려지고 이 요청의 응답이 결과를 보인다.
+    // 그 응답이 도착하는 칸을 이어받아야 기록해 둔 자리와 카드가 되살아난다.
+    const arrive = arriving ?? (Object.keys(patch).every(key => LAYOUT_OPTIONS.includes(key)) ? pendingArrive.current ?? undefined : undefined)
+    pendingArrive.current = arrive ?? null
     if (patch.query !== undefined) setDraftValue(patch.query)
     const previous = optionsRef.current
     const next = { ...previous, query: draftRef.current, ...patch }
@@ -382,19 +388,29 @@ export default function LibraryPage() {
       request(reply => bridge.select(id, reply)).catch(showError)
       return { ...view, selectedId: id }
     }
+    // 기다리는 동안 고른 카드가 도착한 결과에 있으면 그 선택이 기록보다 앞선다. 기록한 자리 대신 고른 카드가 보이게 한다.
+    const land = <View extends Pick<LibraryData, "visibleIds" | "selectedId">>(view: View): View => {
+      const picked = pickedWhileWaiting.current
+      const followed = follow(view, bridge)
+      if (!arrive || picked === null || followed.selectedId !== picked) return restore(followed)
+      setRevealRequest(request => request + 1)
+      return followed
+    }
     request<Pick<LibraryData, "visibleIds" | "selectedId" | "options" | "chips" | "generation">>(reply => bridge.view(JSON.stringify(next), reply)).then(result => {
       if (revision !== filterRevision.current) return
       folderSettled.current = true
+      pendingArrive.current = null
       const pushed = settleView()
-      if (pushed && pushed.generation > result.generation) { if (freshView(pushed)) showPushedView(restore(follow(pushed, bridge))) }
-      else if (freshView(result)) { optionsRef.current = result.options; const shown = restore(follow(result, bridge)); setData(data => data && { ...data, ...shown }); setKeepPlace(Object.keys(patch).every(key => LAYOUT_OPTIONS.includes(key))) }
+      if (pushed && pushed.generation > result.generation) { if (freshView(pushed)) showPushedView(land(pushed)) }
+      else if (freshView(result)) { optionsRef.current = result.options; const shown = land(result); setData(data => data && { ...data, ...shown }); setKeepPlace(!arrive && Object.keys(patch).every(key => LAYOUT_OPTIONS.includes(key))) }
       // 응답이 이미 보인 더 새 상태보다 오래돼 버려졌으면 기다리는 동안의 선택은 화면 그대로 코어에도 있다.
       pickedWhileWaiting.current = null
     }).catch(error => {
       if (revision !== filterRevision.current) return
       folderSettled.current = true
+      pendingArrive.current = null
       const pushed = settleView()
-      if (pushed && freshView(pushed)) showPushedView(restore(follow(pushed, bridge)))
+      if (pushed && freshView(pushed)) showPushedView(land(pushed))
       else { optionsRef.current = previous; setData(data => data && { ...data, options: previous }); undo?.() }
       pickedWhileWaiting.current = null
       showError(error)

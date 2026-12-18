@@ -17,6 +17,8 @@ from test_library_return_ui import Player
 from test_web_library_data import Media
 from test_web_library_loading import click, js
 from test_web_library_place import box, near, place, press, view
+from test_web_library_quick_search import VIEW_REPLY
+from test_web_tab_reshow import RECORDER, held, hold, release
 from my_video_manager.core import AppCore
 from my_video_manager.library_views import FOLDER_PANEL_WIDTH, default_options
 from my_video_manager.ui import MainWindow
@@ -543,3 +545,73 @@ def test_narrow_panel_still_indents_levels_and_narrow_window_keeps_detail_panel_
     wait_for(lambda: box(window, 'aside[aria-label="선택 영상 상세"]')['right'] <= js(window, 'window.innerWidth'))
     assert js(window, 'document.documentElement.scrollWidth - document.documentElement.clientWidth') <= 0
     assert box(window, '#library-folder-panel')['width'] == FOLDER_PANEL_WIDTH['min'] * js(window, 'parseFloat(getComputedStyle(document.documentElement).fontSize)')
+
+
+def other_full_card(window, video_id):
+    """격자에 완전히 보이는 카드 가운데 video_id가 아닌 것 하나."""
+    return int(js(window, f"""(() => {{ const g = {GRID}.getBoundingClientRect()
+      const cells = [...document.querySelectorAll('#library-grid [role=gridcell]')].filter(cell => {{ const r = cell.getBoundingClientRect(); return r.top >= g.top + 4 && r.bottom <= g.bottom - 4 && cell.id !== 'video-{video_id}' }})
+      return Number(cells[cells.length - 1].id.slice(6)) }})()"""))
+
+
+def test_back_restores_place_and_card_when_the_panel_closes_while_waiting(open_window, library):
+    window = open_window(folders_open=True)
+    page = window.library_page
+    wait_for(lambda: js(window, '!!document.getElementById("library-folder-panel")'))
+    js(window, RECORDER)
+    picked = scroll_and_pick(window, 700)
+    before = place(window, picked)
+    click_folder(window, '영화')
+    wait_folder(window, folder_id(library, '영화'))
+    # 뒤로 간 응답을 기다리는 동안 폴더 패널을 닫는다. 앞선 응답은 버려지지만 패널을 닫은 응답이 기록해 둔 카드와 자리를 되살린다.
+    reply = hold(window, VIEW_REPLY)
+    alt(window, Qt.Key.Key_Left)
+    wait_for(lambda: held(window, reply))
+    click(window, 'button[aria-label="폴더 패널"]')
+    wait_for(lambda: page.options['folders_open'] is False)
+    wait_folder(window, '')
+    wait_for(lambda: page.selected_id == picked)
+    wait_for(lambda: near(place(window, picked)['y'], before['y']))
+    # 버려진 응답이 늦게 도착해도 그대로다.
+    release(window, reply)
+    assert page.selected_id == picked and near(place(window, picked)['y'], before['y'])
+    assert js(window, f"{GRID}.getAttribute('aria-activedescendant')") == f'video-{picked}'
+
+
+def test_card_picked_while_waiting_for_back_wins_over_the_recorded_card(open_window, library):
+    window = open_window(folders_open=True)
+    page = window.library_page
+    wait_for(lambda: js(window, '!!document.getElementById("library-folder-panel")'))
+    js(window, RECORDER)
+    active = lambda: js(window, f"{GRID}.getAttribute('aria-activedescendant')")
+    recorded = scroll_and_pick(window, 700)
+    click_folder(window, '영화')
+    movies = folder_id(library, '영화')
+    wait_folder(window, movies)
+    inside = scroll_and_pick(window, 400)
+    inside_place = place(window, inside)
+    other = other_full_card(window, inside)
+    assert other not in (inside, recorded)
+    # 뒤로 간 응답을 기다리는 동안 화면에 남은 카드를 고른다. 그 카드가 도착한 결과에도 있으니 기록해 둔 카드가 아니라 그 카드가 골라진 채 보인다.
+    reply = hold(window, VIEW_REPLY)
+    alt(window, Qt.Key.Key_Left)
+    wait_for(lambda: held(window, reply))
+    click(window, f'#video-{other}')
+    wait_for(lambda: page.selected_id == other)
+    release(window, reply)
+    wait_folder(window, '')
+    wait_for(lambda: active() == f'video-{other}' and place(window, other)['shown'])
+    wait_for(lambda: page.selected_id == other)
+    # 고른 카드가 도착한 결과에 없으면(애니의 영상은 영화에 없다) 기록해 둔 카드와 자리를 되살린다.
+    outside = page.visible_ids[0]
+    js(window, f'{GRID}.scrollTop = 0; true')
+    wait_for(lambda: place(window, outside)['full'])
+    reply = hold(window, VIEW_REPLY)
+    alt(window, Qt.Key.Key_Right)
+    wait_for(lambda: held(window, reply))
+    click(window, f'#video-{outside}')
+    wait_for(lambda: page.selected_id == outside)
+    release(window, reply)
+    wait_folder(window, movies)
+    wait_for(lambda: page.selected_id == inside and active() == f'video-{inside}')
+    wait_for(lambda: near(place(window, inside)['y'], inside_place['y']))
