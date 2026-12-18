@@ -143,6 +143,7 @@ def key(value):
 
 
 TOGGLE = "document.querySelector('button[aria-label=\"폴더 패널\"]')"
+LOCATION = """JSON.stringify([...document.querySelectorAll('nav[aria-label="폴더 위치"] li')].map(e => e.innerText.trim()))"""
 
 
 def layout(name):
@@ -163,11 +164,11 @@ def layout(name):
 
 
 def check_folder_toggle():
-    """#194: 아이콘 버튼은 Tab으로 닿고 Enter·Space로 패널을 여닫는다. 닫아도 고른 폴더를 저장해 둔다."""
-    # 전체와 같은 결과를 내는 폴더로는 거르기 해제·복원을 구별할 수 없으므로 일부만 담은 폴더를 고른다.
+    """아이콘 버튼은 Tab으로 닿고 Enter·Space로 패널을 여닫는다. 여닫기는 자리만 바꾸고 고른 폴더는 그대로 적용된다(#194의 "닫으면 영상 전체"를 뒤집음)."""
+    # 전체와 같은 결과를 내는 폴더로는 폴더가 적용됐는지 구별할 수 없으므로 일부만 담은 폴더를 고른다.
     subset = next((n['id'] for n in page.index.folders if 0 < len(page.index.members.get(n['id'], ())) < args.count), '')
     assert subset or not args.count, '일부 영상만 담은 폴더가 없음'
-    view(mode='folders', folder=subset, collapsed_folders=page.options['collapsed_folders'])
+    view(folders_open=True, folder=subset, toggled_folders=page.options['toggled_folders'])
     assert not args.count or 0 < len(page.visible_ids) < args.count, (subset, len(page.visible_ids))
     # 폴더 패널 단추는 툴바 맨 앞이라 제목 검색 칸에서 Shift+Tab으로 닿는다(#381).
     js("document.querySelector('[aria-label=\"영상 제목 빠른 검색\"]').focus()")
@@ -176,24 +177,25 @@ def check_folder_toggle():
     assert js('document.activeElement.getAttribute("aria-label")') == '폴더 패널'
     assert js(TOGGLE + '.getAttribute("aria-expanded")') == 'true' and js(TOGGLE + '.title') == '폴더 패널 닫기'
     folder, members = page.options['folder'], list(page.visible_ids)
+    trail = js(LOCATION)
     layout(f'{args.count}-panel-open')
     key(Qt.Key.Key_Return)
-    wait(lambda: page.options['mode'] == 'all')
+    wait(lambda: not page.options['folders_open'])
     assert page.options['folder'] == folder and core.library_view_options()['folder'] == folder
-    assert len(page.visible_ids) == args.count
+    assert page.visible_ids == members and js(LOCATION) == trail
     assert js(TOGGLE + '.getAttribute("aria-expanded")') == 'false' and js(TOGGLE + '.title') == '폴더 패널 열기'
     assert not js("!!document.getElementById('library-folder-panel')")
     assert js('document.activeElement.getAttribute("aria-label")') == '폴더 패널'
     capture(f'{args.count}-panel-closed')
     layout(f'{args.count}-panel-closed')
     key(Qt.Key.Key_Space)
-    wait(lambda: page.options['mode'] == 'folders')
+    wait(lambda: page.options['folders_open'])
     assert page.options['folder'] == folder and page.visible_ids == members
     assert js(TOGGLE + '.getAttribute("aria-expanded")') == 'true'
     reopened = AppCore(media=media, clock=lambda: datetime.now(timezone.utc), database=core.database)
-    assert reopened.library_view_options()['mode'] == 'folders' and reopened.library_view_options()['folder'] == folder
-    shown = f'일부 폴더 {len(members)}/{args.count}개 → 닫기 전체 → 열기 {len(members)}개' if args.count else '폴더 없음'
-    metrics['checks'].append(f'#194 폴더 패널 아이콘 검색 칸에서 Shift+Tab 도달·Enter 닫기(폴더 거르기 해제, 선택 보존)·Space 열기(폴더 복원)·설정 저장 ({shown})')
+    assert reopened.library_view_options()['folders_open'] and reopened.library_view_options()['folder'] == folder
+    shown = f'일부 폴더 {len(members)}/{args.count}개가 닫아도 열어도 그대로' if args.count else '폴더 없음'
+    metrics['checks'].append(f'폴더 패널 아이콘 검색 칸에서 Shift+Tab 도달·Enter 닫기(고른 폴더와 폴더 위치 줄 유지)·Space 열기·설정 저장 ({shown})')
 
 
 try:
@@ -202,8 +204,8 @@ try:
     if args.review_fixes:
         for name, changes in (
             ('medium', {}), ('large', {'card_size': 'large'}),
-            ('medium-folders', {'mode': 'folders'}),
-            ('small-folders-chips', {'mode': 'folders', 'card_size': 'small', 'viewing': 'unwatched'}),
+            ('medium-folders', {'folders_open': True}),
+            ('small-folders-chips', {'folders_open': True, 'card_size': 'small', 'viewing': 'unwatched'}),
         ):
             view(**changes)
             capture(name)
@@ -227,7 +229,7 @@ try:
                 assert js(f"!!document.getElementById('video-{target}')"), f'{size}: 크기 변경 후 200번째 카드의 행 위치 불일치'
                 js("document.getElementById('library-grid').scrollTop=0")
                 settle()
-        view(mode='folders')
+        view(folders_open=True)
         capture(f'{args.count}-folders-deep-long')
         js("document.getElementById('library-folders').focus()")
         if args.count:
@@ -246,7 +248,7 @@ try:
             assert next(n for n in folders if n['id'] == page.options['folder'])['parent'] == root_id
             metrics['checks'].append('실제 QTest 트리 ↑↓·←→ 접기/펴기(부모·자식 폴더)')
         else:
-            # 감시 폴더에 영상이 없으면 트리에는 '모든 폴더'만 남는다. Enter·Tab 격자 이동은 그대로 검사한다.
+            # 감시 폴더에 영상이 없으면 트리에는 '영상 전체'만 남는다. Enter·Tab 격자 이동은 그대로 검사한다.
             assert page.index.folders == [] and js("document.querySelectorAll('[role=treeitem]').length") == 1
         key(Qt.Key.Key_Return)
         assert js('document.activeElement.id') == 'library-grid'
@@ -279,7 +281,7 @@ try:
             metrics['return_refresh_python_ms'] = round((perf_counter() - started) * 1000, 3)
             root_node = next(n for n in index.folders if n['parent'] == '')
             for label, change in (('filter', {'viewing': 'unwatched', 'query': '영상 0'}),
-                                  ('folder', {'mode': 'folders', 'folder': root_node['id']}),
+                                  ('folder', {'folder': root_node['id']}),
                                   ('sort', {'sort': 'duration', 'descending': True})):
                 samples, bridge_samples = [], []
                 for i in range(25):
@@ -296,9 +298,9 @@ try:
     if args.verify:
         assert QTest.qWaitForWindowActive(window, 5000)
         root_node = next(n for n in page.index.folders if n['path'] == str(root))
-        view(mode='folders', folder=root_node['id'], card_size='large', query='영상')
-        view(mode='folders', folder=root_node['id'], card_size='small', query='영상')
-        # 선택 폴더와 다른 가지를 접은 상태를 함께 보존한다.
+        view(folders_open=True, folder=root_node['id'], card_size='large', query='영상')
+        view(folders_open=True, folder=root_node['id'], card_size='small', query='영상')
+        # 선택 폴더와 다른 가지의 펼침을 바꾼 상태를 함께 보존한다.
         js("(()=>{const n=[...document.querySelectorAll('[role=treeitem][aria-expanded=true]')].find(e=>e.getAttribute('aria-selected')!=='true'); if(n)n.dispatchEvent(new MouseEvent('dblclick',{bubbles:true}));})()")
         index = page.visible_ids.index(playable.id)
         columns = int(js("document.getElementById('library-grid').getAttribute('aria-colcount')"))

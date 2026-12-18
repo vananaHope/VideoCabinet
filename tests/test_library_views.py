@@ -8,7 +8,8 @@ import pytest
 
 from my_video_manager.library import LIBRARY_DB_VERSION
 from my_video_manager.core import AppCore, Command, CommandType
-from my_video_manager.library_views import FILTER_DEFAULTS, default_options, filter_chips
+from my_video_manager.library_views import (FILTER_DEFAULTS, FOLDER_PANEL_WIDTH, default_options, filter_chips,
+                                            nearest_folder, normalize_options)
 from test_library_details import Media, Transcriber, Translator
 
 
@@ -96,25 +97,111 @@ def test_folder_counts_descendants_copies_direct_and_missing_without_disk_io(lib
     index = core.library_view_index()
     node = next(n for n in index.folders if n['path'] == str(root))
     assert node['count'] == 2
-    assert core.library_view_ids({**default_options(), 'mode': 'folders', 'folder': node['id']}, index=index) == [a.id, b.id]
+    assert core.library_view_ids({**default_options(), 'folder': node['id']}, index=index) == [a.id, b.id]
     assert len([n for n in index.folders if n['path'] == str(nested)]) == 2
     assert index.members['direct'] == {a.id, b.id}
     assert index.members['missing'] == {c.id}
-    assert ids(core, mode='folders', folder='missing') == [c.id]
+    assert ids(core, folder='missing') == [c.id]
 
 
-def test_closed_folder_panel_ignores_but_keeps_selected_folder_across_restart(library):
+def test_closed_folder_panel_keeps_selected_folder_applied_across_restart(library):
+    # 패널 여닫기는 자리만 바꾼다. 닫아도 고른 폴더의 영상만 보이고(#194의 "닫으면 영상 전체"를 뒤집음), 다시 켜도 그대로다.
     core = library
     a, b, c = core.videos()
     c.locations[0].path.unlink()
     core.scan()
-    core.save_library_view_options({**default_options(), 'mode': 'folders', 'folder': 'missing'})
-    closed = core.save_library_view_options({**core.library_view_options(), 'mode': 'all'})
+    core.save_library_view_options({**default_options(), 'folders_open': True, 'folder': 'missing'})
+    closed = core.save_library_view_options({**core.library_view_options(), 'folders_open': False})
     assert closed['folder'] == 'missing'
-    assert core.library_view_ids(closed) == [a.id, b.id, c.id]
+    assert core.library_view_ids(closed) == [c.id]
     reopened = AppCore(media=Media(), clock=lambda: datetime.now(timezone.utc), database=core.database)
     assert reopened.library_view_options() == closed
-    assert reopened.library_view_ids({**reopened.library_view_options(), 'mode': 'folders'}) == [c.id]
+    assert reopened.library_view_ids(reopened.library_view_options()) == [c.id]
+    assert reopened.library_view_ids({**reopened.library_view_options(), 'folder': ''}) == [a.id, b.id, c.id]
+
+
+def test_saved_options_from_before_the_panel_split_are_read_in_the_new_shape(library):
+    # v1.2.0까지의 저장값(mode·collapsed_folders). 옛 백업을 복원하면 다시 들어오므로 읽을 때마다 바꿔 읽고, 다른 조건은 잃지 않는다.
+    core = library
+    a, b, c = core.videos()
+    c.locations[0].path.unlink()
+    core.scan()
+    old = {key: value for key, value in default_options().items() if key not in ('folders_open', 'toggled_folders', 'folder_panel_width')}
+    old.update(folder='missing', sort='duration', card_size='large', collapsed_folders=['root|child'])
+    # 패널이 닫혀 있었으면 영상 전체가 보였다. 고른 폴더를 비워 업데이트 뒤에도 같은 영상이 보인다.
+    core.settings.set('library.view', {**old, 'mode': 'all'})
+    closed = core.library_view_options()
+    assert (closed['folders_open'], closed['folder'], closed['sort'], closed['card_size']) == (False, '', 'duration', 'large')
+    assert closed['toggled_folders'] == [] and closed['folder_panel_width'] == FOLDER_PANEL_WIDTH['default']
+    assert len(core.library_view_ids(closed)) == 3
+    # 패널이 열려 있었으면 고른 폴더가 적용돼 있었다.
+    core.settings.set('library.view', {**old, 'mode': 'folders'})
+    opened = core.library_view_options()
+    assert (opened['folders_open'], opened['folder']) == (True, 'missing')
+    assert core.library_view_ids(opened) == [c.id]
+    # 저장된 값은 그대로 두고, 다음에 저장할 때 새 모양으로 바뀐다.
+    assert 'mode' in core.settings.get('library.view', {})
+    core.save_library_view_options(opened)
+    assert core.settings.get('library.view', {}) == opened
+
+
+def test_folder_tree_orders_numbers_as_numbers_and_keeps_direct_and_missing_last(library, tmp_path):
+    core = library
+    a, b, c = core.videos()
+    root = tmp_path / '영상'
+    for index, name in enumerate(('10화', '2화', 'Extra', '1화')):
+        (root / name).mkdir(parents=True)
+        (root / name / f'{name}.mp4').write_bytes(f'episode-{index}'.encode())
+    core.add_watched_folder(root)
+    c.locations[0].path.unlink()
+    core.scan()
+    folders = core.library_view_index().folders
+    assert [(n['name'], n['kind']) for n in folders if n['depth'] == 0] == [('영상', 'folder'), ('직접 추가', 'direct'), ('파일 없음', 'missing')]
+    assert [n['name'] for n in folders if n['depth'] == 1] == ['1화', '2화', '10화', 'Extra']
+
+
+def test_watched_folders_with_the_same_name_show_their_whole_location(library, tmp_path):
+    core = library
+    first, second = tmp_path / 'one' / '영상', tmp_path / 'two' / '영상'
+    for index, root in enumerate((first, second)):
+        root.mkdir(parents=True)
+        (root / 'clip.mp4').write_bytes(f'same-name-{index}'.encode())
+        core.add_watched_folder(root)
+    core.scan()
+    names = [n['name'] for n in core.library_view_index().folders if n['kind'] == 'folder' and n['depth'] == 0]
+    assert names == [str(first), str(second)]
+
+
+def test_watched_folder_names_carry_the_drive(monkeypatch):
+    from pathlib import PureWindowsPath
+    from my_video_manager import library_views
+    monkeypatch.setattr(library_views, 'PurePath', PureWindowsPath)
+    roots = [dict(name=PureWindowsPath(path).name or path, path=path) for path in
+             ('D:\\영상', 'E:\\강의', 'F:\\', '\\\\nas\\share\\영상', 'D:\\보관\\강의', 'E:\\보관\\강의')]
+    library_views.name_watched_folders(roots)
+    assert [root['name'] for root in roots] == ['영상 (D:)', 'E:\\강의', 'F:\\', '영상 (\\\\nas\\share)', '강의 (D:)', 'E:\\보관\\강의']
+
+
+def test_missing_folder_falls_back_to_nearest_remaining_parent(tmp_path):
+    root = tmp_path / 'root'
+    known = {f'{root}|{root}', f'{root}|{root / "a"}', 'direct'}
+    assert nearest_folder(f'{root}|{root / "a" / "b" / "c"}', known) == f'{root}|{root / "a"}'
+    assert nearest_folder(f'{root}|{root / "x"}', known) == f'{root}|{root}'
+    # 감시 폴더 자체가 사라지거나 위치로 만든 폴더가 아니면 영상 전체로 간다.
+    assert nearest_folder(f'{root}|{root}', set()) == ''
+    assert nearest_folder('missing', known) == ''
+
+
+def test_folder_panel_width_accepts_whole_numbers_and_stays_in_range():
+    assert normalize_options({'folder_panel_width': 12})['folder_panel_width'] == 12.0
+    assert normalize_options({'folder_panel_width': 3})['folder_panel_width'] == FOLDER_PANEL_WIDTH['min']
+    assert normalize_options({'folder_panel_width': 999.5})['folder_panel_width'] == FOLDER_PANEL_WIDTH['max']
+    for invalid in (True, '13', None, float('nan'), float('inf')):
+        with pytest.raises(ValueError):
+            normalize_options({'folder_panel_width': invalid})
+    assert normalize_options({'toggled_folders': ['b', 'a', 'a']})['toggled_folders'] == ['a', 'b']
+    with pytest.raises(ValueError):
+        normalize_options({'toggled_folders': [1]})
 
 
 def test_date_presets_inclusive_custom_and_order(library):
@@ -145,7 +232,7 @@ def test_cached_filter_changes_do_not_query_database_or_details(library, monkeyp
 
 def test_options_persist_and_invalid_options_preserve_saved_settings(library):
     core = library
-    options = {**default_options(), 'mode': 'folders', 'folder': 'direct', 'viewing': 'unwatched',
+    options = {**default_options(), 'folders_open': True, 'folder': 'direct', 'viewing': 'unwatched',
                'tags': [1, 2], 'sort': 'duration', 'descending': True, 'card_size': 'large'}
     core.save_library_view_options(options)
     reopened = AppCore(media=Media(), clock=lambda: datetime.now(timezone.utc), database=core.database)
@@ -168,7 +255,7 @@ def test_date_chips_and_reset_follow_python_defaults():
     chip, = filter_chips(options, {})
     assert chip['label'] == '추가일' and chip['range'] == {'start': '2026-01-01', 'end': None}
     assert chip['reset']['added_preset'] == chip['reset']['added_from'] == ''
-    assert 'collapsed_folders' not in FILTER_DEFAULTS
+    assert not FILTER_DEFAULTS.keys() & {'folders_open', 'folder', 'toggled_folders', 'folder_panel_width'}
     options = {**default_options(), 'external': True, 'tags': [1, 2]}
     chips = filter_chips(options, {1: 'one', 2: 'two'})
     assert chips[0]['reset']['external'] is False

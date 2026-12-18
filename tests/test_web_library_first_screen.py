@@ -169,7 +169,7 @@ def selects(window, video_id):
     return js(window, SELECTED) == f'video-{video_id}' and window.library_page.selected_video_id() == video_id
 
 
-@pytest.mark.parametrize('options', [dict(card_size='small', query='clip'), dict(card_size='small', query='clip', mode='folders')],
+@pytest.mark.parametrize('options', [dict(card_size='small', query='clip'), dict(card_size='small', query='clip', folders_open=True, folder_panel_width=15)],
                          ids=['small-chip', 'folder-panel'])
 def test_placeholders_use_saved_card_size_chips_and_folder_panel(open_window, options):
     # 저장된 카드 크기 '작게'·검색어 칩·폴더 패널. 기본 보기 조건으로 자리 표시를 그리면 데이터가 올 때 열 수가 바뀌고
@@ -185,7 +185,7 @@ def test_placeholders_use_saved_card_size_chips_and_folder_panel(open_window, op
     frames = json.loads(js(window, 'JSON.stringify(window.__frames)'))
     loading, final = [frame for frame in frames if frame['busy']], frames[-1]
     assert loading and final['chips'] == ['제목: clip']
-    if options.get('mode') == 'folders':
+    if options.get('folders_open'):
         assert final['controls']['#library-folder-panel'], final
     else:
         # 기본 카드 크기(보통)는 이 폭에서 3열이다(#381). 작은 카드는 그보다 많다.

@@ -4,7 +4,7 @@ from PySide6.QtCore import Signal
 from .library_operations import LibraryOperations
 from .library_controls import LibraryControls
 from .web_library_data import LibraryEntryData, key_bindings_data, snapshot_data, tag_usage_data
-from .library_views import filter_chips
+from .library_views import filter_chips, nearest_folder
 from .web_library_bridge import LibraryBridge
 from .web_json import encode
 from .web_page import WebPageController
@@ -82,8 +82,12 @@ class WebLibraryPage(LibraryOperations, WebPageController):
                     chips=filter_chips(self.options, {t['id']: t['name'] for t in self.tags}))
 
     def set_view(self, options):
+        previous = self.options['folder']
         self.options = self.core.save_library_view_options(options)
         self.apply_filters()
+        # 다른 폴더로 옮기면 맨 위에서 시작하도록 첫 카드를 고른다. 웹이 뒤로·앞으로에서 기록해 둔 카드를 되살릴 때는 그 뒤에 따로 고른다.
+        if previous != self.options['folder']:
+            self.selected_id = next(iter(self.visible_ids), None)
 
     # 이전 공개 filter 슬롯도 동일한 코어 판정으로 통한다.
     @property
@@ -129,8 +133,9 @@ class WebLibraryPage(LibraryOperations, WebPageController):
         self.unsent.update(vid for vid, card in self.card_index.items() if previous.get(vid) != card)
         self.tags = tag_usage_data(self.core.tag_usage())
         self.options['tags'] = [tid for tid in self.options['tags'] if tid in {t['id'] for t in self.tags}]
-        if self.options['folder'] not in self.index.members:
-            self.options['folder'] = ''
+        if self.options['folder'] and self.options['folder'] not in self.index.members:
+            # 고른 폴더가 사라지면 영상 전체가 아니라 남아 있는 가장 가까운 상위 폴더로 간다.
+            self.options['folder'] = nearest_folder(self.options['folder'], self.index.members)
         self.apply_filters()
         self.built_change = self.host.change
 
