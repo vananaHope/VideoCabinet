@@ -432,10 +432,14 @@ export default function LibraryPage() {
     })
   }
   // 지금 폴더에서 보던 자리와 고른 카드. 다른 폴더로 옮기기 전에 기록 칸에 적는다.
-  // 옮겨 간 폴더의 결과가 아직 오지 않았으면 화면은 이전 폴더의 것이라, 그 폴더의 칸은 들어설 때 그대로(맨 위) 적는다.
+  // 옮겨 간 폴더의 결과가 아직 오지 않았으면 화면은 이전 폴더의 것이라, 그 폴더의 칸은 기록에 있는 그대로 둔다.
+  // 새로 들어선 폴더면 맨 위이고, 뒤로·앞으로 가던 폴더면 아직 되살리지 못한 자리와 카드다(연달아 뒤로 갈 때 지우지 않는다).
   function folderStop(): FolderStop {
     const folder = optionsRef.current?.folder ?? ALL_VIDEOS
-    if (!folderSettled.current) return freshStop(folder)
+    if (!folderSettled.current) {
+      const kept = folderHistory.stops[folderHistory.index]
+      return kept?.folder === folder ? kept : freshStop(folder)
+    }
     const grid = document.getElementById("library-grid")
     const selectedId = data?.selectedId ?? null
     return { folder, top: grid?.scrollTop ?? 0, selectedId, offset: shownCardOffset(grid, data?.visibleIds ?? [], selectedId) }

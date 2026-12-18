@@ -665,3 +665,30 @@ def test_alt_arrows_do_nothing_while_a_confirm_dialog_is_open(open_window, libra
     # 확인 창을 닫으면 다시 받는다.
     alt(window, Qt.Key.Key_Left)
     wait_folder(window, '')
+
+
+def test_going_back_twice_before_the_first_reply_keeps_the_skipped_folders_place(open_window, library):
+    window = open_window(folders_open=True)
+    page = window.library_page
+    wait_for(lambda: js(window, '!!document.getElementById("library-folder-panel")'))
+    js(window, RECORDER)
+    movies = folder_id(library, '영화')
+    click_folder(window, '영화')
+    wait_folder(window, movies)
+    inside = scroll_and_pick(window, 400)
+    inside_place = place(window, inside)
+    click_folder(window, '직접 추가')
+    wait_folder(window, 'direct')
+    # 영화로 가는 응답이 오기 전에 한 번 더 뒤로 간다. 지나친 영화의 기록(고른 카드와 자리)은 아직 되살리지 못했어도 남는다.
+    reply = hold(window, VIEW_REPLY)
+    alt(window, Qt.Key.Key_Left)
+    wait_for(lambda: held(window, reply))
+    alt(window, Qt.Key.Key_Left)
+    wait_folder(window, '')
+    release(window, reply)
+    alt(window, Qt.Key.Key_Right)
+    wait_folder(window, movies)
+    wait_for(lambda: page.selected_id == inside)
+    wait_for(lambda: place(window, inside)['top'] == inside_place['top'])
+    assert near(place(window, inside)['y'], inside_place['y'])
+
