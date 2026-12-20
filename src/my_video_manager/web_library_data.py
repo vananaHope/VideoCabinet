@@ -132,6 +132,12 @@ class LibraryEntryData(TypedDict):
     trail: list[LibraryFolder]
 
 
+class VideoFoldersData(TypedDict):
+    """videoFolders 슬롯의 응답. "폴더에서 보기"가 갈 수 있는 곳으로, 그 영상이 바로 든 폴더를 폴더 패널 순서로 담는다.
+    위치가 여럿이면 여럿이다. 감시 폴더 밖의 위치는 직접 추가, 위치가 없으면 파일 없음 묶음이다."""
+    folders: list[LibraryFolder]
+
+
 def snapshot_data(snapshot, subtitled_ids=frozenset()) -> list[VideoData]:
     series = {vid: f"{s.name} · {i + 1}/{len(s.video_ids)}"
               for s in snapshot.series for i, vid in enumerate(s.video_ids)}

@@ -5,8 +5,9 @@ import { flushSync } from "react-dom"
 import { VideoCard, VideoCardPlaceholder } from "@/components/video-card"
 import { FolderCard } from "@/components/folder-card"
 import { VideoMenu } from "@/components/video-menu"
+import { FolderMenu } from "@/components/folder-menu"
 import { EmptyState } from "@/components/page-parts"
-import type { LibraryFolderCard, VideoData } from "@/bridge-types"
+import type { LibraryFolderAction, LibraryFolderCard, VideoData } from "@/bridge-types"
 import type { Action } from "@/bridge"
 import { menuKeyRow, type KeyGuideRow } from "@/lib/key-guide"
 import { cardKeys, type CardKey } from "@/lib/library-folders"
@@ -80,7 +81,7 @@ const noFolders: readonly LibraryFolderCard[] = []
 /** 격자 칸의 요소 ID. 폴더 ID에는 위치 글자가 들어 있어 폴더 카드는 놓인 순서로 부른다. */
 const cardId = (key: CardKey, index: number) => typeof key === "string" ? `folder-card-${index}` : `video-${key}`
 
-export function LibraryGrid({ cardSize, ids: videoIds, folders = noFolders, cards, selectedId: selectedVideo, selectedFolder = null, scanning, total, onSelect, onEnter, onAction, onRange, layoutPaused, revealRequest = 0, load = "ready", keepPlace = false, scrollRequest = null, emptyAction }: {
+export function LibraryGrid({ cardSize, ids: videoIds, folders = noFolders, cards, selectedId: selectedVideo, selectedFolder = null, scanning, total, onSelect, onEnter, onAction, onShowInFolder, onFolderAction, onRange, layoutPaused, revealRequest = 0, load = "ready", keepPlace = false, scrollRequest = null, emptyAction }: {
   /** 영상도 폴더 카드도 없을 때 빈 상태에 보일 다음 동작 단추. */
   emptyAction?: ReactNode
   /** 결과의 영상 ID 순서. 폴더 카드 뒤에 놓인다. 줄 수와 스크롤 높이는 폴더 카드와 영상을 합쳐 정한다. */
@@ -95,6 +96,10 @@ export function LibraryGrid({ cardSize, ids: videoIds, folders = noFolders, card
   cards: ReadonlyMap<number, VideoData>;
   cardSize: string; selectedId: number | null; scanning: boolean; total: number;
   onSelect: (key: CardKey) => void; onAction: (action: Action, id: number) => void;
+  /** 영상 메뉴의 "폴더에서 보기". */
+  onShowInFolder: (id: number) => void;
+  /** 폴더 카드 메뉴에서 고른 작업. */
+  onFolderAction: (name: LibraryFolderAction, folder: string) => void;
   /** 그린 줄(보이는 줄과 위아래 여유 줄)의 영상 ID. 그 칸의 카드를 먼저 받는 데 쓴다. */
   onRange?: (ids: readonly number[]) => void;
   layoutPaused: RefObject<boolean>;
@@ -202,8 +207,7 @@ export function LibraryGrid({ cardSize, ids: videoIds, folders = noFolders, card
 
   function keyDown(event: KeyboardEvent<HTMLDivElement>) {
     if ((event.target as HTMLElement).closest('[role="menu"]') || event.nativeEvent.isComposing) return
-    // 폴더 카드에는 아직 메뉴가 없다. 메뉴 키는 받되 아무것도 열지 않는다.
-    if (openKeyboardMenu(event, typeof selectedId === "number" ? document.getElementById(`video-${selectedId}`) : null)) return
+    if (openKeyboardMenu(event, selectedIndex < 0 ? null : document.getElementById(cardId(selectedId!, selectedIndex)))) return
     if (event.ctrlKey || event.altKey || event.metaKey || event.shiftKey) return
     const offsets: Record<string, number> = { ArrowLeft: -1, ArrowRight: 1, ArrowUp: -columns, ArrowDown: columns }
     if (event.key in offsets && ids.length) {
@@ -236,11 +240,13 @@ export function LibraryGrid({ cardSize, ids: videoIds, folders = noFolders, card
           if (typeof id === "string") {
             // 폴더 카드는 늘 영상보다 앞이라 칸의 순번이 곧 폴더 카드 목록의 순번이다.
             const position = row.index * columns + index
-            return <FolderCard key={`folder:${id}`} id={cardId(id, position)} data-folder={id} folder={folders[position]} variant={selectedId === id ? "selected" : "default"} role="gridcell" aria-colindex={index + 1} aria-selected={selectedId === id} tabIndex={-1}
-              onClick={choose} onDoubleClick={() => onEnter?.(id)} onContextMenu={() => onSelect(id)} />
+            return <FolderMenu key={`folder:${id}`} folder={id} scanning={scanning} onAction={onFolderAction}>
+              <FolderCard id={cardId(id, position)} data-folder={id} folder={folders[position]} variant={selectedId === id ? "selected" : "default"} role="gridcell" aria-colindex={index + 1} aria-selected={selectedId === id} tabIndex={-1}
+                onClick={choose} onDoubleClick={() => onEnter?.(id)} onContextMenu={() => onSelect(id)} />
+            </FolderMenu>
           }
           const video = cards.get(id)
-          return video ? <VideoMenu key={id} id={id} scanning={scanning} onAction={onAction}>
+          return video ? <VideoMenu key={id} id={id} scanning={scanning} onAction={onAction} onShowInFolder={onShowInFolder}>
             <VideoCard id={`video-${id}`} video={video} cardSize={cardSize} variant={selectedId === id ? "selected" : "default"} role="gridcell" aria-colindex={index + 1} aria-selected={selectedId === id} tabIndex={-1}
               onClick={choose} onDoubleClick={() => onAction("play", id)} onContextMenu={() => onSelect(id)} />
           </VideoMenu>

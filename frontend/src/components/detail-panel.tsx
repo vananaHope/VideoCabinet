@@ -10,6 +10,7 @@ import { HighlightPanel, type HighlightSnapshot } from "@/components/highlight-p
 import { ExternalSubtitleList } from "@/components/external-subtitle-list"
 import { Thumbnail, duration, viewing } from "@/components/video-card"
 import { TagMenuChips } from "@/components/video-tags"
+import { SHOW_IN_FOLDER } from "@/components/video-menu"
 import type { VideoData, DetailsData, LibraryFolderCard } from "@/bridge-types"
 import { actions, lockedDuringScan, type Action } from "@/bridge"
 import { formatDate } from "@/lib/dates"
@@ -35,7 +36,7 @@ function DetailPlaceholder() {
     <div className="flex shrink-0 gap-1.5 border-t pt-2"><Skeleton shape="control" className="flex-1" /><Skeleton shape="control" className="w-20" /><Skeleton shape="control" className="w-8" /></div>
   </Placeholder>
 }
-function DetailActions({ videoId, scanning, onAction }: { videoId: number; scanning: boolean; onAction: Props['onAction'] }) {
+function DetailActions({ videoId, scanning, onAction, onShowInFolder }: { videoId: number; scanning: boolean; onAction: Props['onAction']; onShowInFolder: Props['onShowInFolder'] }) {
   const locked = (name: Action) => scanning && lockedDuringScan(name)
   return <div aria-label="영상 작업" className="flex shrink-0 gap-1.5 border-t pt-2">
     <Button className="flex-1" size="sm" disabled={locked("play")} onClick={() => onAction("play", videoId)}>{title("play")}</Button>
@@ -43,6 +44,8 @@ function DetailActions({ videoId, scanning, onAction }: { videoId: number; scann
     <DropdownMenu>
       <DropdownMenuTrigger asChild><Button size="icon-sm" variant="outline" aria-label="다른 작업" title="다른 작업"><Ellipsis aria-hidden="true" /></Button></DropdownMenuTrigger>
       <DropdownMenuContent align="end">
+        {/* 카드 메뉴에서 재생 바로 뒤에 놓이는 항목이라, 재생이 단추로 빠진 이 메뉴에서는 맨 앞이다. */}
+        <DropdownMenuItem onSelect={() => onShowInFolder(videoId)}>{SHOW_IN_FOLDER.label}</DropdownMenuItem>
         {actions.filter(([name]) => !buttonActions.includes(name)).map(([name, title]) =>
           <DropdownMenuItem key={name} variant={name === "exclude" ? "destructive" : "default"} disabled={locked(name)} onSelect={() => onAction(name, videoId)}>{title}</DropdownMenuItem>)}
       </DropdownMenuContent>
@@ -83,8 +86,8 @@ function FolderDetail({ folder, onEnter }: { folder: LibraryFolderCard; onEnter:
     </div>
   </>
 }
-type Props = VariantProps<typeof detailVariants> & { video?: VideoData; folder?: LibraryFolderCard; onEnterFolder?: (folder: string) => void; details: DetailsData | null; highlights: HighlightSnapshot | null; revision: number; tab: string; onTabChange: (tab: string) => void; scanning: boolean; onAction: (action: Action, id: number) => void; onHighlight: (videoId: number, highlightId: number, edit: boolean) => void; highlightGuidance: string; onRandomTag: (tagId: number) => void }
-export function DetailPanel({ video, folder, onEnterFolder, details, highlights, revision, tab, onTabChange, scanning, onAction, onHighlight, highlightGuidance, onRandomTag, variant }: Props) {
+type Props = VariantProps<typeof detailVariants> & { video?: VideoData; folder?: LibraryFolderCard; onEnterFolder?: (folder: string) => void; details: DetailsData | null; highlights: HighlightSnapshot | null; revision: number; tab: string; onTabChange: (tab: string) => void; scanning: boolean; onAction: (action: Action, id: number) => void; onShowInFolder: (id: number) => void; onHighlight: (videoId: number, highlightId: number, edit: boolean) => void; highlightGuidance: string; onRandomTag: (tagId: number) => void }
+export function DetailPanel({ video, folder, onEnterFolder, details, highlights, revision, tab, onTabChange, scanning, onAction, onShowInFolder, onHighlight, highlightGuidance, onRandomTag, variant }: Props) {
   return <aside aria-label={variant === "folder" ? "선택 폴더 상세" : "선택 영상 상세"} className={detailVariants({ variant })}>
     {variant === "loading" ? <DetailPlaceholder /> : variant === "failed" ? null : variant === "folder" && folder ? <FolderDetail folder={folder} onEnter={id => onEnterFolder?.(id)} /> : !video ? <EmptyState title="선택한 영상 없음" description="영상을 선택하면 상세 정보와 작업이 표시됩니다." /> : <>
       <h2 title={video.title} className="line-clamp-2 shrink-0 text-body-strong wrap-anywhere">{video.title}</h2>
@@ -113,7 +116,7 @@ export function DetailPanel({ video, folder, onEnterFolder, details, highlights,
         </dl>
         {details && <ExternalSubtitleList files={details.externalSubtitles} />}
       </div>
-      <DetailActions videoId={video.id} scanning={scanning} onAction={onAction} />
+      <DetailActions videoId={video.id} scanning={scanning} onAction={onAction} onShowInFolder={onShowInFolder} />
       </>}
     </>}
   </aside>

@@ -1,28 +1,46 @@
-import { Fragment, useMemo, useRef, type KeyboardEvent, type CSSProperties, type PointerEvent } from "react"
+import { Fragment, useEffect, useMemo, useRef, useState, type ChangeEvent, type KeyboardEvent, type CSSProperties, type MouseEvent, type PointerEvent } from "react"
 import { KeyHints } from "@/components/key-hints"
+import { FolderMenuItems } from "@/components/folder-menu"
+import { openKeyboardMenu } from "@/components/library-grid"
+import { ContextMenu, ContextMenuContent, ContextMenuTrigger } from "@/components/ui/context-menu"
 import { ChevronDown, ChevronRight, FilePlus, FileX, Folder, Library } from "lucide-react"
 import { cva } from "class-variance-authority"
 import { selectableItem } from "@/components/ui/selectable-item"
-import { folderPanelWidth, type LibraryFolder } from "@/bridge-types"
-import type { KeyGuideRow } from "@/lib/key-guide"
-import { ALL_VIDEOS, folderTrail, isExpanded } from "@/lib/library-folders"
+import { folderPanelWidth, type LibraryFolder, type LibraryFolderAction } from "@/bridge-types"
+import { menuKeyRow, type KeyGuideRow } from "@/lib/key-guide"
+import { ALL_VIDEOS, expandSubtree, folderTrail, isExpanded } from "@/lib/library-folders"
+import { findTyped, typedKey } from "@/lib/type-ahead"
 
 // 아래 keyDown과 같은 키. 키 안내 '지금 화면'에 보인다.
 export const folderKeyRows: readonly KeyGuideRow[] = [
   { keys: ["↑ ↓", "Home", "End"], label: "폴더 선택" },
   { keys: ["←"], label: "접기 · 상위 폴더로" },
   { keys: ["→"], label: "펴기 · 하위 폴더로" },
+  { keys: ["글자"], label: "그 이름으로 시작하는 폴더로 (한글도 됨)" },
   { keys: ["Enter", "Tab"], label: "영상 격자로 이동" },
+  { ...menuKeyRow, label: "폴더 메뉴 열기 (우클릭과 같음)" },
 ]
 
 // 모든 행은 화살표 자리 + 아이콘 + 이름 + 영상 수다. 화살표 자리는 행 높이만큼 길어 누르기 쉽다.
 const row = cva("folder-tree-row flex h-8 w-full min-w-0 items-center rounded-md pr-2 text-left text-label", {
-  variants: { selected: { true: selectableItem({ selected: true }), false: selectableItem({ selected: false, tone: "quiet" }) } },
+  variants: {
+    selected: { true: selectableItem({ selected: true }), false: selectableItem({ selected: false, tone: "quiet" }) },
+    // 메뉴가 열려 있는 행. 고르지 않은 행에서 메뉴를 열면 호버와 같은 면으로 어느 폴더의 메뉴인지 보인다.
+    menu: { true: "", false: "" },
+  },
+  compoundVariants: [{ selected: false, menu: true, class: "bg-muted text-foreground" }],
+  defaultVariants: { menu: false },
 })
-const folderHints = [{ keys: ["↑", "↓"], label: "이동" }, { keys: ["←", "→"], label: "접기/펴기" }, { keys: ["Enter", "Tab"], label: "영상 격자" }] as const
+// 트리가 키를 받고 있을 때의 초점 윤곽선. 초점은 숨은 입력란이 갖고 있어 전역 :focus-visible 규칙이 트리에 닿지 않는다.
+const tree = cva("min-h-0 flex-1 overflow-x-hidden overflow-y-auto rounded-md", {
+  variants: { ring: { true: "outline-2 outline-offset-2 outline-ring", false: "outline-hidden" } },
+})
+const folderHints = [{ keys: ["↑", "↓"], label: "이동" }, { keys: ["←", "→"], label: "접기/펴기" }, { keys: ["글자"], label: "이름으로 찾기" }, { keys: ["Enter", "Tab"], label: "영상 격자" }] as const
 const icons = { all: Library, folder: Folder, direct: FilePlus, missing: FileX } as const
 // 폭 조절 키 한 번에 바뀌는 폭(rem).
 const WIDTH_STEP = 0.5
+// 글자로 찾기에서 이만큼(ms) 치지 않으면 친 글자를 잊고 다음 글자부터 새로 찾는다.
+const TYPED_RESET = 1000
 
 const rootSize = () => parseFloat(getComputedStyle(document.documentElement).fontSize)
 /** 지금 넓힐 수 있는 폭(rem). 격자에 카드 한 열이 남는 데까지다. */
@@ -34,7 +52,7 @@ function widthLimit(panel: HTMLElement) {
 }
 const clampWidth = (width: number, limit: number) => Math.round(Math.min(limit, Math.max(folderPanelWidth.min, width)) * 100) / 100
 
-export function LibraryFolders({ folders, total, selected, toggledIds, width, onNavigate, onToggle, onKeysEnd, onResize }: {
+export function LibraryFolders({ folders, total, selected, toggledIds, width, scanning, onNavigate, onToggle, onKeysEnd, onResize, onFolderAction }: {
   folders: LibraryFolder[]
   /** 영상 전체 행에 보일 등록 영상 수. 첫 데이터 전에는 없다. */
   total: number | null
@@ -43,6 +61,10 @@ export function LibraryFolders({ folders, total, selected, toggledIds, width, on
   toggledIds: string[]
   /** 패널 폭(rem). */
   width: number
+  /** 검사 중인지. 그동안 "이 폴더 다시 검사"는 고를 수 없다. */
+  scanning: boolean
+  /** 폴더 메뉴에서 고른 작업(Windows 탐색기에서 열기·위치 복사·이 폴더 다시 검사). */
+  onFolderAction: (name: LibraryFolderAction, folder: string) => void
   /** 폴더로 옮긴다. keys는 방향키로 옮긴 것으로, 연달아 옮기면 뒤로 기록에 한 칸으로 남는다. toggled를 주면 펼침도 함께 바꾼다. */
   onNavigate: (id: string, via: "click" | "keys", toggled?: string[]) => void
   onToggle: (toggled: string[]) => void
@@ -56,7 +78,8 @@ export function LibraryFolders({ folders, total, selected, toggledIds, width, on
   const positions = useMemo(() => new Map(all.map((node, index) => [node.id, index])), [all])
   const parents = useMemo(() => new Set(folders.filter(n => n.parent).map(n => n.parent)), [folders])
   // 고른 폴더까지의 길은 저장된 펼침과 상관없이 늘 펼쳐 보인다.
-  const trail = useMemo(() => new Set(folderTrail(folders, selected).map(node => node.id)), [folders, selected])
+  const trailNodes = useMemo(() => folderTrail(folders, selected), [folders, selected])
+  const trail = useMemo(() => new Set(trailNodes.map(node => node.id)), [trailNodes])
   const open = useMemo(() => new Set(folders.filter(node => parents.has(node.id) && ((trail.has(node.id) && node.id !== selected) || isExpanded(node, toggled))).map(node => node.id)),
     [folders, parents, trail, selected, toggled])
   const visible = useMemo(() => {
@@ -79,10 +102,76 @@ export function LibraryFolders({ folders, total, selected, toggledIds, width, on
     onNavigate(id, via)
     requestAnimationFrame(() => document.getElementById(`folder-${positions.get(id)}`)?.scrollIntoView({ block: 'nearest' }))
   }
+  // 그 폴더와 그 아래를 모두 펴거나 접는다(영상 전체면 트리 전체). 접어서 고른 폴더가 가려지면 화살표로 접을 때처럼
+  // 남아 보이는 가장 가까운 상위 폴더로 옮겨 간다.
+  function expandAll(node: LibraryFolder, expand: boolean) {
+    const next = expandSubtree(folders, toggledIds, node.id, expand)
+    const hides = !expand && selected !== node.id && (node.kind === 'all' ? trailNodes.length > 1 : trail.has(node.id))
+    if (hides) onNavigate(node.kind === 'all' ? trailNodes[0].id : node.id, "click", next)
+    else if (next.length !== toggled.size || next.some(id => !toggled.has(id))) onToggle(next)
+  }
+
+  // 폴더 메뉴. 트리 전체가 메뉴 하나를 쓰고, 연 자리의 행(메뉴 키는 고른 행)이 그 메뉴의 폴더다.
+  // 메뉴는 폴더를 옮기지 않는다. 고르지 않은 폴더도 그 자리에서 열고 복사하고 다시 검사할 수 있다.
+  const [menu, setMenu] = useState<{ id: string; open: boolean }>({ id: ALL_VIDEOS, open: false })
+  const menuNode = all.find(node => node.id === menu.id)
+  // 위치로 만든 폴더에는 열기·복사·다시 검사가, 하위 폴더가 있는 폴더와 영상 전체에는 모두 펴기·접기가 있다. 직접 추가·파일 없음에는 메뉴가 없다.
+  const expandable = (node: LibraryFolder) => node.kind === 'all' ? parents.size > 0 : parents.has(node.id)
+  function menuTarget(event: MouseEvent<HTMLDivElement>) {
+    const element = (event.target as Element).closest<HTMLElement>('[role="treeitem"]')
+    const node = element ? all[Number(element.id.slice("folder-".length))] : undefined
+    // 기본 동작을 막으면 메뉴가 열리지 않는다.
+    if (!node || !(node.kind === 'folder' || expandable(node))) event.preventDefault()
+    else setMenu({ id: node.id, open: true })
+  }
+
+  // 글자로 찾기. 한글 조합을 받으려면 입력란이 초점을 가져야 해서, 트리 대신 보이지 않는 입력란이 초점과 키를 받는다.
+  // 입력란의 값이 지금까지 친 글자다. 한동안 치지 않으면 비우고, 조합 중이면 조합이 끝난 뒤에 비운다.
+  const find = useRef<HTMLInputElement>(null)
+  const typed = useRef({ key: "", timer: 0, composing: false })
+  function forgetTyped() {
+    window.clearTimeout(typed.current.timer)
+    typed.current.key = ""
+    if (find.current) find.current.value = ""
+  }
+  function forgetTypedLater() {
+    window.clearTimeout(typed.current.timer)
+    typed.current.timer = window.setTimeout(() => { if (!typed.current.composing) forgetTyped() }, TYPED_RESET)
+  }
+  useEffect(() => { const state = typed.current; return () => window.clearTimeout(state.timer) }, [])
+  function typedChange(event: ChangeEvent<HTMLInputElement>) {
+    const value = event.currentTarget.value
+    const key = typedKey(value.trimStart())
+    // 글자가 늘었을 때만 찾는다. 지우거나 조합이 확정되어 값이 그대로일 때는 옮기지 않는다.
+    const grew = key.length > typed.current.key.length
+    typed.current.key = key
+    forgetTypedLater()
+    if (!grew) return
+    const index = findTyped(visible.map(node => node.name), value, visible.findIndex(node => node.id === selected))
+    if (index >= 0 && visible[index].id !== selected) choose(visible[index].id, "keys")
+  }
+  // 초점 윤곽선은 키로 들어왔거나 키를 누른 뒤에만 보인다(입력란은 눌러서 초점을 받아도 :focus-visible이라 직접 가린다).
+  // 초점이 들어올 때 마지막 조작이 키였는지는 패널 밖의 조작(Tab으로 들어옴, 메뉴에서 눌러 고름)까지 알아야 해서 문서에서 듣는다.
+  const [focus, setFocus] = useState({ within: false, keys: false })
+  const byKeys = useRef(false)
+  useEffect(() => {
+    const keys = () => { byKeys.current = true }
+    const pointer = () => { byKeys.current = false }
+    document.addEventListener("keydown", keys, true)
+    document.addEventListener("pointerdown", pointer, true)
+    return () => { document.removeEventListener("keydown", keys, true); document.removeEventListener("pointerdown", pointer, true) }
+  }, [])
+  // 폴더 메뉴는 React에서는 이 패널의 자식이라 메뉴 안의 키·초점 이벤트도 여기로 올라온다. 화면에서 패널 안인 것만 받는다.
+  const inPanel = (event: { currentTarget: HTMLElement; target: EventTarget }) => event.currentTarget.contains(event.target as Node)
+
   function keyDown(event: KeyboardEvent<HTMLDivElement>) {
+    if (!inPanel(event)) return
+    if (!focus.keys) setFocus(state => ({ ...state, keys: true }))
+    if (openKeyboardMenu(event, document.getElementById(`folder-${positions.get(selected)}`))) return
     if (event.altKey || event.ctrlKey || event.metaKey || event.nativeEvent.isComposing) return
     const index = Math.max(0, visible.findIndex(node => node.id === selected))
     const node = visible[index]
+    if (['ArrowDown', 'ArrowUp', 'ArrowLeft', 'ArrowRight', 'Home', 'End', 'Enter', 'Tab', 'Escape'].includes(event.key)) forgetTyped()
     if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
       event.preventDefault()
       choose(visible[Math.max(0, Math.min(visible.length - 1, index + (event.key === 'ArrowDown' ? 1 : -1)))].id, "keys")
@@ -144,7 +233,18 @@ export function LibraryFolders({ folders, total, selected, toggledIds, width, on
     style={{ '--folder-panel-width': `${width}rem`, '--folder-panel-min': `${folderPanelWidth.min}rem` } as CSSProperties}>
     <h2 className="text-label-strong">폴더</h2>
     <KeyHints wrap label="폴더 패널 키" items={folderHints} />
-    <div id="library-folders" role="tree" aria-label="라이브러리 폴더" aria-activedescendant={`folder-${positions.get(selected)}`} tabIndex={0} onKeyDown={keyDown} onBlur={onKeysEnd} className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto rounded-md">
+    <div className="relative flex min-h-0 flex-1 flex-col" onKeyDown={keyDown}
+      onPointerDownCapture={event => { if (inPanel(event)) setFocus(state => ({ ...state, keys: false })) }}
+      onFocus={event => { if (inPanel(event)) setFocus(state => ({ within: true, keys: state.within ? state.keys : byKeys.current })) }}
+      onBlur={event => { if (!inPanel(event) || event.currentTarget.contains(event.relatedTarget)) return; setFocus({ within: false, keys: false }); forgetTyped(); onKeysEnd() }}>
+      {/* 글자로 찾기의 입력란. 보이지 않고 눌리지 않으며 Tab 자리는 트리의 자리다. 방향키 등 다른 키는 위 keyDown이 받는다. */}
+      <input ref={find} id="library-folder-find" type="text" aria-label="폴더 이름으로 찾기" aria-controls="library-folders" aria-activedescendant={`folder-${positions.get(selected)}`}
+        autoComplete="off" autoCorrect="off" spellCheck={false} className="pointer-events-none absolute top-0 left-0 size-px opacity-0"
+        onChange={typedChange} onCompositionStart={() => { typed.current.composing = true }} onCompositionEnd={() => { typed.current.composing = false; forgetTypedLater() }} />
+      <ContextMenu onOpenChange={open => setMenu(state => ({ ...state, open }))}>
+      <ContextMenuTrigger asChild onContextMenu={menuTarget}>
+    <div id="library-folders" role="tree" aria-label="라이브러리 폴더" aria-activedescendant={`folder-${positions.get(selected)}`} tabIndex={-1}
+      onFocus={() => find.current?.focus({ preventScroll: true })} className={tree({ ring: focus.within && focus.keys })}>
       {visible.map(node => {
         const Icon = icons[node.kind as keyof typeof icons] ?? Folder
         const parent = parents.has(node.id)
@@ -152,8 +252,8 @@ export function LibraryFolders({ folders, total, selected, toggledIds, width, on
           {/* 직접 추가·파일 없음은 위치로 만든 폴더가 아니라서 선으로 갈라 맨 아래에 둔다. */}
           {node.id === firstExtra && <div aria-hidden="true" className="mx-1 my-1 border-t" />}
           <button id={`folder-${positions.get(node.id)}`} role="treeitem" aria-level={node.depth + 1} aria-selected={selected === node.id} aria-expanded={parent ? open.has(node.id) : undefined} tabIndex={-1}
-            className={row({ selected: selected === node.id })} style={{ '--folder-depth': node.depth } as CSSProperties} title={node.path}
-            onClick={e => { choose(node.id, "click"); e.currentTarget.closest<HTMLElement>('[role="tree"]')?.focus() }} onDoubleClick={() => { if (parent) toggle(node) }}>
+            className={row({ selected: selected === node.id, menu: menu.open && menu.id === node.id })} style={{ '--folder-depth': node.depth } as CSSProperties} title={node.path}
+            onClick={() => { choose(node.id, "click"); find.current?.focus({ preventScroll: true }) }} onDoubleClick={() => { if (parent) toggle(node) }}>
             <span aria-hidden="true" data-slot="folder-toggle" className="flex h-full w-5 shrink-0 items-center justify-center"
               onClick={parent ? e => { e.stopPropagation(); toggle(node) } : undefined} onDoubleClick={parent ? e => e.stopPropagation() : undefined}>
               {parent && (open.has(node.id) ? <ChevronDown className="size-3" /> : <ChevronRight className="size-3" />)}
@@ -164,6 +264,13 @@ export function LibraryFolders({ folders, total, selected, toggledIds, width, on
           </button>
         </Fragment>
       })}
+    </div>
+      </ContextMenuTrigger>
+      <ContextMenuContent>
+        {menuNode && <FolderMenuItems folder={menuNode.id} disk={menuNode.kind === 'folder'} scanning={scanning} onAction={onFolderAction}
+          onExpandAll={expandable(menuNode) ? expand => expandAll(menuNode, expand) : undefined} />}
+      </ContextMenuContent>
+      </ContextMenu>
     </div>
   </aside>
     {/* 폭 조절 경계선. 패널과 격자 사이 틈(0.5rem)에 겹쳐 놓여 자리를 차지하지 않는다. 끌거나 ←/→로 바꾸고 Enter로 기본 폭으로 되돌린다. */}

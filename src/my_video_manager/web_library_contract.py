@@ -13,6 +13,8 @@ MENU_ACTIONS = MappingProxyType({
     'rename': '제목 변경', 'reconnect': '파일 다시 연결', 'exclude': '제외',
 })
 SCAN_LOCKED_ACTIONS = ('rename', 'reconnect', 'exclude')
+# 폴더 메뉴(폴더 패널의 행, 격자의 폴더 카드)의 작업. 위치로 만든 폴더에만 있다. 직접 추가·파일 없음은 디스크의 폴더가 아니다.
+FOLDER_ACTIONS = MappingProxyType({'open': 'Windows 탐색기에서 열기', 'copy': '위치 복사', 'rescan': '이 폴더 다시 검사'})
 
 LIBRARY = BridgeContract(name='library', interface='LibraryBridge', slots={
     'ready': (), 'snapshot': (), 'videos': (Argument('ids', str, 'string'),),
@@ -20,6 +22,8 @@ LIBRARY = BridgeContract(name='library', interface='LibraryBridge', slots={
     'view': (Argument('options', str, 'string'),),
     'select': (Argument('id', int, 'number'),), 'selectFolder': (Argument('folder', str, 'string'),), 'clearSelection': (), 'details': (Argument('id', int, 'number'),),
     'action': (Argument('name', str, 'Action'), Argument('id', int, 'number')),
+    'folderAction': (Argument('name', str, 'LibraryFolderAction'), Argument('folder', str, 'string')),
+    'videoFolders': (Argument('id', int, 'number'),),
     'highlights': (Argument('videoId', int, 'number'),),
     'playHighlight': (Argument('videoId', int, 'number'), Argument('highlightId', int, 'number')),
     'editHighlight': (Argument('videoId', int, 'number'), Argument('highlightId', int, 'number')),
@@ -27,8 +31,9 @@ LIBRARY = BridgeContract(name='library', interface='LibraryBridge', slots={
 }, signals={
     'thumbnailsChanged': str, 'libraryChanged': str, 'libraryDetailsChanged': int,
     'libraryFocusRequested': str, 'libraryError': str, 'libraryKeyBindingsChanged': str,
-}, aliases=(TypeAlias('Action', tuple(MENU_ACTIONS)),), constants=(
+}, aliases=(TypeAlias('Action', tuple(MENU_ACTIONS)), TypeAlias('LibraryFolderAction', tuple(FOLDER_ACTIONS))), constants=(
     Constant('actions', tuple(MENU_ACTIONS.items())),
+    Constant('libraryFolderActions', tuple(FOLDER_ACTIONS.items())),
     Constant('scanLockedActions', SCAN_LOCKED_ACTIONS, 'readonly Action[]'),
     Constant('libraryChoices', CHOICES),
     Constant('libraryFilterDefaults', FILTER_DEFAULTS),
@@ -41,4 +46,5 @@ LIBRARY = BridgeContract(name='library', interface='LibraryBridge', slots={
                LibraryViewOptions, LibraryFolder, LibraryFolderCard, LibraryChipRange, LibraryChip,
                web_library_data.ExternalSubtitleTrackData, web_library_data.ExternalSubtitleFileData,
                web_library_data.DetailsData, web_library_data.HighlightData, web_library_data.LibraryKeyBindingsData,
-               web_library_data.LibraryData, web_library_data.LibraryVideosData, web_library_data.LibraryEntryData))
+               web_library_data.LibraryData, web_library_data.LibraryVideosData, web_library_data.LibraryEntryData,
+               web_library_data.VideoFoldersData))

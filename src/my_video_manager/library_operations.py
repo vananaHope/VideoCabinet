@@ -1,7 +1,8 @@
 """라이브러리 작업과 검사 수명주기 연결."""
 from dataclasses import dataclass, replace
 
-from PySide6.QtCore import QThread, Signal
+from PySide6.QtCore import QThread, QUrl, Signal
+from PySide6.QtGui import QDesktopServices, QGuiApplication
 from PySide6.QtWidgets import QFileDialog, QMessageBox
 from .library import ScanIssue
 from .web_dialogs_entries import TagEditor, TagManager
@@ -97,6 +98,19 @@ class LibraryOperations:
         self.selection_changed()
         self.report_scan(SCAN_RUNNING)
         self.worker.start()
+
+    def open_folder(self, path):
+        """폴더를 Windows 탐색기에서 연다. 열지 못하면 화면의 오류 자리에 보이도록 예외로 올린다."""
+        if not QDesktopServices.openUrl(QUrl.fromLocalFile(str(path))):
+            raise OSError(f"폴더를 열지 못했습니다. 폴더가 옮겨졌거나 드라이브가 연결되지 않았는지 확인하세요: {path}")
+
+    def copy_folder_location(self, path):
+        QGuiApplication.clipboard().setText(str(path))
+        self.window.show_status(f"위치를 복사했습니다: {path}")
+
+    def rescan_folder(self, path):
+        """그 폴더와 하위 폴더만 다시 검사한다. 전체 검사와 같은 작업자·안내 경로라 화면이 멈추지 않고, 검사 중이면 거절한다."""
+        self.scan(operation=lambda: self.core.scan(folders=(path,)))
 
     def report_scan(self, report):
         self.window.show_status(report.message)

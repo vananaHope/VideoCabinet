@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react"
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react"
 import { ArrowLeft, ArrowRight, ArrowUp, ChevronRight, Ellipsis } from "lucide-react"
 import { cva } from "class-variance-authority"
 import { Button } from "@/components/ui/button"
@@ -17,19 +17,39 @@ export const locationKeyRows: readonly KeyGuideRow[] = [
 ]
 
 // 상위 폴더는 누르면 그 폴더로 가는 조용한 단추이고, 지금 폴더만 강조 글자다.
-const crumbButton = cva(["inline-flex h-6 items-center rounded-md px-2 text-label whitespace-nowrap transition-colors disabled:pointer-events-none disabled:opacity-50",
-  selectableItem({ selected: false, tone: "quiet" })])
+// list는 폴더 이름 뒤의 ›다. 누르면 그 폴더의 하위 폴더 목록이 열린다. 열려 있는 동안에는 아래를 가리킨다.
+const crumbButton = cva(["inline-flex h-6 shrink-0 items-center rounded-md text-label whitespace-nowrap transition-colors disabled:pointer-events-none disabled:opacity-50",
+  selectableItem({ selected: false, tone: "quiet" })], {
+  variants: { kind: { name: "px-2", list: "w-4 justify-center data-[state=open]:bg-muted data-[state=open]:text-foreground [&>svg]:size-3 data-[state=open]:[&>svg]:rotate-90" } },
+  defaultVariants: { kind: "name" },
+})
 
 export type Crumb = Pick<LibraryFolder, "id" | "name" | "path">
 const root: Crumb = { id: ALL_VIDEOS, name: "영상 전체", path: "영상 전체" }
+const noFolders: readonly LibraryFolder[] = []
+
+/** 폴더 이름 뒤의 ›. 그 폴더의 하위 폴더 목록을 열어 바로 옮겨 간다. 지금 길 위의 폴더는 굵게 보인다. */
+function Subfolders({ of, items, onPath, disabled, onPick, onCloseAutoFocus }: {
+  of: Crumb; items: readonly LibraryFolder[]; onPath?: string; disabled?: boolean; onPick: (id: string) => void; onCloseAutoFocus: (event: Event) => void
+}) {
+  return <DropdownMenu>
+    <DropdownMenuTrigger asChild><button type="button" aria-label={`${of.name}의 하위 폴더`} title={`${of.name}의 하위 폴더`} disabled={disabled} className={crumbButton({ kind: "list" })}><ChevronRight aria-hidden="true" /></button></DropdownMenuTrigger>
+    <DropdownMenuContent align="start" onCloseAutoFocus={onCloseAutoFocus}>
+      {items.map(item => <DropdownMenuItem key={item.id} title={item.path} aria-current={item.id === onPath || undefined} onSelect={() => onPick(item.id)}>{item.name}</DropdownMenuItem>)}
+    </DropdownMenuContent>
+  </DropdownMenu>
+}
 
 /**
  * 폴더 위치 줄. 지금 보는 폴더까지의 길과 뒤로·앞으로·상위 폴더 단추다. 폴더 패널을 닫아도, 폴더를 고르지 않아도 같은 높이로 남는다.
  * 길이 길면 앞쪽 폴더부터 "…" 메뉴로 접고 마지막 폴더는 늘 보인다. 마지막 폴더 이름만으로도 넘치면 그 이름을 줄여 쓴다.
+ * 폴더 이름 뒤의 ›는 그 폴더의 하위 폴더 목록을 여는 단추다. 지금 폴더에 하위 폴더가 있으면 그 뒤에도 ›가 붙는다.
  */
-export function FolderLocation({ trail, disabled, canBack, canForward, onBack, onForward, onNavigate, subfolders = null, onSubfolders, onClearQuery }: {
+export function FolderLocation({ trail, folders = noFolders, disabled, canBack, canForward, onBack, onForward, onNavigate, subfolders = null, onSubfolders, onClearQuery }: {
   /** 맨 위 폴더부터 고른 폴더까지의 길. 비어 있으면 영상 전체다. */
   trail: readonly Crumb[]
+  /** 폴더 패널과 같은 순서의 모든 폴더. ›의 하위 폴더 목록에 쓴다. 첫 데이터 전에는 비어 있어 지금 폴더 뒤의 ›가 없다. */
+  folders?: readonly LibraryFolder[]
   disabled?: boolean
   canBack: boolean
   canForward: boolean
@@ -81,6 +101,22 @@ export function FolderLocation({ trail, disabled, canBack, canForward, onBack, o
   }, [])
   const parent = crumbs[crumbs.length - 2]
   const last = crumbs[crumbs.length - 1]
+  const children = useMemo(() => {
+    const byParent = new Map<string, LibraryFolder[]>()
+    for (const node of folders) byParent.set(node.parent, [...byParent.get(node.parent) ?? [], node])
+    return byParent
+  }, [folders])
+  // 메뉴에서 고르면 누른 단추가 사라질 수 있다(길이 바뀐다). 그때는 초점을 지금 폴더 이름으로 옮긴다.
+  const pick = (id: string) => { picked.current = true; onNavigate(id) }
+  const afterPick = (event: Event) => {
+    if (!picked.current) return
+    picked.current = false
+    event.preventDefault()
+    holdFocus()
+  }
+  // crumbs[index] 뒤의 ›. 첫 데이터 전에는 폴더를 몰라 누를 수 없는 채로 자리만 지킨다.
+  const listAfter = (index: number) => <Subfolders of={crumbs[index]} items={children.get(crumbs[index].id) ?? noFolders} onPath={crumbs[index + 1]?.id}
+    disabled={disabled || !children.has(crumbs[index].id)} onPick={pick} onCloseAutoFocus={afterPick} />
   return <nav aria-label="폴더 위치" onFocus={event => { focused.current = event.target }} onBlur={event => { if (event.relatedTarget) focused.current = null }} className="flex h-8 shrink-0 items-center gap-1">
     <Button size="icon-sm" variant="ghost" aria-label="뒤로" title="뒤로 (Alt+←)" disabled={disabled || !canBack} onClick={onBack}><ArrowLeft /></Button>
     <Button size="icon-sm" variant="ghost" aria-label="앞으로" title="앞으로 (Alt+→)" disabled={disabled || !canForward} onClick={onForward}><ArrowRight /></Button>
@@ -89,23 +125,20 @@ export function FolderLocation({ trail, disabled, canBack, canForward, onBack, o
       {hidden > 0 && <li className="flex shrink-0 items-center gap-0.5">
         <DropdownMenu>
           <DropdownMenuTrigger asChild><Button size="icon-xs" variant="ghost" aria-label="접힌 상위 폴더" title="접힌 상위 폴더" disabled={disabled}><Ellipsis /></Button></DropdownMenuTrigger>
-          <DropdownMenuContent align="start" onCloseAutoFocus={event => {
-            if (!picked.current) return
-            picked.current = false
-            event.preventDefault()
-            holdFocus()
-          }}>
-            {crumbs.slice(0, hidden).map(crumb => <DropdownMenuItem key={crumb.id} title={crumb.path} onSelect={() => { picked.current = true; onNavigate(crumb.id) }}>{crumb.name}</DropdownMenuItem>)}
+          <DropdownMenuContent align="start" onCloseAutoFocus={afterPick}>
+            {crumbs.slice(0, hidden).map(crumb => <DropdownMenuItem key={crumb.id} title={crumb.path} onSelect={() => pick(crumb.id)}>{crumb.name}</DropdownMenuItem>)}
           </DropdownMenuContent>
         </DropdownMenu>
-        <ChevronRight aria-hidden="true" className="size-3 text-muted-foreground" />
+        {/* 접힌 마지막 폴더 뒤의 ›다. 바로 뒤에 보이는 폴더와 나란한 폴더들이 열린다. */}
+        {listAfter(hidden - 1)}
       </li>}
-      {crumbs.slice(hidden, -1).map(crumb => <li key={crumb.id} className="flex shrink-0 items-center gap-0.5">
+      {crumbs.slice(hidden, -1).map((crumb, index) => <li key={crumb.id} className="flex shrink-0 items-center gap-0.5">
         <button type="button" title={crumb.path} disabled={disabled} onClick={() => { holdFocus(); onNavigate(crumb.id) }} className={crumbButton()}>{crumb.name}</button>
-        <ChevronRight aria-hidden="true" className="size-3 text-muted-foreground" />
+        {listAfter(hidden + index)}
       </li>)}
-      <li className="flex min-w-0 items-center px-2">
-        <span ref={current} tabIndex={-1} aria-current="location" title={last.path} className="min-w-0 truncate rounded-sm text-label-strong">{last.name}</span>
+      <li className="flex min-w-0 items-center gap-0.5">
+        <span ref={current} tabIndex={-1} aria-current="location" title={last.path} className="min-w-0 truncate rounded-sm px-2 text-label-strong">{last.name}</span>
+        {children.has(last.id) && listAfter(crumbs.length - 1)}
       </li>
     </ol>
     {/* 켜면 하위 폴더의 영상까지 한데, 끄면 하위 폴더는 폴더 카드로 보인다. 잠긴 동안에도 초점은 받을 수 있게 aria-disabled로 잠근다. */}

@@ -534,3 +534,32 @@ def test_include_subfolders_is_saved_and_is_not_a_filter(library):
     assert filter_chips(saved, {}) == []
     with pytest.raises(ValueError):
         normalize_options({**default_options(), 'include_subfolders': 'yes'})
+
+
+def test_folder_card_counts_only_subfolders_holding_matching_videos(tree):
+    core, folders, videos = tree
+    tag = core.add_video_tag(videos['s1'], '고름')
+    # 시즌 아래의 특전에는 맞는 영상이 없다. 들어가도 폴더 카드가 없으므로 시즌 카드는 하위 폴더를 0개로 적는다.
+    assert view(core, folder=folders['.'], tags=[tag.id]) == ([], [('시즌', 1, 0)])
+    assert view(core, folder=folders['시즌'], tags=[tag.id]) == ([videos['s1']], [])
+
+
+def test_holding_folders_are_the_folders_a_video_sits_directly_in(tree, tmp_path):
+    core, folders, videos = tree
+
+    def holding(video_id):
+        return [node['id'] for node in core.library_view_index().holding_folders(video_id)]
+
+    # 하위 폴더까지 합친 묶음(시즌)이 아니라 바로 든 폴더(특전)만이다.
+    assert holding(videos['extra']) == [folders['시즌/특전']]
+    assert holding(videos['top']) == [folders['.']]
+    # 복사본이 다른 폴더에도 있으면 폴더 패널 순서로 둘 다 나온다.
+    (tmp_path / 'root' / '시즌' / '특전' / 'top-copy.mp4').write_bytes(b'top')
+    core.scan()
+    assert holding(videos['top']) == [folders['.'], folders['시즌/특전']]
+    # 감시 폴더 밖에서 직접 추가한 영상은 직접 추가, 위치가 없어진 영상은 파일 없음이다.
+    direct = next(video.id for video in core.videos() if video.id not in videos.values())
+    assert holding(direct) == ['direct']
+    (tmp_path / 'root' / '시즌' / 's1.mp4').unlink()
+    core.scan()
+    assert holding(videos['s1']) == ['missing']
