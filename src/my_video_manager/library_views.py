@@ -257,8 +257,15 @@ class LibraryViewIndex:
         return bool(folder) and folder not in FOLDER_GROUPS and not options['include_subfolders'] and not options['query'].strip()
 
     def holding_folders(self, video_id) -> list[LibraryFolder]:
-        """그 영상이 바로 든 폴더. 폴더 패널과 같은 순서다. 위치가 여럿이면 여럿이고, 감시 폴더 밖의 위치는 직접 추가, 위치가 없으면 파일 없음이다."""
-        return [node for node in self.folders if video_id in self.direct.get(node['id'], ())]
+        """그 영상이 바로 든 폴더. 폴더 패널과 같은 순서다. 위치가 여럿이면 여럿이고, 감시 폴더 밖의 위치는 직접 추가, 위치가 없으면 파일 없음이다.
+
+        감시 폴더가 겹쳐(바깥 폴더와 그 안의 폴더를 둘 다 감시) 같은 위치가 트리에 두 번 있으면 가장 안쪽 감시 폴더의 것 하나만 준다."""
+        holding = [node for node in self.folders if video_id in self.direct.get(node['id'], ())]
+        nearest = {}
+        for node in holding:
+            if node['path'] not in nearest or node['depth'] < nearest[node['path']]['depth']:
+                nearest[node['path']] = node
+        return [node for node in holding if nearest[node['path']] is node]
 
     def select(self, options, now) -> list[int]:
         """보기 조건에 맞아 격자에 보이는 영상."""

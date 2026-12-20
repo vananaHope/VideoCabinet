@@ -23,9 +23,9 @@ export function VideoFoldersDialog({ choice, onChoose, onClose }: {
   }
   return <Dialog open={choice !== null} onOpenChange={open => { if (!open) onClose() }}>
     {choice && <DialogContent size="compact">
-      <DialogHeader title="폴더에서 보기" description={`"${choice.title}"은(는) 여러 위치에 있습니다. 볼 폴더를 고르세요.`} />
+      <DialogHeader title="폴더에서 보기" description={`${choice.title ? `"${choice.title}"은(는)` : "이 영상은"} 여러 위치에 있습니다. 볼 폴더를 고르세요.`} />
       <DialogBody>
-        <div aria-label="이 영상이 든 폴더" className={listFrame()} onKeyDown={keyDown}>
+        <div role="group" aria-label="이 영상이 든 폴더" className={listFrame()} onKeyDown={keyDown}>
           {choice.folders.map(folder => <button key={folder.id} type="button" className={listRow({ selected: false, layout: "stacked" })} onClick={() => onChoose(folder.id, choice.videoId)}>
             <span className="truncate">{folder.name}</span>
             {/* 직접 추가·파일 없음은 위치로 만든 폴더가 아니라 이름뿐이다. */}

@@ -83,7 +83,9 @@ def test_panel_row_menu_acts_on_the_folder_under_the_pointer_without_going_there
     # 하위 폴더가 없는 폴더의 메뉴에는 모두 펴기·접기가 없다. 메뉴를 열어도 폴더는 옮기지 않고, 메뉴가 열린 행은 면으로 보인다.
     open_menu(window, row(window, '영화'), FOLDER_ITEMS)
     assert page.options['folder'] == '' and js(window, SELECTED_FOLDER) == '영상 전체'
-    assert 'bg-muted' in js(window, f"document.querySelector('{row(window, '영화')}').className")
+    looks = lambda name: json.loads(js(window, f"(() => {{ const s = getComputedStyle(document.querySelector('{row(window, name)}')); return JSON.stringify([s.backgroundColor, s.color]) }})()"))  # noqa: E731
+    assert js(window, f"document.querySelector('{row(window, '영화')}').dataset.menu") == 'open'
+    assert looks('영화')[0] != looks('애니')[0] and looks('영화')[1] != looks('애니')[1]
     choose(window, 'Windows 탐색기에서 열기')
     wait_for(lambda: opened == [library.watched / '영화'])
 
@@ -294,23 +296,25 @@ def compose(window, *values):
 def test_typing_goes_to_the_folder_whose_name_starts_with_it(open_window, library):
     anime, movies = folder_id(library, '애니'), folder_id(library, '영화')
     two, ten = folder_id(library, '애니', '2화'), folder_id(library, '애니', '10화')
+    # 이어 친 글자를 붙여 읽는지 가르려고 "1"로 시작하는 폴더를 둘 둔다.
+    (library.watched / '애니' / '12화').mkdir()
+    (library.watched / '애니' / '12화' / 'clip 900.mkv').write_bytes(b'video 900')
+    library.add_file(library.watched / '애니' / '12화' / 'clip 900.mkv')
+    twelve = folder_id(library, '애니', '12화')
     window = open_window(folders_open=True, toggled_folders=[anime])
     page, root = window.library_page, root_name(library)
     panel(window)
-    assert tree(window) == ['영상 전체 52', root + ' 48', '애니 8', '2화 3', '10화 3', '영화 40', '직접 추가 4']
+    assert tree(window) == ['영상 전체 53', root + ' 49', '애니 9', '2화 3', '10화 3', '12화 1', '영화 40', '직접 추가 4']
     click_folder(window, '영화')
     wait_folder(window, movies)
     wait_for(lambda: js(window, FOCUS) == 'library-folder-find')
-    # 친 글자로 시작하는 폴더로 간다. 이어서 친 글자는 붙여 읽어 "10"은 10화에 머문다.
-    QTest.keyClicks(view(window), '1')
-    wait_folder(window, ten)
-    QTest.keyClicks(view(window), '0')
-    QTest.qWait(150)
-    assert page.options['folder'] == ten and js(window, SELECTED_FOLDER) == '10화'
+    # 친 글자로 시작하는 폴더로 간다. 이어서 친 글자는 붙여 읽어 "1" 다음의 "2"는 2화가 아니라 12화다.
+    QTest.keyClicks(view(window), '12')
+    wait_folder(window, twelve)
     # 맞는 폴더가 없는 글자는 아무것도 옮기지 않는다.
     QTest.keyClicks(view(window), 'z')
     QTest.qWait(150)
-    assert page.options['folder'] == ten and js(window, SELECTED_FOLDER) == '10화'
+    assert page.options['folder'] == twelve and js(window, SELECTED_FOLDER) == '12화'
     # 1초쯤 치지 않으면 친 글자를 잊고 새로 찾는다.
     wait_for(lambda: js(window, f'{FIND}.value') == '')
     QTest.keyClicks(view(window), '2')
@@ -326,15 +330,47 @@ def test_typing_goes_to_the_folder_whose_name_starts_with_it(open_window, librar
     compose(window, '앤', '애니')
     QTest.qWait(200)
     assert page.options['folder'] == anime and js(window, SELECTED_FOLDER) == '애니'
-    # 조합이 끝나고 한동안 치지 않으면 입력란이 비워진다.
-    js(window, f"{FIND}.dispatchEvent(new CompositionEvent('compositionend', {{bubbles: true, data: '애니'}})); true")
-    wait_for(lambda: js(window, f'{FIND}.value') == '')
-
     # 글자로 옮긴 것은 방향키처럼 연달아 한 칸이다. 뒤로 한 번이면 눌러서 간 영화다.
     QTest.keyClick(view(window), Qt.Key.Key_Left, Qt.KeyboardModifier.AltModifier)
     wait_folder(window, movies)
+
+    # 한글 입력기는 마지막 글자("니")를 다음 키가 올 때까지 조합 중으로 쥐고 있다. 그대로 1초쯤 쉬면 앞서 친 "애니"는 잊고,
+    # 이어 친 글자만 읽는다. "니"에 받침으로 붙은 ㅇ 하나는 영화 다음의 ㅇ인 영상 전체로, "영화"는 영화로 간다.
+    QTest.qWait(1300)
+    assert js(window, FOCUS) == 'library-folder-find' and js(window, f'{FIND}.value') == '애니'
+    compose(window, '애닝')
+    wait_folder(window, '')
+    compose(window, '애니여', '애니영', '애니영ㅎ', '애니영화')
+    wait_folder(window, movies)
+    # 조합이 끝나고 한동안 치지 않으면 입력란이 비워진다.
+    js(window, f"{FIND}.dispatchEvent(new CompositionEvent('compositionend', {{bubbles: true, data: '화'}})); true")
+    wait_for(lambda: js(window, f'{FIND}.value') == '')
     QTest.keyClick(view(window), Qt.Key.Key_Left, Qt.KeyboardModifier.AltModifier)
     wait_folder(window, '')
+
+
+def test_tab_reaches_the_tree_through_the_find_input_and_tab_or_enter_leaves_to_the_grid(open_window, library):
+    window = open_window(folders_open=True)
+    panel(window)
+    # 격자에서 Shift+Tab 두 번(폭 조절 경계선, 트리)이면 트리다. 초점은 글자로 찾기의 입력란이 받고, 고른 폴더를 그 입력란이 알린다.
+    # (초점 윤곽선은 offscreen 창의 문서가 초점 이벤트를 받지 않아 여기서 보지 못한다. 실창에서 확인한다.)
+    js(window, 'document.getElementById("library-grid").focus(); true')
+    QTest.keyClick(view(window), Qt.Key.Key_Tab, Qt.KeyboardModifier.ShiftModifier)
+    wait_for(lambda: js(window, "document.activeElement?.getAttribute('aria-label')") == '폴더 패널 폭')
+    QTest.keyClick(view(window), Qt.Key.Key_Tab, Qt.KeyboardModifier.ShiftModifier)
+    wait_for(lambda: js(window, FOCUS) == 'library-folder-find')
+    assert js(window, f"{FIND}.getAttribute('aria-activedescendant')") == js(window, "document.querySelector('#library-folders [aria-selected=true]').id")
+    # 방향키로 옮기고 Tab으로 바로 격자에 간다(경계선을 거치지 않는다).
+    QTest.keyClick(view(window), Qt.Key.Key_End)
+    wait_folder(window, 'direct')
+    QTest.keyClick(view(window), Qt.Key.Key_Tab)
+    wait_for(lambda: js(window, FOCUS) == 'library-grid')
+    # 눌러서 고른 뒤에도 입력란이 초점을 갖는다. Enter도 격자로 간다.
+    click_folder(window, '영화')
+    wait_folder(window, folder_id(library, '영화'))
+    wait_for(lambda: js(window, FOCUS) == 'library-folder-find')
+    QTest.keyClick(view(window), Qt.Key.Key_Return)
+    wait_for(lambda: js(window, FOCUS) == 'library-grid')
 
 
 def test_location_chevrons_list_subfolders_and_go_there(open_window, library):

@@ -28,7 +28,8 @@ const row = cva("folder-tree-row flex h-8 w-full min-w-0 items-center rounded-md
     // 메뉴가 열려 있는 행. 고르지 않은 행에서 메뉴를 열면 호버와 같은 면으로 어느 폴더의 메뉴인지 보인다.
     menu: { true: "", false: "" },
   },
-  compoundVariants: [{ selected: false, menu: true, class: "bg-muted text-foreground" }],
+  // 쉬는 글자색(text-muted-foreground)보다 뒤에 오도록 상태 변형(data-[menu])으로 건다.
+  compoundVariants: [{ selected: false, menu: true, class: "data-[menu=open]:bg-muted data-[menu=open]:text-foreground" }],
   defaultVariants: { menu: false },
 })
 // 트리가 키를 받고 있을 때의 초점 윤곽선. 초점은 숨은 입력란이 갖고 있어 전역 :focus-visible 규칙이 트리에 닿지 않는다.
@@ -117,37 +118,67 @@ export function LibraryFolders({ folders, total, selected, toggledIds, width, sc
   const menuNode = all.find(node => node.id === menu.id)
   // 위치로 만든 폴더에는 열기·복사·다시 검사가, 하위 폴더가 있는 폴더와 영상 전체에는 모두 펴기·접기가 있다. 직접 추가·파일 없음에는 메뉴가 없다.
   const expandable = (node: LibraryFolder) => node.kind === 'all' ? parents.size > 0 : parents.has(node.id)
-  function menuTarget(event: MouseEvent<HTMLDivElement>) {
+  function menuRow(event: { target: EventTarget }) {
     const element = (event.target as Element).closest<HTMLElement>('[role="treeitem"]')
     const node = element ? all[Number(element.id.slice("folder-".length))] : undefined
+    return node && (node.kind === 'folder' || expandable(node)) ? node : undefined
+  }
+  function menuTarget(event: MouseEvent<HTMLDivElement>) {
+    const node = menuRow(event)
     // 기본 동작을 막으면 메뉴가 열리지 않는다.
-    if (!node || !(node.kind === 'folder' || expandable(node))) event.preventDefault()
+    if (!node) event.preventDefault()
     else setMenu({ id: node.id, open: true })
+  }
+  // 터치·펜으로 길게 누르면 contextmenu 이벤트 없이 메뉴가 바로 열린다. 누를 때 그 행을 메뉴의 폴더로 잡아 두고,
+  // 메뉴가 없는 행이면 기본 동작을 막아 길게 누르기를 시작하지 않게 한다.
+  function menuTouchTarget(event: PointerEvent<HTMLDivElement>) {
+    if (event.pointerType === "mouse") return
+    const node = menuRow(event)
+    if (!node) event.preventDefault()
+    else setMenu({ id: node.id, open: false })
   }
 
   // 글자로 찾기. 한글 조합을 받으려면 입력란이 초점을 가져야 해서, 트리 대신 보이지 않는 입력란이 초점과 키를 받는다.
-  // 입력란의 값이 지금까지 친 글자다. 한동안 치지 않으면 비우고, 조합 중이면 조합이 끝난 뒤에 비운다.
+  // 입력란의 값이 지금까지 친 글자다. 한동안 치지 않으면 잊고 다음 글자부터 새로 찾는다.
+  // 한글 입력기는 마지막 글자를 다음 키가 올 때까지 조합 중으로 쥐고 있다. 조합 중에 입력란을 비우면 입력기가 쥔 글자와 어긋나므로,
+  // 그때는 지금까지 친 길이(skip)만 적어 두고 그 뒤에 친 것만 읽는다. 입력란은 조합이 끝난 뒤에 비운다.
   const find = useRef<HTMLInputElement>(null)
-  const typed = useRef({ key: "", timer: 0, composing: false })
+  const typed = useRef({ key: "", skip: 0, timer: 0, composing: false, settling: false })
   function forgetTyped() {
-    window.clearTimeout(typed.current.timer)
-    typed.current.key = ""
-    if (find.current) find.current.value = ""
+    const state = typed.current, input = find.current
+    window.clearTimeout(state.timer)
+    state.key = ""
+    if (!input) return
+    if (state.composing) state.skip = typedKey(input.value).length
+    else { state.skip = 0; input.value = "" }
   }
   function forgetTypedLater() {
     window.clearTimeout(typed.current.timer)
-    typed.current.timer = window.setTimeout(() => { if (!typed.current.composing) forgetTyped() }, TYPED_RESET)
+    typed.current.timer = window.setTimeout(() => {
+      const state = typed.current, input = find.current
+      forgetTyped()
+      // 조합이 열려 있으면 초점을 잠깐 뗐다 돌려 조합을 끝낸다. 보이지 않는 입력란에 조합이 남아 있으면 조합 중에는 받지 않는 키
+      // (키 안내 F1 등)가 까닭 없이 먹지 않는다. 조합이 끝나면 onCompositionEnd가 이 타이머를 다시 걸어 입력란을 비운다.
+      if (!state.composing || !input || document.activeElement !== input) return
+      state.settling = true
+      input.blur()
+      input.focus({ preventScroll: true })
+      state.settling = false
+    }, TYPED_RESET)
   }
   useEffect(() => { const state = typed.current; return () => window.clearTimeout(state.timer) }, [])
   function typedChange(event: ChangeEvent<HTMLInputElement>) {
-    const value = event.currentTarget.value
-    const key = typedKey(value.trimStart())
+    const state = typed.current
+    const all = typedKey(event.currentTarget.value)
+    // 잊은 글자까지 지웠으면 건너뛸 길이도 줄인다.
+    state.skip = Math.min(state.skip, all.length)
+    const key = all.slice(state.skip).trimStart()
     // 글자가 늘었을 때만 찾는다. 지우거나 조합이 확정되어 값이 그대로일 때는 옮기지 않는다.
-    const grew = key.length > typed.current.key.length
-    typed.current.key = key
+    const grew = key.length > state.key.length
+    state.key = key
     forgetTypedLater()
     if (!grew) return
-    const index = findTyped(visible.map(node => node.name), value, visible.findIndex(node => node.id === selected))
+    const index = findTyped(visible.map(node => node.name), key, visible.findIndex(node => node.id === selected))
     if (index >= 0 && visible[index].id !== selected) choose(visible[index].id, "keys")
   }
   // 초점 윤곽선은 키로 들어왔거나 키를 누른 뒤에만 보인다(입력란은 눌러서 초점을 받아도 :focus-visible이라 직접 가린다).
@@ -168,10 +199,18 @@ export function LibraryFolders({ folders, total, selected, toggledIds, width, sc
     if (!inPanel(event)) return
     if (!focus.keys) setFocus(state => ({ ...state, keys: true }))
     if (openKeyboardMenu(event, document.getElementById(`folder-${positions.get(selected)}`))) return
-    if (event.altKey || event.ctrlKey || event.metaKey || event.nativeEvent.isComposing) return
+    // 한글 조합 중이어도 아래 키는 받는다. 입력란이 보이지 않아 조합을 끝내려고 한 번 더 누를 까닭이 없다(입력기가 먹는 키는 key가 "Process"로 와서 걸리지 않는다).
+    if (event.altKey || event.ctrlKey || event.metaKey) return
     const index = Math.max(0, visible.findIndex(node => node.id === selected))
     const node = visible[index]
-    if (['ArrowDown', 'ArrowUp', 'ArrowLeft', 'ArrowRight', 'Home', 'End', 'Enter', 'Tab', 'Escape'].includes(event.key)) forgetTyped()
+    if (['ArrowDown', 'ArrowUp', 'ArrowLeft', 'ArrowRight', 'Home', 'End', 'PageDown', 'PageUp', 'Enter', 'Tab', 'Escape'].includes(event.key)) forgetTyped()
+    if (event.key === 'PageDown' || event.key === 'PageUp') {
+      // 초점이 트리 밖의 입력란에 있어 브라우저가 대신 넘겨 주지 않는다. 고른 폴더는 그대로 두고 트리만 한 쪽씩 넘긴다.
+      event.preventDefault()
+      const list = document.getElementById('library-folders')
+      list?.scrollBy({ top: (event.key === 'PageDown' ? 1 : -1) * list.clientHeight })
+      return
+    }
     if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
       event.preventDefault()
       choose(visible[Math.max(0, Math.min(visible.length - 1, index + (event.key === 'ArrowDown' ? 1 : -1)))].id, "keys")
@@ -235,15 +274,16 @@ export function LibraryFolders({ folders, total, selected, toggledIds, width, sc
     <KeyHints wrap label="폴더 패널 키" items={folderHints} />
     <div className="relative flex min-h-0 flex-1 flex-col" onKeyDown={keyDown}
       onPointerDownCapture={event => { if (inPanel(event)) setFocus(state => ({ ...state, keys: false })) }}
-      onFocus={event => { if (inPanel(event)) setFocus(state => ({ within: true, keys: state.within ? state.keys : byKeys.current })) }}
-      onBlur={event => { if (!inPanel(event) || event.currentTarget.contains(event.relatedTarget)) return; setFocus({ within: false, keys: false }); forgetTyped(); onKeysEnd() }}>
+      onFocus={event => { if (inPanel(event) && !typed.current.settling) setFocus(state => ({ within: true, keys: state.within ? state.keys : byKeys.current })) }}
+      onBlur={event => { if (!inPanel(event) || typed.current.settling || event.currentTarget.contains(event.relatedTarget)) return; setFocus({ within: false, keys: false }); forgetTyped(); onKeysEnd() }}>
+      {/* 고른 폴더는 이 입력란의 aria-activedescendant로 알린다(트리는 초점을 받지 않는다). role은 두지 않는다. combobox로 두면 페이지의 Alt+방향키가 열린 목록으로 보고 받지 않는다. */}
       {/* 글자로 찾기의 입력란. 보이지 않고 눌리지 않으며 Tab 자리는 트리의 자리다. 방향키 등 다른 키는 위 keyDown이 받는다. */}
       <input ref={find} id="library-folder-find" type="text" aria-label="폴더 이름으로 찾기" aria-controls="library-folders" aria-activedescendant={`folder-${positions.get(selected)}`}
         autoComplete="off" autoCorrect="off" spellCheck={false} className="pointer-events-none absolute top-0 left-0 size-px opacity-0"
         onChange={typedChange} onCompositionStart={() => { typed.current.composing = true }} onCompositionEnd={() => { typed.current.composing = false; forgetTypedLater() }} />
       <ContextMenu onOpenChange={open => setMenu(state => ({ ...state, open }))}>
-      <ContextMenuTrigger asChild onContextMenu={menuTarget}>
-    <div id="library-folders" role="tree" aria-label="라이브러리 폴더" aria-activedescendant={`folder-${positions.get(selected)}`} tabIndex={-1}
+      <ContextMenuTrigger asChild onContextMenu={menuTarget} onPointerDown={menuTouchTarget}>
+    <div id="library-folders" role="tree" aria-label="라이브러리 폴더" tabIndex={-1}
       onFocus={() => find.current?.focus({ preventScroll: true })} className={tree({ ring: focus.within && focus.keys })}>
       {visible.map(node => {
         const Icon = icons[node.kind as keyof typeof icons] ?? Folder
@@ -252,7 +292,7 @@ export function LibraryFolders({ folders, total, selected, toggledIds, width, sc
           {/* 직접 추가·파일 없음은 위치로 만든 폴더가 아니라서 선으로 갈라 맨 아래에 둔다. */}
           {node.id === firstExtra && <div aria-hidden="true" className="mx-1 my-1 border-t" />}
           <button id={`folder-${positions.get(node.id)}`} role="treeitem" aria-level={node.depth + 1} aria-selected={selected === node.id} aria-expanded={parent ? open.has(node.id) : undefined} tabIndex={-1}
-            className={row({ selected: selected === node.id, menu: menu.open && menu.id === node.id })} style={{ '--folder-depth': node.depth } as CSSProperties} title={node.path}
+            data-menu={menu.open && menu.id === node.id ? "open" : undefined} className={row({ selected: selected === node.id, menu: menu.open && menu.id === node.id })} style={{ '--folder-depth': node.depth } as CSSProperties} title={node.path}
             onClick={() => { choose(node.id, "click"); find.current?.focus({ preventScroll: true }) }} onDoubleClick={() => { if (parent) toggle(node) }}>
             <span aria-hidden="true" data-slot="folder-toggle" className="flex h-full w-5 shrink-0 items-center justify-center"
               onClick={parent ? e => { e.stopPropagation(); toggle(node) } : undefined} onDoubleClick={parent ? e => e.stopPropagation() : undefined}>

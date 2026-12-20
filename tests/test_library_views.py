@@ -563,3 +563,14 @@ def test_holding_folders_are_the_folders_a_video_sits_directly_in(tree, tmp_path
     (tmp_path / 'root' / '시즌' / 's1.mp4').unlink()
     core.scan()
     assert holding(videos['s1']) == ['missing']
+
+
+def test_holding_folders_gives_one_folder_when_watched_folders_overlap(tree, tmp_path):
+    core, folders, videos = tree
+    # 감시 폴더 안의 폴더를 또 감시하면 같은 위치가 트리에 두 번 있다. 가장 안쪽 감시 폴더의 것 하나만 준다.
+    core.add_watched_folder(tmp_path / 'root' / '시즌')
+    index = core.library_view_index()
+    holding = index.holding_folders(videos['extra'])
+    assert [node['path'] for node in holding] == [str(tmp_path / 'root' / '시즌' / '특전')]
+    assert holding[0]['depth'] == min(node['depth'] for node in index.folders if node['path'] == holding[0]['path'])
+    assert sum(node['path'] == holding[0]['path'] for node in index.folders) == 2
