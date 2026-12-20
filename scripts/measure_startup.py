@@ -65,6 +65,12 @@ def run_child(arguments):
                     out.write_text(json.dumps({'error': '첫 목록을 2분 안에 그리지 못했습니다.'}), encoding='utf-8')
                     app.exit(3)
                 return
+            # 첫 목록 알림은 그 목록이 화면에 그려지기 전에 올 수 있다. 그때 끄면 지난 화면(last_screen)에 찍을 그림이 없어
+            # 다음 "지난 화면 먼저" 실행이 덮개 없이 뜬다. 그려진 그림이 생길 때까지(길어야 5초) 기다렸다가 끈다.
+            # 재는 값은 last_report에 이미 굳어 있어 기다려도 바뀌지 않는다.
+            frame_deadline = state.setdefault('frame_deadline', startup_timing.epoch_ms() + 5_000)
+            if startup_timing.epoch_ms() < frame_deadline and state['window'].web_host.current_frame() is None:
+                return
             timer.stop()
             out.write_text(json.dumps(startup_timing.last_report, ensure_ascii=False), encoding='utf-8')
             # 완전 종료는 라이브러리 화면을 다음 시작용 그림으로 저장한다(last_screen).
