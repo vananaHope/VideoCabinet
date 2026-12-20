@@ -13,8 +13,9 @@ import type { HighlightSnapshot } from "@/components/highlight-panel"
 import { DetailPanel } from "@/components/detail-panel"
 import { RandomPlayButton } from "@/components/random-play-button"
 import { RandomTagDialog } from "@/components/random-tag-dialog"
+import { VideoFoldersDialog, type VideoFoldersChoice } from "@/components/video-folders-dialog"
 import { connectBridge, getSnapshot, getDetails, request, type LibraryBridge, type Action } from "@/bridge"
-import { folderGroups, libraryViewDefaults, type LibraryData, type LibraryEntryData, type LibraryVideosData, type DetailsData, type HighlightData, type LibraryKeyBindingsData, type LibraryViewOptions, type TagCandidatesData, type VideoData } from "@/bridge-types"
+import { folderGroups, libraryViewDefaults, type LibraryData, type LibraryEntryData, type LibraryFolderAction, type LibraryVideosData, type DetailsData, type HighlightData, type LibraryKeyBindingsData, type LibraryViewOptions, type TagCandidatesData, type VideoData, type VideoFoldersData } from "@/bridge-types"
 import type { KeyGuideGroup } from "@/lib/key-guide"
 import { useLayoutChange } from "@/lib/layout-change"
 import { useGenerationGuard } from "@/lib/generation"
@@ -50,6 +51,9 @@ const sendSelection = (api: LibraryBridge, key: CardKey | null) =>
 const hasSubfolderToggle = (options: LibraryViewOptions) => options.folder !== ALL_VIDEOS && !(options.folder in folderGroups)
 const showsFolderCards = (options: LibraryViewOptions) => hasSubfolderToggle(options) && !options.include_subfolders && !options.query.trim()
 
+/** 폴더를 옮겨 도착하는 칸. reveal은 고를 카드를 정해 들어서는 이동("폴더에서 보기")으로, 그 카드가 첫 화면 밖이면 보이는 데까지 내린다. */
+type Arrival = FolderStop & { reveal?: boolean }
+
 const sameOptions = (a: LibraryViewOptions, b: LibraryViewOptions) =>
   (Object.keys({ ...a, ...b }) as (keyof LibraryViewOptions)[]).every(key => JSON.stringify(a[key]) === JSON.stringify(b[key]))
 
@@ -80,6 +84,8 @@ export default function LibraryPage() {
   // 후보 없음 안내는 그때의 결과에 묶어, 결과가 바뀌면 함께 사라진다.
   const [randomNotice, setRandomNotice] = useState<{ message: string; scope: string } | null>(null)
   const [tagDialogOpen, setTagDialogOpen] = useState(false)
+  // "폴더에서 보기"에서 영상이 여러 폴더에 있어 고르는 중인 것.
+  const [folderChoice, setFolderChoice] = useState<VideoFoldersChoice | null>(null)
   const optionsRef = useRef<LibraryViewOptions | null>(null)
   const [error, setError] = useState("")
   // 첫 데이터 요청이 실패했는지. 오류 안내를 닫아도 실패는 그대로이고, 뒤에 데이터가 오면 ready가 된다.
@@ -104,7 +110,7 @@ export default function LibraryPage() {
   // 응답을 기다리는 동안 화면에 남은 이전 결과에서 고른 카드. 새 결과에 있으면 그 선택을 지키고, 없으면 코어가 보낸 선택으로 바꾸어 코어에도 알린다.
   const pickedWhileWaiting = useRef<CardKey | null>(null)
   // 응답을 기다리는 폴더 이동이 도착할 기록 칸. 그 응답(또는 그 칸을 이어받은 요청의 응답)을 받으면 비운다.
-  const pendingArrive = useRef<FolderStop | null>(null)
+  const pendingArrive = useRef<Arrival | null>(null)
   // 그 칸의 자리와 카드를 전체 상태에 되살리는 함수. 폴더 이동의 응답보다 같은 조건의 전체 상태가 먼저 오면 그 상태에 쓴다.
   const pendingLand = useRef<((view: LibraryData) => LibraryData) | null>(null)
   const [viewPending, setViewPending] = useState(false)
@@ -381,7 +387,7 @@ export default function LibraryPage() {
   // arrive는 폴더를 옮길 때 도착하는 칸이다. 응답의 결과를 보일 때 그 칸의 자리로 간다.
   // 새로 들어서는 폴더는 맨 위와 코어가 고른 첫 카드이고, 뒤로·앞으로는 그 칸에 적어 둔 카드와 보던 자리다.
   // undo는 요청이 실패해 보기 조건을 되돌릴 때 함께 되돌릴 것(쌓아 둔 기록)이다.
-  function filter(patch: Partial<LibraryViewOptions>, arriving?: FolderStop, undo?: () => void) {
+  function filter(patch: Partial<LibraryViewOptions>, arriving?: Arrival, undo?: () => void) {
     if (!bridge || !optionsRef.current) return
     // 폴더를 옮긴 응답을 기다리는 동안 자리만 바꾸는 요청(패널 여닫기·폭·펼침)을 보내면 앞선 응답은 버려지고 이 요청의 응답이 결과를 보인다.
     // 그 응답이 도착하는 칸을 이어받아야 기록해 둔 자리와 카드가 되살아난다.
@@ -416,6 +422,7 @@ export default function LibraryPage() {
         return { ...view, ...withSelectedCard(first) }
       }
       setScrollRequest({ top: arrive.top, anchor: arrive.offset === null ? null : { id, offset: arrive.offset } })
+      if (arrive.reveal) setRevealRequest(n => n + 1)
       if (id === selectedCard(view)) return view
       sendSelection(bridge, id).catch(showError)
       return { ...view, ...withSelectedCard(id) }
@@ -481,8 +488,9 @@ export default function LibraryPage() {
     return { folder, top: grid?.scrollTop ?? 0, selected, offset: shownCardOffset(grid, data ? cardKeys(data.folderCards, data.visibleIds) : [], selected) }
   }
   // 폴더 패널·폴더 위치 줄에서 다른 폴더로 옮긴다. 기록에 한 칸 쌓고, 그 폴더가 트리에 보이게 상위 폴더를 펼친다.
-  // keys는 폴더 패널의 방향키 이동이다. 연달아 옮긴 것은 기록에서 한 칸으로 친다.
-  function navigate(folder: string, via: "click" | "keys" = "click", toggled?: string[]) {
+  // keys는 폴더 패널의 방향키·글자로 찾기 이동이다. 연달아 옮긴 것은 기록에서 한 칸으로 친다.
+  // select를 주면 맨 위의 첫 카드 대신 그 카드를 고른 채 도착한다("폴더에서 보기"). 그 카드가 결과에 없으면 첫 카드다.
+  function navigate(folder: string, via: "click" | "keys" = "click", toggled?: string[], select?: CardKey) {
     const current = optionsRef.current
     if (!bridge || !current) return
     const toggled_folders = revealFolder(folders, toggled ?? current.toggled_folders, folder)
@@ -491,10 +499,31 @@ export default function LibraryPage() {
       return
     }
     const before = folderHistory
-    setFolderHistory(pushFolderStop(before, folderStop(), folder, via === "keys" && keyedStop.current))
-    keyedStop.current = via === "keys"
+    const next = pushFolderStop(before, folderStop(), folder, via === "keys" && keyedStop.current)
+    setFolderHistory(next)
+    // 연달아 옮기다 떠난 폴더로 돌아와 칸이 합쳐졌으면(칸이 줄었다) 거기서 끊는다. 다음 이동은 그 폴더에서 떠나는 새 칸이다.
+    keyedStop.current = via === "keys" && next.index >= before.index
     // 결과가 이전 폴더와 같아도(하위 폴더가 하나뿐인 폴더 등) 새 폴더는 맨 위에서 시작한다.
-    filter({ folder, toggled_folders }, freshStop(folder), () => setFolderHistory(before))
+    filter({ folder, toggled_folders }, select === undefined ? freshStop(folder) : { ...freshStop(folder), selected: select, reveal: true }, () => setFolderHistory(before))
+  }
+  // 영상 메뉴의 "폴더에서 보기". 그 영상이 바로 든 폴더로 가서 그 영상을 고른 채 도착하고, 뒤로·앞으로 기록에 한 칸 쌓는다.
+  // 검색어나 필터 때문에 그 영상이 걸러지면 폴더만 옮긴다. 직접 추가한 영상은 직접 추가로, 파일이 없는 영상은 파일 없음으로 간다.
+  // 같은 영상이 여러 폴더에 있으면 어느 폴더인지 묻는다.
+  function showInFolder(videoId: number) {
+    if (!bridge) return
+    request<VideoFoldersData>(reply => bridge.videoFolders(videoId, reply)).then(({ folders: holding }) => {
+      if (holding.length > 1) setFolderChoice({ videoId, title: cards.get(videoId)?.title ?? "", folders: holding })
+      else if (holding.length) showVideoIn(holding[0].id, videoId)
+    }).catch(showError)
+  }
+  function showVideoIn(folder: string, videoId: number) {
+    setFolderChoice(null)
+    if (folder !== optionsRef.current?.folder) navigate(folder, "click", undefined, videoId)
+    // 이미 그 폴더를 보고 있으면 그 영상을 고르고 보이는 데까지만 옮긴다.
+    else if (data?.visibleIds.includes(videoId)) { select(videoId); setRevealRequest(n => n + 1) }
+  }
+  function folderAction(name: LibraryFolderAction, folder: string) {
+    if (bridge) request(reply => bridge.folderAction(name, folder, reply)).catch(showError)
   }
   // 뒤로·앞으로. 기록의 그 칸으로 가서 그때 보던 자리와 고른 카드를 되살린다. 사라진 폴더의 칸은 건너뛴다.
   function travel(target: number) {
@@ -654,9 +683,10 @@ export default function LibraryPage() {
         </Button>
       </div>
       <LibraryFilters options={options} tags={data?.tags ?? []} disabled={!data} onChange={filter} />
-      {/* 개수 자리는 9,999개까지 들어가는 폭을 잡아 두어 첫 데이터가 와도 옆 컨트롤이 밀리지 않는다. 그 전에는 "0개" 대신 기다림 표시를 둔다. */}
-      {data ? <p aria-label="라이브러리 등록·표시 개수" className="min-w-44 shrink-0 text-label text-muted-foreground tabular-nums">등록 영상 {data.videoCount}개 · 표시 {data.visibleIds.length}개</p>
-        : <PendingStatus pending={firstLoad === "pending"} className="min-w-44 shrink-0" />}
+      {/* 개수 자리는 폴더 수까지 적은 9,999개가 들어가는 폭을 잡아 두어 첫 데이터가 오거나 폴더를 옮겨도 옆 컨트롤이 밀리지 않는다. 그 전에는 "0개" 대신 기다림 표시를 둔다. */}
+      {/* 표시 개수는 영상만 센다. 폴더 카드가 있으면 폴더 수를 따로 적어, 폴더 카드만 있는 폴더가 "표시 0개"로 보이지 않게 한다. */}
+      {data ? <p aria-label="라이브러리 등록·표시 개수" className="min-w-60 shrink-0 text-label text-muted-foreground tabular-nums">등록 영상 {data.videoCount}개 · 표시 {folderCards.length ? `폴더 ${folderCards.length}개 · 영상 ${data.visibleIds.length}개` : `${data.visibleIds.length}개`}</p>
+        : <PendingStatus pending={firstLoad === "pending"} className="min-w-60 shrink-0" />}
       {/* 검색 칸이 최대 폭에서 멈춘 뒤에도(넓은 창) 무작위 재생은 기본 창에서처럼 오른쪽 끝에 둔다. */}
       <div className="ml-auto shrink-0"><RandomPlayButton disabled={!data} scopes={[
         { key: "results", label: inFolder ? "이 폴더에서" : "현재 결과에서", onSelect: () => randomPlay() },
@@ -665,21 +695,22 @@ export default function LibraryPage() {
       ]} /></div>
       {data && <RandomTagDialog open={tagDialogOpen} onOpenChange={setTagDialogOpen} tags={data.tags} load={loadTagCandidates}
         onPlay={randomPlay} />}
+      <VideoFoldersDialog choice={folderChoice} onChoose={showVideoIn} onClose={() => setFolderChoice(null)} />
     </div>
     {/* 칩 줄은 칩이 없거나 첫 데이터 전에도 같은 높이를 차지해 아래 목록이 밀리지 않는다. */}
     <LibraryFilterChips options={options} chips={data?.chips ?? entry?.chips ?? []} onChange={filter} pending={viewPending} />
     {/* 폴더 위치 줄은 폴더를 고르지 않아도, 패널을 닫아도, 첫 데이터 전에도 같은 높이를 차지해 아래 목록이 밀리지 않는다. */}
-    <FolderLocation trail={trail} disabled={!data} canBack={backTarget >= 0} canForward={forwardTarget >= 0}
+    <FolderLocation trail={trail} folders={folders} disabled={!data} canBack={backTarget >= 0} canForward={forwardTarget >= 0}
       onBack={() => travel(backTarget)} onForward={() => travel(forwardTarget)} onNavigate={navigate}
       subfolders={hasSubfolderToggle(options) ? { included: options.include_subfolders, searching: options.query.trim() !== "" } : null}
       onSubfolders={include_subfolders => filter({ include_subfolders })} onClearQuery={() => filter({ query: "" })} />
     <div className="flex min-h-40 flex-1 gap-2">
-      {foldersOpen && <LibraryFolders folders={folders} total={data ? data.videoCount : null} selected={options.folder} toggledIds={options.toggled_folders} width={draggedWidth ?? options.folder_panel_width}
-        onNavigate={navigate} onToggle={toggled_folders => filter({ toggled_folders })} onKeysEnd={() => { keyedStop.current = false }} onResize={resizeFolders} />}
+      {foldersOpen && <LibraryFolders folders={folders} total={data ? data.videoCount : null} selected={options.folder} toggledIds={options.toggled_folders} width={draggedWidth ?? options.folder_panel_width} scanning={data?.scanning ?? false}
+        onNavigate={navigate} onFolderAction={folderAction} onToggle={toggled_folders => filter({ toggled_folders })} onKeysEnd={() => { keyedStop.current = false }} onResize={resizeFolders} />}
       {/* 페이지 안내는 격자 위쪽에 떠 있는 띠라 생기고 사라져도 격자의 자리·열 수·스크롤이 그대로다. 툴바·칩 줄·상세 패널은 덮지 않는다.
           격자 스크롤바와 상세 패널 테두리(그 안의 스크롤바) 사이는 1rem을 띄워 두 스크롤 영역이 한 띠로 붙어 보이지 않게 한다(#413). */}
       <div className={gridRoom({ cardSize: options.card_size as "small" | "medium" | "large" })}>
-        <LibraryGrid cardSize={options.card_size} load={firstLoad} ids={data?.visibleIds ?? []} folders={folderCards} cards={cards} selectedId={data?.selectedId ?? null} selectedFolder={data?.selectedFolder ?? null} scanning={data?.scanning ?? false} total={data?.videoCount ?? 0} onSelect={select} onEnter={navigate} onAction={action} onRange={rangeChanged} layoutPaused={layoutPaused} revealRequest={revealRequest} keepPlace={keepPlace} scrollRequest={scrollRequest}
+        <LibraryGrid cardSize={options.card_size} load={firstLoad} ids={data?.visibleIds ?? []} folders={folderCards} cards={cards} selectedId={data?.selectedId ?? null} selectedFolder={data?.selectedFolder ?? null} scanning={data?.scanning ?? false} total={data?.videoCount ?? 0} onSelect={select} onEnter={navigate} onAction={action} onShowInFolder={showInFolder} onFolderAction={folderAction} onRange={rangeChanged} layoutPaused={layoutPaused} revealRequest={revealRequest} keepPlace={keepPlace} scrollRequest={scrollRequest}
           emptyAction={!data ? undefined : data.videoCount === 0 ? <Button variant="outline" onClick={openFolders}>폴더 관리 열기</Button>
             : data.chips.length > 0 ? <Button variant="outline" onClick={clearFilters}>조건 모두 지우기</Button> : undefined} />
         <NoticeStack layout="band" aria-label="라이브러리 안내" items={[
@@ -688,7 +719,7 @@ export default function LibraryPage() {
         ]} />
       </div>
       {/* 고른 영상의 카드를 아직 받지 못했으면 받을 때까지 상세 자리 표시를 둔다. */}
-      <DetailPanel variant={!data ? (firstLoad === "failed" ? "failed" : "loading") : selectedFolderCard ? "folder" : data.selectedId == null ? "empty" : cards.has(data.selectedId) ? "selected" : "loading"} video={cards.get(data?.selectedId ?? -1)} folder={selectedFolderCard} onEnterFolder={enterFromDetail} details={details} highlights={highlights} revision={detailRevision} tab={detailTab} onTabChange={setDetailTab} scanning={data?.scanning ?? false} onAction={action} onHighlight={highlightAction} highlightGuidance={data?.keyBindings.highlightGuidance ?? ""} onRandomTag={tagId => randomPlay([tagId])} />
+      <DetailPanel variant={!data ? (firstLoad === "failed" ? "failed" : "loading") : selectedFolderCard ? "folder" : data.selectedId == null ? "empty" : cards.has(data.selectedId) ? "selected" : "loading"} video={cards.get(data?.selectedId ?? -1)} folder={selectedFolderCard} onEnterFolder={enterFromDetail} details={details} highlights={highlights} revision={detailRevision} tab={detailTab} onTabChange={setDetailTab} scanning={data?.scanning ?? false} onAction={action} onShowInFolder={showInFolder} onHighlight={highlightAction} highlightGuidance={data?.keyBindings.highlightGuidance ?? ""} onRandomTag={tagId => randomPlay([tagId])} />
     </div>
   </main>
 }

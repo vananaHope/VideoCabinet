@@ -2,9 +2,10 @@
 
 from PySide6.QtCore import QObject, QTimer
 import json
+from pathlib import Path
 
 from .web_library_data import details_data, highlights_data, tag_candidates_data
-from .web_library_contract import MENU_ACTIONS, SCAN_LOCKED_ACTIONS, LIBRARY
+from .web_library_contract import FOLDER_ACTIONS, MENU_ACTIONS, SCAN_LOCKED_ACTIONS, LIBRARY
 from .web_json import encode
 from .random_play import NO_CANDIDATE_MESSAGE
 
@@ -107,6 +108,29 @@ class LibraryBridge(QObject):
         self.busy = True
         # WebChannel 응답을 먼저 돌려주고 Qt 대화상자의 중첩 이벤트 루프를 연다.
         QTimer.singleShot(0, lambda: self.perform(action, video_id))
+        return encode({'ok': True})
+
+    @LIBRARY.slot('videoFolders')
+    def videoFolders(self, video_id):
+        # "폴더에서 보기"가 갈 곳. 고르는 것은 웹이 한다(하나면 바로 가고 여럿이면 묻는다).
+        index = self.page.index
+        if index is None or video_id not in self.page.video_ids:
+            return encode({'error': '현재 라이브러리에 없는 영상입니다.'})
+        return encode({'folders': index.holding_folders(video_id)})
+
+    @LIBRARY.slot('folderAction')
+    def folderAction(self, action, folder_id):
+        page = self.page
+        # 위치로 만든 폴더만 받는다. 직접 추가·파일 없음은 열 곳도 다시 검사할 곳도 없다.
+        folder = next((node for node in page.index.folders if node['id'] == folder_id and node['kind'] == 'folder'), None) if page.index else None
+        if action not in FOLDER_ACTIONS or folder is None:
+            return encode({'error': '지원하지 않는 작업 또는 폴더입니다.'})
+        try:
+            if action == 'rescan' and self.busy:
+                raise ValueError('진행 중인 작업이 끝난 뒤 다시 시도하세요.')
+            {'open': page.open_folder, 'copy': page.copy_folder_location, 'rescan': page.rescan_folder}[action](Path(folder['path']))
+        except (ValueError, OSError) as error:
+            return encode({'error': str(error)})
         return encode({'ok': True})
 
     @LIBRARY.slot('randomPlay')

@@ -95,8 +95,8 @@ def test_folder_shows_subfolder_cards_before_its_own_videos(open_window, library
     added = '최근 추가 ' + datetime(2026, 1, 1, tzinfo=timezone.utc).astimezone().strftime('%Y. %m. %d.')  # Windows의 strftime은 형식 문자열의 한글을 받지 못한다
     assert cards(window) == [['폴더', '2화', '영상 3개', '하위 폴더 없음', added],
                              ['폴더', '10화', '영상 3개', '하위 폴더 없음', added], ['영상'], ['영상']]
-    # 영상은 이 폴더에 바로 든 것만이고, "표시 N개"는 영상만 센다.
-    assert len(page.visible_ids) == 2 and '표시 2개' in js(window, "document.querySelector('[aria-label=\"라이브러리 등록·표시 개수\"]').innerText")
+    # 영상은 이 폴더에 바로 든 것만이다. 표시 개수는 영상만 세고 폴더 카드는 따로 적는다.
+    assert len(page.visible_ids) == 2 and '표시 폴더 2개 · 영상 2개' in js(window, "document.querySelector('[aria-label=\"라이브러리 등록·표시 개수\"]').innerText")
     # 폴더 카드는 영상 카드와 같은 크기다.
     folder_box, video_box = box(window, '#folder-card-0'), box(window, f'#video-{page.visible_ids[0]}')
     assert (folder_box['width'], folder_box['height']) == (video_box['width'], video_box['height'])
@@ -323,7 +323,7 @@ def test_filter_and_chip_keep_selected_card_in_place_when_folder_card_row_goes_a
     wait_for(lambda: js(window, f"!!document.querySelector('{chip}')"))
     click(window, chip)
     wait_for(lambda: page.options['external'] is False)
-    wait_for(lambda: len(page.folder_cards) == 2 and '표시 62개' in shown())
+    wait_for(lambda: len(page.folder_cards) == 2 and '표시 폴더 2개 · 영상 62개' in shown())
     wait_for(lambda: near(place(window, picked)['y'], before['y']))
     assert page.selected_id == picked and near(place(window, picked)['top'], before['top'])
 

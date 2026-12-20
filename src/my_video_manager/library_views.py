@@ -132,7 +132,7 @@ class LibraryFolderCard(TypedDict):
     path: str
     # 하위 폴더까지 합친 영상 가운데 지금 필터에 맞는 수. 필터가 없으면 폴더 패널의 수와 같다.
     count: int
-    # 바로 아래 폴더 수.
+    # 바로 아래 폴더 가운데 지금 필터에 맞는 영상이 (하위 어디에든) 든 폴더 수. 들어가면 보일 폴더 카드 수와 같고, 필터가 없으면 바로 아래 폴더 전부다.
     folders: int
     # 하위 폴더까지 합친 영상 가운데 가장 최근에 추가한 날(로컬 날짜, YYYY-MM-DD).
     added: str
@@ -256,6 +256,17 @@ class LibraryViewIndex:
         folder = options['folder']
         return bool(folder) and folder not in FOLDER_GROUPS and not options['include_subfolders'] and not options['query'].strip()
 
+    def holding_folders(self, video_id) -> list[LibraryFolder]:
+        """그 영상이 바로 든 폴더. 폴더 패널과 같은 순서다. 위치가 여럿이면 여럿이고, 감시 폴더 밖의 위치는 직접 추가, 위치가 없으면 파일 없음이다.
+
+        감시 폴더가 겹쳐(바깥 폴더와 그 안의 폴더를 둘 다 감시) 같은 위치가 트리에 두 번 있으면 가장 안쪽 감시 폴더의 것 하나만 준다."""
+        holding = [node for node in self.folders if video_id in self.direct.get(node['id'], ())]
+        nearest = {}
+        for node in holding:
+            if node['path'] not in nearest or node['depth'] < nearest[node['path']]['depth']:
+                nearest[node['path']] = node
+        return [node for node in holding if nearest[node['path']] is node]
+
     def select(self, options, now) -> list[int]:
         """보기 조건에 맞아 격자에 보이는 영상."""
         return self.view(options, now)[0]
@@ -278,8 +289,9 @@ class LibraryViewIndex:
             found = self.members[node['id']] & matching
             if found:
                 added = local_date(max(registered[vid] for vid in self.members[node['id']]))
+                inside = sum(1 for child in children.get(node['id'], ()) if self.members[child['id']] & matching)
                 cards.append(dict(id=node['id'], name=node['name'], path=node['path'], count=len(found),
-                                  folders=len(children.get(node['id'], ())), added=added.isoformat() if added else ''))
+                                  folders=inside, added=added.isoformat() if added else ''))
         direct = self.direct.get(folder, set())
         return [vid for vid in ids if vid in direct], cards
 

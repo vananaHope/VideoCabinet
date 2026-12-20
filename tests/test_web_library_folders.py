@@ -100,10 +100,16 @@ def click_folder(window, name):
     click(window, f'#library-folders [role=treeitem]:nth-of-type({index + 1})')
 
 
+def shown_count(page):
+    """툴바가 적는 표시 개수. 영상만 세고, 폴더 카드가 있으면 폴더 수를 따로 적는다."""
+    videos, folders = len(page.visible_ids), len(page.folder_cards)
+    return f'표시 폴더 {folders}개 · 영상 {videos}개' if folders else f'표시 {videos}개'
+
+
 def wait_folder(window, folder):
     wait_for(lambda: window.library_page.options['folder'] == folder)
-    count = len(window.library_page.visible_ids)
-    wait_for(lambda: js(window, f"{GRID}.getAttribute('aria-rowcount') !== null") and f'표시 {count}개' in js(window, "document.querySelector('[aria-label=\"라이브러리 등록·표시 개수\"]').innerText"))
+    count = shown_count(window.library_page)
+    wait_for(lambda: js(window, f"{GRID}.getAttribute('aria-rowcount') !== null") and js(window, "document.querySelector('[aria-label=\"라이브러리 등록·표시 개수\"]').innerText").endswith(count))
 
 
 def scroll_and_pick(window, top):
@@ -251,7 +257,7 @@ def test_arrow_keys_in_tree_are_one_history_step_and_home_end_move_to_edges(open
     click_folder(window, '영화')
     movies = folder_id(library, '영화')
     wait_folder(window, movies)
-    wait_for(lambda: js(window, "document.activeElement?.id ?? ''") == 'library-folders')
+    wait_for(lambda: js(window, "document.activeElement?.id ?? ''") == 'library-folder-find')
     # 방향키로 연달아 옮긴 것(영화 → 직접 추가 → 영상 전체 → 직접 추가)은 기록에서 한 칸이다.
     QTest.keyClick(view(window), Qt.Key.Key_Down)
     wait_folder(window, 'direct')
@@ -509,7 +515,7 @@ def test_history_skips_stops_that_would_not_move(open_window, library):
     back = "document.querySelector('button[aria-label=\"뒤로\"]').disabled"
     click_folder(window, '영화')
     wait_folder(window, movies)
-    wait_for(lambda: js(window, "document.activeElement?.id ?? ''") == 'library-folders')
+    wait_for(lambda: js(window, "document.activeElement?.id ?? ''") == 'library-folder-find')
     # 방향키로 옆 폴더에 갔다가 제자리로 돌아오면 같은 폴더 칸이 둘 생기지 않는다. 뒤로는 그 전 폴더(영상 전체)로 간다.
     QTest.keyClick(view(window), Qt.Key.Key_Up)
     wait_folder(window, anime)

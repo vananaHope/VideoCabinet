@@ -68,6 +68,26 @@ export function revealFolder(folders: readonly LibraryFolder[], toggled: readonl
 }
 
 /**
+ * 그 폴더와 그 아래의 폴더를 모두 펴거나(expand) 모두 접은 toggled. id가 영상 전체면 트리 전체다.
+ * 하위 폴더가 없는 폴더는 펼침이 없어 건드리지 않는다. folders는 폴더 패널의 순서(상위 폴더 바로 뒤에 그 하위 폴더)다.
+ */
+export function expandSubtree(folders: readonly LibraryFolder[], toggled: readonly string[], id: string, expand: boolean): string[] {
+  const start = id === ALL_VIDEOS ? 0 : folders.findIndex(node => node.id === id)
+  if (start < 0) return [...toggled]
+  const depth = id === ALL_VIDEOS ? -1 : folders[start].depth
+  const parents = new Set(folders.map(node => node.parent))
+  const next = new Set(toggled)
+  for (let index = start; index < folders.length; index++) {
+    const node = folders[index]
+    if (index > start && node.depth <= depth) break
+    if (!parents.has(node.id) || isExpanded(node, next) === expand) continue
+    if (next.has(node.id)) next.delete(node.id)
+    else next.add(node.id)
+  }
+  return [...next]
+}
+
+/**
  * 기록에서 방향(-1 뒤로, 1 앞으로)으로 갈 수 있는 가장 가까운 칸. 갈 곳이 없으면 -1이다.
  * 사라진 폴더는 건너뛴다. 지금 보는 폴더(current)와 같은 칸도 건너뛴다. 가도 달라지는 것이 없기 때문이다
  * (방향키로 돌아다니다 제자리로 왔거나, 보던 폴더가 사라져 상위 폴더로 옮겨진 경우).
