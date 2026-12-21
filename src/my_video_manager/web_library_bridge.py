@@ -134,21 +134,21 @@ class LibraryBridge(QObject):
         return encode({'ok': True})
 
     @LIBRARY.slot('resumeFolder')
-    def resumeFolder(self, folder_id, video_id, kind):
+    def resumeFolder(self, folder_id, shown_video_id, shown_kind):
         try:
-            self.page.confirm_folder_resume(folder_id, video_id, kind)
+            self.page.reject_stale_folder_resume(folder_id, shown_video_id, shown_kind)
         except ValueError as error:
             return encode({'error': str(error)})
         if self.busy:
             return encode({'error': '진행 중인 작업이 끝난 뒤 다시 시도하세요.'})
         self.busy = True
-        QTimer.singleShot(0, lambda: self.perform_folder_resume(folder_id, video_id, kind))
+        QTimer.singleShot(0, lambda: self.perform_folder_resume(folder_id, shown_video_id, shown_kind))
         return encode({'selectedFolder': self.page.select_folder_card(folder_id)})
 
-    def perform_folder_resume(self, folder_id, video_id, kind):
+    def perform_folder_resume(self, folder_id, shown_video_id, shown_kind):
         page = self.page
         try:
-            page.resume_folder(folder_id, video_id, kind)
+            page.resume_folder(folder_id, shown_video_id, shown_kind)
         except (ValueError, OSError, RuntimeError) as error:
             self.libraryError.emit(str(error))
         finally:
