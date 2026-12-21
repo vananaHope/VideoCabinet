@@ -229,21 +229,25 @@ def check_folder_toggle():
 def check_folder_resumes():
     videos = {int(video.title[3:7]): video for video in core.videos() if video.title.startswith('영상 ') and video.title[3:7].isdigit()}
 
-    def watch(number, end):
-        if number not in videos:
-            return
-        path = videos[number].locations[0].path
+    watched_until = {'long_title': (0, 40), 'finished': (1, 100), 'nearly_finished': (3, 91), 'barely_started': (5, 6), 'resume_point_over_an_hour': (4967, 4000)}
+    next_after_finished = 41
+    needs_many_videos = {'resume_point_over_an_hour'}
+    required = {number for case, (number, _) in watched_until.items() if case not in needs_many_videos} | {next_after_finished}
+    if not required <= videos.keys():
+        metrics['checks'].append(f'폴더 이어보기: 영상이 {max(required) + 1}개보다 적어 건너뜀')
+        return
+
+    def keep_location_through_playback(video):
+        path = video.locations[0].path
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(b'video')
-        core.playback.start(videos[number].id, 0)
-        core.playback.report(end)
-        core.playback.end()
 
-    watch(0, 40)
-    watch(1, 100)
-    watch(3, 91)
-    watch(5, 6)
-    watch(4967, 4000)
+    for number, end in watched_until.values():
+        if number in videos:
+            keep_location_through_playback(videos[number])
+            core.playback.start(videos[number].id, 0)
+            core.playback.report(end)
+            core.playback.end()
     page.refresh()
     parent = next(n for n in page.index.folders if not n['parent'] and n['kind'] == 'folder')
     cards = """JSON.stringify(Object.fromEntries([...document.querySelectorAll('#library-grid [role=gridcell][data-folder]')].map(e => { const line = e.lastElementChild.lastElementChild, title = line.querySelector('.truncate'), card = e.getBoundingClientRect()
@@ -271,7 +275,7 @@ def check_folder_resumes():
         assert shown['분류 02']['button'] is None and shown['분류 02']['progress'] is None and shown['분류 02']['line'].startswith('최근 추가 '), shown['분류 02']
         assert shown['분류 03']['button'] == '이어보기' and 88 < float(shown['분류 03']['progress']) < 89 and shown['분류 03']['line'] == '이어보기 · 영상 0003 라이브러리 검증 · 1:31', shown['분류 03']
         assert 5 < float(shown['분류 05']['progress']) < 6 and shown['분류 05']['line'].endswith(' · 0:06'), shown['분류 05']
-        if 4967 in videos:
+        if watched_until['resume_point_over_an_hour'][0] in videos:
             assert shown['분류 07']['line'] == '이어보기 · 영상 4967 라이브러리 검증 · 1:06:40', shown['분류 07']
         buttons = "JSON.stringify([...document.querySelectorAll('[aria-label=\"폴더 작업\"] button')].map(e => e.innerText.trim()))"
         assert json.loads(js(buttons)) == ['들어가기', '이어보기'], js(buttons)
