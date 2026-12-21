@@ -8,7 +8,7 @@ from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 from itertools import islice
 from pathlib import PurePath
-from typing import TypedDict
+from typing import NewType, TypedDict
 
 
 # 폴더 패널 폭(rem). 화면은 이 범위 안에서 격자에 카드 한 열이 남는 폭까지만 넓힌다.
@@ -141,10 +141,13 @@ class LibraryFolderCard(TypedDict):
     added: str
 
 
+LibraryFolderResumeKind = NewType('LibraryFolderResumeKind', str)
+
+
 class LibraryFolderResume(TypedDict):
     """폴더에서 바로 재생할 영상 하나. 그 폴더와 하위 폴더의 영상 가운데 지금 필터에 맞는 것에서 고른다."""
     folder: str
-    kind: str
+    kind: LibraryFolderResumeKind
     video: int
     title: str
     resume_point: float | None

@@ -21,7 +21,7 @@ export const withSelectedCard = (key: CardKey | null): Selected =>
 export const showsCard = (view: Shown, key: CardKey) =>
   typeof key === "string" ? view.folderCards.some(card => card.id === key) : view.visibleIds.includes(key)
 
-export const folderResumeLabel = (resume: Pick<LibraryFolderResume, "kind">) => folderResumeKinds[resume.kind as keyof typeof folderResumeKinds]
+export const folderResumeLabel = (resume: Pick<LibraryFolderResume, "kind">) => folderResumeKinds[resume.kind]
 
 /** 폴더 위치 줄과 뒤로·앞으로 기록의 한 칸. 그 폴더를 떠날 때 보던 자리와 고른 카드를 함께 적어 둔다. */
 export interface FolderStop {

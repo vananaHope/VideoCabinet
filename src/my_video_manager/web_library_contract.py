@@ -32,7 +32,8 @@ LIBRARY = BridgeContract(name='library', interface='LibraryBridge', slots={
 }, signals={
     'thumbnailsChanged': str, 'libraryChanged': str, 'libraryDetailsChanged': int,
     'libraryFocusRequested': str, 'libraryError': str, 'libraryKeyBindingsChanged': str,
-}, aliases=(TypeAlias('Action', tuple(MENU_ACTIONS)), TypeAlias('LibraryFolderAction', tuple(FOLDER_ACTIONS))), constants=(
+}, aliases=(TypeAlias('Action', tuple(MENU_ACTIONS)), TypeAlias('LibraryFolderAction', tuple(FOLDER_ACTIONS)),
+            TypeAlias('LibraryFolderResumeKind', tuple(FOLDER_RESUME_KINDS))), constants=(
     Constant('actions', tuple(MENU_ACTIONS.items())),
     Constant('libraryFolderActions', tuple(FOLDER_ACTIONS.items())),
     Constant('scanLockedActions', SCAN_LOCKED_ACTIONS, 'readonly Action[]'),

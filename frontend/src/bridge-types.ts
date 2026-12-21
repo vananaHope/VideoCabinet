@@ -189,7 +189,7 @@ export interface LibraryFolderCard {
 
 export interface LibraryFolderResume {
   folder: string
-  kind: string
+  kind: LibraryFolderResumeKind
   video: number
   title: string
   resume_point: number | null
@@ -287,6 +287,7 @@ export interface VideoFoldersData {
 
 export type Action = "play" | "tags" | "subtitles" | "review" | "series" | "rename" | "reconnect" | "exclude"
 export type LibraryFolderAction = "open" | "copy" | "rescan"
+export type LibraryFolderResumeKind = "resume" | "next"
 export const actions = [["play", "재생"], ["tags", "태그 편집"], ["subtitles", "자막 만들기 / 원어 지정"], ["review", "자막 검수 / SRT 내보내기"], ["series", "시리즈 편집"], ["rename", "제목 변경"], ["reconnect", "파일 다시 연결"], ["exclude", "제외"]] as const
 export const libraryFolderActions = [["open", "Windows 탐색기에서 열기"], ["copy", "위치 복사"], ["rescan", "이 폴더 다시 검사"]] as const
 export const scanLockedActions: readonly Action[] = ["rename", "reconnect", "exclude"]
