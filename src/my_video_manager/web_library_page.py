@@ -225,7 +225,7 @@ class WebLibraryPage(LibraryOperations, WebPageController):
         return folder_id
 
     def confirm_folder_resume(self, folder_id, video_id, kind):
-        """화면이 그 폴더에 보여 준 대상(영상과 종류)이 지금 대상이 아니면 ValueError를 낸다. 화면이 새 보기를 받기 전에 누른 요청을 가려낸다."""
+        """화면이 그 폴더에 보여 준 대상(영상과 종류)이 지금 대상이 아니면 ValueError를 낸다."""
         current = next((resume for resume in self.folder_resumes if resume['folder'] == folder_id), None)
         if current is None:
             raise ValueError('이 폴더에는 이어 볼 영상이 없습니다.')
@@ -233,9 +233,7 @@ class WebLibraryPage(LibraryOperations, WebPageController):
             raise ValueError('보기 조건이 바뀌어 이 폴더에서 볼 영상이 달라졌습니다. 바뀐 목록에서 다시 눌러 주세요.')
 
     def resume_folder(self, folder_id, video_id, kind):
-        """화면이 그 폴더에 보여 준 대상을 재생한다. 지금 대상이 아니면 재생하지 않고 ValueError를 낸다.
-
-        이전·다음 영상은 그 폴더(하위 폴더까지, 지금 조건)의 목록 순서를 따른다."""
+        """화면이 그 폴더에 보여 준 대상을 재생한다. 지금 대상이 아니면 재생하지 않고 ValueError를 낸다."""
         self.confirm_folder_resume(folder_id, video_id, kind)
         name = next(node['name'] for node in self.index.folders if node['id'] == folder_id)
         self.window.set_playback_list(tuple(self.core.library_folder_scope({**self.options, 'folder': folder_id}, index=self.index)), name)

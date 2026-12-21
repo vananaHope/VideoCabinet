@@ -344,7 +344,6 @@ def test_view_carries_the_folder_resume_of_every_folder_under_the_current_filter
 
 
 def resume_shown(page, folder_id):
-    """화면이 받은 그 폴더의 대상을 그대로 실어 이어보기를 요청한다."""
     shown = next(resume for resume in page.payload()['folderResumes'] if resume['folder'] == folder_id)
     return json.loads(page.bridge.resumeFolder(folder_id, shown['video'], shown['kind']))
 
@@ -386,7 +385,6 @@ def test_resume_folder_plays_nothing_when_the_folders_target_is_not_the_one_the_
         assert '달라졌습니다' in json.loads(page.bridge.resumeFolder(season, *stale))['error']
     QApplication.processEvents()
     assert played == [] and not page.bridge.busy and page.window.playback_list == ()
-    # 요청을 받은 뒤 재생하기 전에 조건이 바뀌어도 재생하지 않는다.
     assert json.loads(page.bridge.resumeFolder(season, videos['s1'], 'resume')) == {'selectedFolder': None}
     show(page, query='clip')
     QApplication.processEvents()

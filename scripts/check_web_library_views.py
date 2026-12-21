@@ -1,7 +1,7 @@
 """#114: 임시 앱 데이터로 폴더/조건/크기 화면, 5,000개 응답, 실제 mpv 복귀 검사.
 
 --offscreen은 화면/키보드, --verify는 데스크톱 잠금 안에서 실제 mpv까지 검사한다.
---source 원본과 그 폴더는 읽기만 한다. 파일과 DB는 임시 폴더에만 쓰고, 원본 폴더가 검사 전후 같은지 끝에서 확인한다.
+--source 원본과 그 폴더는 읽기만 한다.
 """
 import argparse
 from contextlib import closing

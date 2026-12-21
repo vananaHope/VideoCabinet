@@ -560,7 +560,6 @@ def test_resume_pressed_before_a_new_view_arrives_never_plays_another_video_than
     showing_latest = ['이어보기', '40', '이어보기 · clip 004 · 00:40']
     assert resumes(window)[0] == showing_latest and page.selected_folder == folder_id(library, '애니', '2화')
     js(window, RECORDER)
-    # 검색어 "3"에는 2화의 clip 003만 맞는다. 코어는 바로 새 조건으로 바뀌지만 그 응답을 붙잡아 화면은 clip 004를 보인 채로 둔다.
     reply = hold(window, VIEW_REPLY)
     focus_search(window)
     QTest.keyClicks(view(window), '3')
