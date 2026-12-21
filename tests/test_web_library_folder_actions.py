@@ -654,6 +654,21 @@ def test_retyping_a_hangul_repeat_after_backspace_passes_over_the_half_typed_fol
     wait_folder(window, third)
 
 
+def test_retyping_a_hangul_repeat_after_deleting_another_syllable_inside_its_composition_goes_on_from_the_selected_folder(open_window, library):
+    window = typing_from_alps_among_three_ga_folders(open_window, library)
+    first, second, third, angle = (folder_id(library, name) for name in ('가나다', '가다', '가을', '각도'))
+    compose(window, '가')
+    wait_folder(window, first)
+    compose(window, '가다')
+    wait_folder(window, second)
+    stays(window, '가ㄷ', '가다')
+    stays(window, '가', '가다')
+    compose(window, '가ㄱ')
+    wait_folder(window, angle)
+    compose(window, '가가')
+    wait_folder(window, third)
+
+
 def test_retyping_a_hangul_repeat_deleted_inside_its_composition_goes_on_from_the_selected_folder(open_window, library):
     window = typing_from_alps(open_window, library)
     first, second, angle = (folder_id(library, name) for name in ('가나다', '가을', '각도'))
