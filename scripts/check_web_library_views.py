@@ -333,7 +333,8 @@ def check_folder_resumes():
         samples.append((perf_counter() - started) * 1000)
     metrics['folder_resumes_ms'] = {'median': round(median(samples), 3), 'max': round(max(samples), 3), 'folders': len(index.folders), 'targets': len(found)}
     metrics['folder_resume_heights'] = heights
-    metrics['checks'].append('폴더 이어보기: 카드 세 상태·넷째 줄(긴 제목 말줄임, 이어볼 위치 MM:SS와 10분·1시간 경계)·정보 칸 높이=영상 카드(작게·보통·크게)·상세 패널 단추·Tab 순서·카드 메뉴와 행 메뉴 맨 위 항목')
+    boundaries = '와 10분·1시간 경계' if all(number in videos for number, _ in resume_points_among_many_videos.values()) else ''
+    metrics['checks'].append(f'폴더 이어보기: 카드 세 상태·넷째 줄(긴 제목 말줄임, 이어볼 위치 MM:SS{boundaries})·정보 칸 높이=영상 카드(작게·보통·크게)·상세 패널 단추·Tab 순서·카드 메뉴와 행 메뉴 맨 위 항목')
 
 
 try:
