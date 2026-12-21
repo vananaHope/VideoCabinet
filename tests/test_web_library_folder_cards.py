@@ -455,7 +455,9 @@ def test_folder_card_offers_resume_or_next_only_when_the_folder_has_a_target(ope
     # 넷째 줄은 최근 추가 날짜 대신 무엇을 틀지 적는다. 이어볼 위치는 상세 패널의 "이어볼 위치"와 같은 표기다.
     assert resumes(window) == [['이어보기', '40', '이어보기 · clip 003 · 0:40'], ['다음 화', None, '다음 화 · clip 007']]
     # 단추가 놓여도 폴더 카드는 영상 카드와 같은 크기이고 정보 칸 높이도 같다.
-    sizes = lambda selector: [(rect['width'], rect['height']) for rect in (box(window, selector), box(window, f'{selector} > :last-child'))]  # noqa: E731
+    def sizes(selector):
+        return [(rect['width'], rect['height']) for rect in (box(window, selector), box(window, f'{selector} > :last-child'))]
+
     assert sizes('#folder-card-0') == sizes('#folder-card-1') == sizes(f'#video-{page.visible_ids[0]}')
     # 카드가 단추를 품으므로 카드 자체는 단추가 아니다. 카드의 단추는 Tab 자리가 아니다(Tab 자리는 격자 하나다).
     assert js(window, "document.querySelectorAll('button button, button [role=gridcell], [role=gridcell] [role=gridcell]').length") == 0
