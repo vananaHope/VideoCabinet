@@ -382,7 +382,7 @@ def test_typing_goes_to_the_folder_whose_name_starts_with_it(open_window, librar
 
 
 def test_repeating_a_hangul_syllable_goes_round_the_folders_that_start_with_it(open_window, library):
-    for index, name in enumerate(('가나다', '가을'), 901):
+    for index, name in enumerate(('가나다', '가을', '감자'), 901):
         (library.watched / name).mkdir()
         (library.watched / name / f'clip {index}.mkv').write_bytes(f'video {index}'.encode())
         library.add_file(library.watched / name / f'clip {index}.mkv')
@@ -390,7 +390,8 @@ def test_repeating_a_hangul_syllable_goes_round_the_folders_that_start_with_it(o
     window = open_window(folders_open=True)
     page, root = window.library_page, root_name(library)
     panel(window)
-    assert tree(window) == ['영상 전체 54', root + ' 50', '가나다 1', '가을 1', '애니 8', '영화 40', '직접 추가 4']
+    assert tree(window) == ['영상 전체 55', root + ' 51', '가나다 1', '가을 1', '감자 1', '애니 8', '영화 40', '직접 추가 4']
+    assert root.startswith('감시')
     click_folder(window, root)
     wait_folder(window, folder_id(library))
     wait_for(lambda: js(window, FOCUS) == 'library-folder-find')
