@@ -381,11 +381,44 @@ def test_typing_goes_to_the_folder_whose_name_starts_with_it(open_window, librar
     wait_folder(window, '')
 
 
-def test_repeating_a_hangul_syllable_goes_round_the_folders_that_start_with_it(open_window, library):
-    for index, name in enumerate(('가나다', '가을', '감자'), 901):
+def end_composition(window, data):
+    """조합 중인 글자를 확정한다. 다음 compose는 새 조합을 연다."""
+    js(window, f"""(() => {{
+      window.mvmComposing = false;
+      {FIND}.dispatchEvent(new CompositionEvent('compositionend', {{bubbles: true, data: {json.dumps(data, ensure_ascii=False)}}}));
+      return true
+    }})()""")
+
+
+def add_folders(library, *names):
+    """감시 폴더 바로 아래에 영상이 하나씩 든 폴더를 만든다."""
+    for index, name in enumerate(names, 901):
         (library.watched / name).mkdir()
         (library.watched / name / f'clip {index}.mkv').write_bytes(f'video {index}'.encode())
         library.add_file(library.watched / name / f'clip {index}.mkv')
+
+
+def stays(window, value, name):
+    """조합 중의 그 값에서는 폴더를 옮기지 않는다."""
+    compose(window, value)
+    QTest.qWait(150)
+    assert js(window, f'{FIND}.value') == value and js(window, SELECTED_FOLDER) == name
+
+
+def typing_from_alps(open_window, library):
+    """Alps·Amber·가나다·가을·각도가 있는 트리에서 Alps를 고르고 글자를 칠 수 있게 둔다."""
+    add_folders(library, 'Alps', 'Amber', '가나다', '가을', '각도')
+    window = open_window(folders_open=True)
+    panel(window)
+    assert tree(window) == ['영상 전체 57', root_name(library) + ' 53', 'Alps 1', 'Amber 1', '가나다 1', '가을 1', '각도 1', '애니 8', '영화 40', '직접 추가 4']
+    click_folder(window, 'Alps')
+    wait_folder(window, folder_id(library, 'Alps'))
+    wait_for(lambda: js(window, FOCUS) == 'library-folder-find')
+    return window
+
+
+def test_repeating_a_hangul_syllable_goes_round_the_folders_that_start_with_it(open_window, library):
+    add_folders(library, '가나다', '가을', '감자')
     first, second = folder_id(library, '가나다'), folder_id(library, '가을')
     window = open_window(folders_open=True)
     page, root = window.library_page, root_name(library)
@@ -396,21 +429,121 @@ def test_repeating_a_hangul_syllable_goes_round_the_folders_that_start_with_it(o
     wait_folder(window, folder_id(library))
     wait_for(lambda: js(window, FOCUS) == 'library-folder-find')
 
-    def stays(value, folder, name):
-        compose(window, value)
-        QTest.qWait(150)
-        assert js(window, f'{FIND}.value') == value and page.options['folder'] == folder and js(window, SELECTED_FOLDER) == name
-
     compose(window, 'ㄱ')
     wait_folder(window, first)
-    stays('가', first, '가나다')
-    stays('각', first, '가나다')
+    stays(window, '가', '가나다')
+    stays(window, '각', '가나다')
+    assert page.options['folder'] == first
     compose(window, '가가')
     wait_folder(window, second)
-    stays('가각', second, '가을')
+    stays(window, '가각', '가을')
+    assert page.options['folder'] == second
     compose(window, '가가가')
     wait_folder(window, first)
     assert js(window, SELECTED_FOLDER) == '가나다'
+
+
+def test_repeating_a_hangul_syllable_passes_over_a_folder_that_the_half_typed_next_one_reached(open_window, library):
+    window = typing_from_alps(open_window, library)
+    first, second, angle = (folder_id(library, name) for name in ('가나다', '가을', '각도'))
+    compose(window, 'ㄱ')
+    wait_folder(window, first)
+    stays(window, '가', '가나다')
+    compose(window, '각')
+    wait_folder(window, angle)
+    compose(window, '가가')
+    wait_folder(window, second)
+    end_composition(window, '가')
+    QTest.qWait(150)
+    assert window.library_page.options['folder'] == second and js(window, SELECTED_FOLDER) == '가을'
+    stays(window, '가각', '가을')
+    compose(window, '가가가')
+    wait_folder(window, first)
+    assert js(window, SELECTED_FOLDER) == '가나다'
+
+
+def test_repeating_a_hangul_syllable_confirmed_each_time_passes_over_the_half_typed_folder_too(open_window, library):
+    window = typing_from_alps(open_window, library)
+    first, second = folder_id(library, '가나다'), folder_id(library, '가을')
+    compose(window, 'ㄱ', '가')
+    wait_folder(window, first)
+    end_composition(window, '가')
+    compose(window, '가ㄱ', '가가')
+    wait_folder(window, second)
+    end_composition(window, '가')
+    QTest.qWait(150)
+    assert window.library_page.options['folder'] == second and js(window, SELECTED_FOLDER) == '가을'
+    compose(window, '가가ㄱ', '가가가')
+    wait_folder(window, first)
+    assert js(window, SELECTED_FOLDER) == '가나다'
+
+
+def test_typing_a_syllable_with_a_final_consonant_stays_on_the_folder_that_starts_with_it(open_window, library):
+    window = typing_from_alps(open_window, library)
+    angle = folder_id(library, '각도')
+    compose(window, 'ㄱ', '가', '각')
+    wait_folder(window, angle)
+    QTest.qWait(150)
+    assert window.library_page.options['folder'] == angle and js(window, SELECTED_FOLDER) == '각도'
+    end_composition(window, '각')
+    stays(window, '각ㄷ', '각도')
+    stays(window, '각도', '각도')
+    assert window.library_page.options['folder'] == angle
+
+
+def test_other_repeats_and_joined_syllables_go_where_they_went_before(open_window, library):
+    window = typing_from_alps(open_window, library)
+    alps, amber, first, second, angle = (folder_id(library, name) for name in ('Alps', 'Amber', '가나다', '가을', '각도'))
+
+    def forgotten():
+        wait_for(lambda: js(window, f'{FIND}.value') == '')
+
+    QTest.keyClicks(view(window), 'a')
+    wait_folder(window, amber)
+    QTest.keyClicks(view(window), 'a')
+    wait_folder(window, alps)
+    forgotten()
+
+    compose(window, 'ㄱ')
+    wait_folder(window, first)
+    compose(window, 'ㄱㄱ')
+    wait_folder(window, second)
+    compose(window, 'ㄱㄱㄱ')
+    wait_folder(window, angle)
+    end_composition(window, 'ㄱ')
+    forgotten()
+
+    click_folder(window, 'Alps')
+    wait_folder(window, alps)
+    compose(window, '가')
+    wait_folder(window, first)
+    compose(window, '가가')
+    wait_folder(window, second)
+    end_composition(window, '가')
+    forgotten()
+    compose(window, '가가')
+    wait_folder(window, first)
+    end_composition(window, '가')
+    forgotten()
+
+    compose(window, '가')
+    QTest.qWait(150)
+    assert js(window, SELECTED_FOLDER) == '가나다'
+    click_folder(window, '영화')
+    wait_folder(window, folder_id(library, '영화'))
+    compose(window, '가가')
+    wait_folder(window, first)
+    end_composition(window, '가')
+    forgotten()
+
+    click_folder(window, '가을')
+    wait_folder(window, second)
+    compose(window, 'ㄱ')
+    wait_folder(window, angle)
+    stays(window, '가', '각도')
+    compose(window, '간')
+    wait_folder(window, first)
+    stays(window, '가나', '가나다')
 
 
 def test_tab_reaches_the_tree_through_the_find_input_and_tab_or_enter_leaves_to_the_grid(open_window, library):
