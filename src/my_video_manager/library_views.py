@@ -3,8 +3,10 @@ from .reel import natural_title_key
 from .series import next_episode
 from .translation_source import TRANSCRIPT
 
+from collections.abc import Callable
 from dataclasses import dataclass, field
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
+from itertools import islice
 from pathlib import PurePath
 from typing import TypedDict
 
@@ -310,7 +312,7 @@ class LibraryViewIndex:
         direct = self.direct.get(folder, set())
         return [vid for vid in ids if vid in direct], cards
 
-    def _filter(self, options, now):
+    def _filter(self, options, now) -> tuple[Callable[[object], bool], dict[int, datetime | None]]:
         query = options['query'].strip().casefold()
         required_tags = set(options['tags'])
         ranges = {}
@@ -381,6 +383,12 @@ class LibraryViewIndex:
             videos.sort(key=lambda v: modified[v.id] is None)
         return [v.id for v in videos]
 
+    def natural_titles(self, folder_id) -> list[int]:
+        """그 폴더에 바로 든 영상을 제목의 자연 정렬(숫자를 수로 읽어 2화가 10화보다 앞)로 늘어놓은 것."""
+        if folder_id not in self.natural_order:
+            self.natural_order[folder_id] = sorted(self.direct.get(folder_id, ()), key=lambda video_id: (natural_title_key(self.titles[video_id]), video_id))
+        return self.natural_order[folder_id]
+
     def folder_resumes(self, options, now) -> list[LibraryFolderResume]:
         """위치로 만든 폴더마다 바로 이어 보거나 다음으로 볼 영상. 대상이 있는 폴더만 폴더 패널 순서로 담는다.
 
@@ -403,42 +411,41 @@ class LibraryViewIndex:
             if node['kind'] == 'folder':
                 for video_id in self.direct.get(node['id'], ()):
                     holders.setdefault(video_id, []).append(node)
+
+        def with_ancestors(node):
+            yield node
+            while node['parent']:
+                node = self.folders[positions[node['parent']]]
+                yield node
+
         latest = {}
-        watched = sorted((video_id for video_id in holders if statuses[video_id].last_counted_at is not None),
-                         key=lambda video_id: (statuses[video_id].last_counted_at, video_id), reverse=True)
-        for video_id in watched:
+        most_recent_first = sorted((video_id for video_id in holders if statuses[video_id].last_counted_at is not None),
+                                   key=lambda video_id: (statuses[video_id].last_counted_at, video_id), reverse=True)
+        for video_id in most_recent_first:
             if fitting(video_id):
-                for node in holders[video_id]:
-                    while node['id'] not in latest:
-                        latest[node['id']] = video_id
-                        if not node['parent']:
-                            break
-                        node = self.folders[positions[node['parent']]]
+                for holder in holders[video_id]:
+                    for node in with_ancestors(holder):
+                        latest.setdefault(node['id'], video_id)
         series = {video_id: group for group in self.snapshot.series for video_id in group.video_ids}
 
-        def titles_in(folder_id):
-            if folder_id not in self.natural_order:
-                self.natural_order[folder_id] = sorted(self.direct.get(folder_id, ()), key=lambda video_id: (natural_title_key(self.titles[video_id]), video_id))
-            return self.natural_order[folder_id]
+        def later_in(folder, video_id):
+            first = positions[folder['id']]
+            holder = min(positions[node['id']] for node in holders[video_id] if positions[node['id']] >= first)
+            titles = self.natural_titles(self.folders[holder]['id'])
+            yield from titles[titles.index(video_id) + 1:]
+            for node in islice(self.folders, holder + 1, None):
+                if node['depth'] <= folder['depth']:
+                    return
+                yield from self.natural_titles(node['id'])
 
         def following(folder, finished_id):
             def unfinished(video_id):
                 return video_id in self.members[folder['id']] and not statuses[video_id].finished and fitting(video_id)
 
-            if finished_id in series:
-                episode = next_episode(series[finished_id].video_ids, statuses)
-                if episode is not None and unfinished(episode):
-                    return episode
-            first = positions[folder['id']]
-            position = min(positions[node['id']] for node in holders[finished_id] if positions[node['id']] >= first)
-            titles = titles_in(self.folders[position]['id'])
-            titles = titles[titles.index(finished_id) + 1:]
-            while True:
-                found = next((video_id for video_id in titles if unfinished(video_id)), None)
-                position += 1
-                if found is not None or position == len(self.folders) or self.folders[position]['depth'] <= folder['depth']:
-                    return found
-                titles = titles_in(self.folders[position]['id'])
+            episode = next_episode(series[finished_id].video_ids, statuses) if finished_id in series else None
+            if episode is not None and unfinished(episode):
+                return episode
+            return next(filter(unfinished, later_in(folder, finished_id)), None)
 
         resumes = []
         for folder in self.folders:
