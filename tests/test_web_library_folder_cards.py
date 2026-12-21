@@ -2,6 +2,7 @@
 
 폴더 안에서는 하위 폴더가 폴더 카드로 영상 앞에 놓이고 영상은 그 폴더에 바로 든 것만 보인다. 폴더 카드는 영상 카드와 같은 크기라
 방향키가 둘을 한 줄로 이어 옮겨 다니고, 더블클릭·Enter·상세 패널의 "들어가기"로 들어간다.
+이어 보거나 다음으로 볼 영상이 있는 폴더는 카드의 재생 단추·상세 패널·폴더 메뉴에서 들어가지 않고 바로 재생한다.
 """
 from datetime import datetime, timezone
 import json
@@ -13,6 +14,7 @@ from PySide6.QtCore import QPoint, Qt
 from PySide6.QtTest import QTest
 
 from qt_wait import wait_for
+from test_library_return_ui import Player
 from test_web_library_data import Media
 from test_web_library_loading import click, js
 from test_web_library_place import box, near, place, view
@@ -24,6 +26,13 @@ TOGGLE = '#library-include-subfolders'
 LOCATION = 'nav[aria-label="폴더 위치"]'
 DETAIL = """(() => { const panel = document.querySelector('aside[aria-label^="선택"]'); return JSON.stringify([panel.getAttribute('aria-label'), panel.querySelector('h2')?.innerText ?? '', [...panel.querySelectorAll('dd')].map(e => e.innerText)]) })()"""
 RANDOM_TITLE = """document.querySelector('[aria-label="무작위 재생"] button').title"""
+# 폴더 카드마다 [재생 단추의 글자, 진행률 바의 값, 정보 칸 넷째 줄]. 단추나 진행률 바가 없으면 그 자리는 null이다.
+RESUMES = """JSON.stringify([...document.querySelectorAll('#library-grid [role=gridcell][data-folder]')].map(e => [
+  e.querySelector('button')?.innerText.trim() ?? null, e.querySelector('[role=progressbar]')?.getAttribute('aria-valuenow') ?? null,
+  e.lastElementChild.lastElementChild.innerText.replace(/\\s+/g, ' ').trim()]))"""
+FOLDER_BUTTONS = """JSON.stringify([...document.querySelectorAll('[aria-label="폴더 작업"] button')].map(e => e.innerText.trim()))"""
+MENU = """JSON.stringify([...document.querySelectorAll('[role=menu] [role=menuitem]')].map(e => e.innerText))"""
+ERRORS = "document.querySelectorAll('[data-slot=notice][data-tone=error]').length"
 
 
 def cards(window):
@@ -404,3 +413,155 @@ def test_back_selects_the_first_card_when_the_recorded_card_left_the_folder(open
     wait_folder(window, anime)
     wait_for(lambda: (page.selected_folder, js(window, ACTIVE)) == (two, 'folder-card-0'))
     assert [card[1] for card in cards(window) if card[0] == '폴더'] == ['2화', '10화'] and js(window, f'{GRID}.scrollTop') == 0
+
+
+def videos_in(core, *parts):
+    """그 폴더에 바로 든 영상의 ID. 제목(clip 001, clip 002, ...) 순서다."""
+    folder = core.watched.joinpath(*parts)
+    return [video.id for video in sorted(core.videos(), key=lambda video: video.title) if video.locations[0].path.parent == folder]
+
+
+def watch(core, video_id, end):
+    """그 영상을 처음부터 end초까지 본다. 영상 길이가 100초라 40은 보다 만 시청이고 95는 다 본 시청이다."""
+    core.playback.start(video_id, 0)
+    core.playback.report(end)
+    core.playback.end()
+
+
+def resumes(window):
+    return json.loads(js(window, RESUMES))
+
+
+def record_plays(monkeypatch):
+    """재생 엔진이 연 영상의 (파일 이름, 시작 위치)를 순서대로 모은다."""
+    started = []
+    monkeypatch.setattr(Player, 'play', lambda self, path, start, *, subtitle: started.append((path.stem, start)))
+    return started
+
+
+def return_to_list(window):
+    window.back_to_list()
+    wait_for(lambda: not window.web_host.return_pending and window.core.playback.session is None)
+
+
+def test_folder_card_offers_resume_or_next_only_when_the_folder_has_a_target(open_window, library):
+    anime, ten = folder_id(library, '애니'), folder_id(library, '애니', '10화')
+    watch(library, videos_in(library, '애니', '2화')[0], 40)
+    watch(library, videos_in(library, '애니', '10화')[0], 95)
+    window = open_window(folder=anime)
+    page = window.library_page
+    wait_cards(window, 2, 2)
+    # 보다 만 영상이 가장 최근인 폴더는 "이어보기"와 진행률 바를, 다 본 영상이 가장 최근인 폴더는 "다음 화"를 보인다.
+    # 넷째 줄은 최근 추가 날짜 대신 무엇을 틀지 적는다. 이어볼 위치는 상세 패널의 "이어볼 위치"와 같은 표기다.
+    assert resumes(window) == [['이어보기', '40', '이어보기 · clip 003 · 0:40'], ['다음 화', None, '다음 화 · clip 007']]
+    # 단추가 놓여도 폴더 카드는 영상 카드와 같은 크기이고 정보 칸 높이도 같다.
+    sizes = lambda selector: [(rect['width'], rect['height']) for rect in (box(window, selector), box(window, f'{selector} > :last-child'))]  # noqa: E731
+    assert sizes('#folder-card-0') == sizes('#folder-card-1') == sizes(f'#video-{page.visible_ids[0]}')
+    # 카드가 단추를 품으므로 카드 자체는 단추가 아니다. 카드의 단추는 Tab 자리가 아니다(Tab 자리는 격자 하나다).
+    assert js(window, "document.querySelectorAll('button button, button [role=gridcell], [role=gridcell] [role=gridcell]').length") == 0
+    assert js(window, "document.querySelector('#folder-card-0').tagName") == 'DIV' and js(window, "document.querySelector('#folder-card-0 button').tabIndex") == -1
+    # 상세 패널은 "들어가기" 옆에 같은 재생을 둔다.
+    assert json.loads(js(window, FOLDER_BUTTONS)) == ['들어가기', '이어보기']
+    click(window, '#folder-card-1 [data-slot=folder-resume]')
+    wait_for(lambda: page.selected_folder == ten)
+    wait_for(lambda: json.loads(js(window, FOLDER_BUTTONS)) == ['들어가기', '다음 화'])
+
+    # 본 영상이 없는 폴더는 전과 같다: 단추도 진행률 바도 없고 넷째 줄은 최근 추가 날짜다.
+    click(window, f'{LOCATION} li:nth-child(2) button')
+    wait_folder(window, folder_id(library))
+    wait_cards(window, 2, 0)
+    added = '최근 추가 ' + datetime(2026, 1, 1, tzinfo=timezone.utc).astimezone().strftime('%Y. %m. %d.')
+    assert resumes(window)[1] == [None, None, added]
+    click(window, '#folder-card-1')
+    wait_for(lambda: page.selected_folder == folder_id(library, '영화'))
+    wait_for(lambda: json.loads(js(window, FOLDER_BUTTONS)) == ['들어가기'])
+
+
+def test_resume_button_plays_the_target_in_the_folders_order_and_returns_to_that_card(open_window, library, monkeypatch):
+    started = record_plays(monkeypatch)
+    anime, two, ten = folder_id(library, '애니'), folder_id(library, '애니', '2화'), folder_id(library, '애니', '10화')
+    first, second, third = videos_in(library, '애니', '10화')
+    watch(library, second, 40)
+    watch(library, videos_in(library, '애니', '2화')[0], 95)
+    window = open_window(folder=anime)
+    page, core = window.library_page, window.core
+    wait_cards(window, 2, 2)
+    assert page.selected_folder == two
+    assert resumes(window) == [['다음 화', None, '다음 화 · clip 004'], ['이어보기', '40', '이어보기 · clip 007 · 0:40']]
+    # 단추는 폴더로 들어가지 않고 그 영상을 이어 튼다(영상을 이어 볼 때처럼 이어볼 위치 40초의 3초 앞에서 시작한다). 누른 카드가 골라진다.
+    click(window, '#folder-card-1 button')
+    wait_for(lambda: core.playback.session is not None)
+    assert started == [('clip 007', 37)] and core.playback.session.video_id == second
+    assert (page.options['folder'], page.selected_folder, page.selected_id) == (anime, ten, None)
+    # 화면도 코어의 새 상태를 기다리지 않고 같은 카드를 고른다.
+    wait_for(lambda: js(window, ACTIVE) == 'folder-card-1')
+    # 재생 목록은 그 폴더의 영상을 지금 정렬로 늘어놓은 것이고 이름은 폴더 이름이다.
+    assert window.playback_list == tuple(core.library_folder_scope({**page.options, 'folder': ten})) and window.playback_list_name == '10화'
+    assert set(window.playback_list) == {first, second, third}
+    # 이 폴더의 영상은 한 시리즈라 이전·다음은 화 순서다(시리즈가 아닌 영상의 목록 순서는 test_web_library_page가 본다).
+    assert (first, second, third) in [series.video_ids for series in core.series()]
+    for command, target in (('PgDn', third), ('PgUp', second), ('PgUp', first), ('PgDn', second)):
+        window.playback_page.run_command(core.command_for_key(command))
+        wait_for(lambda: core.playback.session.video_id == target)
+
+    # 더 보고 돌아오면 누른 폴더 카드가 골라진 자리이고, 그 카드는 새 이어볼 위치로 바뀌어 있다.
+    core.playback.report(60)
+    return_to_list(window)
+    wait_for(lambda: resumes(window)[1] == ['이어보기', '60', '이어보기 · clip 007 · 1:00'])
+    wait_for(lambda: js(window, ACTIVE) == 'folder-card-1')
+    assert (page.options['folder'], page.selected_folder, page.selected_id) == (anime, ten, None)
+    assert json.loads(js(window, FOLDER_BUTTONS)) == ['들어가기', '이어보기']
+    wait_for(lambda: js(window, "document.activeElement?.id ?? ''") == 'library-grid')
+
+    # 다음 화는 처음부터 튼다. 상세 패널의 단추도 같은 재생이다.
+    click(window, '#folder-card-0')
+    wait_for(lambda: page.selected_folder == two)
+    wait_for(lambda: json.loads(js(window, FOLDER_BUTTONS)) == ['들어가기', '다음 화'])
+    click(window, '[aria-label="폴더 작업"] button:nth-child(2)')
+    wait_for(lambda: core.playback.session is not None)
+    assert started[-1] == ('clip 004', 0) and window.playback_list_name == '2화' and page.options['folder'] == anime
+    return_to_list(window)
+    wait_for(lambda: js(window, ACTIVE) == 'folder-card-0')
+    assert js(window, ERRORS) == 0
+
+
+def test_resume_button_keeps_card_click_double_click_and_keys_as_they_were(open_window, library, monkeypatch):
+    started = record_plays(monkeypatch)
+    anime, two, ten = folder_id(library, '애니'), folder_id(library, '애니', '2화'), folder_id(library, '애니', '10화')
+    watch(library, videos_in(library, '애니', '10화')[0], 40)
+    window = open_window(folder=anime)
+    page, core = window.library_page, window.core
+    wait_cards(window, 2, 2)
+    # 단추를 더블클릭해도 재생은 한 번이고 폴더로 들어가지 않는다(두 번째 클릭과 더블클릭이 카드로 번지지 않는다).
+    # 더블클릭은 브라우저에서 클릭 두 번(detail 1, 2)과 dblclick으로 온다.
+    js(window, """(() => { const button = document.querySelector('#folder-card-1 button')
+      for (const [type, detail] of [['click', 1], ['click', 2], ['dblclick', 2]]) button.dispatchEvent(new MouseEvent(type, { bubbles: true, cancelable: true, detail }))
+      return true })()""")
+    wait_for(lambda: core.playback.session is not None)
+    return_to_list(window)
+    wait_for(lambda: js(window, ACTIVE) == 'folder-card-1')
+    assert started == [('clip 006', 37)] and page.options['folder'] == anime and js(window, ERRORS) == 0
+
+    # 카드의 다른 자리는 전과 같다: 클릭은 고르기, 방향키는 옆 카드, Enter는 들어가기다.
+    click(window, '#folder-card-0')
+    wait_for(lambda: page.selected_folder == two)
+    key(window, Qt.Key.Key_Right)
+    wait_for(lambda: page.selected_folder == ten and js(window, ACTIVE) == 'folder-card-1')
+    assert started == [('clip 006', 37)] and core.playback.session is None
+    # 키보드로는 고른 카드의 폴더 메뉴 맨 위에서 재생한다(우클릭 메뉴도 같은 항목이다).
+    key(window, Qt.Key.Key_F10, Qt.KeyboardModifier.ShiftModifier)
+    wait_for(lambda: json.loads(js(window, MENU)) == ['이어보기', 'Windows 탐색기에서 열기', '위치 복사', '이 폴더 다시 검사'])
+    wait_for(lambda: js(window, "document.activeElement?.innerText ?? ''") == '이어보기')
+    key(window, Qt.Key.Key_Return)
+    wait_for(lambda: core.playback.session is not None)
+    assert [name for name, _ in started] == ['clip 006'] * 2 and window.playback_list_name == '10화'
+    return_to_list(window)
+    wait_for(lambda: js(window, "document.activeElement?.id ?? ''") == 'library-grid')
+    key(window, Qt.Key.Key_Return)
+    wait_folder(window, ten)
+    # 카드를 더블클릭하면 전처럼 들어간다.
+    click(window, 'button[aria-label="상위 폴더"]')
+    wait_folder(window, anime)
+    js(window, "document.getElementById('folder-card-1').dispatchEvent(new MouseEvent('dblclick', { bubbles: true, cancelable: true })); true")
+    wait_folder(window, ten)
+    assert len(started) == 2

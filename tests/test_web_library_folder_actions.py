@@ -15,7 +15,7 @@ from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 
 from qt_wait import wait_for
-from test_web_library_folder_cards import ACTIVE, pick
+from test_web_library_folder_cards import ACTIVE, pick, record_plays, return_to_list, videos_in, watch
 from test_web_library_folders import (SELECTED_FOLDER, click_folder, crumbs, folder_id, library, open_window, root_name, shown_count,  # noqa: F401
                                       tree, wait_folder)
 from test_web_library_loading import click, js
@@ -101,6 +101,43 @@ def test_panel_row_menu_acts_on_the_folder_under_the_pointer_without_going_there
     choose(window, 'Windows 탐색기에서 열기')
     wait_for(lambda: '폴더를 열지 못했습니다' in js(window, "document.querySelector('[data-slot=notice][data-tone=error]')?.innerText ?? ''"))
     assert str(library.watched / '영화') in js(window, "document.querySelector('[data-slot=notice][data-tone=error]').innerText")
+
+
+def test_panel_row_menu_starts_with_resume_only_for_folders_that_have_a_target(open_window, library, monkeypatch):
+    started = record_plays(monkeypatch)
+    target = videos_in(library, '애니', '2화')[0]
+    watch(library, target, 40)
+    # 직접 추가한 영상을 봐도 직접 추가 묶음에는 이어보기가 없다.
+    watch(library, next(video.id for video in library.videos() if video.locations[0].path.parent.name == '따로'), 40)
+    window = open_window(folders_open=True)
+    page, core = window.library_page, window.core
+    panel(window)
+    selected = page.selected_id
+    # 본 영상이 없는 폴더의 메뉴는 전과 같다.
+    open_menu(window, row(window, '영화'), FOLDER_ITEMS)
+    QTest.keyClick(view(window), Qt.Key.Key_Escape)
+    menu_closed(window)
+    # 특수 묶음에도 없다. 영상 전체의 메뉴는 모두 펴기·접기뿐이고, 직접 추가는 보일 항목이 없어 전처럼 메뉴가 열리지 않는다.
+    open_menu(window, row(window, '영상 전체'), EXPAND_ITEMS)
+    QTest.keyClick(view(window), Qt.Key.Key_Escape)
+    menu_closed(window)
+    right_click(window, row(window, '직접 추가'))
+    QTest.qWait(300)
+    assert not js(window, "!!document.querySelector('[role=menu]')")
+    # 대상이 있는 폴더(그 영상이 든 폴더의 상위 폴더도)는 맨 위가 그 재생이다.
+    open_menu(window, row(window, '애니'), ['이어보기'] + FOLDER_ITEMS[:2] + EXPAND_ITEMS + FOLDER_ITEMS[2:])
+    # 재생이 시작되면 웹 화면이 가려져 메뉴의 닫힘이 돌아온 뒤에 끝난다. 닫힘은 돌아와서 본다.
+    QTest.keyClick(view(window), Qt.Key.Key_Down)
+    wait_for(lambda: js(window, "document.activeElement?.innerText ?? ''") == '이어보기')
+    QTest.keyClick(view(window), Qt.Key.Key_Return)
+    wait_for(lambda: core.playback.session is not None)
+    # 폴더를 옮기지 않고 그 폴더(하위 폴더까지)의 영상을 재생 목록으로 튼다. 격자의 폴더 카드가 아니므로 고른 카드는 그대로다.
+    assert started == [('clip 003', 37)] and core.playback.session.video_id == target
+    assert window.playback_list == tuple(core.library_folder_scope({**page.options, 'folder': folder_id(library, '애니')})) and len(window.playback_list) == 8
+    assert window.playback_list_name == '애니'
+    return_to_list(window)
+    menu_closed(window)
+    assert (page.options['folder'], page.selected_id, page.selected_folder) == ('', selected, None) and js(window, SELECTED_FOLDER) == '영상 전체'
 
 
 def test_rescan_from_the_menu_registers_new_files_of_that_folder_only(open_window, library, monkeypatch):

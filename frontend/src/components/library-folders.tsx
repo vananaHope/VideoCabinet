@@ -6,7 +6,7 @@ import { ContextMenu, ContextMenuContent, ContextMenuTrigger } from "@/component
 import { ChevronDown, ChevronRight, FilePlus, FileX, Folder, Library } from "lucide-react"
 import { cva } from "class-variance-authority"
 import { selectableItem } from "@/components/ui/selectable-item"
-import { folderPanelWidth, type LibraryFolder, type LibraryFolderAction } from "@/bridge-types"
+import { folderPanelWidth, type LibraryFolder, type LibraryFolderAction, type LibraryFolderResume } from "@/bridge-types"
 import { menuKeyRow, type KeyGuideRow } from "@/lib/key-guide"
 import { ALL_VIDEOS, expandSubtree, folderTrail, isExpanded } from "@/lib/library-folders"
 import { findTyped, typedKey } from "@/lib/type-ahead"
@@ -53,7 +53,7 @@ function widthLimit(panel: HTMLElement) {
 }
 const clampWidth = (width: number, limit: number) => Math.round(Math.min(limit, Math.max(folderPanelWidth.min, width)) * 100) / 100
 
-export function LibraryFolders({ folders, total, selected, toggledIds, width, scanning, onNavigate, onToggle, onKeysEnd, onResize, onFolderAction }: {
+export function LibraryFolders({ folders, total, selected, toggledIds, width, scanning, resumes, onNavigate, onToggle, onKeysEnd, onResize, onFolderAction, onResumeFolder }: {
   folders: LibraryFolder[]
   /** 영상 전체 행에 보일 등록 영상 수. 첫 데이터 전에는 없다. */
   total: number | null
@@ -66,6 +66,9 @@ export function LibraryFolders({ folders, total, selected, toggledIds, width, sc
   scanning: boolean
   /** 폴더 메뉴에서 고른 작업(Windows 탐색기에서 열기·위치 복사·이 폴더 다시 검사). */
   onFolderAction: (name: LibraryFolderAction, folder: string) => void
+  /** 폴더마다 바로 이어 보거나 다음으로 볼 영상. 있는 폴더의 메뉴 맨 위에 그 재생이 놓인다. */
+  resumes: ReadonlyMap<string, LibraryFolderResume>
+  onResumeFolder: (folder: string) => void
   /** 폴더로 옮긴다. keys는 방향키로 옮긴 것으로, 연달아 옮기면 뒤로 기록에 한 칸으로 남는다. toggled를 주면 펼침도 함께 바꾼다. */
   onNavigate: (id: string, via: "click" | "keys", toggled?: string[]) => void
   onToggle: (toggled: string[]) => void
@@ -307,7 +310,7 @@ export function LibraryFolders({ folders, total, selected, toggledIds, width, sc
     </div>
       </ContextMenuTrigger>
       <ContextMenuContent>
-        {menuNode && <FolderMenuItems folder={menuNode.id} disk={menuNode.kind === 'folder'} scanning={scanning} onAction={onFolderAction}
+        {menuNode && <FolderMenuItems folder={menuNode.id} disk={menuNode.kind === 'folder'} scanning={scanning} resume={resumes.get(menuNode.id)} onAction={onFolderAction} onResume={onResumeFolder}
           onExpandAll={expandable(menuNode) ? expand => expandAll(menuNode, expand) : undefined} />}
       </ContextMenuContent>
       </ContextMenu>

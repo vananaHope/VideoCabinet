@@ -1,4 +1,4 @@
-import type { LibraryFolder } from "@/bridge-types"
+import { folderResumeKinds, type LibraryFolder, type LibraryFolderResume } from "@/bridge-types"
 
 /** 고른 폴더가 없는 상태(영상 전체)의 폴더 ID. */
 export const ALL_VIDEOS = ""
@@ -20,6 +20,9 @@ export const withSelectedCard = (key: CardKey | null): Selected =>
 /** 그 카드가 이 결과에 있는가. */
 export const showsCard = (view: Shown, key: CardKey) =>
   typeof key === "string" ? view.folderCards.some(card => card.id === key) : view.visibleIds.includes(key)
+
+/** 폴더에서 바로 재생하는 동작의 이름("이어보기" 또는 "다음 화"). */
+export const folderResumeLabel = (resume: Pick<LibraryFolderResume, "kind">) => folderResumeKinds[resume.kind as keyof typeof folderResumeKinds]
 
 /** 폴더 위치 줄과 뒤로·앞으로 기록의 한 칸. 그 폴더를 떠날 때 보던 자리와 고른 카드를 함께 적어 둔다. */
 export interface FolderStop {
