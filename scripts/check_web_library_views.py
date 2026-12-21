@@ -479,19 +479,23 @@ try:
             wait(window.isVisible)
             assert host.active_tab == 'library' and page.options == options
             metrics['checks'].append('Ctrl+2/1 탭 왕복·트레이 숨김/열기에서 라이브러리 조건 유지 (OS 트레이 클릭 제외)')
-    if args.source:
-        after = source_folder_state()
-        changed = sorted(path for path in source_folder_before.keys() | after.keys() if source_folder_before.get(path) != after.get(path))
-        assert not changed, f'--source 원본 폴더가 바뀜: {changed[:10]}'
-        metrics['checks'].append(f'--source 원본 폴더의 항목 {len(after)}개가 검사 전후 같음(목록·크기·수정 시각)')
     metrics['result'] = 'passed'
 except Exception as error:
     metrics['result'] = 'failed'
     metrics['failure'] = str(error)
     raise
 finally:
+    if args.source:
+        after = source_folder_state()
+        changed = sorted(path for path in source_folder_before.keys() | after.keys() if source_folder_before.get(path) != after.get(path))
+        if changed:
+            metrics['result'] = 'failed'
+            metrics['source_folder_changed'] = changed
+        else:
+            metrics['checks'].append(f'--source 원본 폴더의 항목 {len(after)}개가 검사 전후 같음(목록·크기·수정 시각)')
     (args.output / 'metrics.json').write_text(json.dumps(metrics, ensure_ascii=False, indent=2), encoding='utf-8')
     print(json.dumps(metrics, ensure_ascii=False, indent=2))
     # 검사·백업 작업이 남은 채 완전 종료하면 quit_blocker 경고 대화상자가 offscreen에서 프로세스를 멈춘다.
     wait(lambda: not window.tray.quit_blocker(), 120)
     window.tray.quit()
+assert 'source_folder_changed' not in metrics, f"--source 원본 폴더가 바뀜: {metrics['source_folder_changed'][:10]}"
