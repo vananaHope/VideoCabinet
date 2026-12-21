@@ -631,8 +631,8 @@ export default function LibraryPage() {
   function resumeFolder(folder: string) {
     if (!bridge) return
     holdLayout()
-    request(reply => bridge.resumeFolder(folder, reply)).then(() => {
-      if (folderCards.some(card => card.id === folder)) pick(folder)
+    request<{ selectedFolder: string | null }>(reply => bridge.resumeFolder(folder, reply)).then(({ selectedFolder }) => {
+      if (selectedFolder !== null) pick(selectedFolder)
     }).catch(error => {
       releaseLayout()
       showError(error)

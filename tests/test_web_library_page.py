@@ -351,13 +351,13 @@ def test_resume_folder_plays_the_target_in_that_folders_order_and_selects_its_ca
     watch(page, videos['s1'], 40)
     show(page, folder=folders['.'])
     page.bridge.select(videos['keep'])
-    assert json.loads(page.bridge.resumeFolder(folders['season'])) == {'ok': True}
+    assert json.loads(page.bridge.resumeFolder(folders['season'])) == {'selectedFolder': folders['season']}
     assert played == [] and 'error' in json.loads(page.bridge.resumeFolder(folders['season']))
     QApplication.processEvents()
     assert played == [(videos['s1'], (videos['clip'], videos['s1']), 'season')]
     assert (page.selected_id, page.selected_folder) == (None, folders['season'])
     show(page, folder=folders['season/extras'])
-    assert json.loads(page.bridge.resumeFolder(folders['.'])) == {'ok': True}
+    assert json.loads(page.bridge.resumeFolder(folders['.'])) == {'selectedFolder': None}
     QApplication.processEvents()
     assert played[1] == (videos['s1'], (videos['clip'], videos['keep'], videos['s1']), page.index.folders[0]['name'])
     assert (page.selected_id, page.selected_folder) == (videos['clip'], None)

@@ -141,7 +141,7 @@ class LibraryBridge(QObject):
             return encode({'error': '진행 중인 작업이 끝난 뒤 다시 시도하세요.'})
         self.busy = True
         QTimer.singleShot(0, lambda: self.perform_folder_resume(folder_id))
-        return encode({'ok': True})
+        return encode({'selectedFolder': self.page.select_folder_card(folder_id)})
 
     def perform_folder_resume(self, folder_id):
         page = self.page
