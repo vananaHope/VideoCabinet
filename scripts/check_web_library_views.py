@@ -1,7 +1,7 @@
 """#114: 임시 앱 데이터로 폴더/조건/크기 화면, 5,000개 응답, 실제 mpv 복귀 검사.
 
 --offscreen은 화면/키보드, --verify는 데스크톱 잠금 안에서 실제 mpv까지 검사한다.
---source 원본은 읽기만 한다. 합성 위치와 DB는 임시 폴더에만 기록한다.
+--source 원본과 그 폴더는 읽기만 한다. 파일과 DB는 임시 폴더에만 쓰고, 원본 폴더가 검사 전후 같은지 끝에서 확인한다.
 """
 import argparse
 from contextlib import closing
@@ -42,9 +42,17 @@ from my_video_manager.core import AppCore
 from my_video_manager.library_views import default_options
 from my_video_manager.ui import MainWindow
 
+
+
+def source_folder_state():
+    folder = args.source.parent
+    return {str(path.relative_to(folder)): 'folder' if path.is_dir() else (path.stat().st_size, path.stat().st_mtime_ns) for path in folder.rglob('*')}
+
+
 app = QApplication([])
 temporary = tempfile.TemporaryDirectory(prefix='mvm-114-')
 directory = Path(temporary.name)
+source_folder_before = source_folder_state() if args.source else None
 args.output.mkdir(parents=True, exist_ok=True)
 media = FFmpegMediaReader()
 core = AppCore(media=media, clock=lambda: datetime.now(timezone.utc), database=directory / 'library.sqlite3')
@@ -236,9 +244,13 @@ def check_folder_resumes():
     if not required <= videos.keys():
         metrics['checks'].append(f'폴더 이어보기: 영상이 {max(required) + 1}개보다 적어 건너뜀')
         return
+    if not root.is_relative_to(directory):
+        metrics['checks'].append('폴더 이어보기: 볼 영상의 파일을 --source 원본 폴더에 써야 해서 건너뜀(--source 없이 돌리면 검사함)')
+        return
 
     def keep_location_through_playback(video):
         path = video.locations[0].path
+        assert path.is_relative_to(directory), path
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(b'video')
 
@@ -465,6 +477,11 @@ try:
             wait(window.isVisible)
             assert host.active_tab == 'library' and page.options == options
             metrics['checks'].append('Ctrl+2/1 탭 왕복·트레이 숨김/열기에서 라이브러리 조건 유지 (OS 트레이 클릭 제외)')
+    if args.source:
+        after = source_folder_state()
+        changed = sorted(path for path in source_folder_before.keys() | after.keys() if source_folder_before.get(path) != after.get(path))
+        assert not changed, f'--source 원본 폴더가 바뀜: {changed[:10]}'
+        metrics['checks'].append(f'--source 원본 폴더의 항목 {len(after)}개가 검사 전후 같음(목록·크기·수정 시각)')
     metrics['result'] = 'passed'
 except Exception as error:
     metrics['result'] = 'failed'
