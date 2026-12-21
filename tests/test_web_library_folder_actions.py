@@ -428,6 +428,7 @@ def test_repeating_a_hangul_syllable_goes_round_the_folders_that_start_with_it(o
     compose(window, 'ㄱ')
     wait_folder(window, first)
     stays(window, '가', '가나다')
+    assert page.options['folder'] == first
     stays(window, '각', '가나다')
     assert page.options['folder'] == first
     compose(window, '가가')
