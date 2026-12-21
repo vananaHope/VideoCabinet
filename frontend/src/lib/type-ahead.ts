@@ -26,7 +26,6 @@ export function typedKey(text: string): string {
   return key
 }
 
-/** 낱자열이 한글 완성 음절 하나를 친 것이면 그 음절. */
 function syllableOf(key: string): string | undefined {
   const initial = INITIALS.indexOf(key[0])
   if (initial < 0) return undefined
@@ -37,7 +36,6 @@ function syllableOf(key: string): string | undefined {
   return undefined
 }
 
-/** 낱자열이 같은 한글 완성 음절을 두 번 이상 친 것이면 그 음절. */
 function repeatedSyllable(key: string): string | undefined {
   for (let size = 2; size * 2 <= key.length; size++) {
     const unit = key.slice(0, size)

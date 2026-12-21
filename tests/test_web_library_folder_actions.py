@@ -396,20 +396,16 @@ def test_repeating_a_hangul_syllable_goes_round_the_folders_that_start_with_it(o
     wait_for(lambda: js(window, FOCUS) == 'library-folder-find')
 
     def stays(value, folder, name):
-        """조합 중의 그 값에서는 폴더를 옮기지 않는다."""
         compose(window, value)
         QTest.qWait(150)
         assert js(window, f'{FIND}.value') == value and page.options['folder'] == folder and js(window, SELECTED_FOLDER) == name
 
-    # 한글 입력기로 "가"를 치면 ㄱ → 가다. ㄱ은 감시 폴더 다음의 ㄱ인 가나다로 가고, 가는 거기에 머문다.
     compose(window, 'ㄱ')
     wait_folder(window, first)
     stays('가', first, '가나다')
-    # 같은 음절을 다시 치면 그 음절로 시작하는 다음 폴더로 간다. 치는 도중의 "각"에서는 옮기지 않는다.
     stays('각', first, '가나다')
     compose(window, '가가')
     wait_folder(window, second)
-    # 한 번 더 치면 끝에서 처음으로 감긴다. 감시 폴더는 "가"로 시작하지 않아 건너뛴다.
     stays('가각', second, '가을')
     compose(window, '가가가')
     wait_folder(window, first)
