@@ -36,7 +36,7 @@ function singleSyllable(key: string): string | undefined {
   return undefined
 }
 
-function repeatedUnit(key: string): string | undefined {
+function cyclingUnit(key: string): string | undefined {
   const units = [...key]
   if (units.every(unit => unit === units[0])) return units[0]
   for (let size = 2; size * 2 <= key.length; size++) {
@@ -52,7 +52,7 @@ function repeatedUnit(key: string): string | undefined {
  */
 export function beforeLastRepeat(typed: string): string | undefined {
   const key = typedKey(typed.trimStart())
-  const unit = repeatedUnit(key)
+  const unit = cyclingUnit(key)
   return unit !== undefined && key.length > unit.length ? key.slice(unit.length) : undefined
 }
 
@@ -65,7 +65,7 @@ export function beforeLastRepeat(typed: string): string | undefined {
 export function findTyped(names: readonly string[], typed: string, current: number): number {
   const key = typedKey(typed.trimStart())
   if (!key) return -1
-  const unit = repeatedUnit(key)
+  const unit = cyclingUnit(key)
   const syllable = unit === undefined ? undefined : singleSyllable(unit)
   const matches = (name: string) => syllable ? name.normalize("NFC").startsWith(syllable) : typedKey(name).startsWith(unit ?? key)
   const start = unit === undefined ? Math.max(0, current) : current + 1
