@@ -17,6 +17,7 @@ import pytest
 
 from my_video_manager import viewing
 from my_video_manager.core import AppCore, MediaInfo
+from my_video_manager.library_views import default_options
 from my_video_manager.viewing import ViewingSettings
 
 
@@ -249,6 +250,32 @@ def test_watching_one_video_reexamines_only_its_viewings(library, examined):
     assert dashboard.period.viewing_count == before + 1
     # 그 영상의 기록 1건을 두 번 본다: 상태·수치 요약에 한 번, 추천과 통계가 함께 쓰는 값에 한 번.
     assert seen == [2]
+
+
+def test_folder_resumes_come_from_the_snapshot_without_reading_or_examining_viewings(library, meter, examined, tmp_path):
+    core, _, ids = library
+    core.add_watched_folder(tmp_path)
+    index = core.library_view_index()
+    with meter() as work, examined() as seen:
+        resumes = core.library_folder_resumes(default_options(), index=index)
+        core.library_folder_resumes({**default_options(), "query": "video", "viewing": "abandoned"}, index=index)
+    # 틀어보기가 아닌 시청 가운데 가장 최근 것은 16시간 전의 시청이다(그보다 최근 것은 모두 5% 미만이다).
+    assert [(resume["kind"], resume["video"]) for resume in resumes] == [("resume", ids[15 % (VIDEOS - 1)])]
+    assert work == Work(connections=0, viewing_rows=0)
+    assert seen == [0]
+
+
+def test_folder_resumes_after_watching_read_only_that_video(library, meter, tmp_path):
+    core, clock, ids = library
+    core.add_watched_folder(tmp_path)
+    with meter() as work:
+        core.playback.start(ids[-1], 0)
+        clock.now += timedelta(seconds=1)
+        core.playback.report(300)
+        core.playback.end()
+        resumes = core.library_folder_resumes(default_options(), index=core.library_view_index(core.library_snapshot()))
+    assert [(resume["video"], resume["resume_point"]) for resume in resumes] == [(ids[-1], 300)]
+    assert work == Work(connections=0, viewing_rows=1)
 
 
 @pytest.mark.parametrize("count", [12, 120], ids=["영상 12개", "영상 120개"])
