@@ -1,4 +1,4 @@
-import type { ComponentProps } from "react"
+import type { ComponentProps, MouseEvent } from "react"
 import type { VariantProps } from "class-variance-authority"
 import { Folder, Play } from "lucide-react"
 import { Button } from "@/components/ui/button"
@@ -21,12 +21,17 @@ type Props = Omit<ComponentProps<"div">, "className"> & VariantProps<typeof card
  */
 export function FolderCard({ folder, resume, onResume, variant, ...props }: Props) {
   const label = resume && folderResumeLabel(resume)
+  const keepFromCard = (event: MouseEvent) => event.stopPropagation()
+  const resumeOncePerDoubleClick = (event: MouseEvent) => {
+    keepFromCard(event)
+    if (event.detail <= 1) onResume?.()
+  }
   return <div {...props} className={cn(cardVariants({ variant }), "cursor-default select-none")} title={folder.path}>
     <div className="relative flex aspect-video w-full shrink-0 items-center justify-center bg-muted">
       <Folder aria-hidden="true" className="size-10 text-muted-foreground" />
       {resume && <>
         <Button variant="outline" size="xs" tabIndex={-1} className="absolute right-1.5 bottom-2.5" title={`${label} · ${resume.title}`}
-          onClick={event => { event.stopPropagation(); if (event.detail <= 1) onResume?.() }} onDoubleClick={event => event.stopPropagation()}>
+          onClick={resumeOncePerDoubleClick} onDoubleClick={keepFromCard}>
           <Play aria-hidden="true" />{label}
         </Button>
         {resume.stopped_percent !== null && <div className="absolute inset-x-0 bottom-0"><Progress variant="edge" value={resume.stopped_percent} aria-label="이어볼 위치" /></div>}
