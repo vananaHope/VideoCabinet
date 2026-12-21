@@ -36,7 +36,6 @@ function singleSyllable(key: string): string | undefined {
   return undefined
 }
 
-/** 같은 것만 거듭 친 낱자열이면 그 하나. 낱자·영문·숫자는 한 번만 쳐도 되고, 한글 완성 음절은 두 번 이상 쳤을 때다. */
 function repeatedUnit(key: string): string | undefined {
   const units = [...key]
   if (units.every(unit => unit === units[0])) return units[0]

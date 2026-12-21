@@ -146,7 +146,6 @@ export function LibraryFolders({ folders, total, selected, toggledIds, width, sc
   // 한글 입력기는 마지막 글자를 다음 키가 올 때까지 조합 중으로 쥐고 있다. 조합 중에 입력란을 비우면 입력기가 쥔 글자와 어긋나므로,
   // 그때는 지금까지 친 길이(skip)만 적어 두고 그 뒤에 친 것만 읽는다. 입력란은 조합이 끝난 뒤에 비운다.
   const find = useRef<HTMLInputElement>(null)
-  // chosen은 이번에 치는 동안 글자마다 고른 폴더이고 last는 그 마지막이다. 친 글자를 잊을 때 함께 잊는다.
   const typed = useRef({ key: "", skip: 0, timer: 0, composing: false, settling: false, chosen: new Map<string, string>(), last: undefined as string | undefined })
   function forgetTyped() {
     const state = typed.current, input = find.current
@@ -184,7 +183,6 @@ export function LibraryFolders({ folders, total, selected, toggledIds, width, sc
     forgetTypedLater()
     if (!grew) return
     // 같은 음절을 거듭 칠 때는 다음 음절을 치는 도중의 조합 글자("가가"가 되기 전의 "각")가 그 글자로 시작하는 폴더로 옮겨 놓았을 수 있다.
-    // 그래서 지금 폴더가 아니라 한 번 덜 쳤을 때 고른 폴더 다음부터 돈다. 그사이 다른 조작으로 폴더가 바뀌었으면 지금 폴더부터다.
     if (state.last !== selected) state.chosen.clear()
     const earlier = beforeLastRepeat(key)
     const from = (earlier === undefined ? undefined : state.chosen.get(earlier)) ?? selected

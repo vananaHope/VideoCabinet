@@ -382,7 +382,6 @@ def test_typing_goes_to_the_folder_whose_name_starts_with_it(open_window, librar
 
 
 def end_composition(window, data):
-    """조합 중인 글자를 확정한다. 다음 compose는 새 조합을 연다."""
     js(window, f"""(() => {{
       window.mvmComposing = false;
       {FIND}.dispatchEvent(new CompositionEvent('compositionend', {{bubbles: true, data: {json.dumps(data, ensure_ascii=False)}}}));
@@ -391,7 +390,6 @@ def end_composition(window, data):
 
 
 def add_folders(library, *names):
-    """감시 폴더 바로 아래에 영상이 하나씩 든 폴더를 만든다."""
     for index, name in enumerate(names, 901):
         (library.watched / name).mkdir()
         (library.watched / name / f'clip {index}.mkv').write_bytes(f'video {index}'.encode())
@@ -399,14 +397,12 @@ def add_folders(library, *names):
 
 
 def stays(window, value, name):
-    """조합 중의 그 값에서는 폴더를 옮기지 않는다."""
     compose(window, value)
     QTest.qWait(150)
     assert js(window, f'{FIND}.value') == value and js(window, SELECTED_FOLDER) == name
 
 
 def typing_from_alps(open_window, library):
-    """Alps·Amber·가나다·가을·각도가 있는 트리에서 Alps를 고르고 글자를 칠 수 있게 둔다."""
     add_folders(library, 'Alps', 'Amber', '가나다', '가을', '각도')
     window = open_window(folders_open=True)
     panel(window)
