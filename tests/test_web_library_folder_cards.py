@@ -436,6 +436,11 @@ def return_to_list(window):
     wait_for(lambda: not window.web_host.return_pending and window.core.playback.session is None)
 
 
+def move_while_playing(window, key_name, target):
+    window.playback_page.run_command(window.core.command_for_key(key_name))
+    wait_for(lambda: window.core.playback.session.video_id == target)
+
+
 def test_folder_card_offers_resume_or_next_only_when_the_folder_has_a_target(open_window, library):
     anime, ten = folder_id(library, '애니'), folder_id(library, '애니', '10화')
     watch(library, videos_in(library, '애니', '2화')[0], 40)
@@ -484,9 +489,8 @@ def test_resume_button_plays_the_target_in_the_folders_order_and_returns_to_that
     assert window.playback_list == tuple(core.library_folder_scope({**page.options, 'folder': ten})) and window.playback_list_name == '10화'
     assert set(window.playback_list) == {first, second, third}
     assert (first, second, third) in [series.video_ids for series in core.series()]
-    for command, target in (('PgDn', third), ('PgUp', second), ('PgUp', first), ('PgDn', second)):
-        window.playback_page.run_command(core.command_for_key(command))
-        wait_for(lambda: core.playback.session.video_id == target)
+    for key_name, target in (('PgDn', third), ('PgUp', second), ('PgUp', first), ('PgDn', second)):
+        move_while_playing(window, key_name, target)
 
     core.playback.report(60)
     return_to_list(window)
@@ -584,3 +588,43 @@ def test_resume_pressed_before_a_new_view_arrives_never_plays_another_video_than
     release(window, reply)
     wait_cards(window, 0, 1)
     assert page.visible_ids == [earlier] and started == []
+
+
+def test_previous_and_next_while_playing_follow_the_series_even_when_the_folders_list_runs_the_other_way(open_window, library, monkeypatch):
+    record_plays(monkeypatch)
+    first, second, third = videos_in(library, '애니', '10화')
+    watch(library, second, 40)
+    window = open_window(folder=folder_id(library, '애니'), sort='title', descending=True)
+    page, core = window.library_page, window.core
+    wait_cards(window, 2, 2)
+    ten = [card['id'] for card in page.folder_cards].index(folder_id(library, '애니', '10화'))
+    click(window, f'#folder-card-{ten} button')
+    wait_for(lambda: core.playback.session is not None and core.playback.session.video_id == second)
+    assert window.playback_list == (third, second, first)
+    assert (first, second, third) in [series.video_ids for series in core.series()]
+    for key_name, target in (('PgDn', third), ('PgUp', second), ('PgUp', first)):
+        move_while_playing(window, key_name, target)
+
+
+def test_previous_and_next_while_playing_follow_the_folders_filtered_and_sorted_list_outside_a_series(open_window, library, monkeypatch):
+    record_plays(monkeypatch)
+    shorts = {}
+    for name in ('alpha', 'bravo', 'charlie', 'delta'):
+        path = library.watched / '단편' / f'{name}.mkv'
+        path.parent.mkdir(exist_ok=True)
+        path.write_bytes(name.encode())
+        library.add_file(path)
+        shorts[name] = next(video.id for video in library.videos() if video.locations[0].path == path)
+    assert not any(set(shorts.values()) & set(series.video_ids) for series in library.series())
+    for name in ('alpha', 'charlie', 'delta'):
+        tag = library.add_video_tag(shorts[name], '골라 볼 것')
+    watch(library, shorts['charlie'], 40)
+    window = open_window(folder=folder_id(library), tags=[tag.id], sort='title', descending=True)
+    core = window.core
+    wait_cards(window, 1, 0)
+    assert resumes(window) == [['이어보기', '40', '이어보기 · charlie · 00:40']]
+    click(window, '#folder-card-0 button')
+    wait_for(lambda: core.playback.session is not None and core.playback.session.video_id == shorts['charlie'])
+    assert window.playback_list == (shorts['delta'], shorts['charlie'], shorts['alpha']) and window.playback_list_name == '단편'
+    for key_name, target in (('PgDn', shorts['alpha']), ('PgUp', shorts['charlie']), ('PgUp', shorts['delta'])):
+        move_while_playing(window, key_name, target)
