@@ -36,24 +36,21 @@ function singleSyllable(key: string): string | undefined {
   return undefined
 }
 
-function cyclingUnit(key: string): string | undefined {
+/**
+ * 같은 글자 하나만 친 것이면(ㅇ, aaa, 가, 가가) 그 글자와 친 횟수. 여러 글자를 섞어 쳤으면 없다.
+ * letter는 typedKey의 모양이고, 한글 완성 음절이면 syllable이 그 음절이다.
+ */
+export function typedRepeat(typed: string): { letter: string; times: number; syllable?: string } | undefined {
+  const key = typedKey(typed.trimStart())
   const units = [...key]
-  if (units.every(unit => unit === units[0])) return units[0]
-  for (let size = 2; size * 2 <= key.length; size++) {
-    const unit = key.slice(0, size)
-    if (key.length % size === 0 && key === unit.repeat(key.length / size) && singleSyllable(unit)) return unit
+  if (!units.length) return undefined
+  if (units.every(unit => unit === units[0])) return { letter: units[0], times: units.length }
+  for (let size = 2; size <= key.length; size++) {
+    const letter = key.slice(0, size), times = key.length / size
+    const syllable = Number.isInteger(times) && key === letter.repeat(times) ? singleSyllable(letter) : undefined
+    if (syllable) return { letter, times, syllable }
   }
   return undefined
-}
-
-/**
- * 같은 글자를 거듭 친 것이면(ㅇㅇ, aaa, 가가) 마지막 한 번을 치기 전의 글자. typedKey의 모양으로 준다.
- * 처음 한 번이거나 거듭 친 것이 아니면 없다.
- */
-export function beforeLastRepeat(typed: string): string | undefined {
-  const key = typedKey(typed.trimStart())
-  const unit = cyclingUnit(key)
-  return unit !== undefined && key.length > unit.length ? key.slice(unit.length) : undefined
 }
 
 /**
@@ -65,10 +62,10 @@ export function beforeLastRepeat(typed: string): string | undefined {
 export function findTyped(names: readonly string[], typed: string, current: number): number {
   const key = typedKey(typed.trimStart())
   if (!key) return -1
-  const unit = cyclingUnit(key)
-  const syllable = unit === undefined ? undefined : singleSyllable(unit)
-  const matches = (name: string) => syllable ? name.normalize("NFC").startsWith(syllable) : typedKey(name).startsWith(unit ?? key)
-  const start = unit === undefined ? Math.max(0, current) : current + 1
+  const repeat = typedRepeat(key)
+  const cycled = repeat && (repeat.times > 1 || repeat.syllable === undefined) ? repeat : undefined
+  const matches = (name: string) => cycled?.syllable ? name.normalize("NFC").startsWith(cycled.syllable) : typedKey(name).startsWith(cycled?.letter ?? key)
+  const start = cycled ? current + 1 : Math.max(0, current)
   for (let step = 0; step < names.length; step++) {
     const index = (start + step) % names.length
     if (matches(names[index])) return index

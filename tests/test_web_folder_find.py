@@ -106,17 +106,22 @@ def test_different_syllables_and_repeats_longer_than_one_syllable_are_read_as_on
     """)
 
 
-def test_before_last_repeat_is_the_typed_text_one_repeat_shorter():
+def test_typed_repeat_is_the_one_letter_typed_and_how_many_times():
     check_rendering(r"""
-      const {beforeLastRepeat} = load('@/lib/type-ahead');
-      assert.strictEqual(beforeLastRepeat('가가'), 'ㄱㅏ');
-      assert.strictEqual(beforeLastRepeat('가가가'), 'ㄱㅏㄱㅏ');
-      assert.strictEqual(beforeLastRepeat('ㄱㅏㄱㅏ'), 'ㄱㅏ');
-      assert.strictEqual(beforeLastRepeat('각각'), 'ㄱㅏㄱ');
-      assert.strictEqual(beforeLastRepeat('과과'), 'ㄱㅗㅏ');
-      assert.strictEqual(beforeLastRepeat('ㄱㄱㄱ'), 'ㄱㄱ');
-      assert.strictEqual(beforeLastRepeat('MM'), 'm');
-      for (const typed of ['', ' ', 'ㄱ', 'm', '가', '각', '가각', '가나', '가나가나', 'abab']) assert.strictEqual(beforeLastRepeat(typed), undefined, typed);
+      const {typedRepeat} = load('@/lib/type-ahead');
+      assert.deepStrictEqual(typedRepeat('가'), {letter: 'ㄱㅏ', times: 1, syllable: '가'});
+      assert.deepStrictEqual(typedRepeat('가가'), {letter: 'ㄱㅏ', times: 2, syllable: '가'});
+      assert.deepStrictEqual(typedRepeat('가가가'), {letter: 'ㄱㅏ', times: 3, syllable: '가'});
+      assert.deepStrictEqual(typedRepeat('ㄱㅏㄱㅏ'), {letter: 'ㄱㅏ', times: 2, syllable: '가'});
+      assert.deepStrictEqual(typedRepeat('각'), {letter: 'ㄱㅏㄱ', times: 1, syllable: '각'});
+      assert.deepStrictEqual(typedRepeat('가ㄱ'), {letter: 'ㄱㅏㄱ', times: 1, syllable: '각'});
+      assert.deepStrictEqual(typedRepeat('각각'), {letter: 'ㄱㅏㄱ', times: 2, syllable: '각'});
+      assert.deepStrictEqual(typedRepeat('과과'), {letter: 'ㄱㅗㅏ', times: 2, syllable: '과'});
+      assert.deepStrictEqual(typedRepeat('ㄱ'), {letter: 'ㄱ', times: 1});
+      assert.deepStrictEqual(typedRepeat('ㄱㄱㄱ'), {letter: 'ㄱ', times: 3});
+      assert.deepStrictEqual(typedRepeat('m'), {letter: 'm', times: 1});
+      assert.deepStrictEqual(typedRepeat('MM'), {letter: 'm', times: 2});
+      for (const typed of ['', ' ', '가각', '가나', '가나가나', 'ab', 'abab']) assert.strictEqual(typedRepeat(typed), undefined, typed);
     """)
 
 
