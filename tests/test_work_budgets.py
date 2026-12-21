@@ -143,6 +143,10 @@ def examined(monkeypatch):
     return measure
 
 
+def watched_seconds(index):
+    return 60 + index
+
+
 @pytest.fixture(params=[40, 400], ids=["시청 40건", "시청 400건"])
 def library(request, tmp_path, meter):
     clock = Clock()
@@ -159,7 +163,7 @@ def library(request, tmp_path, meter):
             at = (clock.now - timedelta(hours=index + 1)).isoformat()
             db.execute("INSERT INTO viewings (video_id, duration, started_at, updated_at, ended_at, intervals, "
                        "last_position) VALUES (?, 1500, ?, ?, ?, ?, ?)",
-                       (ids[index % (VIDEOS - 1)], at, at, at, json.dumps([[0, 60 + index]]), 60 + index))
+                       (ids[index % (VIDEOS - 1)], at, at, at, json.dumps([[0, watched_seconds(index)]]), watched_seconds(index)))
     core.close()  # 재는 연결로 다시 열게 한다.
     core.library_snapshot()  # 켠 뒤 첫 목록. 여기서 시청 기록을 한 번 읽어 둔다.
     yield core, clock, ids
@@ -256,10 +260,12 @@ def test_folder_resumes_come_from_the_snapshot_without_reading_or_examining_view
     core, _, ids = library
     core.add_watched_folder(tmp_path)
     index = core.library_view_index()
+    glance_below = core.videos()[0].duration * ViewingSettings().abandoned_ratio
+    newest_counted = next(number for number in range(VIDEOS * 4) if watched_seconds(number) >= glance_below)
     with meter() as work, examined() as seen:
         resumes = core.library_folder_resumes(default_options(), index=index)
         core.library_folder_resumes({**default_options(), "query": "video", "viewing": "abandoned"}, index=index)
-    assert [(resume["kind"], resume["video"]) for resume in resumes] == [("resume", ids[15 % (VIDEOS - 1)])]
+    assert [(resume["kind"], resume["video"]) for resume in resumes] == [("resume", ids[newest_counted % (VIDEOS - 1)])]
     assert work == Work(connections=0, viewing_rows=0)
     assert seen == [0]
 
