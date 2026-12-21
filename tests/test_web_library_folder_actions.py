@@ -381,6 +381,41 @@ def test_typing_goes_to_the_folder_whose_name_starts_with_it(open_window, librar
     wait_folder(window, '')
 
 
+def test_repeating_a_hangul_syllable_goes_round_the_folders_that_start_with_it(open_window, library):
+    for index, name in enumerate(('가나다', '가을'), 901):
+        (library.watched / name).mkdir()
+        (library.watched / name / f'clip {index}.mkv').write_bytes(f'video {index}'.encode())
+        library.add_file(library.watched / name / f'clip {index}.mkv')
+    first, second = folder_id(library, '가나다'), folder_id(library, '가을')
+    window = open_window(folders_open=True)
+    page, root = window.library_page, root_name(library)
+    panel(window)
+    assert tree(window) == ['영상 전체 54', root + ' 50', '가나다 1', '가을 1', '애니 8', '영화 40', '직접 추가 4']
+    click_folder(window, root)
+    wait_folder(window, folder_id(library))
+    wait_for(lambda: js(window, FOCUS) == 'library-folder-find')
+
+    def stays(value, folder, name):
+        """조합 중의 그 값에서는 폴더를 옮기지 않는다."""
+        compose(window, value)
+        QTest.qWait(150)
+        assert js(window, f'{FIND}.value') == value and page.options['folder'] == folder and js(window, SELECTED_FOLDER) == name
+
+    # 한글 입력기로 "가"를 치면 ㄱ → 가다. ㄱ은 감시 폴더 다음의 ㄱ인 가나다로 가고, 가는 거기에 머문다.
+    compose(window, 'ㄱ')
+    wait_folder(window, first)
+    stays('가', first, '가나다')
+    # 같은 음절을 다시 치면 그 음절로 시작하는 다음 폴더로 간다. 치는 도중의 "각"에서는 옮기지 않는다.
+    stays('각', first, '가나다')
+    compose(window, '가가')
+    wait_folder(window, second)
+    # 한 번 더 치면 끝에서 처음으로 감긴다. 감시 폴더는 "가"로 시작하지 않아 건너뛴다.
+    stays('가각', second, '가을')
+    compose(window, '가가가')
+    wait_folder(window, first)
+    assert js(window, SELECTED_FOLDER) == '가나다'
+
+
 def test_tab_reaches_the_tree_through_the_find_input_and_tab_or_enter_leaves_to_the_grid(open_window, library):
     window = open_window(folders_open=True)
     panel(window)

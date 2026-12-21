@@ -38,6 +38,41 @@ def test_typed_text_matches_names_by_keystroke_order():
     """)
 
 
+def test_repeating_a_hangul_syllable_cycles_folders_that_start_with_it():
+    check_rendering(r"""
+      const {typedKey, findTyped} = load('@/lib/type-ahead');
+      const names = ['영상 전체', '가가호호', '가나다', '각도', '나비', '가을', '감자', '과자', '과일', 'abab', 'ab'];
+      const find = (typed, current) => names[findTyped(names, typed, current)];
+      // 음절 하나는 거듭 친 것이 아니다. 지금 폴더부터 찾아 맞으면 머문다. 조합 중일 수 있어 받침이 붙은 이름(각도)에도 맞는다.
+      assert.strictEqual(find('가', 2), '가나다');
+      assert.strictEqual(find('가', 3), '각도');
+      assert.strictEqual(find('가', 4), '가을');
+      // 같은 음절을 거듭 치면 그 음절로 시작하는 폴더를 지금 폴더 다음부터 돌고, 끝에서 처음으로 감긴다. 첫 음절이 다른 각도·감자·과자는 건너뛴다.
+      assert.strictEqual(find('가가', 2), '가을');
+      assert.strictEqual(find('가가가', 5), '가가호호');
+      // 거듭 친 음절로 시작하는 이름(가가호호)이 있어도 붙여 읽지 않는다. 거기 머물지 않고 다음으로 간다.
+      assert.strictEqual(find('가가가가', 1), '가나다');
+      // 입력란은 친 글자를 낱자로 풀어서 넘긴다. 그 꼴이어도 같다.
+      assert.strictEqual(find(typedKey('가가'), 2), '가을');
+      assert.strictEqual(find(typedKey('가가가'), 5), '가가호호');
+      // 겹모음·받침이 있는 음절도 같다. 하나뿐이면 제자리로 돌아온다.
+      assert.strictEqual(find('과과', 7), '과일');
+      assert.strictEqual(find('과과과', 8), '과자');
+      assert.strictEqual(find('각각', 0), '각도');
+      assert.strictEqual(find('감감', 6), '감자');
+      // 다음 음절을 치는 도중의 조합 글자(가 → 각 → 가가 → 가각 → 가가가)는 거듭 친 것이 아니라서, 맞는 폴더가 없으면 아무 데도 가지 않는다.
+      assert.strictEqual(findTyped(names, '가각', 5), -1);
+      assert.strictEqual(findTyped(names, '낙', 4), -1);
+      // 거듭 친 뒤에 다른 글자를 이으면 다시 붙여 읽는다.
+      assert.strictEqual(find('가갛', 5), '가가호호');
+      assert.strictEqual(find('가가호', 5), '가가호호');
+      // 다른 음절을 이어 친 것과 두 글자 넘는 묶음을 거듭 친 것은 붙여 읽는다.
+      assert.strictEqual(find('가나', 5), '가나다');
+      assert.strictEqual(findTyped(names, '가나가나', 2), -1);
+      assert.strictEqual(find('abab', 9), 'abab');
+    """)
+
+
 def test_expand_subtree_toggles_only_folders_that_have_children():
     check_rendering(r"""
       const {expandSubtree, isExpanded, ALL_VIDEOS} = load('@/lib/library-folders');
