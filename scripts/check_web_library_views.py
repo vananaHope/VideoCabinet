@@ -1,7 +1,7 @@
 """#114: 임시 앱 데이터로 폴더/조건/크기 화면, 5,000개 응답, 실제 mpv 복귀 검사.
 
 --offscreen은 화면/키보드, --verify는 데스크톱 잠금 안에서 실제 mpv까지 검사한다.
---source 원본은 읽기만 한다. 합성 위치와 DB는 임시 폴더에만 기록한다.
+--source 원본과 그 폴더는 읽기만 한다.
 """
 import argparse
 from contextlib import closing
@@ -27,11 +27,19 @@ if args.playback_only and not args.verify:
     parser.error('--playback-only는 --verify와 함께 사용하세요.')
 if args.verify and (args.offscreen or not args.source):
     parser.error('--verify는 실창과 --source 영상이 필요합니다.')
+if args.source:
+    source_folder = args.source.resolve().parent
+    if args.output.resolve().is_relative_to(source_folder):
+        parser.error(f'--output({args.output.resolve()})이 --source 원본 폴더({source_folder}) 안에 있습니다. 검사는 원본 폴더에 쓰지 않으니 그 밖의 폴더를 지정하세요.')
+    if Path(tempfile.gettempdir()).resolve().is_relative_to(source_folder):
+        outside_source = args.output.resolve() / 'temp'
+        outside_source.mkdir(parents=True, exist_ok=True)
+        os.environ['TEMP'] = os.environ['TMP'] = tempfile.tempdir = str(outside_source)
 os.environ['QT_QPA_PLATFORM'] = 'offscreen' if args.offscreen else 'windows'
 if args.offscreen:
     os.environ['QTWEBENGINE_CHROMIUM_FLAGS'] = '--disable-gpu'
 
-from PySide6.QtCore import Qt, QEventLoop, QTimer
+from PySide6.QtCore import QPoint, Qt, QEventLoop, QTimer
 from PySide6.QtGui import QImage, QColor, QPainter, QFont
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
@@ -42,9 +50,16 @@ from my_video_manager.core import AppCore
 from my_video_manager.library_views import default_options
 from my_video_manager.ui import MainWindow
 
+
+
+def source_folder_state():
+    return {str(path.relative_to(source_folder)): 'folder' if path.is_dir() else (path.stat().st_size, path.stat().st_mtime_ns) for path in source_folder.rglob('*')}
+
+
 app = QApplication([])
 temporary = tempfile.TemporaryDirectory(prefix='mvm-114-')
 directory = Path(temporary.name)
+source_folder_before = source_folder_state() if args.source else None
 args.output.mkdir(parents=True, exist_ok=True)
 media = FFmpegMediaReader()
 core = AppCore(media=media, clock=lambda: datetime.now(timezone.utc), database=directory / 'library.sqlite3')
@@ -226,6 +241,109 @@ def check_folder_toggle():
     metrics['checks'].append(f'폴더 패널 아이콘 검색 칸에서 Shift+Tab 도달·Enter 닫기(고른 폴더와 폴더 위치 줄 유지)·Space 열기·설정 저장 ({shown})')
 
 
+def check_folder_resumes():
+    videos = {int(video.title[3:7]): video for video in core.videos() if video.title.startswith('영상 ') and video.title[3:7].isdigit()}
+
+    watched_until = {'long_title': (0, 40), 'finished': (1, 100), 'nearly_finished': (3, 91), 'barely_started': (5, 6)}
+    next_after_finished = 41
+    resume_points_among_many_videos = {'09:59': (569, 599), '10:00': (571, 600), '59:59': (3933, 3599), '1:00:00': (3935, 3600), '1:06:40': (4967, 4000)}
+    required = {number for number, _ in watched_until.values()} | {next_after_finished}
+    if not required <= videos.keys():
+        metrics['checks'].append(f'폴더 이어보기: 영상이 {max(required) + 1}개보다 적어 건너뜀')
+        return
+    if not root.is_relative_to(directory):
+        metrics['checks'].append('폴더 이어보기: 볼 영상의 파일을 --source 원본 폴더에 써야 해서 건너뜀(--source 없이 돌리면 검사함)')
+        return
+
+    def keep_location_through_playback(video):
+        path = video.locations[0].path
+        assert path.is_relative_to(directory), path
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b'video')
+
+    for number, end in (*watched_until.values(), *resume_points_among_many_videos.values()):
+        if number in videos:
+            keep_location_through_playback(videos[number])
+            core.playback.start(videos[number].id, 0)
+            core.playback.report(end)
+            core.playback.end()
+    page.refresh()
+    parent = next(n for n in page.index.folders if not n['parent'] and n['kind'] == 'folder')
+    cards = """JSON.stringify(Object.fromEntries([...document.querySelectorAll('#library-grid [role=gridcell][data-folder]')].map(e => { const line = e.lastElementChild.lastElementChild, title = line.querySelector('.truncate'), card = e.getBoundingClientRect()
+      return [e.querySelector('.text-body-strong').innerText, { button: e.querySelector('button')?.innerText.trim() ?? null, progress: e.querySelector('[role=progressbar]')?.getAttribute('aria-valuenow') ?? null,
+        line: line.innerText.replace(/\\s+/g, ' ').trim(), tip: line.title, clipped: title.scrollWidth > title.clientWidth, inside: [...line.children].every(c => c.getBoundingClientRect().right <= card.right + 0.5),
+        nested: e.closest('button') !== null || e.tagName === 'BUTTON', info: Math.round(e.lastElementChild.getBoundingClientRect().height), height: Math.round(card.height) }] })))"""
+    video_info = "(() => { const e = document.querySelector('#library-grid [role=gridcell]:not([data-folder])'); return JSON.stringify([Math.round(e.getBoundingClientRect().height), Math.round(e.querySelector('.h-card-info').getBoundingClientRect().height)]) })()"
+    heights = {}
+    for size in ('small', 'medium', 'large'):
+        view(card_size=size)
+        video_height, video_info_height = json.loads(js(video_info))
+        view(folder=parent['id'], card_size=size)
+        js("document.getElementById('library-grid').scrollTop=0")
+        settle()
+        shown = json.loads(js(cards))
+        assert {(card['height'], card['info']) for card in shown.values()} == {(video_height, video_info_height)}, (size, shown)
+        assert not any(card['nested'] for card in shown.values()) and all(card['inside'] for card in shown.values()), (size, shown)
+        heights[size] = {'card': video_height, 'info': video_info_height}
+        capture(f'{args.count}-folder-resume-{size}')
+        if size != 'small':
+            continue
+        long_name = next(name for name in shown if name.startswith('긴 하위 폴더'))
+        assert shown[long_name]['button'] == '이어보기' and shown[long_name]['clipped'] and shown[long_name]['line'].endswith(' · 00:40'), shown[long_name]
+        assert shown['분류 01'] == {**shown['분류 01'], 'button': '다음 화', 'progress': None, 'line': '다음 화 · 영상 0041 라이브러리 검증'}, shown['분류 01']
+        assert shown['분류 02']['button'] is None and shown['분류 02']['progress'] is None and shown['분류 02']['line'].startswith('최근 추가 '), shown['분류 02']
+        assert shown['분류 03']['button'] == '이어보기' and 88 < float(shown['분류 03']['progress']) < 89 and shown['분류 03']['line'] == shown['분류 03']['tip'] == '이어보기 · 영상 0003 라이브러리 검증 · 01:31', shown['분류 03']
+        assert 5 < float(shown['분류 05']['progress']) < 6 and shown['분류 05']['line'].endswith(' · 00:06'), shown['분류 05']
+        for point, (number, _) in resume_points_among_many_videos.items():
+            if number in videos:
+                card = shown[f'분류 {number % 40:02d}']
+                assert card['line'] == f'이어보기 · 영상 {number:04d} 라이브러리 검증 · {point}', card
+        buttons = "JSON.stringify([...document.querySelectorAll('[aria-label=\"폴더 작업\"] button')].map(e => e.innerText.trim()))"
+        assert json.loads(js(buttons)) == ['들어가기', '이어보기'], js(buttons)
+        js("document.getElementById('library-grid').focus()")
+        reached = []
+        for _ in range(8):
+            QTest.keyClick(host.view.focusProxy(), Qt.Key.Key_Tab)
+            settle()
+            reached.append(json.loads(js("JSON.stringify([document.activeElement.innerText?.trim() ?? '', !!document.activeElement.closest('#library-grid [role=gridcell]'), !!document.activeElement.closest('[aria-label=\"폴더 작업\"]')])")))
+            if reached[-1][0] == '이어보기':
+                break
+        assert reached[-1] == ['이어보기', False, True] and not any(inside for _, inside, _ in reached), reached
+        js("document.getElementById('library-grid').focus()")
+        menu = "JSON.stringify([...document.querySelectorAll('[role=menu] [role=menuitem]')].map(e => e.innerText))"
+
+        def right_click(selector):
+            x, y = json.loads(js(f"(() => {{ const r = document.querySelector({json.dumps(selector)}).getBoundingClientRect(); return JSON.stringify([r.x + r.width / 2, r.y + r.height * 0.75]) }})()"))
+            QTest.mouseClick(host.view.focusProxy(), Qt.MouseButton.RightButton, Qt.KeyboardModifier.NoModifier, QPoint(round(x), round(y)))
+
+        for name, items in (('분류 01', ['다음 화', 'Windows 탐색기에서 열기', '위치 복사', '이 폴더 다시 검사']), ('분류 02', ['Windows 탐색기에서 열기', '위치 복사', '이 폴더 다시 검사'])):
+            position = [card['name'] for card in page.folder_cards].index(name)
+            right_click(f'#folder-card-{position}')
+            wait(lambda: json.loads(js(menu)) == items)
+            if name == '분류 01':
+                capture(f'{args.count}-folder-resume-card-menu')
+            key(Qt.Key.Key_Escape)
+            wait(lambda: not js("!!document.querySelector('[role=menu]')"))
+    view(folders_open=True, folder=parent['id'], card_size='small')
+    for name, first in (('분류 03', '이어보기'), ('분류 02', 'Windows 탐색기에서 열기')):
+        row = js(f"[...document.querySelectorAll('#library-folders [role=treeitem]')].find(e => e.querySelector('.truncate').innerText === {json.dumps(name)}).id")
+        right_click(f'#{row}')
+        wait(lambda: (json.loads(js(menu)) or [''])[0] == first)
+        if name == '분류 03':
+            capture(f'{args.count}-folder-resume-row-menu')
+        key(Qt.Key.Key_Escape)
+        wait(lambda: not js("!!document.querySelector('[role=menu]')"))
+    index, samples = core.library_view_index(), []
+    for _ in range(25):
+        started = perf_counter()
+        found = core.library_folder_resumes(page.options, index=index)
+        samples.append((perf_counter() - started) * 1000)
+    metrics['folder_resumes_ms'] = {'median': round(median(samples), 3), 'max': round(max(samples), 3), 'folders': len(index.folders), 'targets': len(found)}
+    metrics['folder_resume_heights'] = heights
+    boundaries = '와 10분·1시간 경계' if all(number in videos for number, _ in resume_points_among_many_videos.values()) else ''
+    metrics['checks'].append(f'폴더 이어보기: 카드 세 상태·넷째 줄(긴 제목 말줄임, 이어볼 위치 MM:SS{boundaries})·정보 칸 높이=영상 카드(작게·보통·크게)·상세 패널 단추·Tab 순서·카드 메뉴와 행 메뉴 맨 위 항목')
+
+
 try:
     wait(lambda: js("!!document.getElementById('library-grid')"))
     settle()
@@ -324,6 +442,7 @@ try:
                 metrics[label + '_ms'] = {'core_median': round(median(samples), 3), 'core_max': round(max(samples), 3),
                                          'bridge_median': round(median(bridge_samples), 3), 'bridge_max': round(max(bridge_samples), 3)}
             metrics['checks'].append('코어 캐시 조건·폴더·정렬 25회와 Settings 저장·JSON 포함 브리지 25회 측정')
+            check_folder_resumes()
     if args.verify:
         assert QTest.qWaitForWindowActive(window, 5000)
         root_node = next(n for n in page.index.folders if n['path'] == str(root))
@@ -374,8 +493,17 @@ except Exception as error:
     metrics['failure'] = str(error)
     raise
 finally:
+    if args.source:
+        after = source_folder_state()
+        changed = sorted(path for path in source_folder_before.keys() | after.keys() if source_folder_before.get(path) != after.get(path))
+        if changed:
+            metrics['result'] = 'failed'
+            metrics['source_folder_changed'] = changed
+        else:
+            metrics['checks'].append(f'--source 원본 폴더의 항목 {len(after)}개가 검사 전후 같음(목록·크기·수정 시각)')
     (args.output / 'metrics.json').write_text(json.dumps(metrics, ensure_ascii=False, indent=2), encoding='utf-8')
     print(json.dumps(metrics, ensure_ascii=False, indent=2))
     # 검사·백업 작업이 남은 채 완전 종료하면 quit_blocker 경고 대화상자가 offscreen에서 프로세스를 멈춘다.
     wait(lambda: not window.tray.quit_blocker(), 120)
     window.tray.quit()
+assert 'source_folder_changed' not in metrics, f"--source 원본 폴더가 바뀜: {metrics['source_folder_changed'][:10]}"

@@ -11,6 +11,7 @@ from my_video_manager.core import AppCore, Command, CommandType
 from my_video_manager.library_views import (FILTER_DEFAULTS, FOLDER_PANEL_WIDTH, default_options, filter_chips, folder_trail,
                                             nearest_folder, normalize_options)
 from test_library_details import Media, Transcriber, Translator
+from watching import watch, watch_a_minute_later
 
 
 @pytest.fixture
@@ -574,3 +575,123 @@ def test_holding_folders_gives_one_folder_when_watched_folders_overlap(tree, tmp
     assert [node['path'] for node in holding] == [str(tmp_path / 'root' / '시즌' / '특전')]
     assert holding[0]['depth'] == min(node['depth'] for node in index.folders if node['path'] == holding[0]['path'])
     assert sum(node['path'] == holding[0]['path'] for node in index.folders) == 2
+
+
+@pytest.fixture
+def shows(library, tmp_path):
+    core = library
+    root = tmp_path / 'root'
+    files = {'드라마/a': '1화', '드라마/b': '2화', '드라마/c': '10화', '드라마/특별편/d': '특별 1', '드라마/특별편/e': '특별 2', '영화/f': '영화 1'}
+    for place, title in files.items():
+        path = root / f'{place}.mp4'
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(title.encode())
+    core.add_watched_folder(root)
+    core.scan()
+    videos = {}
+    for video in core.videos():
+        path = video.locations[0].path
+        if path.is_relative_to(root):
+            title = files[path.relative_to(root).with_suffix('').as_posix()]
+            core.rename_video(video.id, title)
+            videos[title] = video.id
+    assert not core.series()
+    folders = {Path(node['path']).relative_to(root).as_posix(): node['id'] for node in core.library_view_index().folders if node['kind'] == 'folder'}
+    return core, folders, videos
+
+
+def resumes(core, **changes):
+    return {resume['folder']: (resume['kind'], resume['video'], resume['resume_point'])
+            for resume in core.library_folder_resumes({**default_options(), **changes})}
+
+
+def test_folder_resume_continues_the_latest_abandoned_video_and_ignores_glances(shows):
+    core, folders, videos = shows
+    assert resumes(core) == {}
+    watch_a_minute_later(core, videos['1화'], 40)
+    watch_a_minute_later(core, videos['특별 1'], 30)
+    watch_a_minute_later(core, videos['1화'], 2)
+    watch_a_minute_later(core, videos['영화 1'], 3)
+    special = ('resume', videos['특별 1'], 30)
+    assert resumes(core) == {folders['.']: special, folders['드라마']: special, folders['드라마/특별편']: special}
+    assert core.library_folder_resumes(default_options()) == [
+        dict(folder=folders[name], kind='resume', video=videos['특별 1'], title='특별 1', resume_point=30, stopped_percent=30)
+        for name in ('.', '드라마', '드라마/특별편')]
+    watch_a_minute_later(core, videos['2화'], 50)
+    second = ('resume', videos['2화'], 50)
+    assert resumes(core) == {folders['.']: second, folders['드라마']: second, folders['드라마/특별편']: special}
+
+
+def test_folder_next_is_the_next_unfinished_title_in_natural_order(shows):
+    core, folders, videos = shows
+    watch_a_minute_later(core, videos['1화'], 95)
+    watch_a_minute_later(core, videos['2화'], 95)
+    following = ('next', videos['10화'], None)
+    assert resumes(core) == {folders['.']: following, folders['드라마']: following}
+    assert core.library_folder_resumes(default_options())[1] == dict(
+        folder=folders['드라마'], kind='next', video=videos['10화'], title='10화', resume_point=None, stopped_percent=None)
+    watch_a_minute_later(core, videos['10화'], 40)
+    watch_a_minute_later(core, videos['2화'], 95)
+    assert resumes(core)[folders['드라마']] == following
+    watch_a_minute_later(core, videos['10화'], 95)
+    watch_a_minute_later(core, videos['1화'], 95)
+    assert resumes(core)[folders['드라마']] == ('next', videos['특별 1'], None)
+
+
+def test_folder_next_moves_on_to_the_following_subfolder_when_the_folder_is_finished(shows):
+    core, folders, videos = shows
+    for title in ('1화', '2화', '10화'):
+        watch_a_minute_later(core, videos[title], 95)
+    special = ('next', videos['특별 1'], None)
+    assert resumes(core) == {folders['.']: special, folders['드라마']: special}
+    watch_a_minute_later(core, videos['특별 1'], 95)
+    second = ('next', videos['특별 2'], None)
+    assert resumes(core) == {folders['.']: second, folders['드라마']: second, folders['드라마/특별편']: second}
+    watch_a_minute_later(core, videos['특별 2'], 95)
+    assert resumes(core) == {folders['.']: ('next', videos['영화 1'], None)}
+    watch_a_minute_later(core, videos['영화 1'], 95)
+    assert resumes(core) == {}
+
+
+def test_folder_next_prefers_the_next_episode_of_the_series(shows):
+    core, folders, videos = shows
+    core.create_series('드라마', (videos['10화'], videos['1화'], videos['2화']))
+    watch_a_minute_later(core, videos['10화'], 95)
+    assert resumes(core)[folders['드라마']] == ('next', videos['1화'], None)
+    core.create_series('섞임', (videos['특별 1'], videos['영화 1']))
+    watch_a_minute_later(core, videos['특별 1'], 95)
+    assert resumes(core) == {folders['.']: ('next', videos['영화 1'], None), folders['드라마']: ('next', videos['특별 2'], None),
+                             folders['드라마/특별편']: ('next', videos['특별 2'], None)}
+
+
+def test_folder_resume_scope_follows_filters_and_leaves_out_missing_and_excluded(shows, tmp_path):
+    core, folders, videos = shows
+    drama = folders['드라마']
+    tag = core.add_video_tag(videos['1화'], '보는 중')
+    core.add_video_tag(videos['10화'], '보는 중')
+    watch_a_minute_later(core, videos['1화'], 40)
+    watch_a_minute_later(core, videos['2화'], 30)
+    assert resumes(core)[drama] == ('resume', videos['2화'], 30)
+    assert resumes(core, tags=[tag.id]) == {folders['.']: ('resume', videos['1화'], 40), drama: ('resume', videos['1화'], 40)}
+    assert resumes(core, folder=folders['영화'], include_subfolders=True)[drama] == ('resume', videos['2화'], 30)
+    assert resumes(core, query='10화') == resumes(core, missing=True) == {}
+    watch_a_minute_later(core, videos['1화'], 95)
+    assert resumes(core)[drama] == ('next', videos['2화'], None)
+    assert resumes(core, tags=[tag.id])[drama] == ('next', videos['10화'], None)
+    core.exclude_video(videos['2화'])
+    assert resumes(core)[drama] == ('next', videos['10화'], None)
+    (tmp_path / 'root' / '드라마' / 'c.mp4').unlink()
+    core.scan()
+    assert resumes(core)[drama] == ('next', videos['특별 1'], None)
+    (tmp_path / 'root' / '드라마' / 'a.mp4').unlink()
+    core.scan()
+    assert resumes(core) == {}
+
+
+def test_only_folders_made_from_locations_have_a_folder_resume(shows):
+    core, folders, videos = shows
+    direct = next(video.id for video in core.videos() if video.id not in videos.values())
+    watch_a_minute_later(core, direct, 40)
+    assert 'direct' in core.library_view_index().members and resumes(core) == {}
+    watch_a_minute_later(core, videos['영화 1'], 40)
+    assert set(resumes(core)) == {folders['.'], folders['영화']}

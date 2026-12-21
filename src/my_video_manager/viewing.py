@@ -153,6 +153,7 @@ class ViewingStatus:
     resume_point: float | None = None
     stopped_percent: float | None = None
     last_viewed_at: datetime | None = None
+    last_counted_at: datetime | None = None
 
 
 def viewing_status(viewings: tuple[Viewing, ...], settings: ViewingSettings) -> ViewingStatus:
@@ -282,6 +283,7 @@ class _ViewingState:
     viewing_count: int = 0
     has_abandoned: bool = False
     last_viewed_at: datetime | None = None
+    last_counted_at: datetime | None = None
     last_position_id: int | None = None
     last_position: float | None = None
     last_duration: float = 1.0
@@ -295,6 +297,8 @@ class _ViewingState:
                    if isinstance(viewing.updated_at, str) else viewing.updated_at)
         if self.last_viewed_at is None or updated > self.last_viewed_at:
             self.last_viewed_at = updated
+        if kind != ViewingKind.GLANCE and (self.last_counted_at is None or updated > self.last_counted_at):
+            self.last_counted_at = updated
         # 틀어보기도 위치를 갱신하며, 시작/갱신 시각과 무관하게 ID 순서를 따른다.
         if viewing.last_position is not None and (
                 self.last_position_id is None or viewing.id > self.last_position_id):
@@ -310,7 +314,8 @@ class _ViewingState:
         return ViewingStatus(
             finished, abandoned, self.viewing_count >= settings.favorite_count, self.finished_count,
             self.viewing_count, point,
-            point / self.last_duration * 100 if point is not None else None, self.last_viewed_at)
+            point / self.last_duration * 100 if point is not None else None, self.last_viewed_at,
+            self.last_counted_at)
 
 
 @dataclass(slots=True)

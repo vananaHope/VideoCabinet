@@ -187,6 +187,15 @@ export interface LibraryFolderCard {
   added: string
 }
 
+export interface LibraryFolderResume {
+  folder: string
+  kind: LibraryFolderResumeKind
+  video: number
+  title: string
+  resume_point: number | null
+  stopped_percent: number | null
+}
+
 export interface LibraryChipRange {
   start: string | null
   end: string | null
@@ -250,6 +259,7 @@ export interface LibraryData {
   tags: Array<TagUsageData>
   visibleIds: Array<number>
   folderCards: Array<LibraryFolderCard>
+  folderResumes: Array<LibraryFolderResume>
   selectedId: number | null
   selectedFolder: string | null
   preserveSelection: boolean
@@ -277,6 +287,7 @@ export interface VideoFoldersData {
 
 export type Action = "play" | "tags" | "subtitles" | "review" | "series" | "rename" | "reconnect" | "exclude"
 export type LibraryFolderAction = "open" | "copy" | "rescan"
+export type LibraryFolderResumeKind = "resume" | "next"
 export const actions = [["play", "재생"], ["tags", "태그 편집"], ["subtitles", "자막 만들기 / 원어 지정"], ["review", "자막 검수 / SRT 내보내기"], ["series", "시리즈 편집"], ["rename", "제목 변경"], ["reconnect", "파일 다시 연결"], ["exclude", "제외"]] as const
 export const libraryFolderActions = [["open", "Windows 탐색기에서 열기"], ["copy", "위치 복사"], ["rescan", "이 폴더 다시 검사"]] as const
 export const scanLockedActions: readonly Action[] = ["rename", "reconnect", "exclude"]
@@ -285,6 +296,7 @@ export const libraryFilterDefaults = {"query": "", "tags": [], "viewing": "", "o
 export const libraryViewDefaults: LibraryViewOptions = {"query": "", "folders_open": false, "folder": "", "include_subfolders": false, "tags": [], "viewing": "", "original": "", "translated": "", "external": false, "highlights": false, "missing": false, "added_preset": "", "added_from": "", "added_to": "", "modified_preset": "", "modified_from": "", "modified_to": "", "viewed_preset": "", "viewed_from": "", "viewed_to": "", "sort": "title", "descending": false, "card_size": "medium", "toggled_folders": [], "folder_panel_width": 12.0}
 export const folderPanelWidth = {"default": 12.0, "min": 10.0, "max": 40.0} as const
 export const folderGroups = {"direct": "직접 추가", "missing": "파일 없음"} as const
+export const folderResumeKinds = {"resume": "이어보기", "next": "다음 화"} as const
 export interface LibraryBridge {
   ready: (reply: Reply) => void
   snapshot: (reply: Reply) => void
@@ -297,6 +309,7 @@ export interface LibraryBridge {
   details: (id: number, reply: Reply) => void
   action: (name: Action, id: number, reply: Reply) => void
   folderAction: (name: LibraryFolderAction, folder: string, reply: Reply) => void
+  resumeFolder: (folder: string, video: number, kind: LibraryFolderResumeKind, reply: Reply) => void
   videoFolders: (id: number, reply: Reply) => void
   highlights: (videoId: number, reply: Reply) => void
   playHighlight: (videoId: number, highlightId: number, reply: Reply) => void
@@ -325,6 +338,7 @@ export function publicLibraryBridge(raw: LibraryBridge): LibraryBridge {
     details: raw.details.bind(raw),
     action: raw.action.bind(raw),
     folderAction: raw.folderAction.bind(raw),
+    resumeFolder: raw.resumeFolder.bind(raw),
     videoFolders: raw.videoFolders.bind(raw),
     highlights: raw.highlights.bind(raw),
     playHighlight: raw.playHighlight.bind(raw),

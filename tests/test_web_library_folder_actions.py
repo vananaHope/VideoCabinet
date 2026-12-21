@@ -15,11 +15,12 @@ from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 
 from qt_wait import wait_for
-from test_web_library_folder_cards import ACTIVE, pick
+from test_web_library_folder_cards import ACTIVE, pick, record_plays, return_to_list, videos_in
 from test_web_library_folders import (SELECTED_FOLDER, click_folder, crumbs, folder_id, library, open_window, root_name, shown_count,  # noqa: F401
                                       tree, wait_folder)
 from test_web_library_loading import click, js
 from test_web_library_place import box, place, press, view
+from watching import watch
 
 FOLDER_ITEMS = ['Windows 탐색기에서 열기', '위치 복사', '이 폴더 다시 검사']
 EXPAND_ITEMS = ['하위 폴더 모두 펴기', '하위 폴더 모두 접기']
@@ -101,6 +102,37 @@ def test_panel_row_menu_acts_on_the_folder_under_the_pointer_without_going_there
     choose(window, 'Windows 탐색기에서 열기')
     wait_for(lambda: '폴더를 열지 못했습니다' in js(window, "document.querySelector('[data-slot=notice][data-tone=error]')?.innerText ?? ''"))
     assert str(library.watched / '영화') in js(window, "document.querySelector('[data-slot=notice][data-tone=error]').innerText")
+
+
+def test_panel_row_menu_starts_with_resume_only_for_folders_that_have_a_target(open_window, library, monkeypatch):
+    started = record_plays(monkeypatch)
+    target = videos_in(library, '애니', '2화')[0]
+    watch(library, target, 40)
+    watch(library, next(video.id for video in library.videos() if video.locations[0].path.parent.name == '따로'), 40)
+    window = open_window(folders_open=True)
+    page, core = window.library_page, window.core
+    panel(window)
+    selected = page.selected_id
+    open_menu(window, row(window, '영화'), FOLDER_ITEMS)
+    QTest.keyClick(view(window), Qt.Key.Key_Escape)
+    menu_closed(window)
+    open_menu(window, row(window, '영상 전체'), EXPAND_ITEMS)
+    QTest.keyClick(view(window), Qt.Key.Key_Escape)
+    menu_closed(window)
+    right_click(window, row(window, '직접 추가'))
+    QTest.qWait(300)
+    assert not js(window, "!!document.querySelector('[role=menu]')")
+    open_menu(window, row(window, '애니'), ['이어보기'] + FOLDER_ITEMS[:2] + EXPAND_ITEMS + FOLDER_ITEMS[2:])
+    QTest.keyClick(view(window), Qt.Key.Key_Down)
+    wait_for(lambda: js(window, "document.activeElement?.innerText ?? ''") == '이어보기')
+    QTest.keyClick(view(window), Qt.Key.Key_Return)
+    wait_for(lambda: core.playback.session is not None)
+    assert started == [('clip 003', 37)] and core.playback.session.video_id == target
+    assert window.playback_list == tuple(core.library_folder_scope({**page.options, 'folder': folder_id(library, '애니')})) and len(window.playback_list) == 8
+    assert window.playback_list_name == '애니'
+    return_to_list(window)
+    menu_closed(window)
+    assert (page.options['folder'], page.selected_id, page.selected_folder) == ('', selected, None) and js(window, SELECTED_FOLDER) == '영상 전체'
 
 
 def test_rescan_from_the_menu_registers_new_files_of_that_folder_only(open_window, library, monkeypatch):

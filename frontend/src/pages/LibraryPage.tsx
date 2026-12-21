@@ -40,10 +40,10 @@ export const keyGuide: readonly KeyGuideGroup[] = [
 /** 목록 데이터만 새 전체 상태로 바꾸고 보기 조건(결과·선택·검색어·칩)은 지금 화면의 것을 남긴다.
  * 이미 반영한 더 새 보기 응답이 있거나, 마지막으로 보낸 보기 요청의 응답을 기다리는 중일 때 쓴다. */
 const keepView = (next: LibraryData) => (previous: LibraryData | null) =>
-  previous && { ...next, visibleIds: previous.visibleIds, folderCards: previous.folderCards, selectedId: previous.selectedId, selectedFolder: previous.selectedFolder, options: previous.options, chips: previous.chips }
+  previous && { ...next, visibleIds: previous.visibleIds, folderCards: previous.folderCards, folderResumes: previous.folderResumes, selectedId: previous.selectedId, selectedFolder: previous.selectedFolder, options: previous.options, chips: previous.chips }
 
 /** 보기 응답과 전체 상태가 함께 담는, 격자에 보일 결과와 고른 카드. 폴더 카드는 영상과 한 응답에 와서 새 폴더의 카드와 옛 폴더의 영상이 섞이지 않는다. */
-type ShownView = Pick<LibraryData, "visibleIds" | "folderCards" | "selectedId" | "selectedFolder">
+type ShownView = Pick<LibraryData, "visibleIds" | "folderCards" | "folderResumes" | "selectedId" | "selectedFolder">
 // 고른 카드를 코어에 알린다. 영상이면 영상 선택, 폴더 카드면 폴더 선택, 없으면 선택 비우기다.
 const sendSelection = (api: LibraryBridge, key: CardKey | null) =>
   request(reply => key === null ? api.clearSelection(reply) : typeof key === "string" ? api.selectFolder(key, reply) : api.select(key, reply))
@@ -372,6 +372,7 @@ export default function LibraryPage() {
   // 폴더 카드만 있는 폴더끼리는 영상 결과가 똑같이 비어 있으므로 폴더 카드도 함께 본다.
   const resultScope = useMemo(() => cardKeys(folderCards, data?.visibleIds ?? []).join(","), [folderCards, data?.visibleIds])
   const selectedFolderCard = data?.selectedFolder != null ? folderCards.find(card => card.id === data.selectedFolder) : undefined
+  const folderResumes = useMemo(() => new Map((data?.folderResumes ?? []).map(resume => [resume.folder, resume])), [data?.folderResumes])
 
   // 빈 상태의 다음 동작. 폴더 관리 탭으로 가거나(영상 0개), 걸린 조건을 모두 지운다(결과 0개).
   // 조건을 지우면 단추가 사라지므로 초점을 격자로 옮긴다.
@@ -627,6 +628,17 @@ export default function LibraryPage() {
       showError(error)
     })
   }
+  function resumeFolder(folder: string) {
+    const shown = folderResumes.get(folder)
+    if (!bridge || !shown) return
+    holdLayout()
+    request<{ selectedFolder: string | null }>(reply => bridge.resumeFolder(folder, shown.video, shown.kind, reply)).then(({ selectedFolder }) => {
+      if (selectedFolder !== null) pick(selectedFolder)
+    }).catch(error => {
+      releaseLayout()
+      showError(error)
+    })
+  }
   const loadTagCandidates = useCallback(() => bridge
     ? request<{ tags: TagCandidatesData[] }>(reply => bridge.randomTagCandidates(reply)).then(result => result.tags)
     : Promise.resolve([]), [bridge])
@@ -706,11 +718,11 @@ export default function LibraryPage() {
       onSubfolders={include_subfolders => filter({ include_subfolders })} onClearQuery={() => filter({ query: "" })} />
     <div className="flex min-h-40 flex-1 gap-2">
       {foldersOpen && <LibraryFolders folders={folders} total={data ? data.videoCount : null} selected={options.folder} toggledIds={options.toggled_folders} width={draggedWidth ?? options.folder_panel_width} scanning={data?.scanning ?? false}
-        onNavigate={navigate} onFolderAction={folderAction} onToggle={toggled_folders => filter({ toggled_folders })} onKeysEnd={() => { keyedStop.current = false }} onResize={resizeFolders} />}
+        resumes={folderResumes} onNavigate={navigate} onFolderAction={folderAction} onResumeFolder={resumeFolder} onToggle={toggled_folders => filter({ toggled_folders })} onKeysEnd={() => { keyedStop.current = false }} onResize={resizeFolders} />}
       {/* 페이지 안내는 격자 위쪽에 떠 있는 띠라 생기고 사라져도 격자의 자리·열 수·스크롤이 그대로다. 툴바·칩 줄·상세 패널은 덮지 않는다.
           격자 스크롤바와 상세 패널 테두리(그 안의 스크롤바) 사이는 1rem을 띄워 두 스크롤 영역이 한 띠로 붙어 보이지 않게 한다(#413). */}
       <div className={gridRoom({ cardSize: options.card_size as "small" | "medium" | "large" })}>
-        <LibraryGrid cardSize={options.card_size} load={firstLoad} ids={data?.visibleIds ?? []} folders={folderCards} cards={cards} selectedId={data?.selectedId ?? null} selectedFolder={data?.selectedFolder ?? null} scanning={data?.scanning ?? false} total={data?.videoCount ?? 0} onSelect={select} onEnter={navigate} onAction={action} onShowInFolder={showInFolder} onFolderAction={folderAction} onRange={rangeChanged} layoutPaused={layoutPaused} revealRequest={revealRequest} keepPlace={keepPlace} scrollRequest={scrollRequest}
+        <LibraryGrid cardSize={options.card_size} load={firstLoad} ids={data?.visibleIds ?? []} folders={folderCards} cards={cards} selectedId={data?.selectedId ?? null} selectedFolder={data?.selectedFolder ?? null} scanning={data?.scanning ?? false} total={data?.videoCount ?? 0} onSelect={select} onEnter={navigate} onAction={action} onShowInFolder={showInFolder} onFolderAction={folderAction} resumes={folderResumes} onResumeFolder={resumeFolder} onRange={rangeChanged} layoutPaused={layoutPaused} revealRequest={revealRequest} keepPlace={keepPlace} scrollRequest={scrollRequest}
           emptyAction={!data ? undefined : data.videoCount === 0 ? <Button variant="outline" onClick={openFolders}>폴더 관리 열기</Button>
             : data.chips.length > 0 ? <Button variant="outline" onClick={clearFilters}>조건 모두 지우기</Button> : undefined} />
         <NoticeStack layout="band" aria-label="라이브러리 안내" items={[
@@ -719,7 +731,7 @@ export default function LibraryPage() {
         ]} />
       </div>
       {/* 고른 영상의 카드를 아직 받지 못했으면 받을 때까지 상세 자리 표시를 둔다. */}
-      <DetailPanel variant={!data ? (firstLoad === "failed" ? "failed" : "loading") : selectedFolderCard ? "folder" : data.selectedId == null ? "empty" : cards.has(data.selectedId) ? "selected" : "loading"} video={cards.get(data?.selectedId ?? -1)} folder={selectedFolderCard} onEnterFolder={enterFromDetail} details={details} highlights={highlights} revision={detailRevision} tab={detailTab} onTabChange={setDetailTab} scanning={data?.scanning ?? false} onAction={action} onShowInFolder={showInFolder} onHighlight={highlightAction} highlightGuidance={data?.keyBindings.highlightGuidance ?? ""} onRandomTag={tagId => randomPlay([tagId])} />
+      <DetailPanel variant={!data ? (firstLoad === "failed" ? "failed" : "loading") : selectedFolderCard ? "folder" : data.selectedId == null ? "empty" : cards.has(data.selectedId) ? "selected" : "loading"} video={cards.get(data?.selectedId ?? -1)} folder={selectedFolderCard} folderResume={selectedFolderCard && folderResumes.get(selectedFolderCard.id)} onEnterFolder={enterFromDetail} onResumeFolder={resumeFolder} details={details} highlights={highlights} revision={detailRevision} tab={detailTab} onTabChange={setDetailTab} scanning={data?.scanning ?? false} onAction={action} onShowInFolder={showInFolder} onHighlight={highlightAction} highlightGuidance={data?.keyBindings.highlightGuidance ?? ""} onRandomTag={tagId => randomPlay([tagId])} />
     </div>
   </main>
 }

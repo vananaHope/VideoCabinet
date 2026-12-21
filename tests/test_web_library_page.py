@@ -11,6 +11,7 @@ from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 
 from test_web_library_data import core
+from watching import watch
 from my_video_manager.ui import MainWindow
 
 
@@ -319,6 +320,97 @@ def test_random_play_list_is_this_folder_only_while_folder_cards_show(nested):
     for other in ({'include_subfolders': True}, {'include_subfolders': False, 'query': 'clip'}, {'query': '', 'tags': [], 'folder': ''}):
         show(page, **other)
         assert page.random_play_list() == (tuple(page.visible_ids), '현재 결과')
+
+
+def watch_and_refresh(page, video_id, end):
+    watch(page.core, video_id, end)
+    page.refresh()
+
+
+def test_view_carries_the_folder_resume_of_every_folder_under_the_current_filter(nested):
+    page, folders, videos = nested
+    assert json.loads(page.bridge.snapshot())['folderResumes'] == []
+    watch_and_refresh(page, videos['s1'], 40)
+    resume = dict(kind='resume', video=videos['s1'], title='s1', resume_point=40, stopped_percent=40)
+    expected = [dict(folder=folders['.'], **resume), dict(folder=folders['season'], **resume)]
+    assert json.loads(page.bridge.snapshot())['folderResumes'] == expected
+    assert json.loads(page.bridge.view(json.dumps({**page.options, 'folder': folders['.']})))['folderResumes'] == expected
+    assert page.payload()['folderResumes'] == expected
+    assert json.loads(page.bridge.view(json.dumps({**page.options, 'query': 'clip'})))['folderResumes'] == []
+    show(page, query='')
+    watch_and_refresh(page, videos['s1'], 95)
+    following = dict(kind='next', video=videos['clip'], title='clip', resume_point=None, stopped_percent=None)
+    assert page.payload()['folderResumes'] == [dict(folder=folders['.'], **following), dict(folder=folders['season'], **following)]
+
+
+def resume_shown(page, folder_id):
+    shown = next(resume for resume in page.payload()['folderResumes'] if resume['folder'] == folder_id)
+    return json.loads(page.bridge.resumeFolder(folder_id, shown['video'], shown['kind']))
+
+
+def test_resume_folder_plays_the_target_in_that_folders_order_and_selects_its_card(nested, monkeypatch):
+    page, folders, videos = nested
+    played = []
+    monkeypatch.setattr(page.window, 'play_video', lambda video_id: played.append((video_id, page.window.playback_list, page.window.playback_list_name)))
+    watch_and_refresh(page, videos['s1'], 40)
+    show(page, folder=folders['.'])
+    page.bridge.select(videos['keep'])
+    assert resume_shown(page, folders['season']) == {'selectedFolder': folders['season']}
+    assert played == [] and 'error' in resume_shown(page, folders['season'])
+    QApplication.processEvents()
+    assert played == [(videos['s1'], (videos['clip'], videos['s1']), 'season')]
+    assert (page.selected_id, page.selected_folder) == (None, folders['season'])
+    show(page, folder=folders['season/extras'])
+    assert resume_shown(page, folders['.']) == {'selectedFolder': None}
+    QApplication.processEvents()
+    assert played[1] == (videos['s1'], (videos['clip'], videos['keep'], videos['s1']), page.index.folders[0]['name'])
+    assert (page.selected_id, page.selected_folder) == (videos['clip'], None)
+    tag = page.core.add_video_tag(videos['s1'], '보는 중')
+    page.refresh()
+    show(page, tags=[tag.id])
+    resume_shown(page, folders['season'])
+    QApplication.processEvents()
+    assert played[2][:2] == (videos['s1'], (videos['s1'],))
+
+
+def test_resume_folder_plays_nothing_when_the_folders_target_is_not_the_one_the_screen_showed(nested, monkeypatch):
+    page, folders, videos = nested
+    played = []
+    monkeypatch.setattr(page.window, 'play_video', played.append)
+    watch_and_refresh(page, videos['s1'], 40)
+    season = folders['season']
+    assert [(resume['video'], resume['kind']) for resume in page.folder_resumes if resume['folder'] == season] == [(videos['s1'], 'resume')]
+    for stale in ((videos['clip'], 'resume'), (videos['s1'], 'next')):
+        assert '달라졌습니다' in json.loads(page.bridge.resumeFolder(season, *stale))['error']
+    QApplication.processEvents()
+    assert played == [] and not page.bridge.busy and page.window.playback_list == ()
+
+
+def test_resume_folder_plays_nothing_when_the_view_changes_between_the_request_and_the_playback(nested, monkeypatch):
+    page, folders, videos = nested
+    played, errors = [], []
+    monkeypatch.setattr(page.window, 'play_video', played.append)
+    page.bridge.libraryError.connect(errors.append)
+    watch_and_refresh(page, videos['s1'], 40)
+    assert json.loads(page.bridge.resumeFolder(folders['season'], videos['s1'], 'resume')) == {'selectedFolder': None}
+    show(page, query='clip')
+    QApplication.processEvents()
+    assert played == [] and not page.bridge.busy and page.window.playback_list == ()
+    assert errors == ['이 폴더에는 이어 볼 영상이 없습니다.']
+
+
+@pytest.mark.parametrize('folder', ['season/extras', 'direct', 'missing', '', '없는 폴더'])
+def test_resume_folder_refuses_folders_without_a_target(nested, monkeypatch, folder):
+    page, folders, videos = nested
+    played = []
+    monkeypatch.setattr(page.window, 'play_video', played.append)
+    direct = next(video.id for video in page.core.videos() if video.id not in videos.values())
+    watch_and_refresh(page, direct, 40)
+    watch_and_refresh(page, videos['s1'], 40)
+    assert 'direct' in page.index.members
+    assert 'error' in json.loads(page.bridge.resumeFolder(folders.get(folder, folder), videos['s1'], 'resume'))
+    QApplication.processEvents()
+    assert played == [] and not page.bridge.busy
 
 
 def test_vanished_folder_moves_to_nearest_remaining_parent(window_factory, core, tmp_path):

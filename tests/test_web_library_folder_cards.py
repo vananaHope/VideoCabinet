@@ -13,10 +13,14 @@ from PySide6.QtCore import QPoint, Qt
 from PySide6.QtTest import QTest
 
 from qt_wait import wait_for
+from test_library_return_ui import Player
+from watching import watch, watch_a_minute_later
 from test_web_library_data import Media
 from test_web_library_loading import click, js
 from test_web_library_place import box, near, place, view
 from test_web_library_folders import GRID, click_folder, crumbs, folder_id, library, open_window, root_name, wait_folder
+from test_web_library_quick_search import VIEW_REPLY, focus_search
+from test_web_tab_reshow import RECORDER, held, hold, release
 
 CARDS = """JSON.stringify([...document.querySelectorAll('#library-grid [role=gridcell]')].map(e => e.dataset.folder !== undefined ? ['폴더', ...e.innerText.split('\\n').slice(1)] : ['영상']))"""
 ACTIVE = f"{GRID}.getAttribute('aria-activedescendant')"
@@ -24,6 +28,12 @@ TOGGLE = '#library-include-subfolders'
 LOCATION = 'nav[aria-label="폴더 위치"]'
 DETAIL = """(() => { const panel = document.querySelector('aside[aria-label^="선택"]'); return JSON.stringify([panel.getAttribute('aria-label'), panel.querySelector('h2')?.innerText ?? '', [...panel.querySelectorAll('dd')].map(e => e.innerText)]) })()"""
 RANDOM_TITLE = """document.querySelector('[aria-label="무작위 재생"] button').title"""
+RESUMES = """JSON.stringify([...document.querySelectorAll('#library-grid [role=gridcell][data-folder]')].map(e => [
+  e.querySelector('button')?.innerText.trim() ?? null, e.querySelector('[role=progressbar]')?.getAttribute('aria-valuenow') ?? null,
+  e.lastElementChild.lastElementChild.innerText.replace(/\\s+/g, ' ').trim()]))"""
+FOLDER_BUTTONS = """JSON.stringify([...document.querySelectorAll('[aria-label="폴더 작업"] button')].map(e => e.innerText.trim()))"""
+MENU = """JSON.stringify([...document.querySelectorAll('[role=menu] [role=menuitem]')].map(e => e.innerText))"""
+ERRORS = "document.querySelectorAll('[data-slot=notice][data-tone=error]').length"
 
 
 def cards(window):
@@ -404,3 +414,217 @@ def test_back_selects_the_first_card_when_the_recorded_card_left_the_folder(open
     wait_folder(window, anime)
     wait_for(lambda: (page.selected_folder, js(window, ACTIVE)) == (two, 'folder-card-0'))
     assert [card[1] for card in cards(window) if card[0] == '폴더'] == ['2화', '10화'] and js(window, f'{GRID}.scrollTop') == 0
+
+
+def videos_in(core, *parts):
+    folder = core.watched.joinpath(*parts)
+    return [video.id for video in sorted(core.videos(), key=lambda video: video.title) if video.locations[0].path.parent == folder]
+
+
+def resumes(window):
+    return json.loads(js(window, RESUMES))
+
+
+def record_plays(monkeypatch):
+    started = []
+    monkeypatch.setattr(Player, 'play', lambda self, path, start, *, subtitle: started.append((path.stem, start)))
+    return started
+
+
+def return_to_list(window):
+    window.back_to_list()
+    wait_for(lambda: not window.web_host.return_pending and window.core.playback.session is None)
+
+
+def move_while_playing(window, key_name, target):
+    window.playback_page.run_command(window.core.command_for_key(key_name))
+    wait_for(lambda: window.core.playback.session.video_id == target)
+
+
+def test_folder_card_offers_resume_or_next_only_when_the_folder_has_a_target(open_window, library):
+    anime, ten = folder_id(library, '애니'), folder_id(library, '애니', '10화')
+    watch(library, videos_in(library, '애니', '2화')[0], 40)
+    watch(library, videos_in(library, '애니', '10화')[0], 95)
+    window = open_window(folder=anime)
+    page = window.library_page
+    wait_cards(window, 2, 2)
+    assert resumes(window) == [['이어보기', '40', '이어보기 · clip 003 · 00:40'], ['다음 화', None, '다음 화 · clip 007']]
+    def sizes(selector):
+        return [(rect['width'], rect['height']) for rect in (box(window, selector), box(window, f'{selector} > :last-child'))]
+
+    assert sizes('#folder-card-0') == sizes('#folder-card-1') == sizes(f'#video-{page.visible_ids[0]}')
+    assert js(window, "document.querySelectorAll('button button, button [role=gridcell], [role=gridcell] [role=gridcell]').length") == 0
+    assert js(window, "document.querySelector('#folder-card-0').tagName") == 'DIV' and js(window, "document.querySelector('#folder-card-0 button').tabIndex") == -1
+    assert json.loads(js(window, FOLDER_BUTTONS)) == ['들어가기', '이어보기']
+    click(window, '#folder-card-1 [data-slot=folder-resume]')
+    wait_for(lambda: page.selected_folder == ten)
+    wait_for(lambda: json.loads(js(window, FOLDER_BUTTONS)) == ['들어가기', '다음 화'])
+
+    click(window, f'{LOCATION} li:nth-child(2) button')
+    wait_folder(window, folder_id(library))
+    wait_cards(window, 2, 0)
+    added = '최근 추가 ' + datetime(2026, 1, 1, tzinfo=timezone.utc).astimezone().strftime('%Y. %m. %d.')
+    assert resumes(window)[1] == [None, None, added]
+    click(window, '#folder-card-1')
+    wait_for(lambda: page.selected_folder == folder_id(library, '영화'))
+    wait_for(lambda: json.loads(js(window, FOLDER_BUTTONS)) == ['들어가기'])
+
+
+def test_resume_button_plays_the_target_in_the_folders_order_and_returns_to_that_card(open_window, library, monkeypatch):
+    started = record_plays(monkeypatch)
+    anime, two, ten = folder_id(library, '애니'), folder_id(library, '애니', '2화'), folder_id(library, '애니', '10화')
+    first, second, third = videos_in(library, '애니', '10화')
+    watch(library, second, 40)
+    watch(library, videos_in(library, '애니', '2화')[0], 95)
+    window = open_window(folder=anime)
+    page, core = window.library_page, window.core
+    wait_cards(window, 2, 2)
+    assert page.selected_folder == two
+    assert resumes(window) == [['다음 화', None, '다음 화 · clip 004'], ['이어보기', '40', '이어보기 · clip 007 · 00:40']]
+    click(window, '#folder-card-1 button')
+    wait_for(lambda: core.playback.session is not None)
+    assert started == [('clip 007', 37)] and core.playback.session.video_id == second
+    assert (page.options['folder'], page.selected_folder, page.selected_id) == (anime, ten, None)
+    wait_for(lambda: js(window, ACTIVE) == 'folder-card-1')
+    assert window.playback_list == tuple(core.library_folder_scope({**page.options, 'folder': ten})) and window.playback_list_name == '10화'
+    assert set(window.playback_list) == {first, second, third}
+    assert (first, second, third) in [series.video_ids for series in core.series()]
+    for key_name, target in (('PgDn', third), ('PgUp', second), ('PgUp', first), ('PgDn', second)):
+        move_while_playing(window, key_name, target)
+
+    core.playback.report(60)
+    return_to_list(window)
+    wait_for(lambda: resumes(window)[1] == ['이어보기', '60', '이어보기 · clip 007 · 01:00'])
+    wait_for(lambda: js(window, ACTIVE) == 'folder-card-1')
+    assert (page.options['folder'], page.selected_folder, page.selected_id) == (anime, ten, None)
+    assert json.loads(js(window, FOLDER_BUTTONS)) == ['들어가기', '이어보기']
+    wait_for(lambda: js(window, "document.activeElement?.id ?? ''") == 'library-grid')
+
+    click(window, '#folder-card-0')
+    wait_for(lambda: page.selected_folder == two)
+    wait_for(lambda: json.loads(js(window, FOLDER_BUTTONS)) == ['들어가기', '다음 화'])
+    click(window, '[aria-label="폴더 작업"] button:nth-child(2)')
+    wait_for(lambda: core.playback.session is not None)
+    assert started[-1] == ('clip 004', 0) and window.playback_list_name == '2화' and page.options['folder'] == anime
+    return_to_list(window)
+    wait_for(lambda: js(window, ACTIVE) == 'folder-card-0')
+    assert js(window, ERRORS) == 0
+
+
+def test_resume_button_keeps_card_click_double_click_and_keys_as_they_were(open_window, library, monkeypatch):
+    started = record_plays(monkeypatch)
+    anime, two, ten = folder_id(library, '애니'), folder_id(library, '애니', '2화'), folder_id(library, '애니', '10화')
+    watch(library, videos_in(library, '애니', '10화')[0], 40)
+    window = open_window(folder=anime)
+    page, core = window.library_page, window.core
+    wait_cards(window, 2, 2)
+    # 더블클릭은 브라우저에서 클릭 두 번(detail 1, 2)과 dblclick으로 온다.
+    js(window, """(() => { const button = document.querySelector('#folder-card-1 button')
+      for (const [type, detail] of [['click', 1], ['click', 2], ['dblclick', 2]]) button.dispatchEvent(new MouseEvent(type, { bubbles: true, cancelable: true, detail }))
+      return true })()""")
+    wait_for(lambda: core.playback.session is not None)
+    return_to_list(window)
+    wait_for(lambda: js(window, ACTIVE) == 'folder-card-1')
+    assert started == [('clip 006', 37)] and page.options['folder'] == anime and js(window, ERRORS) == 0
+
+    click(window, '#folder-card-0')
+    wait_for(lambda: page.selected_folder == two)
+    key(window, Qt.Key.Key_Right)
+    wait_for(lambda: page.selected_folder == ten and js(window, ACTIVE) == 'folder-card-1')
+    assert started == [('clip 006', 37)] and core.playback.session is None
+    key(window, Qt.Key.Key_F10, Qt.KeyboardModifier.ShiftModifier)
+    wait_for(lambda: json.loads(js(window, MENU)) == ['이어보기', 'Windows 탐색기에서 열기', '위치 복사', '이 폴더 다시 검사'])
+    wait_for(lambda: js(window, "document.activeElement?.innerText ?? ''") == '이어보기')
+    key(window, Qt.Key.Key_Return)
+    wait_for(lambda: core.playback.session is not None)
+    assert [name for name, _ in started] == ['clip 006'] * 2 and window.playback_list_name == '10화'
+    return_to_list(window)
+    wait_for(lambda: js(window, "document.activeElement?.id ?? ''") == 'library-grid')
+    key(window, Qt.Key.Key_Return)
+    wait_folder(window, ten)
+    click(window, 'button[aria-label="상위 폴더"]')
+    wait_folder(window, anime)
+    js(window, "document.getElementById('folder-card-1').dispatchEvent(new MouseEvent('dblclick', { bubbles: true, cancelable: true })); true")
+    wait_folder(window, ten)
+    assert len(started) == 2
+
+
+def test_resume_pressed_before_a_new_view_arrives_never_plays_another_video_than_the_screen_showed(open_window, library, monkeypatch):
+    started = record_plays(monkeypatch)
+    earlier, latest, _ = videos_in(library, '애니', '2화')
+    watch(library, earlier, 30)
+    watch_a_minute_later(library, latest, 40)
+    window = open_window(folder=folder_id(library, '애니'))
+    page, core = window.library_page, window.core
+    wait_cards(window, 2, 2)
+    showing_latest = ['이어보기', '40', '이어보기 · clip 004 · 00:40']
+    assert resumes(window)[0] == showing_latest and page.selected_folder == folder_id(library, '애니', '2화')
+    js(window, RECORDER)
+    matching_only_the_earlier = '3'
+    reply = hold(window, VIEW_REPLY)
+    focus_search(window)
+    QTest.keyClicks(view(window), matching_only_the_earlier)
+    wait_for(lambda: held(window, reply))
+    assert page.options['query'] == matching_only_the_earlier and resumes(window)[0] == showing_latest
+    def from_card_menu():
+        click(window, '#folder-card-0 [data-slot=folder-resume]')
+        wait_for(lambda: js(window, "document.activeElement?.id ?? ''") == 'library-grid')
+        key(window, Qt.Key.Key_F10, Qt.KeyboardModifier.ShiftModifier)
+        wait_for(lambda: js(window, "document.activeElement?.innerText ?? ''") == '이어보기')
+        key(window, Qt.Key.Key_Return)
+
+    def from_card():
+        click(window, '#folder-card-0 button')
+
+    def from_detail_panel():
+        click(window, '[aria-label="폴더 작업"] button:nth-child(2)')
+
+    for press_resume in (from_card, from_detail_panel, from_card_menu):
+        press_resume()
+        wait_for(lambda: js(window, ERRORS) == 1)
+        assert started == [] and core.playback.session is None and not page.bridge.busy
+        click(window, '[data-slot=notice][data-tone=error] button')
+        wait_for(lambda: js(window, ERRORS) == 0)
+    release(window, reply)
+    wait_cards(window, 0, 1)
+    assert page.visible_ids == [earlier] and started == []
+
+
+def test_previous_and_next_while_playing_follow_the_series_even_when_the_folders_list_runs_the_other_way(open_window, library, monkeypatch):
+    record_plays(monkeypatch)
+    first, second, third = videos_in(library, '애니', '10화')
+    watch(library, second, 40)
+    window = open_window(folder=folder_id(library, '애니'), sort='title', descending=True)
+    page, core = window.library_page, window.core
+    wait_cards(window, 2, 2)
+    ten = [card['id'] for card in page.folder_cards].index(folder_id(library, '애니', '10화'))
+    click(window, f'#folder-card-{ten} button')
+    wait_for(lambda: core.playback.session is not None and core.playback.session.video_id == second)
+    assert window.playback_list == (third, second, first)
+    assert (first, second, third) in [series.video_ids for series in core.series()]
+    for key_name, target in (('PgDn', third), ('PgUp', second), ('PgUp', first)):
+        move_while_playing(window, key_name, target)
+
+
+def test_previous_and_next_while_playing_follow_the_folders_filtered_and_sorted_list_outside_a_series(open_window, library, monkeypatch):
+    record_plays(monkeypatch)
+    shorts = {}
+    for name in ('alpha', 'bravo', 'charlie', 'delta'):
+        path = library.watched / '단편' / f'{name}.mkv'
+        path.parent.mkdir(exist_ok=True)
+        path.write_bytes(name.encode())
+        library.add_file(path)
+        shorts[name] = next(video.id for video in library.videos() if video.locations[0].path == path)
+    assert not any(set(shorts.values()) & set(series.video_ids) for series in library.series())
+    for name in ('alpha', 'charlie', 'delta'):
+        tag = library.add_video_tag(shorts[name], '골라 볼 것')
+    watch(library, shorts['charlie'], 40)
+    window = open_window(folder=folder_id(library), tags=[tag.id], sort='title', descending=True)
+    core = window.core
+    wait_cards(window, 1, 0)
+    assert resumes(window) == [['이어보기', '40', '이어보기 · charlie · 00:40']]
+    click(window, '#folder-card-0 button')
+    wait_for(lambda: core.playback.session is not None and core.playback.session.video_id == shorts['charlie'])
+    assert window.playback_list == (shorts['delta'], shorts['charlie'], shorts['alpha']) and window.playback_list_name == '단편'
+    for key_name, target in (('PgDn', shorts['alpha']), ('PgUp', shorts['charlie']), ('PgUp', shorts['delta'])):
+        move_while_playing(window, key_name, target)

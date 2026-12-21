@@ -7,7 +7,7 @@ import { FolderCard } from "@/components/folder-card"
 import { VideoMenu } from "@/components/video-menu"
 import { FolderMenu } from "@/components/folder-menu"
 import { EmptyState } from "@/components/page-parts"
-import type { LibraryFolderAction, LibraryFolderCard, VideoData } from "@/bridge-types"
+import type { LibraryFolderAction, LibraryFolderCard, LibraryFolderResume, VideoData } from "@/bridge-types"
 import type { Action } from "@/bridge"
 import { menuKeyRow, type KeyGuideRow } from "@/lib/key-guide"
 import { cardKeys, type CardKey } from "@/lib/library-folders"
@@ -78,10 +78,11 @@ export function shownCardOffset(grid: HTMLElement | null, ids: readonly CardKey[
 }
 
 const noFolders: readonly LibraryFolderCard[] = []
+const noResumes: ReadonlyMap<string, LibraryFolderResume> = new Map()
 /** 격자 칸의 요소 ID. 폴더 ID에는 위치 글자가 들어 있어 폴더 카드는 놓인 순서로 부른다. */
 const cardId = (key: CardKey, index: number) => typeof key === "string" ? `folder-card-${index}` : `video-${key}`
 
-export function LibraryGrid({ cardSize, ids: videoIds, folders = noFolders, cards, selectedId: selectedVideo, selectedFolder = null, scanning, total, onSelect, onEnter, onAction, onShowInFolder, onFolderAction, onRange, layoutPaused, revealRequest = 0, load = "ready", keepPlace = false, scrollRequest = null, emptyAction }: {
+export function LibraryGrid({ cardSize, ids: videoIds, folders = noFolders, cards, selectedId: selectedVideo, selectedFolder = null, resumes = noResumes, scanning, total, onSelect, onEnter, onAction, onShowInFolder, onFolderAction, onResumeFolder, onRange, layoutPaused, revealRequest = 0, load = "ready", keepPlace = false, scrollRequest = null, emptyAction }: {
   /** 영상도 폴더 카드도 없을 때 빈 상태에 보일 다음 동작 단추. */
   emptyAction?: ReactNode
   /** 결과의 영상 ID 순서. 폴더 카드 뒤에 놓인다. 줄 수와 스크롤 높이는 폴더 카드와 영상을 합쳐 정한다. */
@@ -100,6 +101,10 @@ export function LibraryGrid({ cardSize, ids: videoIds, folders = noFolders, card
   onShowInFolder: (id: number) => void;
   /** 폴더 카드 메뉴에서 고른 작업. */
   onFolderAction: (name: LibraryFolderAction, folder: string) => void;
+  /** 폴더마다 바로 이어 보거나 다음으로 볼 영상. 있는 폴더의 카드에 재생 단추가, 메뉴 맨 위에 그 재생이 놓인다. */
+  resumes?: ReadonlyMap<string, LibraryFolderResume>;
+  /** 폴더 카드의 재생 단추나 폴더 카드 메뉴에서 그 재생을 골랐다. */
+  onResumeFolder: (folder: string) => void;
   /** 그린 줄(보이는 줄과 위아래 여유 줄)의 영상 ID. 그 칸의 카드를 먼저 받는 데 쓴다. */
   onRange?: (ids: readonly number[]) => void;
   layoutPaused: RefObject<boolean>;
@@ -240,8 +245,9 @@ export function LibraryGrid({ cardSize, ids: videoIds, folders = noFolders, card
           if (typeof id === "string") {
             // 폴더 카드는 늘 영상보다 앞이라 칸의 순번이 곧 폴더 카드 목록의 순번이다.
             const position = row.index * columns + index
-            return <FolderMenu key={`folder:${id}`} folder={id} scanning={scanning} onAction={onFolderAction}>
-              <FolderCard id={cardId(id, position)} data-folder={id} folder={folders[position]} variant={selectedId === id ? "selected" : "default"} role="gridcell" aria-colindex={index + 1} aria-selected={selectedId === id} tabIndex={-1}
+            const resume = resumes.get(id)
+            return <FolderMenu key={`folder:${id}`} folder={id} scanning={scanning} resume={resume} onAction={onFolderAction} onResume={onResumeFolder}>
+              <FolderCard id={cardId(id, position)} data-folder={id} folder={folders[position]} resume={resume} onResume={() => { onResumeFolder(id); scroll.current?.focus({ preventScroll: true }) }} variant={selectedId === id ? "selected" : "default"} role="gridcell" aria-colindex={index + 1} aria-selected={selectedId === id} tabIndex={-1}
                 onClick={choose} onDoubleClick={() => onEnter?.(id)} onContextMenu={() => onSelect(id)} />
             </FolderMenu>
           }

@@ -347,7 +347,8 @@ def test_combined_summary_matches_original_status_and_statistics_for_every_video
         expected = ViewingStatus(
             finished, abandoned, len(counted) >= settings.favorite_count, finished_count, len(counted),
             point, point / last.duration * 100 if point is not None else None,
-            max((row.updated_at for row in rows), default=None))
+            max((row.updated_at for row in rows), default=None),
+            max((row.updated_at for row in counted), default=None))
         assert viewing_status(tuple(rows), settings) == expected
         assert summary.statuses[vid] == expected
         stats = summary.statistics[vid]
@@ -364,8 +365,9 @@ def test_resume_percent_uses_duration_of_last_position_even_when_latest_viewing_
     )
     records = [ViewingRecord(v.id, v.video_id, v.duration, v.played_seconds,
                              v.started_at, v.updated_at, v.last_position) for v in rows]
+    only_counted = rows[0]
     expected = ViewingStatus(abandoned=True, resume_point=60, stopped_percent=30, viewing_count=1,
-                             last_viewed_at=rows[0].updated_at)
+                             last_viewed_at=rows[0].updated_at, last_counted_at=only_counted.updated_at)
     assert viewing_status(rows, ViewingSettings()) == expected
     assert summarize_viewings(reversed(records), [1], ViewingSettings()).statuses[1] == expected
     assert calculate(rows).library.abandoned_count == 1

@@ -1,11 +1,14 @@
 """라이브러리 보기 정책. 목록 갱신 때 만든 인덱스를 조건 변경마다 재사용한다."""
 from .reel import natural_title_key
+from .series import next_episode
 from .translation_source import TRANSCRIPT
 
+from collections.abc import Callable
 from dataclasses import dataclass, field
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
+from itertools import islice
 from pathlib import PurePath
-from typing import TypedDict
+from typing import NewType, TypedDict
 
 
 # 폴더 패널 폭(rem). 화면은 이 범위 안에서 격자에 카드 한 열이 남는 폭까지만 넓힌다.
@@ -138,6 +141,22 @@ class LibraryFolderCard(TypedDict):
     added: str
 
 
+LibraryFolderResumeKind = NewType('LibraryFolderResumeKind', str)
+
+
+class LibraryFolderResume(TypedDict):
+    """폴더에서 바로 재생할 영상 하나. 그 폴더와 하위 폴더의 영상 가운데 지금 필터에 맞는 것에서 고른다."""
+    folder: str
+    kind: LibraryFolderResumeKind
+    video: int
+    title: str
+    resume_point: float | None
+    stopped_percent: float | None
+
+
+FOLDER_RESUME_KINDS = {'resume': '이어보기', 'next': '다음 화'}
+
+
 class LibraryFolder(TypedDict):
     id: str
     parent: str
@@ -249,6 +268,7 @@ class LibraryViewIndex:
     # 폴더마다 그 폴더에 바로 든 영상(위치의 바로 위 폴더). members는 하위 폴더까지 합친 묶음이다.
     # 위치로 만든 폴더가 아닌 묶음(직접 추가·파일 없음)은 든 영상 전부가 바로 든 영상이다.
     direct: dict[str, set[int]] = field(default_factory=dict)
+    natural_order: dict[str, list[int]] = field(default_factory=dict, init=False, repr=False, compare=False)
 
     def shows_folder_cards(self, options) -> bool:
         """고른 폴더의 하위 폴더를 폴더 카드로 보이는 보기인가. 영상 전체와 직접 추가·파일 없음에는 폴더 카드가 없고,
@@ -295,14 +315,9 @@ class LibraryViewIndex:
         direct = self.direct.get(folder, set())
         return [vid for vid in ids if vid in direct], cards
 
-    def folder_scope(self, options, now) -> list[int]:
-        """고른 폴더와 그 하위 폴더의 영상 가운데 조건에 맞는 것을 지금 정렬로 줄 세운 목록(영상 전체면 모든 영상에서).
-        "하위 폴더 포함"과 상관없다. 무작위 재생의 "이 폴더에서"가 이 목록에서 고른다."""
-        options = normalize_options(options)
+    def _filter(self, options, now) -> tuple[Callable[[object], bool], dict[int, datetime | None]]:
         query = options['query'].strip().casefold()
         required_tags = set(options['tags'])
-        # 고른 폴더는 폴더 패널이 닫혀 있어도 적용한다.
-        members = self.members.get(options['folder'], set()) if options['folder'] else None
         ranges = {}
         today = now.astimezone().date()
         for prefix in ('added', 'modified', 'viewed'):
@@ -317,8 +332,6 @@ class LibraryViewIndex:
         def matches(video):
             vid = video.id
             status = self.snapshot.statuses[vid]  # #96 공용 _ViewingState 계산 결과
-            if members is not None and vid not in members:
-                return False
             if not matches_title_tags(self.titles[vid], self.tags.get(vid, set()), query, required_tags):
                 return False
             state = options['viewing']
@@ -339,6 +352,16 @@ class LibraryViewIndex:
                     return False
             return True
 
+        return matches, modified
+
+    def folder_scope(self, options, now) -> list[int]:
+        """고른 폴더와 그 하위 폴더의 영상 가운데 조건에 맞는 것을 지금 정렬로 줄 세운 목록(영상 전체면 모든 영상에서).
+        "하위 폴더 포함"과 상관없다. 무작위 재생의 "이 폴더에서"가 이 목록에서 고른다."""
+        options = normalize_options(options)
+        # 고른 폴더는 폴더 패널이 닫혀 있어도 적용한다.
+        members = self.members.get(options['folder'], set()) if options['folder'] else None
+        matches, modified = self._filter(options, now)
+
         def sort_key(video):
             if options['sort'] == 'title':
                 return self.titles[video.id]
@@ -355,13 +378,93 @@ class LibraryViewIndex:
             stats = self.snapshot.video_statistics.get(video.id)
             return stats.viewing_count if stats else 0
 
-        videos = sorted((v for v in self.snapshot.videos if matches(v)), key=lambda v: v.id)
+        videos = sorted((v for v in self.snapshot.videos if (members is None or v.id in members) and matches(v)), key=lambda v: v.id)
         videos.sort(key=sort_key, reverse=options['descending'])
         if options['sort'] == 'viewed':
             videos.sort(key=lambda v: self.snapshot.statuses[v.id].last_viewed_at is None)
         elif options['sort'] == 'modified':
             videos.sort(key=lambda v: modified[v.id] is None)
         return [v.id for v in videos]
+
+    def natural_titles(self, folder_id) -> list[int]:
+        """그 폴더에 바로 든 영상을 제목의 자연 정렬(숫자를 수로 읽어 2화가 10화보다 앞)로 늘어놓은 것."""
+        if folder_id not in self.natural_order:
+            self.natural_order[folder_id] = sorted(self.direct.get(folder_id, ()), key=lambda video_id: (natural_title_key(self.titles[video_id]), video_id))
+        return self.natural_order[folder_id]
+
+    def folder_resumes(self, options, now) -> list[LibraryFolderResume]:
+        """위치로 만든 폴더마다 바로 이어 보거나 다음으로 볼 영상. 대상이 있는 폴더만 폴더 패널 순서로 담는다.
+
+        범위는 그 폴더와 하위 폴더의 영상 가운데 조건에 맞는 것이다. 고른 폴더와 "하위 폴더 포함"은 상관없다.
+        그 안에서 틀어보기를 뺀 시청이 가장 최근인 영상이 보다 만 영상이면 그 영상을 이어 보고, 다 본 영상이면 아직 다 안 본 다음 영상을 찾는다.
+        시청은 스냅숏의 시청 상태만 본다."""
+        matches, _ = self._filter(normalize_options(options), now)
+        statuses = self.snapshot.statuses
+        videos = {video.id: video for video in self.snapshot.videos}
+        fits = {}
+
+        def fitting(video_id):
+            if video_id not in fits:
+                fits[video_id] = matches(videos[video_id])
+            return fits[video_id]
+
+        positions = {node['id']: position for position, node in enumerate(self.folders)}
+        holders = {}
+        for node in self.folders:
+            if node['kind'] == 'folder':
+                for video_id in self.direct.get(node['id'], ()):
+                    holders.setdefault(video_id, []).append(node)
+
+        def with_ancestors(node):
+            yield node
+            while node['parent']:
+                node = self.folders[positions[node['parent']]]
+                yield node
+
+        latest = {}
+        most_recent_first = sorted((video_id for video_id in holders if statuses[video_id].last_counted_at is not None),
+                                   key=lambda video_id: (statuses[video_id].last_counted_at, video_id), reverse=True)
+        for video_id in most_recent_first:
+            if fitting(video_id):
+                for holder in holders[video_id]:
+                    for node in with_ancestors(holder):
+                        latest.setdefault(node['id'], video_id)
+        series = {video_id: group for group in self.snapshot.series for video_id in group.video_ids}
+
+        def later_in(folder, video_id):
+            first = positions[folder['id']]
+            holder = min(positions[node['id']] for node in holders[video_id] if positions[node['id']] >= first)
+            titles = self.natural_titles(self.folders[holder]['id'])
+            yield from titles[titles.index(video_id) + 1:]
+            for node in islice(self.folders, holder + 1, None):
+                if node['depth'] <= folder['depth']:
+                    return
+                yield from self.natural_titles(node['id'])
+
+        def following(folder, finished_id):
+            def unfinished(video_id):
+                return video_id in self.members[folder['id']] and not statuses[video_id].finished and fitting(video_id)
+
+            episode = next_episode(series[finished_id].video_ids, statuses) if finished_id in series else None
+            if episode is not None and unfinished(episode):
+                return episode
+            return next(filter(unfinished, later_in(folder, finished_id)), None)
+
+        resumes = []
+        for folder in self.folders:
+            video_id = latest.get(folder['id'])
+            if video_id is None:
+                continue
+            status = statuses[video_id]
+            if status.resume_point is not None:
+                kind = 'resume'
+            elif status.finished and (video_id := following(folder, video_id)) is not None:
+                kind = 'next'
+            else:
+                continue
+            resumes.append(dict(folder=folder['id'], kind=kind, video=video_id, title=videos[video_id].title,
+                                resume_point=status.resume_point, stopped_percent=status.stopped_percent))
+        return resumes
 
 
 def name_watched_folders(roots):
