@@ -38,27 +38,68 @@ def test_typed_text_matches_names_by_keystroke_order():
     """)
 
 
-def test_repeating_a_hangul_syllable_cycles_folders_that_start_with_it():
-    check_rendering(r"""
-      const {typedKey, findTyped} = load('@/lib/type-ahead');
-      const names = ['영상 전체', '가가호호', '가나다', '각도', '나비', '가을', '감자', '과자', '과일', 'abab', 'ab'];
-      const find = (typed, current) => names[findTyped(names, typed, current)];
+SYLLABLE_NAMES = r"""
+  const {typedKey, findTyped} = load('@/lib/type-ahead');
+  const names = ['영상 전체', '가가호호', '가나다', '각도', '나비', '가을', '감자', '과자', '과일', 'abab', 'ab'];
+  const find = (typed, current) => names[findTyped(names, typed, current)];
+"""
+
+
+def test_one_hangul_syllable_stays_on_a_folder_that_starts_with_its_letters():
+    check_rendering(SYLLABLE_NAMES + r"""
       assert.strictEqual(find('가', 2), '가나다');
       assert.strictEqual(find('가', 3), '각도');
       assert.strictEqual(find('가', 4), '가을');
+    """)
+
+
+def test_repeating_a_hangul_syllable_cycles_folders_whose_first_syllable_is_it():
+    check_rendering(SYLLABLE_NAMES + r"""
       assert.strictEqual(find('가가', 2), '가을');
       assert.strictEqual(find('가가가', 5), '가가호호');
+    """)
+
+
+def test_repeated_hangul_syllable_is_not_read_as_the_start_of_a_longer_name():
+    check_rendering(SYLLABLE_NAMES + r"""
+      assert.strictEqual(find('가가', 1), '가나다');
       assert.strictEqual(find('가가가가', 1), '가나다');
+    """)
+
+
+def test_repeated_hangul_syllable_cycles_the_same_when_typed_text_is_already_letters():
+    check_rendering(SYLLABLE_NAMES + r"""
+      assert.strictEqual(typedKey('가가'), 'ㄱㅏㄱㅏ');
       assert.strictEqual(find(typedKey('가가'), 2), '가을');
       assert.strictEqual(find(typedKey('가가가'), 5), '가가호호');
+    """)
+
+
+def test_repeating_a_hangul_syllable_with_two_vowels_or_a_final_consonant_cycles_too():
+    check_rendering(SYLLABLE_NAMES + r"""
       assert.strictEqual(find('과과', 7), '과일');
       assert.strictEqual(find('과과과', 8), '과자');
       assert.strictEqual(find('각각', 0), '각도');
       assert.strictEqual(find('감감', 6), '감자');
+    """)
+
+
+def test_half_typed_next_syllable_goes_nowhere_when_no_folder_starts_with_it():
+    check_rendering(SYLLABLE_NAMES + r"""
       assert.strictEqual(findTyped(names, '가각', 5), -1);
       assert.strictEqual(findTyped(names, '낙', 4), -1);
+    """)
+
+
+def test_another_letter_after_a_repeated_hangul_syllable_is_read_as_one_name_again():
+    check_rendering(SYLLABLE_NAMES + r"""
       assert.strictEqual(find('가갛', 5), '가가호호');
       assert.strictEqual(find('가가호', 5), '가가호호');
+    """)
+
+
+def test_different_syllables_and_repeats_longer_than_one_syllable_are_read_as_one_name():
+    check_rendering(SYLLABLE_NAMES + r"""
       assert.strictEqual(find('가나', 5), '가나다');
       assert.strictEqual(findTyped(names, '가나가나', 2), -1);
       assert.strictEqual(find('abab', 9), 'abab');
