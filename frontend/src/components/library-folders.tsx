@@ -184,7 +184,8 @@ export function LibraryFolders({ folders, total, selected, toggledIds, width, sc
     forgetTypedLater()
     if (!grew) return
     // 같은 음절을 거듭 칠 때는 다음 음절을 치는 도중의 조합 글자("가가"가 되기 전의 "각")가 그 글자로 시작하는 폴더로 옮겨 놓았을 수 있다.
-    if (state.lastFolder !== selected) state.folderByKey.clear()
+    const movedElsewhere = state.lastFolder !== selected
+    if (movedElsewhere) state.folderByKey.clear()
     const earlier = beforeLastRepeat(key)
     const from = (earlier === undefined ? undefined : state.folderByKey.get(earlier)) ?? selected
     const index = findTyped(visible.map(node => node.name), key, visible.findIndex(node => node.id === from))
