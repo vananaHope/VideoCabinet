@@ -142,16 +142,13 @@ class LibraryFolderCard(TypedDict):
 class LibraryFolderResume(TypedDict):
     """폴더에서 바로 재생할 영상 하나. 그 폴더와 하위 폴더의 영상 가운데 지금 필터에 맞는 것에서 고른다."""
     folder: str
-    # resume: 가장 최근에 본 영상이 보다 만 영상이라 그 영상을 이어 본다. next: 다 본 영상이라 아직 다 안 본 다음 영상을 본다.
     kind: str
     video: int
     title: str
-    # resume일 때만 있다. 이어볼 위치(초)와 그 위치가 영상 길이의 몇 %인지다.
     resume_point: float | None
     stopped_percent: float | None
 
 
-# 폴더에서 바로 재생하는 동작의 종류(LibraryFolderResume.kind)와 화면에 보이는 이름.
 FOLDER_RESUME_KINDS = {'resume': '이어보기', 'next': '다음 화'}
 
 
@@ -266,7 +263,6 @@ class LibraryViewIndex:
     # 폴더마다 그 폴더에 바로 든 영상(위치의 바로 위 폴더). members는 하위 폴더까지 합친 묶음이다.
     # 위치로 만든 폴더가 아닌 묶음(직접 추가·파일 없음)은 든 영상 전부가 바로 든 영상이다.
     direct: dict[str, set[int]] = field(default_factory=dict)
-    # 폴더마다 바로 든 영상을 제목의 자연 정렬(숫자를 수로 읽음)로 늘어놓은 것. 처음 물을 때 만들어 이 색인이 사는 동안 둔다.
     natural_order: dict[str, list[int]] = field(default_factory=dict, init=False, repr=False, compare=False)
 
     def shows_folder_cards(self, options) -> bool:
@@ -315,7 +311,6 @@ class LibraryViewIndex:
         return [vid for vid in ids if vid in direct], cards
 
     def _filter(self, options, now):
-        """영상이 검색어·태그·필터에 맞는지 가리는 함수와 영상별 수정한 날짜. 고른 폴더는 보지 않는다."""
         query = options['query'].strip().casefold()
         required_tags = set(options['tags'])
         ranges = {}
@@ -398,7 +393,6 @@ class LibraryViewIndex:
         fits = {}
 
         def fitting(video_id):
-            # 같은 영상을 그 영상이 든 폴더와 위쪽 폴더마다 다시 묻는다. 조건 판정은 영상마다 한 번만 한다.
             if video_id not in fits:
                 fits[video_id] = matches(videos[video_id])
             return fits[video_id]
@@ -409,7 +403,6 @@ class LibraryViewIndex:
             if node['kind'] == 'folder':
                 for video_id in self.direct.get(node['id'], ()):
                     holders.setdefault(video_id, []).append(node)
-        # 최근에 본 영상부터 그 영상이 든 폴더와 위쪽 폴더에 적는다. 이미 적힌 폴더는 위쪽 폴더도 모두 적혀 있다.
         latest = {}
         watched = sorted((video_id for video_id in holders if statuses[video_id].last_counted_at is not None),
                          key=lambda video_id: (statuses[video_id].last_counted_at, video_id), reverse=True)
@@ -429,8 +422,6 @@ class LibraryViewIndex:
             return self.natural_order[folder_id]
 
         def following(folder, finished_id):
-            """다 본 영상 다음에 볼 영상. 시리즈의 다음 볼 화가 먼저이고, 그다음은 그 영상이 바로 든 폴더의 제목 자연 정렬에서 뒤의 영상,
-            그다음은 폴더 패널 순서로 뒤에 놓인 하위 폴더의 영상이다. 그 폴더 범위의 아직 다 안 본 영상만 고른다."""
             def unfinished(video_id):
                 return video_id in self.members[folder['id']] and not statuses[video_id].finished and fitting(video_id)
 

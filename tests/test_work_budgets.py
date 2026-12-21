@@ -259,7 +259,6 @@ def test_folder_resumes_come_from_the_snapshot_without_reading_or_examining_view
     with meter() as work, examined() as seen:
         resumes = core.library_folder_resumes(default_options(), index=index)
         core.library_folder_resumes({**default_options(), "query": "video", "viewing": "abandoned"}, index=index)
-    # 틀어보기가 아닌 시청 가운데 가장 최근 것은 16시간 전의 시청이다(그보다 최근 것은 모두 5% 미만이다).
     assert [(resume["kind"], resume["video"]) for resume in resumes] == [("resume", ids[15 % (VIDEOS - 1)])]
     assert work == Work(connections=0, viewing_rows=0)
     assert seen == [0]

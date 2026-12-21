@@ -11,7 +11,6 @@ import { cn } from "@/lib/utils"
 
 type Props = Omit<ComponentProps<"div">, "className"> & VariantProps<typeof cardVariants> & {
   folder: LibraryFolderCard
-  /** 이 폴더에서 바로 이어 보거나 다음으로 볼 영상. */
   resume?: LibraryFolderResume
   onResume?: () => void
 }
@@ -19,8 +18,6 @@ type Props = Omit<ComponentProps<"div">, "className"> & VariantProps<typeof card
  * 격자에 영상 카드와 나란히 놓이는 하위 폴더. 영상 카드와 같은 크기·면·선택 모양이고, 썸네일 자리는 muted 면에 폴더 아이콘이다.
  * 정보 칸은 영상 카드처럼 네 줄이 늘 차 있다: 이름, 영상 수, 하위 폴더 수, 그리고 이어 볼 영상(없으면 가장 최근에 추가한 날).
  * 영상 수는 하위 폴더까지 합친 수이고, 필터가 걸려 있으면 그중 맞는 영상 수다.
- * 이어 볼 영상이 있으면 썸네일 자리에 재생 단추가 놓인다. 카드가 단추를 품으므로 카드 자체는 단추가 아니고,
- * 단추의 클릭·더블클릭은 카드의 고르기·들어가기로 번지지 않는다. Tab 자리는 격자 하나라 단추는 Tab으로 가지 않는다(상세 패널과 폴더 메뉴에 같은 동작이 있다).
  */
 export function FolderCard({ folder, resume, onResume, variant, ...props }: Props) {
   const label = resume && folderResumeLabel(resume)

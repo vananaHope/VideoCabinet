@@ -628,8 +628,6 @@ export default function LibraryPage() {
       showError(error)
     })
   }
-  // 폴더에서 바로 이어 보거나 다음 화를 본다. 무엇을 틀지는 코어가 그 폴더의 대상으로 정한다.
-  // 격자의 폴더 카드에서 시작했으면 코어가 그 카드를 고르므로 화면도 같이 골라, 재생에서 돌아오면 그 카드 자리다.
   function resumeFolder(folder: string) {
     if (!bridge) return
     holdLayout()

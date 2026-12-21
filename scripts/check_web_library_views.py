@@ -227,14 +227,11 @@ def check_folder_toggle():
 
 
 def check_folder_resumes():
-    """폴더에서 바로 이어보기(#133). 폴더 카드의 세 상태(이어보기+진행률 바, 다음 화, 대상 없음)와 넷째 줄, 상세 패널 단추, 폴더 메뉴 맨 위 항목을 찍고 잰다.
-    --count가 42보다 작으면 "다음 화"로 넘어갈 영상이 없어 실패한다. 1시간을 넘는 이어볼 위치는 4968 이상에서만 본다."""
     videos = {int(video.title[3:7]): video for video in core.videos() if video.title.startswith('영상 ') and video.title[3:7].isdigit()}
 
     def watch(number, end):
         if number not in videos:
             return
-        # 합성 위치에는 파일이 없다. 파일이 없는 영상은 재생하면 "파일 없음"이 되어 폴더에서 빠지므로 볼 영상에는 파일을 둔다.
         path = videos[number].locations[0].path
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(b'video')
@@ -242,12 +239,11 @@ def check_folder_resumes():
         core.playback.report(end)
         core.playback.end()
 
-    # 영상 번호 n은 길이가 100+n초이고 "분류 (n % 40)" 폴더에 있다(20의 배수는 긴 이름의 깊은 폴더).
-    watch(0, 40)       # 긴 폴더 이름 + 긴 제목: 넷째 줄 말줄임
-    watch(1, 100)      # 다 봄 → 다음 화(영상 0041)
-    watch(3, 91)       # 보다 만 88%: 진행률 바가 거의 참
-    watch(5, 6)        # 보다 만 6%: 진행률 바가 거의 빔
-    watch(4967, 4000)  # 이어볼 위치가 1시간을 넘음(1:06:40)
+    watch(0, 40)
+    watch(1, 100)
+    watch(3, 91)
+    watch(5, 6)
+    watch(4967, 4000)
     page.refresh()
     parent = next(n for n in page.index.folders if not n['parent'] and n['kind'] == 'folder')
     cards = """JSON.stringify(Object.fromEntries([...document.querySelectorAll('#library-grid [role=gridcell][data-folder]')].map(e => { const line = e.lastElementChild.lastElementChild, title = line.querySelector('.truncate'), card = e.getBoundingClientRect()
@@ -263,7 +259,6 @@ def check_folder_resumes():
         js("document.getElementById('library-grid').scrollTop=0")
         settle()
         shown = json.loads(js(cards))
-        # 단추와 진행률 바가 놓여도 폴더 카드와 그 정보 칸 네 줄의 높이는 영상 카드와 같다. 카드는 단추가 아니다(단추 안에 단추를 두지 않는다).
         assert {(card['height'], card['info']) for card in shown.values()} == {(video_height, video_info_height)}, (size, shown)
         assert not any(card['nested'] for card in shown.values()) and all(card['inside'] for card in shown.values()), (size, shown)
         heights[size] = {'card': video_height, 'info': video_info_height}
@@ -278,10 +273,8 @@ def check_folder_resumes():
         assert 5 < float(shown['분류 05']['progress']) < 6 and shown['분류 05']['line'].endswith(' · 0:06'), shown['분류 05']
         if 4967 in videos:
             assert shown['분류 07']['line'] == '이어보기 · 영상 4967 라이브러리 검증 · 1:06:40', shown['분류 07']
-        # 들어서면 첫 폴더 카드(긴 이름)가 골라져 있다. 상세 패널은 "들어가기" 옆에 같은 재생을 둔다.
         buttons = "JSON.stringify([...document.querySelectorAll('[aria-label=\"폴더 작업\"] button')].map(e => e.innerText.trim()))"
         assert json.loads(js(buttons)) == ['들어가기', '이어보기'], js(buttons)
-        # 카드의 단추는 Tab 자리가 아니다. 격자에서 Tab을 누르면 격자 밖으로 나가고, 상세 패널의 재생 단추는 Tab으로 닿는다.
         js("document.getElementById('library-grid').focus()")
         reached = []
         for _ in range(8):
@@ -298,7 +291,6 @@ def check_folder_resumes():
             x, y = json.loads(js(f"(() => {{ const r = document.querySelector({json.dumps(selector)}).getBoundingClientRect(); return JSON.stringify([r.x + r.width / 2, r.y + r.height * 0.75]) }})()"))
             QTest.mouseClick(host.view.focusProxy(), Qt.MouseButton.RightButton, Qt.KeyboardModifier.NoModifier, QPoint(round(x), round(y)))
 
-        # 폴더 카드 메뉴와 폴더 패널의 행 메뉴는 대상이 있을 때만 맨 위에 그 재생이 있다.
         for name, items in (('분류 01', ['다음 화', 'Windows 탐색기에서 열기', '위치 복사', '이 폴더 다시 검사']), ('분류 02', ['Windows 탐색기에서 열기', '위치 복사', '이 폴더 다시 검사'])):
             position = [card['name'] for card in page.folder_cards].index(name)
             right_click(f'#folder-card-{position}')
@@ -316,7 +308,6 @@ def check_folder_resumes():
             capture(f'{args.count}-folder-resume-row-menu')
         key(Qt.Key.Key_Escape)
         wait(lambda: not js("!!document.querySelector('[role=menu]')"))
-    # 보기 요청마다 모든 폴더의 대상을 다시 고른다. 색인과 시청 요약만 읽어 DB를 열지 않는다.
     index, samples = core.library_view_index(), []
     for _ in range(25):
         started = perf_counter()

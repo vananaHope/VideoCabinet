@@ -135,7 +135,6 @@ class LibraryBridge(QObject):
 
     @LIBRARY.slot('resumeFolder')
     def resumeFolder(self, folder_id):
-        # 재생할 영상은 웹이 정하지 않는다. 페이지가 지금 조건으로 계산해 둔 그 폴더의 대상이다.
         if not any(resume['folder'] == folder_id for resume in self.page.folder_resumes):
             return encode({'error': '이 폴더에는 이어 볼 영상이 없습니다.'})
         if self.busy:

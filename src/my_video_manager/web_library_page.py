@@ -34,7 +34,6 @@ class WebLibraryPage(LibraryOperations, WebPageController):
         self.visible_ids = []
         # 격자에서 영상 앞에 놓이는 폴더 카드(고른 폴더의 하위 폴더).
         self.folder_cards = []
-        # 폴더마다 바로 이어 보거나 다음으로 볼 영상. 지금 조건으로 계산한 것이다.
         self.folder_resumes = []
         # 고른 것은 영상 하나(selected_id)이거나 폴더 카드 하나(selected_folder)다. 둘 다 없을 수는 있어도 둘 다 있지는 않다.
         self._selected_id = None
@@ -223,7 +222,6 @@ class WebLibraryPage(LibraryOperations, WebPageController):
         video_id = next((resume['video'] for resume in self.folder_resumes if resume['folder'] == folder_id), None)
         if video_id is None:
             raise ValueError('이 폴더에는 이어 볼 영상이 없습니다.')
-        # 폴더 카드에서 실행했으면 그 카드를 골라 둔다. 재생에서 돌아오면 그 카드가 골라져 있다.
         if any(card['id'] == folder_id for card in self.folder_cards):
             self.select_folder(folder_id)
         name = next(node['name'] for node in self.index.folders if node['id'] == folder_id)

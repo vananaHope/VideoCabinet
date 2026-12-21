@@ -322,7 +322,6 @@ def test_random_play_list_is_this_folder_only_while_folder_cards_show(nested):
 
 
 def watch(page, video_id, end):
-    """그 영상을 처음부터 end초(영상 길이 100초)까지 보고 목록을 다시 읽는다."""
     page.core.playback.start(video_id, 0)
     page.core.playback.report(end)
     page.core.playback.end()
@@ -333,15 +332,12 @@ def test_view_carries_the_folder_resume_of_every_folder_under_the_current_filter
     page, folders, videos = nested
     assert json.loads(page.bridge.snapshot())['folderResumes'] == []
     watch(page, videos['s1'], 40)
-    # 폴더 카드(season)와 폴더 패널의 행(감시 폴더, season)이 같은 목록에서 자기 폴더의 대상을 찾는다. extras에는 본 영상이 없다.
     resume = dict(kind='resume', video=videos['s1'], title='s1', resume_point=40, stopped_percent=40)
     expected = [dict(folder=folders['.'], **resume), dict(folder=folders['season'], **resume)]
     assert json.loads(page.bridge.snapshot())['folderResumes'] == expected
     assert json.loads(page.bridge.view(json.dumps({**page.options, 'folder': folders['.']})))['folderResumes'] == expected
     assert page.payload()['folderResumes'] == expected
-    # 필터가 바뀌면 그 응답에 새 범위의 대상이 온다.
     assert json.loads(page.bridge.view(json.dumps({**page.options, 'query': 'clip'})))['folderResumes'] == []
-    # 다 본 뒤에는 같은 폴더 범위의 다음 영상이다. season에 바로 든 영상을 다 봤으니 하위 폴더 extras의 clip이다.
     show(page, query='')
     watch(page, videos['s1'], 95)
     following = dict(kind='next', video=videos['clip'], title='clip', resume_point=None, stopped_percent=None)
@@ -356,19 +352,15 @@ def test_resume_folder_plays_the_target_in_that_folders_order_and_selects_its_ca
     show(page, folder=folders['.'])
     page.bridge.select(videos['keep'])
     assert json.loads(page.bridge.resumeFolder(folders['season'])) == {'ok': True}
-    # 재생은 응답 뒤에 시작하고, 그사이의 같은 요청은 받지 않는다.
     assert played == [] and 'error' in json.loads(page.bridge.resumeFolder(folders['season']))
     QApplication.processEvents()
-    # 대상 영상을 재생하고, 이전·다음 영상의 목록은 그 폴더(하위 폴더까지)의 지금 정렬 순서다. 누른 폴더 카드가 골라진다.
     assert played == [(videos['s1'], (videos['clip'], videos['s1']), 'season')]
     assert (page.selected_id, page.selected_folder) == (None, folders['season'])
-    # 폴더 패널의 행에서 실행한 폴더가 지금 폴더 카드가 아니면 고른 카드는 그대로다.
     show(page, folder=folders['season/extras'])
     assert json.loads(page.bridge.resumeFolder(folders['.'])) == {'ok': True}
     QApplication.processEvents()
     assert played[1] == (videos['s1'], (videos['clip'], videos['keep'], videos['s1']), page.index.folders[0]['name'])
     assert (page.selected_id, page.selected_folder) == (videos['clip'], None)
-    # 목록은 지금 필터를 따른다.
     tag = page.core.add_video_tag(videos['s1'], '보는 중')
     page.refresh()
     show(page, tags=[tag.id])
@@ -382,7 +374,6 @@ def test_resume_folder_refuses_folders_without_a_target(nested, monkeypatch, fol
     page, folders, videos = nested
     played = []
     monkeypatch.setattr(page.window, 'play_video', played.append)
-    # 직접 추가한 영상을 보다 말아도 직접 추가 묶음에는 대상이 없다.
     direct = next(video.id for video in page.core.videos() if video.id not in videos.values())
     watch(page, direct, 40)
     watch(page, videos['s1'], 40)

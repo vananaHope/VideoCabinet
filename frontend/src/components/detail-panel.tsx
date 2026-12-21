@@ -69,7 +69,6 @@ function translationSummary(details: DetailsData) {
   const reason = details.translation_skip_reason && skipReasons[details.translation_skip_reason]
   return `${details.subtitleLabel} 없음${reason ? ` · ${reason}` : ""}`
 }
-/** 고른 폴더 카드의 상세. 영상 수는 폴더 카드와 같은 수(하위 폴더까지, 필터가 걸려 있으면 맞는 영상만)다. 이어 볼 영상이 있으면 그 재생이 "들어가기" 옆에 있다. */
 function FolderDetail({ folder, resume, onEnter, onResume }: { folder: LibraryFolderCard; resume?: LibraryFolderResume; onEnter: (folder: string) => void; onResume: (folder: string) => void }) {
   return <>
     <h2 title={folder.name} className="line-clamp-2 shrink-0 text-body-strong wrap-anywhere">{folder.name}</h2>

@@ -2,7 +2,6 @@ import type { ComponentProps } from 'react'
 import { cva, type VariantProps } from 'class-variance-authority'
 
 const progressVariants = cva("w-full bg-background", {
-  // edge: 카드의 썸네일 자리 아래 가장자리에 붙는 가는 막대.
   variants: { variant: { default: "h-2 rounded-full border border-border", edge: "h-1" } },
   defaultVariants: { variant: "default" },
 })

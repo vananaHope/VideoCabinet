@@ -153,7 +153,6 @@ class ViewingStatus:
     resume_point: float | None = None
     stopped_percent: float | None = None
     last_viewed_at: datetime | None = None
-    # 틀어보기를 뺀 시청 가운데 가장 최근 것의 시각. 다 본 영상과 보다 만 영상에만 있다.
     last_counted_at: datetime | None = None
 
 

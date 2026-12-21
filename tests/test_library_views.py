@@ -578,9 +578,6 @@ def test_holding_folders_gives_one_folder_when_watched_folders_overlap(tree, tmp
 
 @pytest.fixture
 def shows(library, tmp_path):
-    """감시 폴더 root 아래 드라마/{1화, 2화, 10화}, 드라마/특별편/{특별 1, 특별 2}, 영화/{영화 1}. 영상 길이는 100초다.
-
-    파일 이름에는 번호가 없어 시리즈로 묶이지 않는다. 반환은 (core, 경로→폴더 ID, 제목→영상 ID)이고 감시 폴더의 경로는 '.'이다."""
     core = library
     root = tmp_path / 'root'
     files = {'드라마/a': '1화', '드라마/b': '2화', '드라마/c': '10화', '드라마/특별편/d': '특별 1', '드라마/특별편/e': '특별 2', '영화/f': '영화 1'}
@@ -603,7 +600,6 @@ def shows(library, tmp_path):
 
 
 def watch(core, video_id, end):
-    """1분 뒤에 그 영상을 처음부터 end초까지 본다. 길이가 100초라 5 미만은 틀어보기, 90 이상은 다 본 시청이다."""
     core.now[0] += timedelta(minutes=1)
     core.playback.start(video_id, 0)
     core.playback.report(end)
@@ -611,7 +607,6 @@ def watch(core, video_id, end):
 
 
 def resumes(core, **changes):
-    """폴더 ID → (종류, 영상 ID, 이어볼 위치)."""
     return {resume['folder']: (resume['kind'], resume['video'], resume['resume_point'])
             for resume in core.library_folder_resumes({**default_options(), **changes})}
 
@@ -621,17 +616,13 @@ def test_folder_resume_continues_the_latest_abandoned_video_and_ignores_glances(
     assert resumes(core) == {}
     watch(core, videos['1화'], 40)
     watch(core, videos['특별 1'], 30)
-    # 틀어보기는 최근 시청으로 치지 않는다. 1화를 더 늦게 틀어봤어도 가장 최근에 본 영상은 특별 1이다.
     watch(core, videos['1화'], 2)
-    # 틀어보기만 있는 영상은 대상이 아니다.
     watch(core, videos['영화 1'], 3)
     special = ('resume', videos['특별 1'], 30)
     assert resumes(core) == {folders['.']: special, folders['드라마']: special, folders['드라마/특별편']: special}
-    # 대상이 있는 폴더만 폴더 패널 순서로 담고, 보다 만 영상은 이어볼 위치와 그 %를 함께 준다.
     assert core.library_folder_resumes(default_options()) == [
         dict(folder=folders[name], kind='resume', video=videos['특별 1'], title='특별 1', resume_point=30, stopped_percent=30)
         for name in ('.', '드라마', '드라마/특별편')]
-    # 범위는 그 폴더와 하위 폴더다. 드라마에서 더 늦게 본 영상이 있어도 특별편의 대상은 그대로다.
     watch(core, videos['2화'], 50)
     second = ('resume', videos['2화'], 50)
     assert resumes(core) == {folders['.']: second, folders['드라마']: second, folders['드라마/특별편']: special}
@@ -641,16 +632,13 @@ def test_folder_next_is_the_next_unfinished_title_in_natural_order(shows):
     core, folders, videos = shows
     watch(core, videos['1화'], 95)
     watch(core, videos['2화'], 95)
-    # 가장 최근에 본 영상이 다 본 영상이면 그 영상이 바로 든 폴더에서 제목 자연 정렬로 다음 영상이다(2화 < 10화).
     following = ('next', videos['10화'], None)
     assert resumes(core) == {folders['.']: following, folders['드라마']: following}
     assert core.library_folder_resumes(default_options())[1] == dict(
         folder=folders['드라마'], kind='next', video=videos['10화'], title='10화', resume_point=None, stopped_percent=None)
-    # 뒤에 놓인 영상이 보다 만 영상이어도 아직 다 안 본 영상이라 다음 화다.
     watch(core, videos['10화'], 40)
     watch(core, videos['2화'], 95)
     assert resumes(core)[folders['드라마']] == following
-    # 이미 다 본 영상은 건너뛴다. 1화 뒤의 2화·10화를 다 봤으면 그 폴더는 끝까지 본 것이다.
     watch(core, videos['10화'], 95)
     watch(core, videos['1화'], 95)
     assert resumes(core)[folders['드라마']] == ('next', videos['특별 1'], None)
@@ -660,13 +648,11 @@ def test_folder_next_moves_on_to_the_following_subfolder_when_the_folder_is_fini
     core, folders, videos = shows
     for title in ('1화', '2화', '10화'):
         watch(core, videos[title], 95)
-    # 드라마에 바로 든 영상을 다 봤으면 폴더 패널 순서로 다음 폴더(특별편)의 첫 안 본 영상이다. 특별편 자체에는 본 영상이 없다.
     special = ('next', videos['특별 1'], None)
     assert resumes(core) == {folders['.']: special, folders['드라마']: special}
     watch(core, videos['특별 1'], 95)
     second = ('next', videos['특별 2'], None)
     assert resumes(core) == {folders['.']: second, folders['드라마']: second, folders['드라마/특별편']: second}
-    # 다음 폴더는 그 폴더 카드의 범위 안에서만 찾는다. 드라마 범위는 끝났고, 감시 폴더 범위에는 영화가 남았다.
     watch(core, videos['특별 2'], 95)
     assert resumes(core) == {folders['.']: ('next', videos['영화 1'], None)}
     watch(core, videos['영화 1'], 95)
@@ -675,11 +661,9 @@ def test_folder_next_moves_on_to_the_following_subfolder_when_the_folder_is_fini
 
 def test_folder_next_prefers_the_next_episode_of_the_series(shows):
     core, folders, videos = shows
-    # 시리즈 순서가 제목 순서와 다르다: 10화 → 1화 → 2화.
     core.create_series('드라마', (videos['10화'], videos['1화'], videos['2화']))
     watch(core, videos['10화'], 95)
     assert resumes(core)[folders['드라마']] == ('next', videos['1화'], None)
-    # 시리즈의 다음 볼 화가 그 폴더 범위 밖이면 폴더의 순서로 찾는다.
     core.create_series('섞임', (videos['특별 1'], videos['영화 1']))
     watch(core, videos['특별 1'], 95)
     assert resumes(core) == {folders['.']: ('next', videos['영화 1'], None), folders['드라마']: ('next', videos['특별 2'], None),
@@ -694,15 +678,12 @@ def test_folder_resume_scope_follows_filters_and_leaves_out_missing_and_excluded
     watch(core, videos['1화'], 40)
     watch(core, videos['2화'], 30)
     assert resumes(core)[drama] == ('resume', videos['2화'], 30)
-    # 필터에 맞는 영상만 범위다. 고른 폴더와 "하위 폴더 포함"은 폴더마다의 범위를 바꾸지 않는다.
     assert resumes(core, tags=[tag.id]) == {folders['.']: ('resume', videos['1화'], 40), drama: ('resume', videos['1화'], 40)}
     assert resumes(core, folder=folders['영화'], include_subfolders=True)[drama] == ('resume', videos['2화'], 30)
     assert resumes(core, query='10화') == resumes(core, missing=True) == {}
-    # 다음 화도 필터 범위 안에서 찾는다. 1화 다음의 2화가 필터에 맞지 않으면 10화다.
     watch(core, videos['1화'], 95)
     assert resumes(core)[drama] == ('next', videos['2화'], None)
     assert resumes(core, tags=[tag.id])[drama] == ('next', videos['10화'], None)
-    # 제외한 영상과 파일 없음 영상은 범위 밖이다.
     core.exclude_video(videos['2화'])
     assert resumes(core)[drama] == ('next', videos['10화'], None)
     (tmp_path / 'root' / '드라마' / 'c.mp4').unlink()
@@ -715,7 +696,6 @@ def test_folder_resume_scope_follows_filters_and_leaves_out_missing_and_excluded
 
 def test_only_folders_made_from_locations_have_a_folder_resume(shows):
     core, folders, videos = shows
-    # 감시 폴더 밖에서 직접 추가한 영상을 보다 말아도 직접 추가 묶음에는 대상이 없다.
     direct = next(video.id for video in core.videos() if video.id not in videos.values())
     watch(core, direct, 40)
     assert 'direct' in core.library_view_index().members and resumes(core) == {}
