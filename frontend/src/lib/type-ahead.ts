@@ -36,13 +36,25 @@ function singleSyllable(key: string): string | undefined {
   return undefined
 }
 
-function repeatedSyllable(key: string): string | undefined {
+/** 같은 것만 거듭 친 낱자열이면 그 하나. 낱자·영문·숫자는 한 번만 쳐도 되고, 한글 완성 음절은 두 번 이상 쳤을 때다. */
+function repeatedUnit(key: string): string | undefined {
+  const units = [...key]
+  if (units.every(unit => unit === units[0])) return units[0]
   for (let size = 2; size * 2 <= key.length; size++) {
     const unit = key.slice(0, size)
-    const syllable = key.length % size === 0 && key === unit.repeat(key.length / size) ? singleSyllable(unit) : undefined
-    if (syllable) return syllable
+    if (key.length % size === 0 && key === unit.repeat(key.length / size) && singleSyllable(unit)) return unit
   }
   return undefined
+}
+
+/**
+ * 같은 글자를 거듭 친 것이면(ㅇㅇ, aaa, 가가) 마지막 한 번을 치기 전의 글자. typedKey의 모양으로 준다.
+ * 처음 한 번이거나 거듭 친 것이 아니면 없다.
+ */
+export function beforeLastRepeat(typed: string): string | undefined {
+  const key = typedKey(typed.trimStart())
+  const unit = repeatedUnit(key)
+  return unit !== undefined && key.length > unit.length ? key.slice(unit.length) : undefined
 }
 
 /**
@@ -53,13 +65,11 @@ function repeatedSyllable(key: string): string | undefined {
  */
 export function findTyped(names: readonly string[], typed: string, current: number): number {
   const key = typedKey(typed.trimStart())
-  const units = [...key]
-  if (!units.length) return -1
-  const syllable = repeatedSyllable(key)
-  const repeated = syllable !== undefined || units.every(unit => unit === units[0])
-  const prefix = repeated ? units[0] : key
-  const matches = (name: string) => syllable ? name.normalize("NFC").startsWith(syllable) : typedKey(name).startsWith(prefix)
-  const start = repeated ? current + 1 : Math.max(0, current)
+  if (!key) return -1
+  const unit = repeatedUnit(key)
+  const syllable = unit === undefined ? undefined : singleSyllable(unit)
+  const matches = (name: string) => syllable ? name.normalize("NFC").startsWith(syllable) : typedKey(name).startsWith(unit ?? key)
+  const start = unit === undefined ? Math.max(0, current) : current + 1
   for (let step = 0; step < names.length; step++) {
     const index = (start + step) % names.length
     if (matches(names[index])) return index

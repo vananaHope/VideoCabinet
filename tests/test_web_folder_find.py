@@ -106,6 +106,20 @@ def test_different_syllables_and_repeats_longer_than_one_syllable_are_read_as_on
     """)
 
 
+def test_before_last_repeat_is_the_typed_text_one_repeat_shorter():
+    check_rendering(r"""
+      const {beforeLastRepeat} = load('@/lib/type-ahead');
+      assert.strictEqual(beforeLastRepeat('가가'), 'ㄱㅏ');
+      assert.strictEqual(beforeLastRepeat('가가가'), 'ㄱㅏㄱㅏ');
+      assert.strictEqual(beforeLastRepeat('ㄱㅏㄱㅏ'), 'ㄱㅏ');
+      assert.strictEqual(beforeLastRepeat('각각'), 'ㄱㅏㄱ');
+      assert.strictEqual(beforeLastRepeat('과과'), 'ㄱㅗㅏ');
+      assert.strictEqual(beforeLastRepeat('ㄱㄱㄱ'), 'ㄱㄱ');
+      assert.strictEqual(beforeLastRepeat('MM'), 'm');
+      for (const typed of ['', ' ', 'ㄱ', 'm', '가', '각', '가각', '가나', '가나가나', 'abab']) assert.strictEqual(beforeLastRepeat(typed), undefined, typed);
+    """)
+
+
 def test_expand_subtree_toggles_only_folders_that_have_children():
     check_rendering(r"""
       const {expandSubtree, isExpanded, ALL_VIDEOS} = load('@/lib/library-folders');

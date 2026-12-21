@@ -9,7 +9,7 @@ import { selectableItem } from "@/components/ui/selectable-item"
 import { folderPanelWidth, type LibraryFolder, type LibraryFolderAction, type LibraryFolderResume } from "@/bridge-types"
 import { menuKeyRow, type KeyGuideRow } from "@/lib/key-guide"
 import { ALL_VIDEOS, expandSubtree, folderTrail, isExpanded } from "@/lib/library-folders"
-import { findTyped, typedKey } from "@/lib/type-ahead"
+import { beforeLastRepeat, findTyped, typedKey } from "@/lib/type-ahead"
 
 // 아래 keyDown과 같은 키. 키 안내 '지금 화면'에 보인다.
 export const folderKeyRows: readonly KeyGuideRow[] = [
@@ -146,11 +146,13 @@ export function LibraryFolders({ folders, total, selected, toggledIds, width, sc
   // 한글 입력기는 마지막 글자를 다음 키가 올 때까지 조합 중으로 쥐고 있다. 조합 중에 입력란을 비우면 입력기가 쥔 글자와 어긋나므로,
   // 그때는 지금까지 친 길이(skip)만 적어 두고 그 뒤에 친 것만 읽는다. 입력란은 조합이 끝난 뒤에 비운다.
   const find = useRef<HTMLInputElement>(null)
-  const typed = useRef({ key: "", skip: 0, timer: 0, composing: false, settling: false })
+  // chosen은 이번에 치는 동안 글자마다 고른 폴더이고 last는 그 마지막이다. 친 글자를 잊을 때 함께 잊는다.
+  const typed = useRef({ key: "", skip: 0, timer: 0, composing: false, settling: false, chosen: new Map<string, string>(), last: undefined as string | undefined })
   function forgetTyped() {
     const state = typed.current, input = find.current
     window.clearTimeout(state.timer)
     state.key = ""
+    state.chosen.clear()
     if (!input) return
     if (state.composing) state.skip = typedKey(input.value).length
     else { state.skip = 0; input.value = "" }
@@ -181,8 +183,15 @@ export function LibraryFolders({ folders, total, selected, toggledIds, width, sc
     state.key = key
     forgetTypedLater()
     if (!grew) return
-    const index = findTyped(visible.map(node => node.name), key, visible.findIndex(node => node.id === selected))
-    if (index >= 0 && visible[index].id !== selected) choose(visible[index].id, "keys")
+    // 같은 음절을 거듭 칠 때는 다음 음절을 치는 도중의 조합 글자("가가"가 되기 전의 "각")가 그 글자로 시작하는 폴더로 옮겨 놓았을 수 있다.
+    // 그래서 지금 폴더가 아니라 한 번 덜 쳤을 때 고른 폴더 다음부터 돈다. 그사이 다른 조작으로 폴더가 바뀌었으면 지금 폴더부터다.
+    if (state.last !== selected) state.chosen.clear()
+    const earlier = beforeLastRepeat(key)
+    const from = (earlier === undefined ? undefined : state.chosen.get(earlier)) ?? selected
+    const index = findTyped(visible.map(node => node.name), key, visible.findIndex(node => node.id === from))
+    state.last = index >= 0 ? visible[index].id : selected
+    state.chosen.set(key, state.last)
+    if (state.last !== selected) choose(state.last, "keys")
   }
   // 초점 윤곽선은 키로 들어왔거나 키를 누른 뒤에만 보인다(입력란은 눌러서 초점을 받아도 :focus-visible이라 직접 가린다).
   // 초점이 들어올 때 마지막 조작이 키였는지는 패널 밖의 조작(Tab으로 들어옴, 메뉴에서 눌러 고름)까지 알아야 해서 문서에서 듣는다.
