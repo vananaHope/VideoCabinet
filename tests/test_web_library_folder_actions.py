@@ -15,11 +15,12 @@ from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 
 from qt_wait import wait_for
-from test_web_library_folder_cards import ACTIVE, pick, record_plays, return_to_list, videos_in, watch
+from test_web_library_folder_cards import ACTIVE, pick, record_plays, return_to_list, videos_in
 from test_web_library_folders import (SELECTED_FOLDER, click_folder, crumbs, folder_id, library, open_window, root_name, shown_count,  # noqa: F401
                                       tree, wait_folder)
 from test_web_library_loading import click, js
 from test_web_library_place import box, place, press, view
+from watching import watch
 
 FOLDER_ITEMS = ['Windows 탐색기에서 열기', '위치 복사', '이 폴더 다시 검사']
 EXPAND_ITEMS = ['하위 폴더 모두 펴기', '하위 폴더 모두 접기']

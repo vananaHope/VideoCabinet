@@ -14,6 +14,7 @@ from PySide6.QtTest import QTest
 
 from qt_wait import wait_for
 from test_library_return_ui import Player
+from watching import watch
 from test_web_library_data import Media
 from test_web_library_loading import click, js
 from test_web_library_place import box, near, place, view
@@ -416,12 +417,6 @@ def test_back_selects_the_first_card_when_the_recorded_card_left_the_folder(open
 def videos_in(core, *parts):
     folder = core.watched.joinpath(*parts)
     return [video.id for video in sorted(core.videos(), key=lambda video: video.title) if video.locations[0].path.parent == folder]
-
-
-def watch(core, video_id, end):
-    core.playback.start(video_id, 0)
-    core.playback.report(end)
-    core.playback.end()
 
 
 def resumes(window):

@@ -11,6 +11,7 @@ from my_video_manager.core import AppCore, Command, CommandType
 from my_video_manager.library_views import (FILTER_DEFAULTS, FOLDER_PANEL_WIDTH, default_options, filter_chips, folder_trail,
                                             nearest_folder, normalize_options)
 from test_library_details import Media, Transcriber, Translator
+from watching import watch
 
 
 @pytest.fixture
@@ -599,11 +600,9 @@ def shows(library, tmp_path):
     return core, folders, videos
 
 
-def watch(core, video_id, end):
+def watch_a_minute_later(core, video_id, end):
     core.now[0] += timedelta(minutes=1)
-    core.playback.start(video_id, 0)
-    core.playback.report(end)
-    core.playback.end()
+    watch(core, video_id, end)
 
 
 def resumes(core, **changes):
@@ -614,58 +613,58 @@ def resumes(core, **changes):
 def test_folder_resume_continues_the_latest_abandoned_video_and_ignores_glances(shows):
     core, folders, videos = shows
     assert resumes(core) == {}
-    watch(core, videos['1화'], 40)
-    watch(core, videos['특별 1'], 30)
-    watch(core, videos['1화'], 2)
-    watch(core, videos['영화 1'], 3)
+    watch_a_minute_later(core, videos['1화'], 40)
+    watch_a_minute_later(core, videos['특별 1'], 30)
+    watch_a_minute_later(core, videos['1화'], 2)
+    watch_a_minute_later(core, videos['영화 1'], 3)
     special = ('resume', videos['특별 1'], 30)
     assert resumes(core) == {folders['.']: special, folders['드라마']: special, folders['드라마/특별편']: special}
     assert core.library_folder_resumes(default_options()) == [
         dict(folder=folders[name], kind='resume', video=videos['특별 1'], title='특별 1', resume_point=30, stopped_percent=30)
         for name in ('.', '드라마', '드라마/특별편')]
-    watch(core, videos['2화'], 50)
+    watch_a_minute_later(core, videos['2화'], 50)
     second = ('resume', videos['2화'], 50)
     assert resumes(core) == {folders['.']: second, folders['드라마']: second, folders['드라마/특별편']: special}
 
 
 def test_folder_next_is_the_next_unfinished_title_in_natural_order(shows):
     core, folders, videos = shows
-    watch(core, videos['1화'], 95)
-    watch(core, videos['2화'], 95)
+    watch_a_minute_later(core, videos['1화'], 95)
+    watch_a_minute_later(core, videos['2화'], 95)
     following = ('next', videos['10화'], None)
     assert resumes(core) == {folders['.']: following, folders['드라마']: following}
     assert core.library_folder_resumes(default_options())[1] == dict(
         folder=folders['드라마'], kind='next', video=videos['10화'], title='10화', resume_point=None, stopped_percent=None)
-    watch(core, videos['10화'], 40)
-    watch(core, videos['2화'], 95)
+    watch_a_minute_later(core, videos['10화'], 40)
+    watch_a_minute_later(core, videos['2화'], 95)
     assert resumes(core)[folders['드라마']] == following
-    watch(core, videos['10화'], 95)
-    watch(core, videos['1화'], 95)
+    watch_a_minute_later(core, videos['10화'], 95)
+    watch_a_minute_later(core, videos['1화'], 95)
     assert resumes(core)[folders['드라마']] == ('next', videos['특별 1'], None)
 
 
 def test_folder_next_moves_on_to_the_following_subfolder_when_the_folder_is_finished(shows):
     core, folders, videos = shows
     for title in ('1화', '2화', '10화'):
-        watch(core, videos[title], 95)
+        watch_a_minute_later(core, videos[title], 95)
     special = ('next', videos['특별 1'], None)
     assert resumes(core) == {folders['.']: special, folders['드라마']: special}
-    watch(core, videos['특별 1'], 95)
+    watch_a_minute_later(core, videos['특별 1'], 95)
     second = ('next', videos['특별 2'], None)
     assert resumes(core) == {folders['.']: second, folders['드라마']: second, folders['드라마/특별편']: second}
-    watch(core, videos['특별 2'], 95)
+    watch_a_minute_later(core, videos['특별 2'], 95)
     assert resumes(core) == {folders['.']: ('next', videos['영화 1'], None)}
-    watch(core, videos['영화 1'], 95)
+    watch_a_minute_later(core, videos['영화 1'], 95)
     assert resumes(core) == {}
 
 
 def test_folder_next_prefers_the_next_episode_of_the_series(shows):
     core, folders, videos = shows
     core.create_series('드라마', (videos['10화'], videos['1화'], videos['2화']))
-    watch(core, videos['10화'], 95)
+    watch_a_minute_later(core, videos['10화'], 95)
     assert resumes(core)[folders['드라마']] == ('next', videos['1화'], None)
     core.create_series('섞임', (videos['특별 1'], videos['영화 1']))
-    watch(core, videos['특별 1'], 95)
+    watch_a_minute_later(core, videos['특별 1'], 95)
     assert resumes(core) == {folders['.']: ('next', videos['영화 1'], None), folders['드라마']: ('next', videos['특별 2'], None),
                              folders['드라마/특별편']: ('next', videos['특별 2'], None)}
 
@@ -675,13 +674,13 @@ def test_folder_resume_scope_follows_filters_and_leaves_out_missing_and_excluded
     drama = folders['드라마']
     tag = core.add_video_tag(videos['1화'], '보는 중')
     core.add_video_tag(videos['10화'], '보는 중')
-    watch(core, videos['1화'], 40)
-    watch(core, videos['2화'], 30)
+    watch_a_minute_later(core, videos['1화'], 40)
+    watch_a_minute_later(core, videos['2화'], 30)
     assert resumes(core)[drama] == ('resume', videos['2화'], 30)
     assert resumes(core, tags=[tag.id]) == {folders['.']: ('resume', videos['1화'], 40), drama: ('resume', videos['1화'], 40)}
     assert resumes(core, folder=folders['영화'], include_subfolders=True)[drama] == ('resume', videos['2화'], 30)
     assert resumes(core, query='10화') == resumes(core, missing=True) == {}
-    watch(core, videos['1화'], 95)
+    watch_a_minute_later(core, videos['1화'], 95)
     assert resumes(core)[drama] == ('next', videos['2화'], None)
     assert resumes(core, tags=[tag.id])[drama] == ('next', videos['10화'], None)
     core.exclude_video(videos['2화'])
@@ -697,7 +696,7 @@ def test_folder_resume_scope_follows_filters_and_leaves_out_missing_and_excluded
 def test_only_folders_made_from_locations_have_a_folder_resume(shows):
     core, folders, videos = shows
     direct = next(video.id for video in core.videos() if video.id not in videos.values())
-    watch(core, direct, 40)
+    watch_a_minute_later(core, direct, 40)
     assert 'direct' in core.library_view_index().members and resumes(core) == {}
-    watch(core, videos['영화 1'], 40)
+    watch_a_minute_later(core, videos['영화 1'], 40)
     assert set(resumes(core)) == {folders['.'], folders['영화']}

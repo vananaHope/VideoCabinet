@@ -11,6 +11,7 @@ from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 
 from test_web_library_data import core
+from watching import watch
 from my_video_manager.ui import MainWindow
 
 
@@ -321,17 +322,15 @@ def test_random_play_list_is_this_folder_only_while_folder_cards_show(nested):
         assert page.random_play_list() == (tuple(page.visible_ids), '현재 결과')
 
 
-def watch(page, video_id, end):
-    page.core.playback.start(video_id, 0)
-    page.core.playback.report(end)
-    page.core.playback.end()
+def watch_and_refresh(page, video_id, end):
+    watch(page.core, video_id, end)
     page.refresh()
 
 
 def test_view_carries_the_folder_resume_of_every_folder_under_the_current_filter(nested):
     page, folders, videos = nested
     assert json.loads(page.bridge.snapshot())['folderResumes'] == []
-    watch(page, videos['s1'], 40)
+    watch_and_refresh(page, videos['s1'], 40)
     resume = dict(kind='resume', video=videos['s1'], title='s1', resume_point=40, stopped_percent=40)
     expected = [dict(folder=folders['.'], **resume), dict(folder=folders['season'], **resume)]
     assert json.loads(page.bridge.snapshot())['folderResumes'] == expected
@@ -339,7 +338,7 @@ def test_view_carries_the_folder_resume_of_every_folder_under_the_current_filter
     assert page.payload()['folderResumes'] == expected
     assert json.loads(page.bridge.view(json.dumps({**page.options, 'query': 'clip'})))['folderResumes'] == []
     show(page, query='')
-    watch(page, videos['s1'], 95)
+    watch_and_refresh(page, videos['s1'], 95)
     following = dict(kind='next', video=videos['clip'], title='clip', resume_point=None, stopped_percent=None)
     assert page.payload()['folderResumes'] == [dict(folder=folders['.'], **following), dict(folder=folders['season'], **following)]
 
@@ -348,7 +347,7 @@ def test_resume_folder_plays_the_target_in_that_folders_order_and_selects_its_ca
     page, folders, videos = nested
     played = []
     monkeypatch.setattr(page.window, 'play_video', lambda video_id: played.append((video_id, page.window.playback_list, page.window.playback_list_name)))
-    watch(page, videos['s1'], 40)
+    watch_and_refresh(page, videos['s1'], 40)
     show(page, folder=folders['.'])
     page.bridge.select(videos['keep'])
     assert json.loads(page.bridge.resumeFolder(folders['season'])) == {'selectedFolder': folders['season']}
@@ -375,8 +374,8 @@ def test_resume_folder_refuses_folders_without_a_target(nested, monkeypatch, fol
     played = []
     monkeypatch.setattr(page.window, 'play_video', played.append)
     direct = next(video.id for video in page.core.videos() if video.id not in videos.values())
-    watch(page, direct, 40)
-    watch(page, videos['s1'], 40)
+    watch_and_refresh(page, direct, 40)
+    watch_and_refresh(page, videos['s1'], 40)
     assert 'direct' in page.index.members
     assert 'error' in json.loads(page.bridge.resumeFolder(folders.get(folder, folder)))
     QApplication.processEvents()
