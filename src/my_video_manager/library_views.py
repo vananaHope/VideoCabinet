@@ -266,6 +266,8 @@ class LibraryViewIndex:
     # 폴더마다 그 폴더에 바로 든 영상(위치의 바로 위 폴더). members는 하위 폴더까지 합친 묶음이다.
     # 위치로 만든 폴더가 아닌 묶음(직접 추가·파일 없음)은 든 영상 전부가 바로 든 영상이다.
     direct: dict[str, set[int]] = field(default_factory=dict)
+    # 폴더마다 바로 든 영상을 제목의 자연 정렬(숫자를 수로 읽음)로 늘어놓은 것. 처음 물을 때 만들어 이 색인이 사는 동안 둔다.
+    natural_order: dict[str, list[int]] = field(default_factory=dict, init=False, repr=False, compare=False)
 
     def shows_folder_cards(self, options) -> bool:
         """고른 폴더의 하위 폴더를 폴더 카드로 보이는 보기인가. 영상 전체와 직접 추가·파일 없음에는 폴더 카드가 없고,
@@ -393,6 +395,14 @@ class LibraryViewIndex:
         matches, _ = self._filter(normalize_options(options), now)
         statuses = self.snapshot.statuses
         videos = {video.id: video for video in self.snapshot.videos}
+        fits = {}
+
+        def fitting(video_id):
+            # 같은 영상을 그 영상이 든 폴더와 위쪽 폴더마다 다시 묻는다. 조건 판정은 영상마다 한 번만 한다.
+            if video_id not in fits:
+                fits[video_id] = matches(videos[video_id])
+            return fits[video_id]
+
         positions = {node['id']: position for position, node in enumerate(self.folders)}
         holders = {}
         for node in self.folders:
@@ -404,7 +414,7 @@ class LibraryViewIndex:
         watched = sorted((video_id for video_id in holders if statuses[video_id].last_counted_at is not None),
                          key=lambda video_id: (statuses[video_id].last_counted_at, video_id), reverse=True)
         for video_id in watched:
-            if matches(videos[video_id]):
+            if fitting(video_id):
                 for node in holders[video_id]:
                     while node['id'] not in latest:
                         latest[node['id']] = video_id
@@ -412,18 +422,17 @@ class LibraryViewIndex:
                             break
                         node = self.folders[positions[node['parent']]]
         series = {video_id: group for group in self.snapshot.series for video_id in group.video_ids}
-        ordered = {}
 
         def titles_in(folder_id):
-            if folder_id not in ordered:
-                ordered[folder_id] = sorted(self.direct.get(folder_id, ()), key=lambda video_id: (natural_title_key(self.titles[video_id]), video_id))
-            return ordered[folder_id]
+            if folder_id not in self.natural_order:
+                self.natural_order[folder_id] = sorted(self.direct.get(folder_id, ()), key=lambda video_id: (natural_title_key(self.titles[video_id]), video_id))
+            return self.natural_order[folder_id]
 
         def following(folder, finished_id):
             """다 본 영상 다음에 볼 영상. 시리즈의 다음 볼 화가 먼저이고, 그다음은 그 영상이 바로 든 폴더의 제목 자연 정렬에서 뒤의 영상,
             그다음은 폴더 패널 순서로 뒤에 놓인 하위 폴더의 영상이다. 그 폴더 범위의 아직 다 안 본 영상만 고른다."""
             def unfinished(video_id):
-                return video_id in self.members[folder['id']] and not statuses[video_id].finished and matches(videos[video_id])
+                return video_id in self.members[folder['id']] and not statuses[video_id].finished and fitting(video_id)
 
             if finished_id in series:
                 episode = next_episode(series[finished_id].video_ids, statuses)
