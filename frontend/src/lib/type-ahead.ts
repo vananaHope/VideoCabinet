@@ -26,7 +26,7 @@ export function typedKey(text: string): string {
   return key
 }
 
-function syllableOf(key: string): string | undefined {
+function singleSyllable(key: string): string | undefined {
   const initial = INITIALS.indexOf(key[0])
   if (initial < 0) return undefined
   for (const [medial, vowels] of MEDIALS.entries()) {
@@ -39,7 +39,7 @@ function syllableOf(key: string): string | undefined {
 function repeatedSyllable(key: string): string | undefined {
   for (let size = 2; size * 2 <= key.length; size++) {
     const unit = key.slice(0, size)
-    const syllable = key.length % size === 0 && key === unit.repeat(key.length / size) ? syllableOf(unit) : undefined
+    const syllable = key.length % size === 0 && key === unit.repeat(key.length / size) ? singleSyllable(unit) : undefined
     if (syllable) return syllable
   }
   return undefined
