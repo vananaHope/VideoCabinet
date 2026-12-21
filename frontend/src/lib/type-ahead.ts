@@ -26,20 +26,45 @@ export function typedKey(text: string): string {
   return key
 }
 
+/** 낱자열이 한글 완성 음절 하나를 친 것이면 그 음절. */
+function syllableOf(key: string): string | undefined {
+  const initial = INITIALS.indexOf(key[0])
+  if (initial < 0) return undefined
+  for (const [medial, vowels] of MEDIALS.entries()) {
+    const final = key.startsWith(vowels, 1) ? FINALS.indexOf(key.slice(1 + vowels.length)) : -1
+    if (final >= 0) return String.fromCharCode(SYLLABLES + initial * 588 + medial * 28 + final)
+  }
+  return undefined
+}
+
+/** 낱자열이 같은 한글 완성 음절을 두 번 이상 친 것이면 그 음절. */
+function repeatedSyllable(key: string): string | undefined {
+  for (let size = 2; size * 2 <= key.length; size++) {
+    const unit = key.slice(0, size)
+    const syllable = key.length % size === 0 && key === unit.repeat(key.length / size) ? syllableOf(unit) : undefined
+    if (syllable) return syllable
+  }
+  return undefined
+}
+
 /**
  * 친 글자에 맞는 항목의 순번. 없으면 -1이다. current는 지금 고른 항목의 순번이다.
- * 같은 글자만 거듭 쳤으면(ㅇ, ㅇㅇ, aaa) 그 글자로 시작하는 항목을 지금 것 다음부터 돌아가며 고른다.
+ * 같은 글자만 거듭 쳤으면(ㅇ, ㅇㅇ, aaa, 가가) 그 글자로 시작하는 항목을 지금 것 다음부터 돌아가며 고른다.
+ * 한글 음절은 두 번째부터 거듭 친 것이다. 하나만 친 음절은 조합 중일 수 있어("간"을 치는 도중의 "가") 낱자로 견준다.
  * 그 밖에는 지금 항목부터 찾아, 이미 맞는 항목이면 거기에 머문다.
  */
 export function findTyped(names: readonly string[], typed: string, current: number): number {
-  const key = [...typedKey(typed.trimStart())]
-  if (!key.length) return -1
-  const repeated = key.every(unit => unit === key[0])
-  const prefix = repeated ? key[0] : key.join("")
+  const key = typedKey(typed.trimStart())
+  const units = [...key]
+  if (!units.length) return -1
+  const syllable = repeatedSyllable(key)
+  const repeated = syllable !== undefined || units.every(unit => unit === units[0])
+  const prefix = repeated ? units[0] : key
+  const matches = (name: string) => syllable ? name.normalize("NFC").startsWith(syllable) : typedKey(name).startsWith(prefix)
   const start = repeated ? current + 1 : Math.max(0, current)
   for (let step = 0; step < names.length; step++) {
     const index = (start + step) % names.length
-    if (typedKey(names[index]).startsWith(prefix)) return index
+    if (matches(names[index])) return index
   }
   return -1
 }
