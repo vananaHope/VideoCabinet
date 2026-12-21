@@ -14,11 +14,12 @@ export const cardVariants = cva("group flex h-full min-w-0 flex-col overflow-hid
   defaultVariants: { variant: "default" },
 })
 
-export function duration(seconds: number) {
+/** 길이나 위치를 M:SS(1시간부터 H:MM:SS)로 적는다. padMinutes면 1시간 미만도 분을 두 자리(MM:SS)로 적는다. */
+export function duration(seconds: number, { padMinutes = false } = {}) {
   const value = Math.floor(seconds)
   const h = Math.floor(value / 3600)
   const m = Math.floor(value / 60) % 60
-  return `${h ? `${h}:${String(m).padStart(2, "0")}` : m}:${String(value % 60).padStart(2, "0")}`
+  return `${h ? `${h}:` : ""}${h || padMinutes ? String(m).padStart(2, "0") : m}:${String(value % 60).padStart(2, "0")}`
 }
 export function viewing(video: VideoData) {
   return video.missing ? "파일 없음" : video.finished ? "다 봄" : video.abandoned ? `보다 만 ${Math.round(video.stoppedPercent ?? 0)}%` : "아직 안 봄"

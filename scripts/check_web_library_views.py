@@ -237,10 +237,10 @@ def check_folder_toggle():
 def check_folder_resumes():
     videos = {int(video.title[3:7]): video for video in core.videos() if video.title.startswith('영상 ') and video.title[3:7].isdigit()}
 
-    watched_until = {'long_title': (0, 40), 'finished': (1, 100), 'nearly_finished': (3, 91), 'barely_started': (5, 6), 'resume_point_over_an_hour': (4967, 4000)}
+    watched_until = {'long_title': (0, 40), 'finished': (1, 100), 'nearly_finished': (3, 91), 'barely_started': (5, 6)}
     next_after_finished = 41
-    needs_many_videos = {'resume_point_over_an_hour'}
-    required = {number for case, (number, _) in watched_until.items() if case not in needs_many_videos} | {next_after_finished}
+    resume_points_among_many_videos = {'09:59': (569, 599), '10:00': (571, 600), '59:59': (3933, 3599), '1:00:00': (3935, 3600), '1:06:40': (4967, 4000)}
+    required = {number for number, _ in watched_until.values()} | {next_after_finished}
     if not required <= videos.keys():
         metrics['checks'].append(f'폴더 이어보기: 영상이 {max(required) + 1}개보다 적어 건너뜀')
         return
@@ -254,7 +254,7 @@ def check_folder_resumes():
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(b'video')
 
-    for number, end in watched_until.values():
+    for number, end in (*watched_until.values(), *resume_points_among_many_videos.values()):
         if number in videos:
             keep_location_through_playback(videos[number])
             core.playback.start(videos[number].id, 0)
@@ -264,7 +264,7 @@ def check_folder_resumes():
     parent = next(n for n in page.index.folders if not n['parent'] and n['kind'] == 'folder')
     cards = """JSON.stringify(Object.fromEntries([...document.querySelectorAll('#library-grid [role=gridcell][data-folder]')].map(e => { const line = e.lastElementChild.lastElementChild, title = line.querySelector('.truncate'), card = e.getBoundingClientRect()
       return [e.querySelector('.text-body-strong').innerText, { button: e.querySelector('button')?.innerText.trim() ?? null, progress: e.querySelector('[role=progressbar]')?.getAttribute('aria-valuenow') ?? null,
-        line: line.innerText.replace(/\\s+/g, ' ').trim(), clipped: title.scrollWidth > title.clientWidth, inside: [...line.children].every(c => c.getBoundingClientRect().right <= card.right + 0.5),
+        line: line.innerText.replace(/\\s+/g, ' ').trim(), tip: line.title, clipped: title.scrollWidth > title.clientWidth, inside: [...line.children].every(c => c.getBoundingClientRect().right <= card.right + 0.5),
         nested: e.closest('button') !== null || e.tagName === 'BUTTON', info: Math.round(e.lastElementChild.getBoundingClientRect().height), height: Math.round(card.height) }] })))"""
     video_info = "(() => { const e = document.querySelector('#library-grid [role=gridcell]:not([data-folder])'); return JSON.stringify([Math.round(e.getBoundingClientRect().height), Math.round(e.querySelector('.h-card-info').getBoundingClientRect().height)]) })()"
     heights = {}
@@ -282,13 +282,15 @@ def check_folder_resumes():
         if size != 'small':
             continue
         long_name = next(name for name in shown if name.startswith('긴 하위 폴더'))
-        assert shown[long_name]['button'] == '이어보기' and shown[long_name]['clipped'] and shown[long_name]['line'].endswith(' · 0:40'), shown[long_name]
+        assert shown[long_name]['button'] == '이어보기' and shown[long_name]['clipped'] and shown[long_name]['line'].endswith(' · 00:40'), shown[long_name]
         assert shown['분류 01'] == {**shown['분류 01'], 'button': '다음 화', 'progress': None, 'line': '다음 화 · 영상 0041 라이브러리 검증'}, shown['분류 01']
         assert shown['분류 02']['button'] is None and shown['분류 02']['progress'] is None and shown['분류 02']['line'].startswith('최근 추가 '), shown['분류 02']
-        assert shown['분류 03']['button'] == '이어보기' and 88 < float(shown['분류 03']['progress']) < 89 and shown['분류 03']['line'] == '이어보기 · 영상 0003 라이브러리 검증 · 1:31', shown['분류 03']
-        assert 5 < float(shown['분류 05']['progress']) < 6 and shown['분류 05']['line'].endswith(' · 0:06'), shown['분류 05']
-        if watched_until['resume_point_over_an_hour'][0] in videos:
-            assert shown['분류 07']['line'] == '이어보기 · 영상 4967 라이브러리 검증 · 1:06:40', shown['분류 07']
+        assert shown['분류 03']['button'] == '이어보기' and 88 < float(shown['분류 03']['progress']) < 89 and shown['분류 03']['line'] == shown['분류 03']['tip'] == '이어보기 · 영상 0003 라이브러리 검증 · 01:31', shown['분류 03']
+        assert 5 < float(shown['분류 05']['progress']) < 6 and shown['분류 05']['line'].endswith(' · 00:06'), shown['분류 05']
+        for point, (number, _) in resume_points_among_many_videos.items():
+            if number in videos:
+                card = shown[f'분류 {number % 40:02d}']
+                assert card['line'] == f'이어보기 · 영상 {number:04d} 라이브러리 검증 · {point}', card
         buttons = "JSON.stringify([...document.querySelectorAll('[aria-label=\"폴더 작업\"] button')].map(e => e.innerText.trim()))"
         assert json.loads(js(buttons)) == ['들어가기', '이어보기'], js(buttons)
         js("document.getElementById('library-grid').focus()")
@@ -331,7 +333,7 @@ def check_folder_resumes():
         samples.append((perf_counter() - started) * 1000)
     metrics['folder_resumes_ms'] = {'median': round(median(samples), 3), 'max': round(max(samples), 3), 'folders': len(index.folders), 'targets': len(found)}
     metrics['folder_resume_heights'] = heights
-    metrics['checks'].append('폴더 이어보기: 카드 세 상태·넷째 줄(긴 제목 말줄임, 1시간 이상 표기)·정보 칸 높이=영상 카드(작게·보통·크게)·상세 패널 단추·Tab 순서·카드 메뉴와 행 메뉴 맨 위 항목')
+    metrics['checks'].append('폴더 이어보기: 카드 세 상태·넷째 줄(긴 제목 말줄임, 이어볼 위치 MM:SS와 10분·1시간 경계)·정보 칸 높이=영상 카드(작게·보통·크게)·상세 패널 단추·Tab 순서·카드 메뉴와 행 메뉴 맨 위 항목')
 
 
 try:

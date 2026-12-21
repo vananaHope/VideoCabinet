@@ -441,7 +441,7 @@ def test_folder_card_offers_resume_or_next_only_when_the_folder_has_a_target(ope
     window = open_window(folder=anime)
     page = window.library_page
     wait_cards(window, 2, 2)
-    assert resumes(window) == [['이어보기', '40', '이어보기 · clip 003 · 0:40'], ['다음 화', None, '다음 화 · clip 007']]
+    assert resumes(window) == [['이어보기', '40', '이어보기 · clip 003 · 00:40'], ['다음 화', None, '다음 화 · clip 007']]
     def sizes(selector):
         return [(rect['width'], rect['height']) for rect in (box(window, selector), box(window, f'{selector} > :last-child'))]
 
@@ -473,7 +473,7 @@ def test_resume_button_plays_the_target_in_the_folders_order_and_returns_to_that
     page, core = window.library_page, window.core
     wait_cards(window, 2, 2)
     assert page.selected_folder == two
-    assert resumes(window) == [['다음 화', None, '다음 화 · clip 004'], ['이어보기', '40', '이어보기 · clip 007 · 0:40']]
+    assert resumes(window) == [['다음 화', None, '다음 화 · clip 004'], ['이어보기', '40', '이어보기 · clip 007 · 00:40']]
     click(window, '#folder-card-1 button')
     wait_for(lambda: core.playback.session is not None)
     assert started == [('clip 007', 37)] and core.playback.session.video_id == second
@@ -488,7 +488,7 @@ def test_resume_button_plays_the_target_in_the_folders_order_and_returns_to_that
 
     core.playback.report(60)
     return_to_list(window)
-    wait_for(lambda: resumes(window)[1] == ['이어보기', '60', '이어보기 · clip 007 · 1:00'])
+    wait_for(lambda: resumes(window)[1] == ['이어보기', '60', '이어보기 · clip 007 · 01:00'])
     wait_for(lambda: js(window, ACTIVE) == 'folder-card-1')
     assert (page.options['folder'], page.selected_folder, page.selected_id) == (anime, ten, None)
     assert json.loads(js(window, FOLDER_BUTTONS)) == ['들어가기', '이어보기']

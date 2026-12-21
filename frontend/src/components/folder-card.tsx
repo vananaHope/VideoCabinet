@@ -21,6 +21,7 @@ type Props = Omit<ComponentProps<"div">, "className"> & VariantProps<typeof card
  */
 export function FolderCard({ folder, resume, onResume, variant, ...props }: Props) {
   const label = resume && folderResumeLabel(resume)
+  const resumePoint = resume && resume.resume_point !== null ? duration(resume.resume_point, { padMinutes: true }) : null
   const keepFromCard = (event: MouseEvent) => event.stopPropagation()
   const resumeOncePerDoubleClick = (event: MouseEvent) => {
     keepFromCard(event)
@@ -44,11 +45,11 @@ export function FolderCard({ folder, resume, onResume, variant, ...props }: Prop
       </span>
       <span className="flex h-badge min-w-0 items-center text-label text-muted-foreground tabular-nums">영상 {folder.count}개</span>
       <span className="flex h-line-label min-w-0 items-center text-label text-muted-foreground tabular-nums">{folder.folders ? `하위 폴더 ${folder.folders}개` : "하위 폴더 없음"}</span>
-      {resume ? <span data-slot="folder-resume" title={[label, resume.title, ...resume.resume_point !== null ? [duration(resume.resume_point)] : []].join(" · ")}
+      {resume ? <span data-slot="folder-resume" title={[label, resume.title, ...resumePoint !== null ? [resumePoint] : []].join(" · ")}
         className="flex h-badge min-w-0 items-center gap-1 text-label text-muted-foreground tabular-nums">
         <span className="shrink-0">{label}</span><span aria-hidden="true">·</span>
         <span className="min-w-0 truncate">{resume.title}</span>
-        {resume.resume_point !== null && <><span aria-hidden="true">·</span><span className="shrink-0">{duration(resume.resume_point)}</span></>}
+        {resumePoint !== null && <><span aria-hidden="true">·</span><span className="shrink-0">{resumePoint}</span></>}
       </span>
         : <span className="flex h-badge min-w-0 items-center text-label text-muted-foreground tabular-nums"><span className="truncate">최근 추가 {folder.added ? formatDate(folder.added) : "알 수 없음"}</span></span>}
     </div>
