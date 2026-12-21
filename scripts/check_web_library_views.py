@@ -227,10 +227,13 @@ def check_folder_toggle():
 
 
 def check_folder_resumes():
-    """폴더에서 바로 이어보기(#133). 폴더 카드의 세 상태(이어보기+진행률 바, 다음 화, 대상 없음)와 넷째 줄, 상세 패널 단추, 폴더 메뉴 맨 위 항목을 찍고 잰다."""
+    """폴더에서 바로 이어보기(#133). 폴더 카드의 세 상태(이어보기+진행률 바, 다음 화, 대상 없음)와 넷째 줄, 상세 패널 단추, 폴더 메뉴 맨 위 항목을 찍고 잰다.
+    --count가 42보다 작으면 "다음 화"로 넘어갈 영상이 없어 실패한다. 1시간을 넘는 이어볼 위치는 4968 이상에서만 본다."""
     videos = {int(video.title[3:7]): video for video in core.videos() if video.title.startswith('영상 ') and video.title[3:7].isdigit()}
 
     def watch(number, end):
+        if number not in videos:
+            return
         # 합성 위치에는 파일이 없다. 파일이 없는 영상은 재생하면 "파일 없음"이 되어 폴더에서 빠지므로 볼 영상에는 파일을 둔다.
         path = videos[number].locations[0].path
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -273,7 +276,8 @@ def check_folder_resumes():
         assert shown['분류 02']['button'] is None and shown['분류 02']['progress'] is None and shown['분류 02']['line'].startswith('최근 추가 '), shown['분류 02']
         assert shown['분류 03']['button'] == '이어보기' and 88 < float(shown['분류 03']['progress']) < 89 and shown['분류 03']['line'] == '이어보기 · 영상 0003 라이브러리 검증 · 1:31', shown['분류 03']
         assert 5 < float(shown['분류 05']['progress']) < 6 and shown['분류 05']['line'].endswith(' · 0:06'), shown['분류 05']
-        assert shown['분류 07']['line'] == '이어보기 · 영상 4967 라이브러리 검증 · 1:06:40', shown['분류 07']
+        if 4967 in videos:
+            assert shown['분류 07']['line'] == '이어보기 · 영상 4967 라이브러리 검증 · 1:06:40', shown['분류 07']
         # 들어서면 첫 폴더 카드(긴 이름)가 골라져 있다. 상세 패널은 "들어가기" 옆에 같은 재생을 둔다.
         buttons = "JSON.stringify([...document.querySelectorAll('[aria-label=\"폴더 작업\"] button')].map(e => e.innerText.trim()))"
         assert json.loads(js(buttons)) == ['들어가기', '이어보기'], js(buttons)
