@@ -560,11 +560,12 @@ def test_resume_pressed_before_a_new_view_arrives_never_plays_another_video_than
     showing_latest = ['이어보기', '40', '이어보기 · clip 004 · 00:40']
     assert resumes(window)[0] == showing_latest and page.selected_folder == folder_id(library, '애니', '2화')
     js(window, RECORDER)
+    matching_only_the_earlier = '3'
     reply = hold(window, VIEW_REPLY)
     focus_search(window)
-    QTest.keyClicks(view(window), '3')
+    QTest.keyClicks(view(window), matching_only_the_earlier)
     wait_for(lambda: held(window, reply))
-    assert page.options['query'] == '3' and resumes(window)[0] == showing_latest
+    assert page.options['query'] == matching_only_the_earlier and resumes(window)[0] == showing_latest
     def from_card_menu():
         click(window, '#folder-card-0 [data-slot=folder-resume]')
         wait_for(lambda: js(window, "document.activeElement?.id ?? ''") == 'library-grid')

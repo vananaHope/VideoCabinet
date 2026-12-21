@@ -375,9 +375,8 @@ def test_resume_folder_plays_the_target_in_that_folders_order_and_selects_its_ca
 
 def test_resume_folder_plays_nothing_when_the_folders_target_is_not_the_one_the_screen_showed(nested, monkeypatch):
     page, folders, videos = nested
-    played, errors = [], []
+    played = []
     monkeypatch.setattr(page.window, 'play_video', played.append)
-    page.bridge.libraryError.connect(errors.append)
     watch_and_refresh(page, videos['s1'], 40)
     season = folders['season']
     assert [(resume['video'], resume['kind']) for resume in page.folder_resumes if resume['folder'] == season] == [(videos['s1'], 'resume')]
@@ -385,7 +384,15 @@ def test_resume_folder_plays_nothing_when_the_folders_target_is_not_the_one_the_
         assert '달라졌습니다' in json.loads(page.bridge.resumeFolder(season, *stale))['error']
     QApplication.processEvents()
     assert played == [] and not page.bridge.busy and page.window.playback_list == ()
-    assert json.loads(page.bridge.resumeFolder(season, videos['s1'], 'resume')) == {'selectedFolder': None}
+
+
+def test_resume_folder_plays_nothing_when_the_view_changes_between_the_request_and_the_playback(nested, monkeypatch):
+    page, folders, videos = nested
+    played, errors = [], []
+    monkeypatch.setattr(page.window, 'play_video', played.append)
+    page.bridge.libraryError.connect(errors.append)
+    watch_and_refresh(page, videos['s1'], 40)
+    assert json.loads(page.bridge.resumeFolder(folders['season'], videos['s1'], 'resume')) == {'selectedFolder': None}
     show(page, query='clip')
     QApplication.processEvents()
     assert played == [] and not page.bridge.busy and page.window.playback_list == ()
