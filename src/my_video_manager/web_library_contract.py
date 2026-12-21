@@ -3,8 +3,8 @@
 from types import MappingProxyType
 
 from . import web_library_data
-from .library_views import (CHOICES, FILTER_DEFAULTS, FOLDER_GROUPS, FOLDER_PANEL_WIDTH, LibraryViewOptions, default_options,
-                            LibraryFolder, LibraryFolderCard, LibraryChipRange, LibraryChip)
+from .library_views import (CHOICES, FILTER_DEFAULTS, FOLDER_GROUPS, FOLDER_PANEL_WIDTH, FOLDER_RESUME_KINDS, LibraryViewOptions, default_options,
+                            LibraryFolder, LibraryFolderCard, LibraryFolderResume, LibraryChipRange, LibraryChip)
 from .web_contract_types import Argument, BridgeContract, Constant, TypeAlias
 
 MENU_ACTIONS = MappingProxyType({
@@ -23,6 +23,7 @@ LIBRARY = BridgeContract(name='library', interface='LibraryBridge', slots={
     'select': (Argument('id', int, 'number'),), 'selectFolder': (Argument('folder', str, 'string'),), 'clearSelection': (), 'details': (Argument('id', int, 'number'),),
     'action': (Argument('name', str, 'Action'), Argument('id', int, 'number')),
     'folderAction': (Argument('name', str, 'LibraryFolderAction'), Argument('folder', str, 'string')),
+    'resumeFolder': (Argument('folder', str, 'string'),),
     'videoFolders': (Argument('id', int, 'number'),),
     'highlights': (Argument('videoId', int, 'number'),),
     'playHighlight': (Argument('videoId', int, 'number'), Argument('highlightId', int, 'number')),
@@ -42,8 +43,9 @@ LIBRARY = BridgeContract(name='library', interface='LibraryBridge', slots={
     Constant('folderPanelWidth', FOLDER_PANEL_WIDTH),
     # 위치로 만든 폴더가 아닌 묶음(폴더 ID → 이름). 하위 폴더가 없어 폴더 카드와 "하위 폴더 포함"이 없다.
     Constant('folderGroups', FOLDER_GROUPS),
+    Constant('folderResumeKinds', FOLDER_RESUME_KINDS),
 ), data_types=(web_library_data.TagData, web_library_data.TagUsageData, web_library_data.TagCandidatesData, web_library_data.VideoData,
-               LibraryViewOptions, LibraryFolder, LibraryFolderCard, LibraryChipRange, LibraryChip,
+               LibraryViewOptions, LibraryFolder, LibraryFolderCard, LibraryFolderResume, LibraryChipRange, LibraryChip,
                web_library_data.ExternalSubtitleTrackData, web_library_data.ExternalSubtitleFileData,
                web_library_data.DetailsData, web_library_data.HighlightData, web_library_data.LibraryKeyBindingsData,
                web_library_data.LibraryData, web_library_data.LibraryVideosData, web_library_data.LibraryEntryData,

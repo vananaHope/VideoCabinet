@@ -34,6 +34,8 @@ class WebLibraryPage(LibraryOperations, WebPageController):
         self.visible_ids = []
         # 격자에서 영상 앞에 놓이는 폴더 카드(고른 폴더의 하위 폴더).
         self.folder_cards = []
+        # 폴더마다 바로 이어 보거나 다음으로 볼 영상. 지금 조건으로 계산한 것이다.
+        self.folder_resumes = []
         # 고른 것은 영상 하나(selected_id)이거나 폴더 카드 하나(selected_folder)다. 둘 다 없을 수는 있어도 둘 다 있지는 않다.
         self._selected_id = None
         self.selected_folder = None
@@ -97,7 +99,7 @@ class WebLibraryPage(LibraryOperations, WebPageController):
                                 trail=folder_trail(self.options['folder'], self.core.watched_folders()))
 
     def view_payload(self):
-        return dict(visibleIds=self.visible_ids, folderCards=self.folder_cards, selectedId=self.selected_id,
+        return dict(visibleIds=self.visible_ids, folderCards=self.folder_cards, folderResumes=self.folder_resumes, selectedId=self.selected_id,
                     selectedFolder=self.selected_folder, options=self.options,
                     chips=filter_chips(self.options, {t['id']: t['name'] for t in self.tags}))
 
@@ -199,6 +201,7 @@ class WebLibraryPage(LibraryOperations, WebPageController):
 
     def apply_filters(self):
         self.visible_ids, self.folder_cards = self.core.library_view(self.options, index=self.index) if self.index else ([], [])
+        self.folder_resumes = self.core.library_folder_resumes(self.options, index=self.index) if self.index else []
         if self.selected_folder is not None:
             if any(card['id'] == self.selected_folder for card in self.folder_cards):
                 return
@@ -214,6 +217,18 @@ class WebLibraryPage(LibraryOperations, WebPageController):
     def holding_card(self, video_id):
         """그 영상이 (하위 어디에든) 든 폴더 카드의 폴더 ID. 없으면 None이다."""
         return next((card['id'] for card in self.folder_cards if video_id in self.index.members[card['id']]), None)
+
+    def resume_folder(self, folder_id):
+        """그 폴더에서 이어 보거나 다음으로 볼 영상을 재생한다. 이전·다음 영상은 그 폴더(하위 폴더까지, 지금 조건)의 목록 순서를 따른다."""
+        video_id = next((resume['video'] for resume in self.folder_resumes if resume['folder'] == folder_id), None)
+        if video_id is None:
+            raise ValueError('이 폴더에는 이어 볼 영상이 없습니다.')
+        # 폴더 카드에서 실행했으면 그 카드를 골라 둔다. 재생에서 돌아오면 그 카드가 골라져 있다.
+        if any(card['id'] == folder_id for card in self.folder_cards):
+            self.select_folder(folder_id)
+        name = next(node['name'] for node in self.index.folders if node['id'] == folder_id)
+        self.window.set_playback_list(tuple(self.core.library_folder_scope({**self.options, 'folder': folder_id}, index=self.index)), name)
+        self.window.play_video(video_id)
 
     def return_from_playback(self):
         self.refresh(focus=True)

@@ -187,6 +187,15 @@ export interface LibraryFolderCard {
   added: string
 }
 
+export interface LibraryFolderResume {
+  folder: string
+  kind: string
+  video: number
+  title: string
+  resume_point: number | null
+  stopped_percent: number | null
+}
+
 export interface LibraryChipRange {
   start: string | null
   end: string | null
@@ -250,6 +259,7 @@ export interface LibraryData {
   tags: Array<TagUsageData>
   visibleIds: Array<number>
   folderCards: Array<LibraryFolderCard>
+  folderResumes: Array<LibraryFolderResume>
   selectedId: number | null
   selectedFolder: string | null
   preserveSelection: boolean
@@ -285,6 +295,7 @@ export const libraryFilterDefaults = {"query": "", "tags": [], "viewing": "", "o
 export const libraryViewDefaults: LibraryViewOptions = {"query": "", "folders_open": false, "folder": "", "include_subfolders": false, "tags": [], "viewing": "", "original": "", "translated": "", "external": false, "highlights": false, "missing": false, "added_preset": "", "added_from": "", "added_to": "", "modified_preset": "", "modified_from": "", "modified_to": "", "viewed_preset": "", "viewed_from": "", "viewed_to": "", "sort": "title", "descending": false, "card_size": "medium", "toggled_folders": [], "folder_panel_width": 12.0}
 export const folderPanelWidth = {"default": 12.0, "min": 10.0, "max": 40.0} as const
 export const folderGroups = {"direct": "직접 추가", "missing": "파일 없음"} as const
+export const folderResumeKinds = {"resume": "이어보기", "next": "다음 화"} as const
 export interface LibraryBridge {
   ready: (reply: Reply) => void
   snapshot: (reply: Reply) => void
@@ -297,6 +308,7 @@ export interface LibraryBridge {
   details: (id: number, reply: Reply) => void
   action: (name: Action, id: number, reply: Reply) => void
   folderAction: (name: LibraryFolderAction, folder: string, reply: Reply) => void
+  resumeFolder: (folder: string, reply: Reply) => void
   videoFolders: (id: number, reply: Reply) => void
   highlights: (videoId: number, reply: Reply) => void
   playHighlight: (videoId: number, highlightId: number, reply: Reply) => void
@@ -325,6 +337,7 @@ export function publicLibraryBridge(raw: LibraryBridge): LibraryBridge {
     details: raw.details.bind(raw),
     action: raw.action.bind(raw),
     folderAction: raw.folderAction.bind(raw),
+    resumeFolder: raw.resumeFolder.bind(raw),
     videoFolders: raw.videoFolders.bind(raw),
     highlights: raw.highlights.bind(raw),
     playHighlight: raw.playHighlight.bind(raw),
