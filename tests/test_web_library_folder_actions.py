@@ -613,6 +613,27 @@ def test_retyping_a_repeat_after_backspace_goes_on_from_the_selected_folder(open
     wait_folder(window, amber)
 
 
+def test_retyping_a_hangul_repeat_after_backspace_passes_over_the_half_typed_folder_from_the_selected_one(open_window, library):
+    add_folders(library, 'Alps', '가나다', '가다', '가을', '각도')
+    first, second, third, angle = (folder_id(library, name) for name in ('가나다', '가다', '가을', '각도'))
+    window = open_window(folders_open=True)
+    panel(window)
+    assert tree(window) == ['영상 전체 57', root_name(library) + ' 53', 'Alps 1', '가나다 1', '가다 1', '가을 1', '각도 1', '애니 8', '영화 40', '직접 추가 4']
+    click_folder(window, 'Alps')
+    wait_folder(window, folder_id(library, 'Alps'))
+    wait_for(lambda: js(window, FOCUS) == 'library-folder-find')
+    compose(window, '가')
+    wait_folder(window, first)
+    compose(window, '가가')
+    wait_folder(window, second)
+    end_composition(window, '가')
+    backspace(window, '가')
+    compose(window, '가ㄱ')
+    wait_folder(window, angle)
+    compose(window, '가가')
+    wait_folder(window, third)
+
+
 def test_retyping_a_hangul_repeat_deleted_inside_its_composition_goes_on_from_the_selected_folder(open_window, library):
     window = typing_from_alps(open_window, library)
     first, second, angle = (folder_id(library, name) for name in ('가나다', '가을', '각도'))
