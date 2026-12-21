@@ -34,8 +34,9 @@ SELECTED_FOLDER = """document.querySelector('#library-folders [role=treeitem][ar
 @pytest.fixture
 def library(tmp_path):
     """감시 폴더 아래 애니(바로 든 영상 2개, 2화 3개, 10화 3개)·영화(40개)와 직접 추가한 영상 4개."""
-    core = AppCore(media=Media(), clock=lambda: datetime(2026, 1, 1, tzinfo=timezone.utc),
-                   database=tmp_path / 'data/library.sqlite3')
+    now = [datetime(2026, 1, 1, tzinfo=timezone.utc)]
+    core = AppCore(media=Media(), clock=lambda: now[0], database=tmp_path / 'data/library.sqlite3')
+    core.now = now
     watched = tmp_path / '감시'
     counts = {watched / '애니': 2, watched / '애니' / '2화': 3, watched / '애니' / '10화': 3, watched / '영화': 40, tmp_path / '따로': 4}
     index = 0

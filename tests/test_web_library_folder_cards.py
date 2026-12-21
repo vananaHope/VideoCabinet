@@ -14,11 +14,13 @@ from PySide6.QtTest import QTest
 
 from qt_wait import wait_for
 from test_library_return_ui import Player
-from watching import watch
+from watching import watch, watch_a_minute_later
 from test_web_library_data import Media
 from test_web_library_loading import click, js
 from test_web_library_place import box, near, place, view
 from test_web_library_folders import GRID, click_folder, crumbs, folder_id, library, open_window, root_name, wait_folder
+from test_web_library_quick_search import VIEW_REPLY, focus_search
+from test_web_tab_reshow import RECORDER, held, hold, release
 
 CARDS = """JSON.stringify([...document.querySelectorAll('#library-grid [role=gridcell]')].map(e => e.dataset.folder !== undefined ? ['폴더', ...e.innerText.split('\\n').slice(1)] : ['영상']))"""
 ACTIVE = f"{GRID}.getAttribute('aria-activedescendant')"
@@ -541,3 +543,44 @@ def test_resume_button_keeps_card_click_double_click_and_keys_as_they_were(open_
     js(window, "document.getElementById('folder-card-1').dispatchEvent(new MouseEvent('dblclick', { bubbles: true, cancelable: true })); true")
     wait_folder(window, ten)
     assert len(started) == 2
+
+
+def test_resume_pressed_before_a_new_view_arrives_never_plays_another_video_than_the_screen_showed(open_window, library, monkeypatch):
+    started = record_plays(monkeypatch)
+    earlier, latest, _ = videos_in(library, '애니', '2화')
+    watch(library, earlier, 30)
+    watch_a_minute_later(library, latest, 40)
+    window = open_window(folder=folder_id(library, '애니'))
+    page, core = window.library_page, window.core
+    wait_cards(window, 2, 2)
+    showing_latest = ['이어보기', '40', '이어보기 · clip 004 · 00:40']
+    assert resumes(window)[0] == showing_latest and page.selected_folder == folder_id(library, '애니', '2화')
+    js(window, RECORDER)
+    # 검색어 "3"에는 2화의 clip 003만 맞는다. 코어는 바로 새 조건으로 바뀌지만 그 응답을 붙잡아 화면은 clip 004를 보인 채로 둔다.
+    reply = hold(window, VIEW_REPLY)
+    focus_search(window)
+    QTest.keyClicks(view(window), '3')
+    wait_for(lambda: held(window, reply))
+    assert page.options['query'] == '3' and resumes(window)[0] == showing_latest
+    def from_card_menu():
+        click(window, '#folder-card-0 [data-slot=folder-resume]')
+        wait_for(lambda: js(window, "document.activeElement?.id ?? ''") == 'library-grid')
+        key(window, Qt.Key.Key_F10, Qt.KeyboardModifier.ShiftModifier)
+        wait_for(lambda: js(window, "document.activeElement?.innerText ?? ''") == '이어보기')
+        key(window, Qt.Key.Key_Return)
+
+    def from_card():
+        click(window, '#folder-card-0 button')
+
+    def from_detail_panel():
+        click(window, '[aria-label="폴더 작업"] button:nth-child(2)')
+
+    for press_resume in (from_card, from_detail_panel, from_card_menu):
+        press_resume()
+        wait_for(lambda: js(window, ERRORS) == 1)
+        assert started == [] and core.playback.session is None and not page.bridge.busy
+        click(window, '[data-slot=notice][data-tone=error] button')
+        wait_for(lambda: js(window, ERRORS) == 0)
+    release(window, reply)
+    wait_cards(window, 0, 1)
+    assert page.visible_ids == [earlier] and started == []

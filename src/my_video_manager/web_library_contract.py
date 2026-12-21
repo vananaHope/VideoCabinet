@@ -23,7 +23,7 @@ LIBRARY = BridgeContract(name='library', interface='LibraryBridge', slots={
     'select': (Argument('id', int, 'number'),), 'selectFolder': (Argument('folder', str, 'string'),), 'clearSelection': (), 'details': (Argument('id', int, 'number'),),
     'action': (Argument('name', str, 'Action'), Argument('id', int, 'number')),
     'folderAction': (Argument('name', str, 'LibraryFolderAction'), Argument('folder', str, 'string')),
-    'resumeFolder': (Argument('folder', str, 'string'),),
+    'resumeFolder': (Argument('folder', str, 'string'), Argument('video', int, 'number'), Argument('kind', str, 'LibraryFolderResumeKind')),
     'videoFolders': (Argument('id', int, 'number'),),
     'highlights': (Argument('videoId', int, 'number'),),
     'playHighlight': (Argument('videoId', int, 'number'), Argument('highlightId', int, 'number')),

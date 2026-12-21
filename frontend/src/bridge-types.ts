@@ -309,7 +309,7 @@ export interface LibraryBridge {
   details: (id: number, reply: Reply) => void
   action: (name: Action, id: number, reply: Reply) => void
   folderAction: (name: LibraryFolderAction, folder: string, reply: Reply) => void
-  resumeFolder: (folder: string, reply: Reply) => void
+  resumeFolder: (folder: string, video: number, kind: LibraryFolderResumeKind, reply: Reply) => void
   videoFolders: (id: number, reply: Reply) => void
   highlights: (videoId: number, reply: Reply) => void
   playHighlight: (videoId: number, highlightId: number, reply: Reply) => void

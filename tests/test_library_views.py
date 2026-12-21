@@ -11,7 +11,7 @@ from my_video_manager.core import AppCore, Command, CommandType
 from my_video_manager.library_views import (FILTER_DEFAULTS, FOLDER_PANEL_WIDTH, default_options, filter_chips, folder_trail,
                                             nearest_folder, normalize_options)
 from test_library_details import Media, Transcriber, Translator
-from watching import watch
+from watching import watch, watch_a_minute_later
 
 
 @pytest.fixture
@@ -598,11 +598,6 @@ def shows(library, tmp_path):
     assert not core.series()
     folders = {Path(node['path']).relative_to(root).as_posix(): node['id'] for node in core.library_view_index().folders if node['kind'] == 'folder'}
     return core, folders, videos
-
-
-def watch_a_minute_later(core, video_id, end):
-    core.now[0] += timedelta(minutes=1)
-    watch(core, video_id, end)
 
 
 def resumes(core, **changes):

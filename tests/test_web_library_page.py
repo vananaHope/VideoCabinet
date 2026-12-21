@@ -343,6 +343,12 @@ def test_view_carries_the_folder_resume_of_every_folder_under_the_current_filter
     assert page.payload()['folderResumes'] == [dict(folder=folders['.'], **following), dict(folder=folders['season'], **following)]
 
 
+def resume_shown(page, folder_id):
+    """화면이 받은 그 폴더의 대상을 그대로 실어 이어보기를 요청한다."""
+    shown = next(resume for resume in page.payload()['folderResumes'] if resume['folder'] == folder_id)
+    return json.loads(page.bridge.resumeFolder(folder_id, shown['video'], shown['kind']))
+
+
 def test_resume_folder_plays_the_target_in_that_folders_order_and_selects_its_card(nested, monkeypatch):
     page, folders, videos = nested
     played = []
@@ -350,22 +356,42 @@ def test_resume_folder_plays_the_target_in_that_folders_order_and_selects_its_ca
     watch_and_refresh(page, videos['s1'], 40)
     show(page, folder=folders['.'])
     page.bridge.select(videos['keep'])
-    assert json.loads(page.bridge.resumeFolder(folders['season'])) == {'selectedFolder': folders['season']}
-    assert played == [] and 'error' in json.loads(page.bridge.resumeFolder(folders['season']))
+    assert resume_shown(page, folders['season']) == {'selectedFolder': folders['season']}
+    assert played == [] and 'error' in resume_shown(page, folders['season'])
     QApplication.processEvents()
     assert played == [(videos['s1'], (videos['clip'], videos['s1']), 'season')]
     assert (page.selected_id, page.selected_folder) == (None, folders['season'])
     show(page, folder=folders['season/extras'])
-    assert json.loads(page.bridge.resumeFolder(folders['.'])) == {'selectedFolder': None}
+    assert resume_shown(page, folders['.']) == {'selectedFolder': None}
     QApplication.processEvents()
     assert played[1] == (videos['s1'], (videos['clip'], videos['keep'], videos['s1']), page.index.folders[0]['name'])
     assert (page.selected_id, page.selected_folder) == (videos['clip'], None)
     tag = page.core.add_video_tag(videos['s1'], '보는 중')
     page.refresh()
     show(page, tags=[tag.id])
-    page.bridge.resumeFolder(folders['season'])
+    resume_shown(page, folders['season'])
     QApplication.processEvents()
     assert played[2][:2] == (videos['s1'], (videos['s1'],))
+
+
+def test_resume_folder_plays_nothing_when_the_folders_target_is_not_the_one_the_screen_showed(nested, monkeypatch):
+    page, folders, videos = nested
+    played, errors = [], []
+    monkeypatch.setattr(page.window, 'play_video', played.append)
+    page.bridge.libraryError.connect(errors.append)
+    watch_and_refresh(page, videos['s1'], 40)
+    season = folders['season']
+    assert [(resume['video'], resume['kind']) for resume in page.folder_resumes if resume['folder'] == season] == [(videos['s1'], 'resume')]
+    for stale in ((videos['clip'], 'resume'), (videos['s1'], 'next')):
+        assert '달라졌습니다' in json.loads(page.bridge.resumeFolder(season, *stale))['error']
+    QApplication.processEvents()
+    assert played == [] and not page.bridge.busy and page.window.playback_list == ()
+    # 요청을 받은 뒤 재생하기 전에 조건이 바뀌어도 재생하지 않는다.
+    assert json.loads(page.bridge.resumeFolder(season, videos['s1'], 'resume')) == {'selectedFolder': None}
+    show(page, query='clip')
+    QApplication.processEvents()
+    assert played == [] and not page.bridge.busy and page.window.playback_list == ()
+    assert errors == ['이 폴더에는 이어 볼 영상이 없습니다.']
 
 
 @pytest.mark.parametrize('folder', ['season/extras', 'direct', 'missing', '', '없는 폴더'])
@@ -377,7 +403,7 @@ def test_resume_folder_refuses_folders_without_a_target(nested, monkeypatch, fol
     watch_and_refresh(page, direct, 40)
     watch_and_refresh(page, videos['s1'], 40)
     assert 'direct' in page.index.members
-    assert 'error' in json.loads(page.bridge.resumeFolder(folders.get(folder, folder)))
+    assert 'error' in json.loads(page.bridge.resumeFolder(folders.get(folder, folder), videos['s1'], 'resume'))
     QApplication.processEvents()
     assert played == [] and not page.bridge.busy
 

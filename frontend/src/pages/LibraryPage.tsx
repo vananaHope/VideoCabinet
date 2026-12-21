@@ -629,9 +629,10 @@ export default function LibraryPage() {
     })
   }
   function resumeFolder(folder: string) {
-    if (!bridge) return
+    const shown = folderResumes.get(folder)
+    if (!bridge || !shown) return
     holdLayout()
-    request<{ selectedFolder: string | null }>(reply => bridge.resumeFolder(folder, reply)).then(({ selectedFolder }) => {
+    request<{ selectedFolder: string | null }>(reply => bridge.resumeFolder(folder, shown.video, shown.kind, reply)).then(({ selectedFolder }) => {
       if (selectedFolder !== null) pick(selectedFolder)
     }).catch(error => {
       releaseLayout()
