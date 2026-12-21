@@ -27,6 +27,14 @@ if args.playback_only and not args.verify:
     parser.error('--playback-only는 --verify와 함께 사용하세요.')
 if args.verify and (args.offscreen or not args.source):
     parser.error('--verify는 실창과 --source 영상이 필요합니다.')
+if args.source:
+    source_folder = args.source.resolve().parent
+    if args.output.resolve().is_relative_to(source_folder):
+        parser.error(f'--output({args.output.resolve()})이 --source 원본 폴더({source_folder}) 안에 있습니다. 검사는 원본 폴더에 쓰지 않으니 그 밖의 폴더를 지정하세요.')
+    if Path(tempfile.gettempdir()).resolve().is_relative_to(source_folder):
+        outside_source = args.output.resolve() / 'temp'
+        outside_source.mkdir(parents=True, exist_ok=True)
+        os.environ['TEMP'] = os.environ['TMP'] = tempfile.tempdir = str(outside_source)
 os.environ['QT_QPA_PLATFORM'] = 'offscreen' if args.offscreen else 'windows'
 if args.offscreen:
     os.environ['QTWEBENGINE_CHROMIUM_FLAGS'] = '--disable-gpu'
@@ -45,8 +53,7 @@ from my_video_manager.ui import MainWindow
 
 
 def source_folder_state():
-    folder = args.source.parent
-    return {str(path.relative_to(folder)): 'folder' if path.is_dir() else (path.stat().st_size, path.stat().st_mtime_ns) for path in folder.rglob('*')}
+    return {str(path.relative_to(source_folder)): 'folder' if path.is_dir() else (path.stat().st_size, path.stat().st_mtime_ns) for path in source_folder.rglob('*')}
 
 
 app = QApplication([])
