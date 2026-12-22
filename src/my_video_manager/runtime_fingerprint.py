@@ -64,7 +64,6 @@ def _destinations(bundle_files: Sequence[str]) -> set[str]:
 def _document(*, dependencies: Mapping[str, str], python: Mapping[str, str],
               tools: Mapping[str, str], native_files: Mapping[str, str],
               hooks: Mapping[str, str], bundle_files: Sequence[str]) -> dict:
-    """Validate, canonicalize and hash inputs: the rules every schema 2 document satisfies."""
     locked = {}
     for name, version in dependencies.items():
         normalized = re.sub(r'[-_.]+', '-', name).lower()
