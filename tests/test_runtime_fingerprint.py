@@ -314,3 +314,38 @@ def test_other_cryptography_version_records_no_requested_marker(released):
     recorded = make_runtime_fingerprint(**inputs)['inputs']['bundle_files']
     assert 'cryptography-51.0.0.dist-info/metadata' in recorded
     assert not [name for name in recorded if name.endswith('/requested')]
+
+
+V1_2_0_FINGERPRINT = '962762afd2dce5f166e2d1d5ec728e85248c9eaebdd2b4aaedb9de804660387f'
+
+
+@pytest.fixture
+def archived(released):
+    released['inputs']['bundle_files'] = sorted([*released['inputs']['bundle_files'], *V1_2_0_ONLY_REQUESTED])
+    released['fingerprint'] = V1_2_0_FINGERPRINT
+    return released
+
+
+def test_archived_v1_2_0_document_is_read_with_its_stored_identity(archived, tmp_path, monkeypatch):
+    path = tmp_path / FILENAME
+    path.write_text(json.dumps(archived), encoding='utf-8')
+    loaded = load_runtime_fingerprint(path)
+    assert loaded['fingerprint'] == V1_2_0_FINGERPRINT
+    assert loaded['inputs'] == archived['inputs']
+    assert len([name for name in loaded['inputs']['bundle_files'] if name.endswith('.dist-info/requested')]) == 7
+    monkeypatch.setattr(sys, 'frozen', True, raising=False)
+    monkeypatch.setattr(sys, 'executable', str(tmp_path / 'app.exe'))
+    assert installed_runtime_fingerprint() == V1_2_0_FINGERPRINT
+
+
+@pytest.mark.parametrize('damage', ['inputs', 'fingerprint'])
+def test_altered_archived_document_is_rejected(archived, tmp_path, damage):
+    if damage == 'inputs':
+        archived['inputs']['bundle_files'] = [name for name in archived['inputs']['bundle_files']
+                                              if name not in V1_2_0_ONLY_REQUESTED]
+    else:
+        archived['fingerprint'] = RELEASED_FINGERPRINT
+    path = tmp_path / FILENAME
+    path.write_text(json.dumps(archived), encoding='utf-8')
+    with pytest.raises(ValueError):
+        load_runtime_fingerprint(path)
