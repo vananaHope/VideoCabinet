@@ -552,17 +552,17 @@ class Run:
                                   + (str([window.describe() for window in windows]) if windows else '창이 없다'))
             time.sleep(0.1)
 
-    def expect_exit(self, process=None, timeout=30):
-        window = self.next_window(timeout) if process is None else None
+    def expect_exit(self, timeout=30):
+        window = self.next_window(timeout)
         if window:
             self.shot(window, 'unexpected-window')
             raise CheckFailed(f'끝나야 하는데 창이 떴다: {window.describe()}')
-        if process is not None:
-            check(_winapi.WaitForSingleObject(process, timeout * 1000) == 0, '프로세스가 끝나지 않았다')
-            code = _winapi.GetExitCodeProcess(process)
-            _winapi.CloseHandle(process)
-            return code
-        return None
+
+    def exit_code(self, process, timeout=30):
+        check(_winapi.WaitForSingleObject(process, timeout * 1000) == 0, '프로세스가 끝나지 않았다')
+        code = _winapi.GetExitCodeProcess(process)
+        _winapi.CloseHandle(process)
+        return code
 
     def shot(self, window, name):
         self.shots += 1
@@ -714,7 +714,7 @@ def scenario_1(run):
             run.gone(choice)
         else:
             run.answer(choice, IDCANCEL)
-        check(run.expect_exit(process) != 0, '취소했는데 설치가 성공 코드로 끝났다')
+        check(run.exit_code(process) != 0, '취소했는데 설치가 성공 코드로 끝났다')
         run.expect_exit()
         check_untouched(run, installed, data)
 
@@ -751,7 +751,7 @@ def scenario_2(run):
             run.click(window, button[0])
             pressed = page
         time.sleep(0.2)
-    check(run.expect_exit(process) == 0, '재설치가 성공 코드로 끝나지 않았다')
+    check(run.exit_code(process) == 0, '재설치가 성공 코드로 끝나지 않았다')
     check([['바탕 화면에 바로 가기 만들기']] in tasks, f'추가 작업 쪽의 작업 이름: {tasks}')
     check(program_files(run) == installed, '재설치 뒤 설치 폴더가 처음 설치와 다르다')
     check(tree(run.data) == data, '재설치가 사용자 데이터를 바꿨다')
@@ -781,7 +781,7 @@ def scenario_4(run):
     data = tree(run.data)
     process = run.setup('same')
     run.answer(run.expect('choice'), IDNO)
-    check(run.expect_exit(process) != 0, 'Setup이 설치를 이어 간 코드로 끝났다')
+    check(run.exit_code(process) != 0, 'Setup이 설치를 이어 간 코드로 끝났다')
     form = open_data_form(run, 'uninstall-form-from-setup')
     check(form.title == f'{DISPLAY_NAME} 제거', f'폼 제목: {form.title!r}')
     press_next(run, form)
@@ -881,7 +881,7 @@ def scenario_9(run):
         if pick == IDOK:
             cancel_wizard(run, run.expect('wizard', 'wizard-after-failed-uninstaller'))
         else:
-            check(run.expect_exit(process) != 0, '취소했는데 설치가 성공 코드로 끝났다')
+            check(run.exit_code(process) != 0, '취소했는데 설치가 성공 코드로 끝났다')
             run.expect_exit()
         check(tree(run.installed) == installed and tree(run.data) == data, '설치 폴더나 사용자 데이터가 바뀌었다')
 
