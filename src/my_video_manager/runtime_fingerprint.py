@@ -20,8 +20,8 @@ APP_OWNED_PATHS = ('my-video-manager.exe', 'my_video_manager/**', 'my_video_mana
                    'licenses/**', 'third-party-notices.txt', FILENAME)
 REQUESTED_MARKER = re.compile(r'[^/]+\.dist-info/requested')
 # v1.3.0 was released with this one marker in its hashed bundle_files, so the normalized list keeps
-# it to stay equal to that document. Delete it, with the v1.3.0 fixture tests, once uv.lock no longer
-# pins cryptography 50.0.2: no build lists this directory then, and the fingerprint changes anyway.
+# it to stay equal to that document. Remove this compatibility handling, with the v1.3.0 fixture
+# tests, once uv.lock no longer pins cryptography 50.0.2: no build uses it from then on.
 RELEASED_REQUESTED_MARKER = 'cryptography-50.0.2.dist-info/requested'
 RELEASED_REQUESTED_DIRECTORY = RELEASED_REQUESTED_MARKER.removesuffix('requested')
 INPUT_REASONS = {
