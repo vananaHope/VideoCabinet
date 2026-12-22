@@ -47,6 +47,9 @@ IDOK, IDCANCEL, IDYES, IDNO = 1, 2, 6, 7
 CREATE_SUSPENDED = 0x4
 JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE = 0x2000
 JOB_OBJECT_BASIC_PROCESS_ID_LIST, JOB_OBJECT_EXTENDED_LIMIT_INFORMATION = 3, 9
+SMTO_ABORTIFHUNG = 0x2
+PW_RENDERFULLCONTENT = 0x2
+DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2 = -4
 
 user32 = ctypes.WinDLL('user32', use_last_error=True)
 kernel32 = ctypes.WinDLL('kernel32', use_last_error=True)
@@ -157,7 +160,7 @@ class Job:
 
 def send(hwnd, message, wparam=0, lparam=0):
     result = ctypes.c_size_t()
-    user32.SendMessageTimeoutW(hwnd, message, wparam, lparam, 2, 3000, ctypes.byref(result))
+    user32.SendMessageTimeoutW(hwnd, message, wparam, lparam, SMTO_ABORTIFHUNG, 3000, ctypes.byref(result))
     return result.value
 
 
@@ -264,7 +267,7 @@ def capture(hwnd, path):
     bitmap = gdi32.CreateCompatibleBitmap(screen, width, height)
     previous = gdi32.SelectObject(memory, bitmap)
     try:
-        user32.PrintWindow(hwnd, memory, 2)
+        user32.PrintWindow(hwnd, memory, PW_RENDERFULLCONTENT)
         header = struct.pack('<IiiHHIIiiII', 40, width, -height, 1, 32, 0, 0, 0, 0, 0, 0)
         pixels = (ctypes.c_ubyte * (width * height * 4))()
         gdi32.GetDIBits(memory, bitmap, 0, height, pixels, header, 0)
@@ -924,7 +927,7 @@ def main():
     if sys.platform != 'win32':
         raise SystemExit('Windows에서만 실행합니다.')
     sys.stdout.reconfigure(line_buffering=True)
-    ctypes.windll.user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4))
+    ctypes.windll.user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2))
     arguments.output.mkdir(parents=True, exist_ok=True)
     before, running = real_state(), real_app_running()
     passed, failed = [], []
