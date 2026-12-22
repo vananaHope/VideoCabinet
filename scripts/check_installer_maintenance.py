@@ -46,6 +46,7 @@ LB_GETTEXT, LB_GETTEXTLEN, LB_GETCOUNT = 0x0189, 0x018A, 0x018B
 IDOK, IDCANCEL, IDYES, IDNO = 1, 2, 6, 7
 CREATE_SUSPENDED = 0x4
 JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE = 0x2000
+JOB_OBJECT_BASIC_PROCESS_ID_LIST, JOB_OBJECT_EXTENDED_LIMIT_INFORMATION = 3, 9
 
 user32 = ctypes.WinDLL('user32', use_last_error=True)
 kernel32 = ctypes.WinDLL('kernel32', use_last_error=True)
@@ -96,14 +97,33 @@ def check(condition, message):
         raise CheckFailed(message)
 
 
+class JobBasicLimits(ctypes.Structure):
+    _fields_ = [('PerProcessUserTimeLimit', wintypes.LARGE_INTEGER), ('PerJobUserTimeLimit', wintypes.LARGE_INTEGER),
+                ('LimitFlags', wintypes.DWORD), ('MinimumWorkingSetSize', ctypes.c_size_t),
+                ('MaximumWorkingSetSize', ctypes.c_size_t), ('ActiveProcessLimit', wintypes.DWORD),
+                ('Affinity', ctypes.c_size_t), ('PriorityClass', wintypes.DWORD), ('SchedulingClass', wintypes.DWORD)]
+
+
+class JobExtendedLimits(ctypes.Structure):
+    _fields_ = [('BasicLimitInformation', JobBasicLimits), ('IoInfo', ctypes.c_ulonglong * 6),
+                ('ProcessMemoryLimit', ctypes.c_size_t), ('JobMemoryLimit', ctypes.c_size_t),
+                ('PeakProcessMemoryUsed', ctypes.c_size_t), ('PeakJobMemoryUsed', ctypes.c_size_t)]
+
+
+class JobProcessIds(ctypes.Structure):
+    _fields_ = [('NumberOfAssignedProcesses', wintypes.DWORD), ('NumberOfProcessIdsInList', wintypes.DWORD),
+                ('ProcessIdList', ctypes.c_size_t * 256)]
+
+
 class Job:
     def __init__(self):
         self.handle = kernel32.CreateJobObjectW(None, None)
         if not self.handle:
             raise ctypes.WinError(ctypes.get_last_error())
-        limits = (ctypes.c_byte * 144)()
-        struct.pack_into('<I', limits, 16, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE)
-        if not kernel32.SetInformationJobObject(self.handle, 9, limits, len(limits)):
+        limits = JobExtendedLimits()
+        limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+        if not kernel32.SetInformationJobObject(self.handle, JOB_OBJECT_EXTENDED_LIMIT_INFORMATION,
+                                                ctypes.byref(limits), ctypes.sizeof(limits)):
             raise ctypes.WinError(ctypes.get_last_error())
 
     def launch(self, arguments):
@@ -122,11 +142,11 @@ class Job:
         return process
 
     def pids(self):
-        buffer = (ctypes.c_byte * (8 + 8 * 256))()
-        if not kernel32.QueryInformationJobObject(self.handle, 3, buffer, len(buffer), None):
+        processes = JobProcessIds()
+        if not kernel32.QueryInformationJobObject(self.handle, JOB_OBJECT_BASIC_PROCESS_ID_LIST,
+                                                  ctypes.byref(processes), ctypes.sizeof(processes), None):
             raise ctypes.WinError(ctypes.get_last_error())
-        count = struct.unpack_from('<I', buffer, 4)[0]
-        return set(struct.unpack_from(f'<{count}Q', buffer, 8))
+        return set(processes.ProcessIdList[:processes.NumberOfProcessIdsInList])
 
     def close(self):
         if self.handle:
