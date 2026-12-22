@@ -247,6 +247,16 @@ def read_window(hwnd):
     return Window(hwnd, class_name(hwnd), window_text(hwnd), controls)
 
 
+def read_after_painting(hwnd):
+    time.sleep(0.3)
+    return read_window(hwnd)
+
+
+def stays_unchanged(window, seconds):
+    time.sleep(seconds)
+    return read_window(window.hwnd).describe() == window.describe()
+
+
 def write_png(path, width, height, bgra):
     rgb = bytearray(width * height * 3)
     rgb[0::3], rgb[1::3], rgb[2::3] = bgra[2::4], bgra[1::4], bgra[0::4]
@@ -519,8 +529,7 @@ class Run:
         while time.monotonic() < deadline:
             windows = self.windows()
             if windows:
-                time.sleep(0.3)
-                return read_window(windows[0].hwnd)
+                return read_after_painting(windows[0].hwnd)
             if not self.job.pids():
                 return None
             time.sleep(0.1)
@@ -532,8 +541,7 @@ class Run:
             windows = self.windows()
             found = [window for window in windows if window.role == role]
             if found:
-                time.sleep(0.3)
-                window = read_window(found[0].hwnd)
+                window = read_after_painting(found[0].hwnd)
                 if shot:
                     self.shot(window, shot)
                 return window
@@ -735,8 +743,7 @@ def scenario_2(run):
         page = window.describe()
         button = [control for control in window.buttons if control.text in proceed and control.enabled]
         if button and page != pressed:
-            time.sleep(0.7)
-            if read_window(window.hwnd).describe() != page:
+            if not stays_unchanged(window, 0.7):
                 continue
             run.shot(window, f'reinstall-wizard-page-{len(tasks) + 1}')
             tasks.append([list_items(control) for control in window.controls
