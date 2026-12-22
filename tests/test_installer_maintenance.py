@@ -163,6 +163,7 @@ def test_user_data_folder_is_only_named_under_an_absolute_profile(probe):
 
 
 READ_ONLY, HIDDEN, DIRECTORY, ARCHIVE, REPARSE = 0x1, 0x2, 0x10, 0x20, 0x400
+ERROR_PRIVILEGE_NOT_HELD = 1314
 
 
 def guard(profile_safe=1, found=1, attributes=DIRECTORY):
@@ -247,9 +248,9 @@ def test_removal_deletes_the_whole_folder_and_only_unlinks_links_inside(probe, p
         os.symlink(videos, data / 'symlinked-videos', target_is_directory=True)
         os.symlink(videos / 'movie.mkv', data / 'symlinked-movie.mkv')
         links += ['symlinked-videos', 'symlinked-movie.mkv']
-    except OSError:
-        # 심볼릭 링크를 만들 권한이 없는 계정에서는 junction만 본다.
-        pass
+    except OSError as error:
+        if error.winerror != ERROR_PRIVILEGE_NOT_HELD:
+            raise
     assert (data / 'linked-videos/movie.mkv').read_bytes() == b'original video'
     assert probe([('remove',)]) == [f'removed\t{data}']
     assert not data.exists() and not [name for name in links if os.path.lexists(data / name)]
@@ -423,12 +424,22 @@ def test_iss_files_with_korean_are_utf8_with_bom():
         path.read_bytes().decode('utf-8-sig')
 
 
-def test_setup_uses_korean_only_and_names_the_desktop_task_in_korean():
-    lines = [line.strip() for line in SETUP.read_text(encoding='utf-8-sig').splitlines()]
-    languages = lines[lines.index('[Languages]') + 1:]
-    languages = languages[:next(i for i, line in enumerate(languages) if line.startswith('['))]
-    assert [line for line in languages if line] == [r'Name: "korean"; MessagesFile: "compiler:Languages\Korean.isl"']
-    assert 'Name: "desktopicon"; Description: "바탕 화면에 바로 가기 만들기"; Flags: unchecked' in lines
+def setup_section_entries(section):
+    entries, inside = [], False
+    for line in SETUP.read_text(encoding='utf-8-sig').splitlines():
+        line = line.strip()
+        if line.startswith('['):
+            inside = line == f'[{section}]'
+        elif inside and line and not line.startswith((';', '#')):
+            parameters = (parameter.split(':', 1) for parameter in line.split(';') if parameter.strip())
+            entries.append({name.strip(): value.strip().strip('"') for name, value in parameters})
+    return entries
+
+
+def test_setup_wizard_messages_are_korean_only_and_the_desktop_task_is_named_in_korean():
+    assert [entry['MessagesFile'] for entry in setup_section_entries('Languages')] == [r'compiler:Languages\Korean.isl']
+    descriptions = {entry['Name']: entry['Description'] for entry in setup_section_entries('Tasks')}
+    assert descriptions['desktopicon'] == '바탕 화면에 바로 가기 만들기'
 
 
 def wait_until_removed(installed, timeout=30):
@@ -446,7 +457,7 @@ def silent(executable, *switches):
 @pytest.mark.parametrize('uninstall_switches', [
     ('/VERYSILENT',), ('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART'),
 ], ids=['verysilent', 'update-style'])
-def test_unattended_install_and_uninstall_show_nothing_and_keep_user_data(
+def test_unattended_install_and_uninstall_end_without_input_and_keep_user_data(
         compile_test_installer, bundle, tmp_path, test_app_id, uninstall_switches):
     profile = tmp_path / 'profile'
     data = make_user_data(profile)
@@ -467,10 +478,13 @@ def test_unattended_install_and_uninstall_show_nothing_and_keep_user_data(
     assert snapshot(data) == before
 
 
-def test_default_isolated_build_still_registers_no_uninstaller(compile_test_installer, tmp_path):
+def test_default_isolated_build_makes_no_uninstaller_and_leaves_the_product_record_as_it_was(
+        check_script, compile_test_installer, tmp_path):
     result, installer = compile_test_installer()
     assert result.returncode == 0, result.stdout + result.stderr
+    product_record = check_script.registry_values(check_script.PRODUCT_KEY)
     installed = tmp_path / 'installed'
     assert silent(installer, f'/DIR={installed}', f'/LOG={tmp_path / "install.log"}') == 0
     assert (installed / 'my-video-manager.exe').is_file()
     assert not list(installed.glob('unins*'))
+    assert check_script.registry_values(check_script.PRODUCT_KEY) == product_record
