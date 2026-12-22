@@ -129,7 +129,7 @@ GPLv3 원문은 FFmpeg와 독립적인 `licenses/GPL-3.0.txt`에도 있습니다
    - **`Windows tests` (`workflow_call`)**: `.github/workflows/windows-tests.yml`의 10-shard 전체 pytest를 그대로 재사용합니다. 태그 푸시에서는 건너뛸 수 없습니다.
    - **`build · sign · draft release` (`windows-latest`, `environment: release`, `contents: write`, `timeout-minutes: 60`)**:
      - `release` Environment의 Required reviewers 승인 후 실행됩니다.
-     - `.python-version`(`3.10.11`) 고정 + `uv sync --frozen` + Inno Setup `6.5.4`(SHA-256 검증 설치·캐시) + `scripts/install_libmpv.py`를 준비합니다.
+     - `.python-version`(`3.10.11`)과 `astral-sh/setup-uv`의 `version`으로 Python·uv 버전 고정 + `uv sync --frozen` + Inno Setup `6.5.4`(SHA-256 검증 설치·캐시) + `scripts/install_libmpv.py`를 준비합니다.
      - 초안을 포함한 전체 Release 페이지(`gh api --paginate`)에서 동일 태그 중복 여부를 다시 확인하고, 임시 경로(`$env:RUNNER_TEMP\mvm-keys\update-ed25519.pem`)에 **암호화된** 서명 키를 기록한 뒤 `icacls`로 현재 사용자와 `SYSTEM` 전용 ACL을 적용해 `release_metadata.py preflight`로 앱 내장 `UPDATE_PUBLIC_KEY` 일치를 조기 검증합니다. 검증 직후 임시 키 디렉터리를 즉시 삭제해 빌드·테스트 동안 키가 디스크에 남지 않게 합니다.
      - `scripts/build.ps1`로 전체 설치 파일과 번들을 빌드·검증하고, `pytest tests/test_patch_installer.py` 실설치·패치·거부 회귀를 **건너뜀 0건(`check-junit-no-skips`)** 기준으로 확인한 뒤, 이전 정식 Release와 런타임 지문이 같을 때만 `-SkipPyInstaller -PatchOnly`로 패치를 추가 빌드합니다.
      - 빌드 완료 후 서명 직전에 임시 키를 다시 준비해 `release_metadata.py sign`으로 `update-manifest.json`·`.sig`를 생성하고, `if: always()` 정리 스텝에서 `$env:RUNNER_TEMP\mvm-keys`를 무조건 삭제합니다.
