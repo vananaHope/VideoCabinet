@@ -381,6 +381,338 @@ def test_typing_goes_to_the_folder_whose_name_starts_with_it(open_window, librar
     wait_folder(window, '')
 
 
+def end_composition(window, data):
+    js(window, f"""(() => {{
+      window.mvmComposing = false;
+      {FIND}.dispatchEvent(new CompositionEvent('compositionend', {{bubbles: true, data: {json.dumps(data, ensure_ascii=False)}}}));
+      return true
+    }})()""")
+
+
+def add_folders(library, *names):
+    for index, name in enumerate(names, 901):
+        (library.watched / name).mkdir()
+        (library.watched / name / f'clip {index}.mkv').write_bytes(f'video {index}'.encode())
+        library.add_file(library.watched / name / f'clip {index}.mkv')
+
+
+def stays(window, value, name):
+    compose(window, value)
+    QTest.qWait(150)
+    assert js(window, f'{FIND}.value') == value and js(window, SELECTED_FOLDER) == name
+
+
+def typing_from_alps(open_window, library):
+    add_folders(library, 'Alps', 'Amber', '가나다', '가을', '각도')
+    window = open_window(folders_open=True)
+    panel(window)
+    assert tree(window) == ['영상 전체 57', root_name(library) + ' 53', 'Alps 1', 'Amber 1', '가나다 1', '가을 1', '각도 1', '애니 8', '영화 40', '직접 추가 4']
+    click_folder(window, 'Alps')
+    wait_folder(window, folder_id(library, 'Alps'))
+    wait_for(lambda: js(window, FOCUS) == 'library-folder-find')
+    return window
+
+
+def backspace(window, value):
+    QTest.keyClick(view(window), Qt.Key.Key_Backspace)
+    wait_for(lambda: js(window, f'{FIND}.value') == value)
+
+
+def forgotten(window):
+    wait_for(lambda: js(window, f'{FIND}.value') == '')
+
+
+def from_alps_again(window, library):
+    forgotten(window)
+    click_folder(window, 'Alps')
+    wait_folder(window, folder_id(library, 'Alps'))
+
+
+def test_repeating_a_hangul_syllable_goes_round_the_folders_that_start_with_it(open_window, library):
+    add_folders(library, '가나다', '가을', '감자')
+    first, second = folder_id(library, '가나다'), folder_id(library, '가을')
+    window = open_window(folders_open=True)
+    page, root = window.library_page, root_name(library)
+    panel(window)
+    assert tree(window) == ['영상 전체 55', root + ' 51', '가나다 1', '가을 1', '감자 1', '애니 8', '영화 40', '직접 추가 4']
+    assert root.startswith('감시')
+    click_folder(window, root)
+    wait_folder(window, folder_id(library))
+    wait_for(lambda: js(window, FOCUS) == 'library-folder-find')
+
+    compose(window, 'ㄱ')
+    wait_folder(window, first)
+    stays(window, '가', '가나다')
+    assert page.options['folder'] == first
+    stays(window, '각', '가나다')
+    assert page.options['folder'] == first
+    compose(window, '가가')
+    wait_folder(window, second)
+    stays(window, '가각', '가을')
+    assert page.options['folder'] == second
+    compose(window, '가가가')
+    wait_folder(window, first)
+    assert js(window, SELECTED_FOLDER) == '가나다'
+
+
+def test_repeating_a_hangul_syllable_passes_over_a_folder_that_the_half_typed_next_one_reached(open_window, library):
+    window = typing_from_alps(open_window, library)
+    first, second, angle = (folder_id(library, name) for name in ('가나다', '가을', '각도'))
+    compose(window, 'ㄱ')
+    wait_folder(window, first)
+    stays(window, '가', '가나다')
+    compose(window, '각')
+    wait_folder(window, angle)
+    compose(window, '가가')
+    wait_folder(window, second)
+    end_composition(window, '가')
+    QTest.qWait(150)
+    assert window.library_page.options['folder'] == second and js(window, SELECTED_FOLDER) == '가을'
+    stays(window, '가각', '가을')
+    compose(window, '가가가')
+    wait_folder(window, first)
+    assert js(window, SELECTED_FOLDER) == '가나다'
+
+
+def test_repeating_a_hangul_syllable_confirmed_each_time_passes_over_the_half_typed_folder_too(open_window, library):
+    window = typing_from_alps(open_window, library)
+    first, second = folder_id(library, '가나다'), folder_id(library, '가을')
+    compose(window, 'ㄱ', '가')
+    wait_folder(window, first)
+    end_composition(window, '가')
+    compose(window, '가ㄱ', '가가')
+    wait_folder(window, second)
+    end_composition(window, '가')
+    QTest.qWait(150)
+    assert window.library_page.options['folder'] == second and js(window, SELECTED_FOLDER) == '가을'
+    compose(window, '가가ㄱ', '가가가')
+    wait_folder(window, first)
+    assert js(window, SELECTED_FOLDER) == '가나다'
+
+
+def test_typing_a_syllable_with_a_final_consonant_stays_on_the_folder_that_starts_with_it(open_window, library):
+    window = typing_from_alps(open_window, library)
+    angle = folder_id(library, '각도')
+    compose(window, 'ㄱ', '가', '각')
+    wait_folder(window, angle)
+    QTest.qWait(150)
+    assert window.library_page.options['folder'] == angle and js(window, SELECTED_FOLDER) == '각도'
+    end_composition(window, '각')
+    stays(window, '각ㄷ', '각도')
+    stays(window, '각도', '각도')
+    assert window.library_page.options['folder'] == angle
+
+
+def test_other_repeats_and_joined_syllables_go_where_they_went_before(open_window, library):
+    window = typing_from_alps(open_window, library)
+    alps, amber, first, second, angle = (folder_id(library, name) for name in ('Alps', 'Amber', '가나다', '가을', '각도'))
+
+    QTest.keyClicks(view(window), 'a')
+    wait_folder(window, amber)
+    QTest.keyClicks(view(window), 'a')
+    wait_folder(window, alps)
+    forgotten(window)
+
+    compose(window, 'ㄱ')
+    wait_folder(window, first)
+    compose(window, 'ㄱㄱ')
+    wait_folder(window, second)
+    compose(window, 'ㄱㄱㄱ')
+    wait_folder(window, angle)
+    end_composition(window, 'ㄱ')
+    forgotten(window)
+
+    click_folder(window, 'Alps')
+    wait_folder(window, alps)
+    compose(window, '가')
+    wait_folder(window, first)
+    compose(window, '가가')
+    wait_folder(window, second)
+    end_composition(window, '가')
+    forgotten(window)
+    compose(window, '가가')
+    wait_folder(window, first)
+    end_composition(window, '가')
+    forgotten(window)
+
+    compose(window, '가')
+    QTest.qWait(150)
+    assert js(window, SELECTED_FOLDER) == '가나다'
+    click_folder(window, '영화')
+    wait_folder(window, folder_id(library, '영화'))
+    compose(window, '가가')
+    wait_folder(window, first)
+    end_composition(window, '가')
+    forgotten(window)
+
+    click_folder(window, '가을')
+    wait_folder(window, second)
+    compose(window, 'ㄱ')
+    wait_folder(window, angle)
+    stays(window, '가', '각도')
+    compose(window, '간')
+    wait_folder(window, first)
+    stays(window, '가나', '가나다')
+
+
+def test_retyping_a_repeat_after_backspace_goes_on_from_the_selected_folder(open_window, library):
+    window = typing_from_alps(open_window, library)
+    alps, amber, first, second, angle = (folder_id(library, name) for name in ('Alps', 'Amber', '가나다', '가을', '각도'))
+
+    QTest.keyClicks(view(window), 'a')
+    wait_folder(window, amber)
+    QTest.keyClicks(view(window), 'a')
+    wait_folder(window, alps)
+    backspace(window, 'a')
+    QTest.keyClicks(view(window), 'a')
+    wait_folder(window, amber)
+
+    from_alps_again(window, library)
+    compose(window, 'ㄱ')
+    wait_folder(window, first)
+    compose(window, 'ㄱㄱ')
+    wait_folder(window, second)
+    end_composition(window, 'ㄱ')
+    backspace(window, 'ㄱ')
+    compose(window, 'ㄱㄱ')
+    wait_folder(window, angle)
+    end_composition(window, 'ㄱ')
+
+    from_alps_again(window, library)
+    compose(window, '가')
+    wait_folder(window, first)
+    compose(window, '가가')
+    wait_folder(window, second)
+    end_composition(window, '가')
+    backspace(window, '가')
+    compose(window, '가ㄱ')
+    wait_folder(window, angle)
+    compose(window, '가가')
+    wait_folder(window, first)
+    end_composition(window, '가')
+
+    from_alps_again(window, library)
+    compose(window, '가')
+    wait_folder(window, first)
+    compose(window, '가가')
+    wait_folder(window, second)
+    end_composition(window, '가')
+    backspace(window, '가')
+    backspace(window, '')
+    compose(window, '가가')
+    wait_folder(window, first)
+    end_composition(window, '가')
+
+    from_alps_again(window, library)
+    QTest.keyClicks(view(window), 'a')
+    wait_folder(window, amber)
+    QTest.keyClicks(view(window), 'l')
+    wait_folder(window, alps)
+    backspace(window, 'a')
+    QTest.keyClicks(view(window), 'a')
+    wait_folder(window, amber)
+
+
+def typing_from_alps_among_three_ga_folders(open_window, library):
+    add_folders(library, 'Alps', '가나다', '가다', '가을', '각도')
+    window = open_window(folders_open=True)
+    panel(window)
+    assert tree(window) == ['영상 전체 57', root_name(library) + ' 53', 'Alps 1', '가나다 1', '가다 1', '가을 1', '각도 1', '애니 8', '영화 40', '직접 추가 4']
+    click_folder(window, 'Alps')
+    wait_folder(window, folder_id(library, 'Alps'))
+    wait_for(lambda: js(window, FOCUS) == 'library-folder-find')
+    return window
+
+
+def test_retyping_a_hangul_syllable_after_deleting_another_one_passes_over_the_half_typed_folder_from_the_selected_one(open_window, library):
+    window = typing_from_alps_among_three_ga_folders(open_window, library)
+    first, second, third, angle = (folder_id(library, name) for name in ('가나다', '가다', '가을', '각도'))
+    compose(window, '가')
+    wait_folder(window, first)
+    compose(window, '가다')
+    wait_folder(window, second)
+    end_composition(window, '다')
+    backspace(window, '가')
+    compose(window, '가ㄱ')
+    wait_folder(window, angle)
+    compose(window, '가가')
+    wait_folder(window, third)
+
+
+def test_retyping_a_hangul_repeat_after_backspace_passes_over_the_half_typed_folder_from_the_selected_one(open_window, library):
+    window = typing_from_alps_among_three_ga_folders(open_window, library)
+    first, second, third, angle = (folder_id(library, name) for name in ('가나다', '가다', '가을', '각도'))
+    compose(window, '가')
+    wait_folder(window, first)
+    compose(window, '가가')
+    wait_folder(window, second)
+    end_composition(window, '가')
+    backspace(window, '가')
+    compose(window, '가ㄱ')
+    wait_folder(window, angle)
+    compose(window, '가가')
+    wait_folder(window, third)
+
+
+def test_retyping_a_hangul_repeat_after_deleting_another_syllable_inside_its_composition_goes_on_from_the_selected_folder(open_window, library):
+    window = typing_from_alps_among_three_ga_folders(open_window, library)
+    first, second, third, angle = (folder_id(library, name) for name in ('가나다', '가다', '가을', '각도'))
+    compose(window, '가')
+    wait_folder(window, first)
+    compose(window, '가다')
+    wait_folder(window, second)
+    stays(window, '가ㄷ', '가다')
+    stays(window, '가', '가다')
+    compose(window, '가ㄱ')
+    wait_folder(window, angle)
+    compose(window, '가가')
+    wait_folder(window, third)
+
+
+def test_retyping_a_hangul_repeat_deleted_inside_its_composition_goes_on_from_the_selected_folder(open_window, library):
+    window = typing_from_alps(open_window, library)
+    first, second, angle = (folder_id(library, name) for name in ('가나다', '가을', '각도'))
+
+    compose(window, '가')
+    wait_folder(window, first)
+    compose(window, '가가')
+    wait_folder(window, second)
+    stays(window, '가ㄱ', '가을')
+    stays(window, '가', '가을')
+    compose(window, '가ㄱ')
+    wait_folder(window, angle)
+    compose(window, '가가')
+    wait_folder(window, first)
+    end_composition(window, '가')
+
+    from_alps_again(window, library)
+    compose(window, '가')
+    wait_folder(window, first)
+    compose(window, '각')
+    wait_folder(window, angle)
+    stays(window, '', '각도')
+    compose(window, '가가')
+    wait_folder(window, first)
+
+
+def test_hangul_composition_that_shrinks_on_the_way_to_the_next_syllable_keeps_the_repeat_going(open_window, library):
+    window = typing_from_alps(open_window, library)
+    first, second, angle = (folder_id(library, name) for name in ('가나다', '가을', '각도'))
+    compose(window, 'ㄱ')
+    wait_folder(window, first)
+    stays(window, '가', '가나다')
+    compose(window, '각')
+    wait_folder(window, angle)
+    stays(window, '가', '각도')
+    end_composition(window, '가')
+    compose(window, '가가')
+    wait_folder(window, second)
+    stays(window, '가각', '가을')
+    stays(window, '가가', '가을')
+    compose(window, '가가가')
+    wait_folder(window, first)
+
+
 def test_tab_reaches_the_tree_through_the_find_input_and_tab_or_enter_leaves_to_the_grid(open_window, library):
     window = open_window(folders_open=True)
     panel(window)
