@@ -15,6 +15,11 @@ PrivilegesRequired=lowest
 OutputDir={#ProbeOutput}
 OutputBaseFilename=maintenance-probe
 
+#ifdef ProbeDialogFontSize
+[LangOptions]
+DialogFontSize={#ProbeDialogFontSize}
+#endif
+
 [Code]
 #include "..\..\installer\maintenance.iss"
 
@@ -65,6 +70,8 @@ var
   Name, First, Second: String;
   Patch, Unattended, ProfileSafe, Found: Boolean;
   Guard: TUserDataGuard;
+  Width, Height: Integer;
+  Form: TSetupForm;
 begin
   Name := NextField(Line);
   if Name = 'version' then begin
@@ -94,6 +101,15 @@ begin
       Second := UserDataGuardName(Guard);
     end;
     Result := Second + #9 + First;
+  end else if Name = 'form-size' then begin
+    Width := StrToInt(NextField(Line));
+    Height := StrToInt(NextField(Line));
+    Form := CreateSizedForm(Width, Height);
+    try
+      Result := Format('%dx%d', [ScaleX(Width), ScaleY(Height)]) + #9 + Format('%dx%d', [Form.ClientWidth, Form.ClientHeight]);
+    finally
+      Form.Free();
+    end;
   end else
     RaiseException('Unknown probe case: ' + Name);
 end;

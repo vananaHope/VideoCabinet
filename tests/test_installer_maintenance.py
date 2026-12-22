@@ -30,12 +30,10 @@ def run_tree(arguments, timeout=60):
         raise
 
 
-@pytest.fixture(scope='module')
-def probe(tmp_path_factory):
-    directory = tmp_path_factory.mktemp('maintenance-probe')
+def build_probe(directory, *defines):
     profile = directory / 'profile'
     result = subprocess.run([inno_compiler(), '/Q', f'/DProbeOutput={directory}',
-                             f'/DMaintenanceTestProfile={profile}', str(PROBE)],
+                             f'/DMaintenanceTestProfile={profile}', *defines, str(PROBE)],
                             capture_output=True, text=True, timeout=120)
     assert result.returncode == 0, result.stdout + result.stderr
 
@@ -51,6 +49,11 @@ def probe(tmp_path_factory):
 
     run.profile = profile
     return run
+
+
+@pytest.fixture(scope='module')
+def probe(tmp_path_factory):
+    return build_probe(tmp_path_factory.mktemp('maintenance-probe'))
 
 
 @pytest.fixture
@@ -220,6 +223,16 @@ def test_program_files_remain_when_the_install_folder_cannot_be_read(probe, tmp_
         assert probe([('program-files-remain', folder)]) == ['yes']
     finally:
         subprocess.run(['icacls', str(folder), '/remove:d', account], check=True, capture_output=True)
+
+
+def test_a_sized_form_is_scaled_once_and_does_not_grow(probe, tmp_path):
+    scaled, client = probe([('form-size', 460, 150)])[0].split('\t')
+    assert client == scaled
+
+    with_larger_font = build_probe(tmp_path, '/DProbeDialogFontSize=12')
+    scaled, client = with_larger_font([('form-size', 460, 150)])[0].split('\t')
+    assert scaled != '460x150'
+    assert client == scaled
 
 
 def make_user_data(profile):

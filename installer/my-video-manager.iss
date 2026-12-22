@@ -246,10 +246,8 @@ var
   Width: Integer;
   Refused: Boolean;
 begin
-  Form := CreateCustomForm();
+  Form := CreateSizedForm(460, 150);
   try
-    Form.ClientWidth := ScaleX(460);
-    Form.ClientHeight := ScaleY(150);
     Form.Caption := '{#AppDisplayName} 제거';
 
     Notice := TNewStaticText.Create(Form);

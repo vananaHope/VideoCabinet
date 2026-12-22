@@ -156,3 +156,14 @@ begin
   DelTree(Folder, True, True, True);
   if DirExists(Folder) then Result := urLeftover else Result := urRemoved;
 end;
+
+function CreateSizedForm(const UnscaledWidth, UnscaledHeight: Integer): TSetupForm;
+begin
+#if Ver >= 0x06060000
+  Result := CreateCustomForm(UnscaledWidth, UnscaledHeight, True, True);
+#else
+  Result := CreateCustomForm();
+  Result.ClientWidth := ScaleX(UnscaledWidth);
+  Result.ClientHeight := ScaleY(UnscaledHeight);
+#endif
+end;
