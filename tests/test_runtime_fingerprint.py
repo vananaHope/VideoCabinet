@@ -289,8 +289,9 @@ def test_requested_markers_do_not_change_released_identity(released, markers):
 ])
 def test_added_runtime_file_changes_released_identity(released, added):
     inputs = released['inputs']
+    original = make_runtime_fingerprint(**inputs)['fingerprint']
     inputs['bundle_files'] = [*inputs['bundle_files'], added]
-    assert make_runtime_fingerprint(**inputs)['fingerprint'] != RELEASED_FINGERPRINT
+    assert make_runtime_fingerprint(**inputs)['fingerprint'] != original
 
 
 @pytest.mark.parametrize('removed', [
@@ -300,8 +301,9 @@ def test_added_runtime_file_changes_released_identity(released, added):
 def test_removed_distribution_metadata_changes_released_identity(released, removed):
     inputs = released['inputs']
     assert removed in inputs['bundle_files']
+    original = make_runtime_fingerprint(**inputs)['fingerprint']
     inputs['bundle_files'] = [name for name in inputs['bundle_files'] if name != removed]
-    assert make_runtime_fingerprint(**inputs)['fingerprint'] != RELEASED_FINGERPRINT
+    assert make_runtime_fingerprint(**inputs)['fingerprint'] != original
 
 
 def test_other_cryptography_version_records_no_requested_marker(released):
