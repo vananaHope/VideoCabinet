@@ -7,14 +7,21 @@ import _winapi
 import os
 import shutil
 import subprocess
+import time
+import uuid
+import winreg
 
 import pytest
 
-from test_patch_installer import inno_compiler
+from test_patch_installer import bundle, inno_compiler, metadata, payload, snapshot, write_test_icon
 
 ROOT = Path(__file__).resolve().parents[1]
+SETUP = ROOT / 'installer/my-video-manager.iss'
 PROBE = ROOT / 'tests/fixtures/installer_maintenance_probe.iss'
 DATA_FOLDER = '.my-video-manager'
+VERSION = '0.4.2'
+UNINSTALL_KEYS = r'Software\Microsoft\Windows\CurrentVersion\Uninstall'
+TEST_APP_ID_PREFIX = 'VideoCabinet-MaintenanceTest-'
 
 
 def run_tree(arguments, timeout=60):
@@ -237,3 +244,145 @@ def test_removal_reports_what_it_could_not_delete(probe, profile):
     with open(data / 'library.sqlite3', 'rb'):
         assert probe([('remove',)]) == [f'leftover\t{data}']
     assert (data / 'library.sqlite3').read_bytes() == b'watch history'
+
+
+def compile_installer(bundle, output, *defines, isolated=True, patch=False):
+    """제품 .iss를 컴파일한다. isolated=False는 제품 빌드이므로 만든 설치 파일을 실행하지 않는다."""
+    write_test_icon(bundle)
+    output.mkdir(exist_ok=True)
+    display_name = metadata.write_display_name_include(output / 'display-name.iss')
+    arguments = [inno_compiler(), f'/DAppVersion={VERSION}', f'/DAppDirectory={bundle}',
+                 f'/DInstallerOutput={output}', f'/DDisplayNameInclude={display_name}', *defines]
+    if isolated:
+        arguments += ['/DIsolatedTest', f'/DShortcutRoot={output / "shortcuts"}']
+    if patch:
+        include = output / 'payload.iss'
+        payload.write_patch_include(bundle, include, VERSION)
+        arguments.append(f'/DPatchInclude={include}')
+    result = subprocess.run([*arguments, str(SETUP)], capture_output=True, text=True, timeout=120)
+    kind = 'Patch' if patch else 'Setup'
+    return result, output / f'VideoCabinet-{kind}-{VERSION}.exe'
+
+
+@pytest.fixture
+def test_app_id():
+    """이 테스트만 쓰는 시험 AppId. 끝나면 남은 시험용 제거 키를 지운다(제품 키는 건드리지 않는다)."""
+    app_id = TEST_APP_ID_PREFIX + uuid.uuid4().hex[:12]
+    yield app_id
+    try:
+        winreg.DeleteKey(winreg.HKEY_CURRENT_USER, rf'{UNINSTALL_KEYS}\{app_id}_is1')
+    except FileNotFoundError:
+        pass
+
+
+def install_record(app_id):
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, rf'{UNINSTALL_KEYS}\{app_id}_is1') as key:
+            return {name: winreg.QueryValueEx(key, name)[0] for name in ('DisplayVersion', 'UninstallString')}
+    except FileNotFoundError:
+        return None
+
+
+def maintenance_defines(app_id, profile):
+    return [f'/DMaintenanceTestAppId={app_id}', f'/DMaintenanceTestProfile={profile}']
+
+
+@pytest.mark.parametrize('isolated, maintenance, patch', [
+    (False, False, False), (False, False, True),
+    (True, False, False), (True, False, True),
+    (True, True, False), (True, True, True),
+], ids=['product-setup', 'product-patch', 'isolated-setup', 'isolated-patch', 'maintenance-setup', 'maintenance-patch'])
+def test_every_build_compiles_without_warnings(bundle, tmp_path, test_app_id, isolated, maintenance, patch):
+    defines = maintenance_defines(test_app_id, tmp_path / 'profile') if maintenance else []
+    result, installer = compile_installer(bundle, tmp_path / 'out', *defines, isolated=isolated, patch=patch)
+    output = result.stdout + result.stderr
+    assert result.returncode == 0, output
+    assert 'Successful compile' in output
+    assert 'warning' not in output.lower() and 'hint:' not in output.lower(), output
+    assert installer.is_file()
+
+
+@pytest.mark.parametrize('defines, isolated, message', [
+    (['/DMaintenanceTestAppId=<id>', '/DMaintenanceTestProfile=<profile>'], False, 'require IsolatedTest'),
+    (['/DMaintenanceTestAppId=<id>'], True, 'MaintenanceTestProfile is required'),
+    (['/DMaintenanceTestProfile=<profile>'], True, 'MaintenanceTestAppId is required'),
+    (['/DMaintenanceTestAppId=<id>', '/DMaintenanceTestProfile='], True, 'MaintenanceTestProfile is required'),
+    (['/DMaintenanceTestAppId={C50CA559-BED4-4FA2-AD83-C399DAEF2FBD}', '/DMaintenanceTestProfile=<profile>'],
+     True, 'never the product AppId'),
+    (['/DMaintenanceTestAppId={{C50CA559-BED4-4FA2-AD83-C399DAEF2FBD}', '/DMaintenanceTestProfile=<profile>'],
+     True, 'never the product AppId'),
+    (['/DMaintenanceTestAppId=', '/DMaintenanceTestProfile=<profile>'], True, 'never the product AppId'),
+], ids=['no-isolated-test', 'no-profile', 'no-app-id', 'empty-profile', 'product-app-id', 'product-app-id-escaped',
+        'empty-app-id'])
+def test_maintenance_test_defines_must_come_together_and_never_name_the_product(
+        bundle, tmp_path, test_app_id, defines, isolated, message):
+    defines = [define.replace('<id>', test_app_id).replace('<profile>', str(tmp_path / 'profile')) for define in defines]
+    result, installer = compile_installer(bundle, tmp_path / 'out', *defines, isolated=isolated)
+    assert result.returncode != 0
+    assert message in result.stdout + result.stderr
+    assert not installer.exists()
+
+
+def test_iss_files_with_korean_are_utf8_with_bom():
+    """BOM이 없으면 ISCC가 ANSI로 읽어 한글이 깨질 수 있다."""
+    scripts = [*(ROOT / 'installer').glob('*.iss'), *(ROOT / 'tests').rglob('*.iss')]
+    assert {SETUP, ROOT / 'installer/maintenance.iss', PROBE} <= set(scripts)
+    missing = [path.relative_to(ROOT).as_posix() for path in scripts
+               if not path.read_bytes().isascii() and not path.read_bytes().startswith(b'\xef\xbb\xbf')]
+    assert missing == []
+    for path in scripts:
+        path.read_bytes().decode('utf-8-sig')
+
+
+def test_setup_uses_korean_only_and_names_the_desktop_task_in_korean():
+    lines = [line.strip() for line in SETUP.read_text(encoding='utf-8-sig').splitlines()]
+    languages = lines[lines.index('[Languages]') + 1:]
+    languages = languages[:next(i for i, line in enumerate(languages) if line.startswith('['))]
+    assert [line for line in languages if line] == [r'Name: "korean"; MessagesFile: "compiler:Languages\Korean.isl"']
+    assert 'Name: "desktopicon"; Description: "바탕 화면에 바로 가기 만들기"; Flags: unchecked' in lines
+
+
+def wait_until_removed(installed, timeout=30):
+    """제거 프로그램은 처음 띄운 프로세스가 끝난 뒤에 자기 자신과 설치 폴더를 마저 지운다."""
+    deadline = time.monotonic() + timeout
+    while installed.exists() and time.monotonic() < deadline:
+        time.sleep(0.1)
+    assert not installed.exists(), sorted(path.name for path in installed.iterdir())
+
+
+def silent(executable, *switches):
+    return run_tree([executable, '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', *switches])
+
+
+@pytest.mark.parametrize('uninstall_switches', [
+    ('/VERYSILENT',), ('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART'),
+], ids=['verysilent', 'update-style'])
+def test_unattended_install_and_uninstall_show_nothing_and_keep_user_data(
+        bundle, tmp_path, test_app_id, uninstall_switches):
+    profile = tmp_path / 'profile'
+    data = make_user_data(profile)
+    before = snapshot(data)
+    result, installer = compile_installer(bundle, tmp_path / 'out', *maintenance_defines(test_app_id, profile))
+    assert result.returncode == 0, result.stdout + result.stderr
+    installed = tmp_path / 'installed'
+    assert silent(installer, f'/DIR={installed}', f'/LOG={tmp_path / "install.log"}') == 0
+    record = install_record(test_app_id)
+    assert record == {'DisplayVersion': VERSION, 'UninstallString': f'"{installed / "unins000.exe"}"'}
+    assert (installed / 'my-video-manager.exe').read_bytes() == (bundle / 'my-video-manager.exe').read_bytes()
+    # 같은 버전이 설치돼 있어도 무인 실행은 묻지 않고 덮어 설치한다(물으면 이 실행이 끝나지 않는다).
+    (installed / 'my-video-manager.exe').write_bytes(b'damaged')
+    assert silent(installer, f'/DIR={installed}', f'/LOG={tmp_path / "reinstall.log"}') == 0
+    assert (installed / 'my-video-manager.exe').read_bytes() == (bundle / 'my-video-manager.exe').read_bytes()
+    assert run_tree([installed / 'unins000.exe', *uninstall_switches]) == 0
+    wait_until_removed(installed)
+    assert install_record(test_app_id) is None
+    assert snapshot(data) == before
+
+
+def test_default_isolated_build_still_registers_no_uninstaller(bundle, tmp_path):
+    result, installer = compile_installer(bundle, tmp_path / 'out')
+    assert result.returncode == 0, result.stdout + result.stderr
+    installed = tmp_path / 'installed'
+    assert silent(installer, f'/DIR={installed}', f'/LOG={tmp_path / "install.log"}') == 0
+    assert (installed / 'my-video-manager.exe').is_file()
+    assert not list(installed.glob('unins*'))

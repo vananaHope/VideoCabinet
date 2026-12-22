@@ -30,12 +30,42 @@
   #define ShortcutDesktop "{userdesktop}"
 #endif
 
+; 설치 기록 선택 화면·제거·사용자 데이터 삭제를 실제로 돌려 보는 시험 빌드
+; (tests/test_installer_maintenance.py, scripts/check_installer_maintenance.py).
+; 시험 전용 AppId와 사용자 프로필 역할의 임시 폴더를 함께 받아, 제거 키 이름·기본 설치 폴더·사용자 데이터 폴더의 부모가
+; 모두 이 값에서 나온다. 제품의 제거 키와 실제 프로필은 쓰지 않는다. build.ps1은 이 define을 전달하지 않는다.
+#if defined(MaintenanceTestAppId) || defined(MaintenanceTestProfile)
+  #ifndef IsolatedTest
+    #error MaintenanceTestAppId and MaintenanceTestProfile require IsolatedTest.
+  #endif
+  #ifndef MaintenanceTestAppId
+    #error MaintenanceTestAppId is required with MaintenanceTestProfile.
+  #endif
+  #ifndef MaintenanceTestProfile
+    #error MaintenanceTestProfile is required with MaintenanceTestAppId.
+  #endif
+  #if MaintenanceTestProfile == ""
+    #error MaintenanceTestProfile is required with MaintenanceTestAppId.
+  #endif
+  #if Pos("VideoCabinet-MaintenanceTest-", MaintenanceTestAppId) != 1
+    #error MaintenanceTestAppId must start with VideoCabinet-MaintenanceTest- (never the product AppId).
+  #endif
+#endif
+
 [Setup]
+#ifdef MaintenanceTestAppId
+AppId={#MaintenanceTestAppId}
+#else
 AppId={{C50CA559-BED4-4FA2-AD83-C399DAEF2FBD}
+#endif
 AppName={#AppDisplayName}
 AppVersion={#AppVersion}
 VersionInfoVersion={#AppVersion}
+#ifdef MaintenanceTestProfile
+DefaultDirName={#MaintenanceTestProfile}\Programs\MyVideoManager
+#else
 DefaultDirName={localappdata}\Programs\MyVideoManager
+#endif
 DefaultGroupName={#AppDisplayName}
 DisableProgramGroupPage=yes
 ; 바로 가기 작업은 이전 선택을 기억하지 않는다. 바탕 화면 바로 가기는 [Code]가 설치 전 존재를 보고 다시 만들고,
@@ -45,8 +75,12 @@ PrivilegesRequired=lowest
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 #ifdef IsolatedTest
+  #ifdef MaintenanceTestAppId
+Uninstallable=yes
+  #else
 Uninstallable=no
 CreateUninstallRegKey=no
+  #endif
 UsePreviousAppDir=no
 #else
 Uninstallable=yes
@@ -67,8 +101,12 @@ Compression=lzma2
 SolidCompression=yes
 WizardStyle=modern
 
+; 언어가 하나라 언어 선택 창은 뜨지 않는다. Korean.isl은 Inno Setup 6.5.4가 늘 함께 설치한다.
+[Languages]
+Name: "korean"; MessagesFile: "compiler:Languages\Korean.isl"
+
 [Tasks]
-Name: "desktopicon"; Description: "Create a desktop shortcut"; Flags: unchecked
+Name: "desktopicon"; Description: "바탕 화면에 바로 가기 만들기"; Flags: unchecked
 
 [Files]
 #ifdef PatchInclude
@@ -93,15 +131,84 @@ Name: "{#ShortcutDesktop}\{#AppDisplayName}"; Filename: "{app}\my-video-manager.
 Name: "{#ShortcutDesktop}\{#AppDisplayName}"; Filename: "{app}\my-video-manager.exe"; WorkingDir: "{app}"; IconFilename: "{app}\my_video_manager\app.ico"; Check: HadDesktopShortcut
 
 ; 사용자 데이터(~/.my-video-manager 또는 --data-dir)는 설치 파일에 포함하지 않는다.
-; [UninstallDelete]를 두지 않아 제거·업데이트 후에도 사용자 데이터가 남는다.
+; [UninstallDelete]를 두지 않아 업데이트 후에도, 제거 후에도 사용자 데이터가 남는다.
+; 대화형 제거에서 사용자가 고르고 한 번 더 확인했을 때만 [Code]가 ~/.my-video-manager를 지운다.
 
 [Code]
+#include "maintenance.iss"
+
 var
   HadDesktopShortcutBeforeInstall: Boolean;
+  UserDataRemovalRequested: Boolean;
 
 function HadDesktopShortcut: Boolean;
 begin
   Result := HadDesktopShortcutBeforeInstall;
+end;
+
+// 이 설치 파일이 남기는 설치 기록(제거 키)을 읽는다. 기본 격리 설치 테스트는 기록을 남기지 않으므로 읽지도 않는다
+// (같은 AppId를 쓰는 이 PC의 실제 설치 기록과 섞이지 않는다).
+function ReadInstallRecord(var DisplayVersion, UninstallString: String): Boolean;
+#if !defined(IsolatedTest) || defined(MaintenanceTestAppId)
+var
+  Key: String;
+#endif
+begin
+  DisplayVersion := '';
+  UninstallString := '';
+#if !defined(IsolatedTest) || defined(MaintenanceTestAppId)
+  Key := 'Software\Microsoft\Windows\CurrentVersion\Uninstall\' + ExpandConstant('{#SetupSetting("AppId")}') + '_is1';
+  Result := RegKeyExists(HKCU, Key);
+  RegQueryStringValue(HKCU, Key, 'DisplayVersion', DisplayVersion);
+  RegQueryStringValue(HKCU, Key, 'UninstallString', UninstallString);
+#else
+  Result := False;
+#endif
+end;
+
+// 설치 기록의 제거 프로그램을 대화형으로(무인 인자 없이) 띄운다. 띄우지 못하면 이유를 돌려준다.
+function StartUninstaller(const UninstallString: String): String;
+var
+  Uninstaller: String;
+  ErrorCode: Integer;
+begin
+  Result := '';
+  Uninstaller := RemoveQuotes(Trim(UninstallString));
+  if Uninstaller = '' then
+    Result := '설치 기록에 제거 프로그램 정보가 없습니다.'
+  else if not FileExists(Uninstaller) then
+    Result := '제거 프로그램 파일이 없습니다.' + #13#10 + Uninstaller
+  else if not Exec(Uninstaller, '', '', SW_SHOWNORMAL, ewNoWait, ErrorCode) then
+    Result := '제거 프로그램을 실행하지 못했습니다.' + #13#10 + SysErrorMessage(ErrorCode) + #13#10 + Uninstaller;
+end;
+
+// 같은 버전이나 더 높은 버전이 이미 설치돼 있으면 무엇을 할지 묻는다. 설치를 이어 갈 때만 True를 돌려준다.
+function ConfirmInstallOverExisting: Boolean;
+var
+  DisplayVersion, UninstallString, Failure: String;
+  RecordFound: Boolean;
+begin
+  Result := True;
+  RecordFound := ReadInstallRecord(DisplayVersion, UninstallString);
+  if not OffersMaintenance({#defined(PatchInclude) ? "True" : "False"}, IsUnattended(WizardSilent), RecordFound,
+     '{#AppVersion}', DisplayVersion) then Exit;
+  case TaskDialogMsgBox('{#AppDisplayName} ' + DisplayVersion + ' 버전이 이미 설치되어 있습니다',
+         '이 설치 파일의 버전은 {#AppVersion}입니다. 무엇을 할지 선택하세요.',
+         mbConfirmation, MB_YESNOCANCEL, ['재설치(복구)' + #13#10 +
+         '이 설치 파일로 다시 설치합니다. 사용자 데이터는 그대로 둡니다.', '제거' + #13#10 + '제거 프로그램을 엽니다.'], 0) of
+    IDYES: Exit;
+    IDNO: begin
+      Failure := StartUninstaller(UninstallString);
+      if Failure = '' then
+        Result := False
+      else
+        Result := TaskDialogMsgBox('제거 프로그램을 실행할 수 없습니다',
+          Failure + #13#10 + #13#10 + '재설치(복구)하면 제거 프로그램도 다시 설치됩니다.',
+          mbError, MB_OKCANCEL, ['재설치(복구)'], 0) = IDOK;
+    end;
+  else
+    Result := False;
+  end;
 end;
 
 function InitializeSetup: Boolean;
@@ -112,7 +219,120 @@ begin
     FileExists(ExpandConstant('{#ShortcutDesktop}\My Video Manager.lnk')) or
     FileExists(ExpandConstant('{#ShortcutDesktop}\상영실.lnk')) or
     FileExists(ExpandConstant('{#ShortcutDesktop}\{#AppDisplayName}.lnk'));
+  Result := ConfirmInstallOverExisting;
+end;
+
+function UserDataMessage(State: TUserDataState; const Folder: String): String;
+begin
+  case State of
+    udUnsafeProfile: Result := '사용자 프로필 폴더를 확인할 수 없어 사용자 데이터를 삭제할 수 없습니다.';
+    udAbsent: Result := '삭제할 사용자 데이터 폴더가 없습니다.';
+    udLinked: Result := '사용자 데이터 폴더가 다른 위치로 연결된 링크여서 삭제할 수 없습니다. 연결된 위치의 파일은 그대로 둡니다.';
+  else
+    Result := '사용자 데이터 일부를 삭제하지 못했습니다. 남은 폴더를 직접 삭제하세요.';
+  end;
+  if Folder <> '' then Result := Result + #13#10 + #13#10 + Folder;
+end;
+
+// 사용자 데이터를 지우기 전의 2차 확인. 기본 단추는 아니요다.
+function ConfirmUserDataRemoval: Boolean;
+var
+  Folder: String;
+  State: TUserDataState;
+begin
+  State := InspectUserData(Folder);
+  Result := State = udRemovable;
+  if Result then
+    Result := MsgBox('시청 기록·하이라이트·태그·설정·캐시가 영구 삭제되며 되돌릴 수 없습니다.' + #13#10 +
+      '원본 영상 파일은 유지됩니다.' + #13#10 + #13#10 + '삭제할 폴더:' + #13#10 + Folder + #13#10 + #13#10 +
+      '사용자 데이터를 삭제할까요?', mbConfirmation, MB_YESNO or MB_DEFBUTTON2) = IDYES
+  else
+    MsgBox(UserDataMessage(State, Folder), mbError, MB_OK);
+end;
+
+// 제거를 시작하기 전에 사용자 데이터도 지울지 묻는다. 제거를 이어 갈 때만 True를 돌려준다.
+function AskUserDataRemoval: Boolean;
+var
+  Form: TSetupForm;
+  Notice: TNewStaticText;
+  RemoveData: TNewCheckBox;
+  NextButton, CancelButton: TNewButton;
+  Width: Integer;
+  Decided: Boolean;
+begin
+  Form := CreateCustomForm();
+  try
+    Form.ClientWidth := ScaleX(460);
+    Form.ClientHeight := ScaleY(150);
+    Form.Caption := '{#AppDisplayName} 제거';
+
+    Notice := TNewStaticText.Create(Form);
+    Notice.Parent := Form;
+    Notice.Left := ScaleX(16);
+    Notice.Top := ScaleY(16);
+    Notice.Width := Form.ClientWidth - ScaleX(32);
+    Notice.AutoSize := False;
+    Notice.WordWrap := True;
+    Notice.Height := ScaleY(40);
+    Notice.Caption := '{#AppDisplayName}을(를) 제거합니다. 사용자 데이터는 아래에서 선택할 때만 삭제하고, 선택하지 않으면 그대로 둡니다.';
+
+    RemoveData := TNewCheckBox.Create(Form);
+    RemoveData.Parent := Form;
+    RemoveData.Left := ScaleX(16);
+    RemoveData.Top := ScaleY(66);
+    RemoveData.Width := Form.ClientWidth - ScaleX(32);
+    RemoveData.Height := ScaleY(20);
+    RemoveData.Caption := '사용자 데이터(시청 기록·하이라이트·태그·설정·캐시)도 함께 삭제';
+    RemoveData.Checked := False;
+
+    NextButton := TNewButton.Create(Form);
+    NextButton.Parent := Form;
+    NextButton.Caption := '다음';
+    NextButton.ModalResult := mrOk;
+    NextButton.Default := True;
+    CancelButton := TNewButton.Create(Form);
+    CancelButton.Parent := Form;
+    CancelButton.Caption := '취소';
+    CancelButton.ModalResult := mrCancel;
+    CancelButton.Cancel := True;
+    Width := Form.CalculateButtonWidth([NextButton.Caption, CancelButton.Caption]);
+    NextButton.SetBounds(Form.ClientWidth - 2 * Width - ScaleX(22), Form.ClientHeight - ScaleY(39), Width, ScaleY(23));
+    CancelButton.SetBounds(Form.ClientWidth - Width - ScaleX(16), Form.ClientHeight - ScaleY(39), Width, ScaleY(23));
+    Form.ActiveControl := NextButton;
+
+    repeat
+      Result := Form.ShowModal() = mrOk;
+      UserDataRemovalRequested := Result and RemoveData.Checked and ConfirmUserDataRemoval;
+      Decided := not Result or not RemoveData.Checked or UserDataRemovalRequested;
+      RemoveData.Checked := False;
+    until Decided;
+  finally
+    Form.Free();
+  end;
+end;
+
+// 무인 제거는 묻지 않고 사용자 데이터를 지우지 않는다. 사용자 데이터를 지우게 하는 명령줄 인자는 없다.
+function InitializeUninstall: Boolean;
+begin
   Result := True;
+  UserDataRemovalRequested := False;
+  if not IsUnattended(UninstallSilent) then Result := AskUserDataRemoval;
+end;
+
+// 제거가 실제로 끝난 뒤에만 사용자 데이터를 지운다. 실행 파일이 남았으면(앱 실행 중 등) 제거가 끝나지 않은 것으로 본다.
+procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+var
+  Folder: String;
+  State: TUserDataState;
+begin
+  if (CurUninstallStep <> usPostUninstall) or not UserDataRemovalRequested then Exit;
+  if FileExists(ExpandConstant('{app}\my-video-manager.exe')) then begin
+    MsgBox('{#AppDisplayName} 실행 파일이 남아 있어 제거를 끝내지 못했습니다. 앱이 실행 중인지 확인하세요.' + #13#10 +
+      '사용자 데이터는 삭제하지 않았습니다.', mbError, MB_OK);
+    Exit;
+  end;
+  State := RemoveUserData(Folder);
+  if State <> udRemoved then MsgBox(UserDataMessage(State, Folder), mbError, MB_OK);
 end;
 
 #ifdef PatchInclude
