@@ -258,6 +258,17 @@ def write_png(path, width, height, bgra):
                      + chunk(b'IDAT', zlib.compress(rows)) + chunk(b'IEND', b''))
 
 
+def bitmap_header(width, height):
+    return struct.pack('<IiiHHIIiiII', 40, width, height, 1, 32, 0, 0, 0, 0, 0, 0)
+
+
+def one_pixel_icon():
+    pixel, mask = b'\xff\x80\x00\xff', b'\0' * 4
+    image = bitmap_header(1, 2) + pixel + mask
+    directory = struct.pack('<HHH', 0, 1, 1) + struct.pack('<BBBBHHII', 1, 1, 0, 0, 1, 32, len(image), 22)
+    return directory + image
+
+
 def capture(hwnd, path):
     rect = wintypes.RECT()
     user32.GetWindowRect(hwnd, ctypes.byref(rect))
@@ -268,9 +279,8 @@ def capture(hwnd, path):
     previous = gdi32.SelectObject(memory, bitmap)
     try:
         user32.PrintWindow(hwnd, memory, PW_RENDERFULLCONTENT)
-        header = struct.pack('<IiiHHIIiiII', 40, width, -height, 1, 32, 0, 0, 0, 0, 0, 0)
         pixels = (ctypes.c_ubyte * (width * height * 4))()
-        gdi32.GetDIBits(memory, bitmap, 0, height, pixels, header, 0)
+        gdi32.GetDIBits(memory, bitmap, 0, height, pixels, bitmap_header(width, -height), 0)
     finally:
         gdi32.SelectObject(memory, previous)
         gdi32.DeleteObject(bitmap)
@@ -310,8 +320,7 @@ def make_bundle(directory, version):
         'licenses/license.txt': b'license',
         'THIRD-PARTY-NOTICES.txt': b'notices',
         'python310.dll': b'runtime',
-        'my_video_manager/app.ico': struct.pack('<HHHBBBBHHII', 0, 1, 1, 1, 1, 0, 0, 1, 32, 48, 22)
-        + struct.pack('<IiiHHIIiiII', 40, 1, 2, 1, 32, 0, 4, 0, 0, 0, 0) + b'\xff\x80\x00\xff' + b'\0' * 4,
+        'my_video_manager/app.ico': one_pixel_icon(),
     }
     for name, content in files.items():
         (directory / name).parent.mkdir(parents=True, exist_ok=True)
