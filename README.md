@@ -97,11 +97,12 @@
 - **번역**에는 Codex·Claude·Antigravity CLI 가운데 하나를 설치해 로그인하거나, OpenCode Go 키를 등록해야 합니다(설정 → 번역).
 - 코드 서명을 하지 않아 SmartScreen 경고가 뜰 수 있습니다. Release의 `.sha256`으로 파일을 검증할 수 있습니다.
 - 업데이트나 제거 전에는 트레이에서 **완전 종료**하세요. 새 버전을 덮어 설치해도 데이터는 남습니다.
+- 같은 버전이나 더 높은 버전이 설치된 PC에서 설치 파일을 다시 실행하면 **재설치(복구)·제거·취소**를 고릅니다.
 
 | 위치 | 내용 |
 |---|---|
 | `%LOCALAPPDATA%\Programs\MyVideoManager` | 설치 폴더. 제3자 라이선스는 `THIRD-PARTY-NOTICES.txt`, `licenses/`에 있습니다. |
-| `~\.my-video-manager` | 데이터 폴더: 라이브러리 DB, 썸네일, 모델, `backups/`, `logs/`. 제거해도 남습니다. |
+| `~\.my-video-manager` | 데이터 폴더: 라이브러리 DB, 썸네일, 모델, `backups/`, `logs/`. 제거해도 남습니다. 제거할 때 **사용자 데이터도 함께 삭제**를 고르고 한 번 더 확인하면 이 폴더를 지웁니다. |
 
 ## 기본 조작
 
