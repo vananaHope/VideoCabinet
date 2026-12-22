@@ -149,20 +149,16 @@ end;
 // 이 설치 파일이 남기는 설치 기록(제거 키)을 읽는다. 기본 격리 설치 테스트는 기록을 남기지 않으므로 읽지도 않는다
 // (같은 AppId를 쓰는 이 PC의 실제 설치 기록과 섞이지 않는다).
 function ReadInstallRecord(var DisplayVersion, UninstallString: String): Boolean;
-#if !defined(IsolatedTest) || defined(MaintenanceTestAppId)
-var
-  Key: String;
-#endif
 begin
   DisplayVersion := '';
   UninstallString := '';
-#if !defined(IsolatedTest) || defined(MaintenanceTestAppId)
-  Key := 'Software\Microsoft\Windows\CurrentVersion\Uninstall\' + ExpandConstant('{#SetupSetting("AppId")}') + '_is1';
-  Result := RegKeyExists(HKCU, Key);
-  RegQueryStringValue(HKCU, Key, 'DisplayVersion', DisplayVersion);
-  RegQueryStringValue(HKCU, Key, 'UninstallString', UninstallString);
-#else
+#if defined(IsolatedTest) && !defined(MaintenanceTestAppId)
   Result := False;
+#else
+  #define InstallRecordKey "Software\Microsoft\Windows\CurrentVersion\Uninstall\" + StringChange(SetupSetting("AppId"), "{{", "{") + "_is1"
+  Result := RegKeyExists(HKCU, '{#InstallRecordKey}');
+  RegQueryStringValue(HKCU, '{#InstallRecordKey}', 'DisplayVersion', DisplayVersion);
+  RegQueryStringValue(HKCU, '{#InstallRecordKey}', 'UninstallString', UninstallString);
 #endif
 end;
 
@@ -178,8 +174,11 @@ begin
     Result := '설치 기록에 제거 프로그램 정보가 없습니다.'
   else if not FileExists(Uninstaller) then
     Result := '제거 프로그램 파일이 없습니다.' + #13#10 + Uninstaller
-  else if not Exec(Uninstaller, '', '', SW_SHOWNORMAL, ewNoWait, ErrorCode) then
-    Result := '제거 프로그램을 실행하지 못했습니다.' + #13#10 + SysErrorMessage(ErrorCode) + #13#10 + Uninstaller;
+  else if not Exec(Uninstaller, '', '', SW_SHOWNORMAL, ewNoWait, ErrorCode) then begin
+    Result := SysErrorMessage(ErrorCode);
+    StringChangeEx(Result, '%1', ExtractFileName(Uninstaller), True);
+    Result := '제거 프로그램을 실행하지 못했습니다.' + #13#10 + Result + #13#10 + Uninstaller;
+  end;
 end;
 
 // 같은 버전이나 더 높은 버전이 이미 설치돼 있으면 무엇을 할지 묻는다. 설치를 이어 갈 때만 True를 돌려준다.
@@ -199,12 +198,12 @@ begin
     IDYES: Exit;
     IDNO: begin
       Failure := StartUninstaller(UninstallString);
-      if Failure = '' then
-        Result := False
-      else
-        Result := TaskDialogMsgBox('제거 프로그램을 실행할 수 없습니다',
-          Failure + #13#10 + #13#10 + '재설치(복구)하면 제거 프로그램도 다시 설치됩니다.',
-          mbError, MB_OKCANCEL, ['재설치(복구)'], 0) = IDOK;
+      Result := False;
+      if Failure <> '' then begin
+        MsgBox('제거 프로그램을 실행할 수 없습니다.' + #13#10 + #13#10 + Failure, mbError, MB_OK);
+        Result := TaskDialogMsgBox('재설치(복구)할까요?', '재설치(복구)하면 제거 프로그램도 다시 설치됩니다.',
+          mbConfirmation, MB_OKCANCEL, ['재설치(복구)'], 0) = IDOK;
+      end;
     end;
   else
     Result := False;
@@ -258,7 +257,7 @@ var
   RemoveData: TNewCheckBox;
   NextButton, CancelButton: TNewButton;
   Width: Integer;
-  Decided: Boolean;
+  Refused: Boolean;
 begin
   Form := CreateCustomForm();
   try
@@ -274,7 +273,7 @@ begin
     Notice.AutoSize := False;
     Notice.WordWrap := True;
     Notice.Height := ScaleY(40);
-    Notice.Caption := '{#AppDisplayName}을(를) 제거합니다. 사용자 데이터는 아래에서 선택할 때만 삭제하고, 선택하지 않으면 그대로 둡니다.';
+    Notice.Caption := '{#AppDisplayName}을(를) 제거합니다.' + #13#10 + '사용자 데이터는 아래 항목을 선택할 때만 삭제합니다.';
 
     RemoveData := TNewCheckBox.Create(Form);
     RemoveData.Parent := Form;
@@ -301,11 +300,14 @@ begin
     Form.ActiveControl := NextButton;
 
     repeat
+      Refused := False;
       Result := Form.ShowModal() = mrOk;
-      UserDataRemovalRequested := Result and RemoveData.Checked and ConfirmUserDataRemoval;
-      Decided := not Result or not RemoveData.Checked or UserDataRemovalRequested;
-      RemoveData.Checked := False;
-    until Decided;
+      if Result and RemoveData.Checked then begin
+        UserDataRemovalRequested := ConfirmUserDataRemoval;
+        Refused := not UserDataRemovalRequested;
+        RemoveData.Checked := False;
+      end;
+    until not Refused;
   finally
     Form.Free();
   end;

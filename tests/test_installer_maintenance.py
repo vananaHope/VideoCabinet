@@ -2,18 +2,17 @@
 
 창을 띄우지 않는다. 화면이 있는 흐름은 scripts/check_installer_maintenance.py가 실제 창에서 본다.
 """
+import importlib
 from pathlib import Path
-import _winapi
 import os
 import shutil
 import subprocess
 import time
 import uuid
-import winreg
 
 import pytest
 
-from test_patch_installer import bundle, inno_compiler, metadata, payload, snapshot, write_test_icon
+from test_patch_installer import bundle, inno_compiler, snapshot, write_test_icon
 
 ROOT = Path(__file__).resolve().parents[1]
 SETUP = ROOT / 'installer/my-video-manager.iss'
@@ -204,6 +203,7 @@ def test_removal_deletes_the_whole_folder_and_only_unlinks_links_inside(probe, p
     videos = tmp_path / 'videos'
     videos.mkdir()
     (videos / 'movie.mkv').write_bytes(b'original video')
+    import _winapi
     _winapi.CreateJunction(str(videos), str(data / 'linked-videos'))
     links = ['linked-videos']
     try:
@@ -226,6 +226,7 @@ def test_removal_refuses_a_data_folder_that_is_a_link(probe, profile, tmp_path):
     target.mkdir()
     (target / 'library.sqlite3').write_bytes(b'watch history')
     data = profile / DATA_FOLDER
+    import _winapi
     _winapi.CreateJunction(str(target), str(data))
     assert probe([('remove',)]) == [f'linked\t{data}']
     assert (target / 'library.sqlite3').read_bytes() == b'watch history'
@@ -246,27 +247,26 @@ def test_removal_reports_what_it_could_not_delete(probe, profile):
     assert (data / 'library.sqlite3').read_bytes() == b'watch history'
 
 
-def compile_installer(bundle, output, *defines, isolated=True, patch=False):
-    """제품 .iss를 컴파일한다. isolated=False는 제품 빌드이므로 만든 설치 파일을 실행하지 않는다."""
+@pytest.fixture
+def compile_installer(monkeypatch, bundle, tmp_path):
+    """제품 .iss를 실창 검사 스크립트와 같은 방법으로 컴파일한다. isolated=False는 제품 빌드이므로 실행하지 않는다."""
+    compiler = inno_compiler()
+    monkeypatch.syspath_prepend(str(ROOT / 'scripts'))
+    check = importlib.import_module('check_installer_maintenance')
     write_test_icon(bundle)
-    output.mkdir(exist_ok=True)
-    display_name = metadata.write_display_name_include(output / 'display-name.iss')
-    arguments = [inno_compiler(), f'/DAppVersion={VERSION}', f'/DAppDirectory={bundle}',
-                 f'/DInstallerOutput={output}', f'/DDisplayNameInclude={display_name}', *defines]
-    if isolated:
-        arguments += ['/DIsolatedTest', f'/DShortcutRoot={output / "shortcuts"}']
-    if patch:
-        include = output / 'payload.iss'
-        payload.write_patch_include(bundle, include, VERSION)
-        arguments.append(f'/DPatchInclude={include}')
-    result = subprocess.run([*arguments, str(SETUP)], capture_output=True, text=True, timeout=120)
-    kind = 'Patch' if patch else 'Setup'
-    return result, output / f'VideoCabinet-{kind}-{VERSION}.exe'
+
+    def compile_installer(*defines, isolated=True, patch=False):
+        return check.compile_installer(compiler, bundle, tmp_path / 'out', VERSION, *defines,
+                                       isolated=isolated, patch=patch)
+
+    return compile_installer
 
 
 @pytest.fixture
 def test_app_id():
     """이 테스트만 쓰는 시험 AppId. 끝나면 남은 시험용 제거 키를 지운다(제품 키는 건드리지 않는다)."""
+    inno_compiler()
+    import winreg
     app_id = TEST_APP_ID_PREFIX + uuid.uuid4().hex[:12]
     yield app_id
     try:
@@ -276,6 +276,7 @@ def test_app_id():
 
 
 def install_record(app_id):
+    import winreg
     try:
         with winreg.OpenKey(winreg.HKEY_CURRENT_USER, rf'{UNINSTALL_KEYS}\{app_id}_is1') as key:
             return {name: winreg.QueryValueEx(key, name)[0] for name in ('DisplayVersion', 'UninstallString')}
@@ -292,9 +293,9 @@ def maintenance_defines(app_id, profile):
     (True, False, False), (True, False, True),
     (True, True, False), (True, True, True),
 ], ids=['product-setup', 'product-patch', 'isolated-setup', 'isolated-patch', 'maintenance-setup', 'maintenance-patch'])
-def test_every_build_compiles_without_warnings(bundle, tmp_path, test_app_id, isolated, maintenance, patch):
+def test_every_build_compiles_without_warnings(compile_installer, tmp_path, test_app_id, isolated, maintenance, patch):
     defines = maintenance_defines(test_app_id, tmp_path / 'profile') if maintenance else []
-    result, installer = compile_installer(bundle, tmp_path / 'out', *defines, isolated=isolated, patch=patch)
+    result, installer = compile_installer(*defines, isolated=isolated, patch=patch)
     output = result.stdout + result.stderr
     assert result.returncode == 0, output
     assert 'Successful compile' in output
@@ -315,9 +316,9 @@ def test_every_build_compiles_without_warnings(bundle, tmp_path, test_app_id, is
 ], ids=['no-isolated-test', 'no-profile', 'no-app-id', 'empty-profile', 'product-app-id', 'product-app-id-escaped',
         'empty-app-id'])
 def test_maintenance_test_defines_must_come_together_and_never_name_the_product(
-        bundle, tmp_path, test_app_id, defines, isolated, message):
+        compile_installer, tmp_path, test_app_id, defines, isolated, message):
     defines = [define.replace('<id>', test_app_id).replace('<profile>', str(tmp_path / 'profile')) for define in defines]
-    result, installer = compile_installer(bundle, tmp_path / 'out', *defines, isolated=isolated)
+    result, installer = compile_installer(*defines, isolated=isolated)
     assert result.returncode != 0
     assert message in result.stdout + result.stderr
     assert not installer.exists()
@@ -358,11 +359,11 @@ def silent(executable, *switches):
     ('/VERYSILENT',), ('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART'),
 ], ids=['verysilent', 'update-style'])
 def test_unattended_install_and_uninstall_show_nothing_and_keep_user_data(
-        bundle, tmp_path, test_app_id, uninstall_switches):
+        compile_installer, bundle, tmp_path, test_app_id, uninstall_switches):
     profile = tmp_path / 'profile'
     data = make_user_data(profile)
     before = snapshot(data)
-    result, installer = compile_installer(bundle, tmp_path / 'out', *maintenance_defines(test_app_id, profile))
+    result, installer = compile_installer(*maintenance_defines(test_app_id, profile))
     assert result.returncode == 0, result.stdout + result.stderr
     installed = tmp_path / 'installed'
     assert silent(installer, f'/DIR={installed}', f'/LOG={tmp_path / "install.log"}') == 0
@@ -379,8 +380,8 @@ def test_unattended_install_and_uninstall_show_nothing_and_keep_user_data(
     assert snapshot(data) == before
 
 
-def test_default_isolated_build_still_registers_no_uninstaller(bundle, tmp_path):
-    result, installer = compile_installer(bundle, tmp_path / 'out')
+def test_default_isolated_build_still_registers_no_uninstaller(compile_installer, tmp_path):
+    result, installer = compile_installer()
     assert result.returncode == 0, result.stdout + result.stderr
     installed = tmp_path / 'installed'
     assert silent(installer, f'/DIR={installed}', f'/LOG={tmp_path / "install.log"}') == 0
