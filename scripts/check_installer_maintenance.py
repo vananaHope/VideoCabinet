@@ -1,9 +1,11 @@
 """실제 창에서 설치 파일의 "이미 설치됨" 선택 화면과 제거 프로그램의 사용자 데이터 삭제를 확인한다.
 
-시험 빌드(IsolatedTest + MaintenanceTestAppId + MaintenanceTestProfile)만 실행한다. 제거 키 이름, 기본 설치 폴더,
+시험 빌드(IsolatedTest + MaintenanceTestAppId + MaintenanceTestProfile)를 실행한다. 제거 키 이름, 기본 설치 폴더,
 사용자 데이터 폴더의 부모가 모두 컴파일된 임시 폴더라서 제품의 제거 키, 실제 설치 폴더, 실제 데이터 폴더를 쓰지 않는다.
-시작과 끝에서 그 셋의 상태를 읽기 전용으로 비교한다. 창은 이 스크립트가 띄운 프로세스(Job) 것만 창 핸들로 조작하고
-키 입력을 보내지 않는다. 한 번에 하나만 실행한다.
+시나리오 3만 기본 IsolatedTest 빌드를 하나 더 띄운다. 이 빌드는 제품 AppId를 쓰지만 제거 프로그램과 설치 기록을 만들지도
+읽지도 않으며, 임시 폴더를 /DIR=로 주고 마법사를 취소해 아무것도 설치하지 않는다.
+시작과 끝에서 실제 데이터 폴더·설치 폴더·제품 제거 키의 상태를 읽기 전용으로 비교하고, 하나라도 다르면 실패한다.
+창은 이 스크립트가 띄운 프로세스(Job) 것만 창 핸들로 조작하고 키 입력을 보내지 않는다. 한 번에 하나만 실행한다.
 
     .venv/Scripts/python.exe scripts/check_installer_maintenance.py --output <폴더>
 """

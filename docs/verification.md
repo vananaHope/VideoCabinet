@@ -217,7 +217,7 @@ $env:QTWEBENGINE_CHROMIUM_FLAGS='--disable-gpu' # 아래 화면 검사 스크립
 
 ## 설치·제거
 
-`scripts/check_installer_maintenance.py --output <폴더>`는 시험 빌드(`IsolatedTest` + `MaintenanceTestAppId` + `MaintenanceTestProfile`)의 설치 파일과 제거 프로그램을 실제 창으로 띄워 "이미 설치됨" 선택 화면(재설치·제거·취소), 제거의 **사용자 데이터도 함께 삭제** 체크박스와 2차 확인, 삭제 범위(안쪽 junction, 옆 폴더, 링크인 데이터 폴더, 실행 파일이 남은 경우)를 확인하고 창마다 스크린샷을 남깁니다. 설치 폴더·제거 키·사용자 프로필은 모두 임시 폴더와 시험 전용 AppId이고, 시작과 끝에 실제 데이터 폴더·설치 폴더·제품 제거 키가 그대로인지 비교합니다. 창을 띄우므로 한 번에 하나만 실행합니다. 창 없는 판단 함수와 무인 설치·제거는 `tests/test_installer_maintenance.py`가 봅니다.
+`scripts/check_installer_maintenance.py --output <폴더>`는 시험 빌드(`IsolatedTest` + `MaintenanceTestAppId` + `MaintenanceTestProfile`)의 설치 파일과 제거 프로그램을 실제 창으로 띄워 "이미 설치됨" 선택 화면(재설치·제거·취소), 제거의 **사용자 데이터도 함께 삭제** 체크박스와 2차 확인, 삭제 범위(안쪽 junction, 옆 폴더, 링크인 데이터 폴더, 설치 폴더에 파일이 남은 경우)를 확인하고 창마다 스크린샷을 남깁니다. 설치 폴더·제거 키·사용자 프로필은 모두 임시 폴더와 시험 전용 AppId이고, 시작과 끝에 실제 데이터 폴더·설치 폴더·제품 제거 키가 그대로인지 비교합니다. 창을 띄우므로 한 번에 하나만 실행합니다. 창 없는 판단 함수와 무인 설치·제거는 `tests/test_installer_maintenance.py`가 봅니다.
 
 ## 직접 확인할 항목
 
