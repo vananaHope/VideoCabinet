@@ -18,6 +18,12 @@ NATIVE_FILES = ('ffmpeg/ffmpeg.exe', 'ffmpeg/ffprobe.exe', 'mpv/libmpv-2.dll')
 # The complete input policy lives here. Descriptions are explanatory, not hashed.
 APP_OWNED_PATHS = ('my-video-manager.exe', 'my_video_manager/**', 'my_video_manager-*.dist-info/**',
                    'licenses/**', 'third-party-notices.txt', FILENAME)
+REQUESTED_MARKER = re.compile(r'[^/]+\.dist-info/requested')
+# v1.3.0 was released with this one marker in its hashed bundle_files, so the normalized list keeps
+# it to stay equal to that document. Delete it, with the v1.3.0 fixture tests, once uv.lock no longer
+# pins cryptography 50.0.2: no build lists this directory then, and the fingerprint changes anyway.
+RELEASED_REQUESTED_MARKER = 'cryptography-50.0.2.dist-info/requested'
+RELEASED_REQUESTED_DIRECTORY = RELEASED_REQUESTED_MARKER.removesuffix('requested')
 INPUT_REASONS = {
     'dependencies': 'Actual bundled Python distributions, pinned name==version; excludes the app itself.',
     'python': 'Python implementation, full version, platform and machine define interpreter compatibility.',
@@ -27,7 +33,9 @@ INPUT_REASONS = {
     'bundle_files': 'Sorted unique binary/data destinations, with Windows case and separators normalized; '
                     'detects runtime file selection changes without hashing sizes or contents. '
                     'Excludes PYZ pure Python (replaced with the exe) and app-owned paths replaced by app updates: '
-                    + ', '.join(APP_OWNED_PATHS),
+                    + ', '.join(APP_OWNED_PATHS) + '. Top-level <distribution>.dist-info/REQUESTED markers '
+                    'depend on the installer tool version, not on the runtime, so their presence is ignored: '
+                    f'all are dropped, then {RELEASED_REQUESTED_MARKER} is listed whenever that distribution is bundled.',
 }
 
 
@@ -68,6 +76,9 @@ def make_runtime_fingerprint(*, dependencies: Mapping[str, str], python: Mapping
             not isinstance(name, str) or not name for name in bundle_files):
         raise ValueError('Invalid runtime fingerprint input: bundle_files')
     destinations = {name.replace('\\', '/').lower() for name in bundle_files}
+    destinations = {name for name in destinations if not REQUESTED_MARKER.fullmatch(name)}
+    if any(name.startswith(RELEASED_REQUESTED_DIRECTORY) for name in destinations):
+        destinations.add(RELEASED_REQUESTED_MARKER)
     inputs['bundle_files'] = sorted(name for name in destinations
                                     if not any(fnmatchcase(name, pattern) for pattern in APP_OWNED_PATHS))
     payload = {'schema_version': SCHEMA_VERSION, 'inputs': inputs}
