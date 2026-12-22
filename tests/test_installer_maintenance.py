@@ -97,24 +97,28 @@ def test_versions_compare_by_numeric_segments(probe):
     assert list(zip(VERSION_ORDERS, results)) == [(case, case[2]) for case in VERSION_ORDERS]
 
 
+def offer(setup='1.3.0', installed='1.3.0', patch=0, unattended=0, record_found=1):
+    return 'offer', patch, unattended, record_found, setup, installed
+
+
 MAINTENANCE_OFFERS = [
-    (0, 0, 1, '1.3.0', '1.3.0', 'yes'),
-    (0, 0, 1, '1.2.0', '1.3.0', 'yes'),
-    (0, 0, 1, '1.2.0', '1.10.0', 'yes'),
-    (0, 0, 1, '1.3', '1.3.0', 'yes'),
-    (0, 0, 1, '1.10.0', '1.2.0', 'no'),
-    (1, 0, 1, '1.3.0', '1.3.0', 'no'),
-    (0, 1, 1, '1.3.0', '1.3.0', 'no'),
-    (0, 0, 0, '1.3.0', '1.3.0', 'no'),
-    (0, 0, 1, '1.3.0', '', 'no'),
-    (0, 0, 1, '1.3.0', '1.3.0-rc1', 'no'),
-    (0, 0, 1, '1.3.0', '99999999999999999999.0.0', 'no'),
+    (offer(), 'yes'),
+    (offer(setup='1.2.0'), 'yes'),
+    (offer(setup='1.2.0', installed='1.10.0'), 'yes'),
+    (offer(setup='1.3'), 'yes'),
+    (offer(setup='1.10.0', installed='1.2.0'), 'no'),
+    (offer(patch=1), 'no'),
+    (offer(unattended=1), 'no'),
+    (offer(record_found=0), 'no'),
+    (offer(installed=''), 'no'),
+    (offer(installed='1.3.0-rc1'), 'no'),
+    (offer(installed='99999999999999999999.0.0'), 'no'),
 ]
 
 
 def test_maintenance_choice_needs_interactive_full_installer_and_not_older_record(probe):
-    results = probe([('offer', *case[:5]) for case in MAINTENANCE_OFFERS])
-    assert list(zip(MAINTENANCE_OFFERS, results)) == [(case, case[5]) for case in MAINTENANCE_OFFERS]
+    results = probe([case for case, _ in MAINTENANCE_OFFERS])
+    assert list(zip(MAINTENANCE_OFFERS, results)) == [(row, row[1]) for row in MAINTENANCE_OFFERS]
 
 
 @pytest.mark.parametrize('switches, silent, expected', [
