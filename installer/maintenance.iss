@@ -1,6 +1,7 @@
 ﻿type
   TVersionOrder = (voIncomparable, voOlder, voSame, voNewer);
-  TUserDataState = (udRemovable, udUnsafeProfile, udAbsent, udLinked, udRemoved, udLeftover);
+  TUserDataGuard = (ugRemovable, ugUnsafeProfile, ugAbsent, ugLinked);
+  TUserDataRemoval = (urRemoved, urLeftover, urRefused);
 
 const
   UserDataFolderName = '.my-video-manager';
@@ -83,16 +84,16 @@ begin
   if not Result then Folder := '';
 end;
 
-function UserDataGuard(ProfileSafe, Found: Boolean; Attributes: Cardinal): TUserDataState;
+function UserDataGuard(ProfileSafe, Found: Boolean; Attributes: Cardinal): TUserDataGuard;
 begin
   if not ProfileSafe then
-    Result := udUnsafeProfile
+    Result := ugUnsafeProfile
   else if not Found or ((Attributes and FILE_ATTRIBUTE_DIRECTORY) = 0) then
-    Result := udAbsent
+    Result := ugAbsent
   else if (Attributes and ReparsePointAttribute) <> 0 then
-    Result := udLinked
+    Result := ugLinked
   else
-    Result := udRemovable;
+    Result := ugRemovable;
 end;
 
 function UserProfileDirectory: String;
@@ -104,7 +105,7 @@ begin
 #endif
 end;
 
-function InspectUserData(var Folder: String): TUserDataState;
+function InspectUserData(var Folder: String): TUserDataGuard;
 var
   Entry: TFindRec;
   ProfileSafe, Found: Boolean;
@@ -121,10 +122,11 @@ begin
 end;
 
 // DelTree는 안쪽의 junction·symlink를 따라 들어가지 않고 링크만 없앤다.
-function RemoveUserData(var Folder: String): TUserDataState;
+function RemoveUserData(var Folder: String; var Guard: TUserDataGuard): TUserDataRemoval;
 begin
-  Result := InspectUserData(Folder);
-  if Result <> udRemovable then Exit;
+  Result := urRefused;
+  Guard := InspectUserData(Folder);
+  if Guard <> ugRemovable then Exit;
   DelTree(Folder, True, True, True);
-  if DirExists(Folder) then Result := udLeftover else Result := udRemoved;
+  if DirExists(Folder) then Result := urLeftover else Result := urRemoved;
 end;

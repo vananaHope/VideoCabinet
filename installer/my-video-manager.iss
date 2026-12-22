@@ -212,31 +212,29 @@ begin
   Result := ConfirmInstallOverExisting;
 end;
 
-function UserDataMessage(State: TUserDataState; const Folder: String): String;
+function UserDataGuardMessage(Guard: TUserDataGuard; const Folder: String): String;
 begin
-  case State of
-    udUnsafeProfile: Result := '사용자 프로필 폴더를 확인할 수 없어 사용자 데이터를 삭제할 수 없습니다.';
-    udAbsent: Result := '삭제할 사용자 데이터 폴더가 없습니다.';
-    udLinked: Result := '사용자 데이터 폴더가 다른 위치로 연결된 링크여서 삭제할 수 없습니다. 연결된 위치의 파일은 그대로 둡니다.';
-  else
-    Result := '사용자 데이터 일부를 삭제하지 못했습니다. 남은 폴더를 직접 삭제하세요.';
+  case Guard of
+    ugUnsafeProfile: Result := '사용자 프로필 폴더를 확인할 수 없어 사용자 데이터를 삭제할 수 없습니다.';
+    ugAbsent: Result := '삭제할 사용자 데이터 폴더가 없습니다.';
+    ugLinked: Result := '사용자 데이터 폴더가 다른 위치로 연결된 링크여서 삭제할 수 없습니다. 연결된 위치의 파일은 그대로 둡니다.';
   end;
-  if State <> udUnsafeProfile then Result := Result + #13#10 + #13#10 + Folder;
+  if Guard <> ugUnsafeProfile then Result := Result + #13#10 + #13#10 + Folder;
 end;
 
 function ConfirmUserDataRemoval: Boolean;
 var
   Folder: String;
-  State: TUserDataState;
+  Guard: TUserDataGuard;
 begin
-  State := InspectUserData(Folder);
-  Result := State = udRemovable;
+  Guard := InspectUserData(Folder);
+  Result := Guard = ugRemovable;
   if Result then
     Result := MsgBox('시청 기록·하이라이트·태그·설정·캐시가 영구 삭제되며 되돌릴 수 없습니다.' + #13#10 +
       '원본 영상 파일은 유지됩니다.' + #13#10 + #13#10 + '삭제할 폴더:' + #13#10 + Folder + #13#10 + #13#10 +
       '사용자 데이터를 삭제할까요?', mbConfirmation, MB_YESNO or MB_DEFBUTTON2) = IDYES
   else
-    MsgBox(UserDataMessage(State, Folder), mbError, MB_OK);
+    MsgBox(UserDataGuardMessage(Guard, Folder), mbError, MB_OK);
 end;
 
 function ShowUninstallForm(var UserDataRemoval: Boolean): Boolean;
@@ -313,7 +311,7 @@ end;
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 var
   Folder: String;
-  State: TUserDataState;
+  Guard: TUserDataGuard;
 begin
   if (CurUninstallStep <> usPostUninstall) or not UserDataRemovalRequested then Exit;
   if FileExists(ExpandConstant('{app}\my-video-manager.exe')) then begin
@@ -321,8 +319,11 @@ begin
       '사용자 데이터는 삭제하지 않았습니다.', mbError, MB_OK);
     Exit;
   end;
-  State := RemoveUserData(Folder);
-  if State <> udRemoved then MsgBox(UserDataMessage(State, Folder), mbError, MB_OK);
+  case RemoveUserData(Folder, Guard) of
+    urRefused: MsgBox(UserDataGuardMessage(Guard, Folder), mbError, MB_OK);
+    urLeftover: MsgBox('사용자 데이터 일부를 삭제하지 못했습니다. 남은 폴더를 직접 삭제하세요.' + #13#10 + #13#10 + Folder,
+      mbError, MB_OK);
+  end;
 end;
 
 #ifdef PatchInclude

@@ -44,16 +44,14 @@ begin
   end;
 end;
 
-function UserDataStateName(State: TUserDataState): String;
+function UserDataGuardName(Guard: TUserDataGuard): String;
 begin
-  case State of
-    udRemovable: Result := 'removable';
-    udUnsafeProfile: Result := 'unsafe-profile';
-    udAbsent: Result := 'absent';
-    udLinked: Result := 'linked';
-    udRemoved: Result := 'removed';
+  case Guard of
+    ugRemovable: Result := 'removable';
+    ugUnsafeProfile: Result := 'unsafe-profile';
+    ugAbsent: Result := 'absent';
   else
-    Result := 'leftover';
+    Result := 'linked';
   end;
 end;
 
@@ -66,6 +64,7 @@ function Evaluate(Line: String): String;
 var
   Name, First, Second: String;
   Patch, Unattended, ProfileSafe, Found: Boolean;
+  Guard: TUserDataGuard;
 begin
   Name := NextField(Line);
   if Name = 'version' then begin
@@ -84,9 +83,14 @@ begin
   end else if Name = 'guard' then begin
     ProfileSafe := NextFlag(Line);
     Found := NextFlag(Line);
-    Result := UserDataStateName(UserDataGuard(ProfileSafe, Found, StrToInt(NextField(Line))));
+    Result := UserDataGuardName(UserDataGuard(ProfileSafe, Found, StrToInt(NextField(Line))));
   end else if Name = 'remove' then begin
-    Second := UserDataStateName(RemoveUserData(First));
+    case RemoveUserData(First, Guard) of
+      urRemoved: Second := 'removed';
+      urLeftover: Second := 'leftover';
+    else
+      Second := UserDataGuardName(Guard);
+    end;
     Result := Second + #9 + First;
   end else
     RaiseException('Unknown probe case: ' + Name);
