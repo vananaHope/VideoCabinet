@@ -240,3 +240,112 @@ def test_deeply_nested_installation_json_returns_no_identity(tmp_path, monkeypat
     monkeypatch.setattr(sys, 'frozen', True, raising=False)
     monkeypatch.setattr(sys, 'executable', str(tmp_path / 'app.exe'))
     assert installed_runtime_fingerprint() is None
+
+
+RELEASED_DOCUMENT = Path(__file__).parent / 'fixtures/runtime-fingerprint-1.3.0.json'
+RELEASED_FINGERPRINT = '3c491fea88ae4307834cea6b0b1d3ef3bcc11010e9951b23aae9c8c0ace34926'
+V1_2_0_ONLY_REQUESTED = [
+    'click-8.5.1.dist-info/requested', 'httpcore2-2.14.0.dist-info/requested',
+    'httpx2-2.14.0.dist-info/requested', 'numpy-2.2.6.dist-info/requested',
+    'pyreadline3-3.5.6.dist-info/requested', 'tqdm-4.70.1.dist-info/requested',
+]
+
+
+@pytest.fixture
+def released():
+    return json.loads(RELEASED_DOCUMENT.read_text(encoding='utf-8'))
+
+
+def test_released_v1_3_0_document_keeps_its_inputs_and_fingerprint(released):
+    assert released['fingerprint'] == RELEASED_FINGERPRINT
+    recomputed = make_runtime_fingerprint(**released['inputs'])
+    assert recomputed['inputs'] == released['inputs']
+    assert recomputed['fingerprint'] == RELEASED_FINGERPRINT
+    assert load_runtime_fingerprint(RELEASED_DOCUMENT)['fingerprint'] == RELEASED_FINGERPRINT
+
+
+@pytest.mark.parametrize('markers', [
+    V1_2_0_ONLY_REQUESTED,
+    [name.replace('/requested', '\\REQUESTED') for name in V1_2_0_ONLY_REQUESTED],
+    ['click-8.5.1.dist-info\\REQUESTED', 'Numpy-2.2.6.DIST-INFO/Requested'],
+    None,
+], ids=['v1.2.0 markers', 'windows spelling', 'mixed spelling', 'no markers'])
+def test_requested_markers_do_not_change_released_identity(released, markers):
+    recorded = released['inputs']['bundle_files']
+    if markers is None:
+        bundle_files = [name for name in recorded if not name.endswith('.dist-info/requested')]
+        assert len(bundle_files) == len(recorded) - 1
+    else:
+        bundle_files = [*recorded, *markers]
+    document = make_runtime_fingerprint(**{**released['inputs'], 'bundle_files': bundle_files})
+    assert document['fingerprint'] == RELEASED_FINGERPRINT
+    assert document['inputs'] == released['inputs']
+
+
+@pytest.mark.parametrize('added', [
+    'click-8.5.1.dist-info/direct_url.json', 'newpkg-1.0.dist-info/INSTALLER',
+    'REQUESTED', 'PySide6/REQUESTED', 'click-8.5.1.dist-info/licenses/REQUESTED',
+    'vendor/click-8.5.1.dist-info/REQUESTED',
+])
+def test_added_runtime_file_changes_released_identity(released, added):
+    inputs = released['inputs']
+    original = make_runtime_fingerprint(**inputs)['fingerprint']
+    inputs['bundle_files'] = [*inputs['bundle_files'], added]
+    assert make_runtime_fingerprint(**inputs)['fingerprint'] != original
+
+
+@pytest.mark.parametrize('removed', [
+    'click-8.5.1.dist-info/installer', 'tqdm-4.70.1.dist-info/record',
+    'cryptography-50.0.2.dist-info/wheel', 'numpy-2.2.6.dist-info/metadata',
+])
+def test_removed_distribution_metadata_changes_released_identity(released, removed):
+    inputs = released['inputs']
+    assert removed in inputs['bundle_files']
+    original = make_runtime_fingerprint(**inputs)['fingerprint']
+    inputs['bundle_files'] = [name for name in inputs['bundle_files'] if name != removed]
+    assert make_runtime_fingerprint(**inputs)['fingerprint'] != original
+
+
+def test_other_cryptography_version_records_no_requested_marker(released):
+    inputs = released['inputs']
+    inputs['dependencies']['cryptography'] = '51.0.0'
+    inputs['bundle_files'] = [name.replace('cryptography-50.0.2.dist-info/', 'cryptography-51.0.0.dist-info/')
+                              for name in inputs['bundle_files']]
+    recorded = make_runtime_fingerprint(**inputs)['inputs']['bundle_files']
+    assert 'cryptography-51.0.0.dist-info/metadata' in recorded
+    assert not [name for name in recorded if name.endswith('/requested')]
+
+
+V1_2_0_FINGERPRINT = '962762afd2dce5f166e2d1d5ec728e85248c9eaebdd2b4aaedb9de804660387f'
+
+
+@pytest.fixture
+def archived(released):
+    released['inputs']['bundle_files'] = sorted([*released['inputs']['bundle_files'], *V1_2_0_ONLY_REQUESTED])
+    released['fingerprint'] = V1_2_0_FINGERPRINT
+    return released
+
+
+def test_archived_v1_2_0_document_is_read_with_its_stored_identity(archived, tmp_path, monkeypatch):
+    path = tmp_path / FILENAME
+    path.write_text(json.dumps(archived), encoding='utf-8')
+    loaded = load_runtime_fingerprint(path)
+    assert loaded['fingerprint'] == V1_2_0_FINGERPRINT
+    assert loaded['inputs'] == archived['inputs']
+    assert len([name for name in loaded['inputs']['bundle_files'] if name.endswith('.dist-info/requested')]) == 7
+    monkeypatch.setattr(sys, 'frozen', True, raising=False)
+    monkeypatch.setattr(sys, 'executable', str(tmp_path / 'app.exe'))
+    assert installed_runtime_fingerprint() == V1_2_0_FINGERPRINT
+
+
+@pytest.mark.parametrize('damage', ['inputs', 'fingerprint'])
+def test_altered_archived_document_is_rejected(archived, tmp_path, damage):
+    if damage == 'inputs':
+        archived['inputs']['bundle_files'] = [name for name in archived['inputs']['bundle_files']
+                                              if name not in V1_2_0_ONLY_REQUESTED]
+    else:
+        archived['fingerprint'] = RELEASED_FINGERPRINT
+    path = tmp_path / FILENAME
+    path.write_text(json.dumps(archived), encoding='utf-8')
+    with pytest.raises(ValueError):
+        load_runtime_fingerprint(path)

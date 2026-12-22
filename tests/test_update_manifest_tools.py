@@ -68,6 +68,23 @@ def test_generate_and_verify_release(scripts, artifacts, tmp_path, previous_kind
     assert len(sig.read_bytes()) == 64
 
 
+def test_archived_v1_2_0_runtime_document_gives_a_full_installer_only_manifest(scripts, artifacts, tmp_path):
+    full, _, _ = artifacts
+    current = ROOT / 'tests/fixtures/runtime-fingerprint-1.3.0.json'
+    archived = json.loads(current.read_text(encoding='utf-8'))
+    files = archived['inputs']['bundle_files']
+    archived['inputs']['bundle_files'] = sorted({*files, *(name.rpartition('/')[0] + '/requested' for name in files
+                                                           if name.endswith('.dist-info/installer'))})
+    archived['fingerprint'] = '962762afd2dce5f166e2d1d5ec728e85248c9eaebdd2b4aaedb9de804660387f'
+    previous = tmp_path / 'previous.json'
+    previous.write_text(json.dumps(archived), encoding='utf-8')
+    manifest = scripts[1].build_manifest(version='1.4.0', runtime=current, previous_runtime=previous, full=full)
+    assert manifest.runtime_fingerprint == '3c491fea88ae4307834cea6b0b1d3ef3bcc11010e9951b23aae9c8c0ace34926'
+    assert manifest.previous_runtime_fingerprint == '962762afd2dce5f166e2d1d5ec728e85248c9eaebdd2b4aaedb9de804660387f'
+    assert manifest.patch_available is False
+    assert manifest.patch is None
+
+
 @pytest.mark.parametrize('with_previous', [False, True])
 def test_patch_input_must_match_runtime_policy(scripts, artifacts, with_previous):
     full, patch, runtime = artifacts
