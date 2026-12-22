@@ -5,6 +5,7 @@
 const
   UserDataFolderName = '.my-video-manager';
   ReparsePointAttribute = $400;
+  MaxVersionSegment = 65535;
 
 function ParseVersion(const Text: String; var Segments: TArrayOfInteger): Boolean;
 var
@@ -23,7 +24,7 @@ begin
     end else begin
       if (Text[I] < '0') or (Text[I] > '9') then Exit;
       Segments[Index] := Segments[Index] * 10 + Ord(Text[I]) - Ord('0');
-      if Segments[Index] > 65535 then Exit;
+      if Segments[Index] > MaxVersionSegment then Exit;
       Digits := Digits + 1;
     end;
   end;
