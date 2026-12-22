@@ -50,8 +50,8 @@ def make_runtime_fingerprint(*, dependencies: Mapping[str, str], python: Mapping
     destinations = {name for name in _destinations(bundle_files) if not REQUESTED_MARKER.fullmatch(name)}
     if any(name.startswith(RELEASED_REQUESTED_DIRECTORY) for name in destinations):
         destinations.add(RELEASED_REQUESTED_MARKER)
-    return _document(dependencies=dependencies, python=python, tools=tools, native_files=native_files,
-                     hooks=hooks, bundle_files=sorted(destinations))
+    return _canonical_document(dependencies=dependencies, python=python, tools=tools,
+                               native_files=native_files, hooks=hooks, bundle_files=sorted(destinations))
 
 
 def _destinations(bundle_files: Sequence[str]) -> set[str]:
@@ -61,9 +61,9 @@ def _destinations(bundle_files: Sequence[str]) -> set[str]:
     return {name.replace('\\', '/').lower() for name in bundle_files}
 
 
-def _document(*, dependencies: Mapping[str, str], python: Mapping[str, str],
-              tools: Mapping[str, str], native_files: Mapping[str, str],
-              hooks: Mapping[str, str], bundle_files: Sequence[str]) -> dict:
+def _canonical_document(*, dependencies: Mapping[str, str], python: Mapping[str, str],
+                        tools: Mapping[str, str], native_files: Mapping[str, str],
+                        hooks: Mapping[str, str], bundle_files: Sequence[str]) -> dict:
     locked = {}
     for name, version in dependencies.items():
         normalized = re.sub(r'[-_.]+', '-', name).lower()
@@ -107,7 +107,7 @@ def load_runtime_fingerprint(path: Path) -> dict:
             not isinstance(value, list if group == 'bundle_files' else dict)
             for group, value in inputs.items()):
         raise ValueError('Invalid runtime fingerprint inputs')
-    expected = _document(**inputs)
+    expected = _canonical_document(**inputs)
     if document.get('fingerprint') != expected['fingerprint'] or inputs != expected['inputs']:
         raise ValueError('Runtime fingerprint mismatch')
     return document
