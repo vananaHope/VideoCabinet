@@ -438,6 +438,9 @@ class Run:
             text = text.replace(f'%{index}', value)
         return text
 
+    def button(self, name):
+        return self.message(name).removesuffix(' >')
+
     def build(self):
         compiler = inno_compiler()
         maintenance = [f'/DMaintenanceTestAppId={self.app_id}', f'/DMaintenanceTestProfile={self.profile}']
@@ -621,7 +624,7 @@ def default_button(window):
 
 
 def cancel_wizard(run, wizard):
-    run.click(wizard, wizard.control('TNewButton', run.message('ButtonCancel')))
+    run.click(wizard, wizard.control('TNewButton', run.button('ButtonCancel')))
     confirm = run.expect('message')
     check(confirm.text == run.message('ExitSetupMessage'), f'설치 종료 확인이 아니다: {confirm.describe()}')
     run.answer(confirm, IDYES)
@@ -708,7 +711,7 @@ def scenario_1(run):
     for name, version, close in (('same', INSTALLED, False), ('older', OLDER, True)):
         process = run.setup(name)
         choice = run.expect('choice', f'choice-{name}-version')
-        check(choice.labels == ['재설치(복구)', '제거', run.message('ButtonCancel')], f'선택지: {choice.labels}')
+        check(choice.labels == ['재설치(복구)', '제거', run.button('ButtonCancel')], f'선택지: {choice.labels}')
         if close:
             user32.PostMessageW(choice.hwnd, WM_CLOSE, 0, 0)
             run.gone(choice)
@@ -728,7 +731,7 @@ def scenario_2(run):
     process = run.setup('same')
     run.answer(run.expect('choice'), IDYES)
     pressed, tasks = None, []
-    proceed = [run.message(name).removesuffix(' >') for name in ('ButtonNext', 'ButtonInstall', 'ButtonFinish')]
+    proceed = [run.button(name) for name in ('ButtonNext', 'ButtonInstall', 'ButtonFinish')]
     deadline = time.monotonic() + 120
     while True:
         window = run.next_window(60)
@@ -876,7 +879,7 @@ def scenario_9(run):
               f'제거 프로그램을 띄우지 못한 안내: {notice.text!r}')
         run.answer(notice, IDOK)
         question = run.expect('reinstall-or-cancel', f'reinstall-or-cancel-after-{name}')
-        check(question.labels == ['재설치(복구)', run.message('ButtonCancel')], f'안내 뒤의 선택지: {question.labels}')
+        check(question.labels == ['재설치(복구)', run.button('ButtonCancel')], f'안내 뒤의 선택지: {question.labels}')
         run.answer(question, pick)
         if pick == IDOK:
             cancel_wizard(run, run.expect('wizard', 'wizard-after-failed-uninstaller'))
