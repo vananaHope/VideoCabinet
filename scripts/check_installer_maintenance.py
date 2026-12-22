@@ -861,21 +861,25 @@ def scenario_7(run):
     check(tree(run.outside) == outside, '외부 data-dir 폴더나 junction이 가리키던 영상이 바뀌었다')
 
 
-def scenario_8(run):
-    """체크 → 예인데 my-video-manager.exe가 잠겨 있음 → 데이터가 그대로고 안내가 뜬다."""
+def check_data_kept_when_a_program_file_is_left(run, locked, shot):
     run.install()
     data = tree(run.data)
-    with open(run.installed / 'my-video-manager.exe', 'rb'):
+    with open(run.installed / locked, 'rb'):
         run.uninstaller()
         tick_and_continue(run, open_data_form(run))
         run.answer(confirm_removal(run), IDYES)
         run.answer(confirm_uninstall(run), IDYES)
-        texts = finish_messages(run, 'executable-left')
-    check(len(texts) == 2 and '실행 파일이 남아 있어' in texts[0] and '사용자 데이터는 삭제하지 않았습니다' in texts[0],
-          f'실행 파일이 남았을 때의 안내: {texts}')
+        texts = finish_messages(run, shot)
+    check((run.installed / locked).is_file(), f'잠근 {locked}가 지워졌다')
+    check(tree(run.data) == data, f'제거가 끝나지 않았는데 사용자 데이터가 바뀌었다: {tree(run.data)}')
+    check(len(texts) == 2 and '제거를 끝내지 못했습니다' in texts[0] and '사용자 데이터는 삭제하지 않았습니다' in texts[0]
+          and str(run.installed) in texts[0] and str(run.data) in texts[0], f'제거가 끝나지 않았을 때의 안내: {texts}')
     check(texts[1] == run.message('UninstalledMost', DISPLAY_NAME), f'Inno의 일부 제거 안내: {texts[1:]}')
-    check((run.installed / 'my-video-manager.exe').is_file(), '잠근 실행 파일이 지워졌다')
-    check(tree(run.data) == data, '제거가 끝나지 않았는데 사용자 데이터가 바뀌었다')
+
+
+def scenario_8(run):
+    """체크 → 예인데 my-video-manager.exe가 잠겨 있음 → 데이터가 그대로고 안내가 뜬다."""
+    check_data_kept_when_a_program_file_is_left(run, 'my-video-manager.exe', 'executable-left')
 
 
 def scenario_9(run):
@@ -961,8 +965,13 @@ def scenario_12(run):
     check(tree(run.data) == data, '메시지 상자만 끈 제거가 사용자 데이터를 바꿨다')
 
 
+def scenario_13(run):
+    """체크 → 예인데 실행 파일이 아닌 설치 파일(python310.dll)이 잠겨 있음 → 데이터가 그대로고 안내가 뜬다."""
+    check_data_kept_when_a_program_file_is_left(run, 'python310.dll', 'other-program-file-left')
+
+
 SCENARIOS = [scenario_1, scenario_2, scenario_3, scenario_4, scenario_5, scenario_6, scenario_7, scenario_8,
-             scenario_9, scenario_10, scenario_11, scenario_12]
+             scenario_9, scenario_10, scenario_11, scenario_12, scenario_13]
 
 
 def main():

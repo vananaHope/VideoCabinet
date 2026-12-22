@@ -78,6 +78,8 @@ begin
     Result := YesNo(OffersMaintenance(Patch, Unattended, Found, First, NextField(Line)));
   end else if Name = 'unattended' then
     Result := YesNo(IsUnattended(NextFlag(Line)))
+  else if Name = 'program-files-remain' then
+    Result := YesNo(ProgramFilesRemain(NextField(Line)))
   else if Name = 'folder' then begin
     if UserDataFolder(NextField(Line), First) then Result := First else Result := 'unsafe';
   end else if Name = 'guard' then begin

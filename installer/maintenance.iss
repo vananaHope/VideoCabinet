@@ -96,6 +96,32 @@ begin
     Result := ugRemovable;
 end;
 
+function FolderHoldsFiles(const Folder: String): Boolean;
+var
+  Entry: TFindRec;
+begin
+  Result := True;
+  if not FindFirst(AddBackslash(Folder) + '*', Entry) then Exit;
+  try
+    Result := False;
+    repeat
+      if (Entry.Name <> '.') and (Entry.Name <> '..') then
+        Result := ((Entry.Attributes and FILE_ATTRIBUTE_DIRECTORY) = 0) or
+          ((Entry.Attributes and ReparsePointAttribute) <> 0) or FolderHoldsFiles(AddBackslash(Folder) + Entry.Name);
+    until Result or not FindNext(Entry);
+  finally
+    FindClose(Entry);
+  end;
+end;
+
+function ProgramFilesRemain(const InstallFolder: String): Boolean;
+begin
+  if DirExists(InstallFolder) then
+    Result := FolderHoldsFiles(InstallFolder)
+  else
+    Result := FileExists(InstallFolder);
+end;
+
 function UserProfileDirectory: String;
 begin
 #ifdef MaintenanceTestProfile

@@ -185,6 +185,41 @@ def test_user_data_guard_allows_only_a_real_folder(probe):
     assert list(zip(USER_DATA_GUARDS, results)) == [(row, row[1]) for row in USER_DATA_GUARDS]
 
 
+def test_program_files_remain_when_any_file_is_left_under_the_install_folder(probe, tmp_path):
+    import _winapi
+    elsewhere = tmp_path / 'elsewhere'
+    elsewhere.mkdir()
+    folders = {name: tmp_path / name for name in (
+        'missing', 'empty', 'empty-subfolders', 'file', 'file-in-subfolder', 'uninstaller-only', 'link-inside',
+        'a-file-not-a-folder')}
+    folders['empty'].mkdir()
+    (folders['empty-subfolders'] / 'my_video_manager/web').mkdir(parents=True)
+    folders['file'].mkdir()
+    (folders['file'] / 'python310.dll').write_bytes(b'runtime')
+    (folders['file-in-subfolder'] / 'my_video_manager/web').mkdir(parents=True)
+    (folders['file-in-subfolder'] / 'my_video_manager/web/index.html').write_bytes(b'html')
+    folders['uninstaller-only'].mkdir()
+    (folders['uninstaller-only'] / 'unins000.exe').write_bytes(b'uninstaller')
+    folders['link-inside'].mkdir()
+    _winapi.CreateJunction(str(elsewhere), str(folders['link-inside'] / 'linked'))
+    folders['a-file-not-a-folder'].write_bytes(b'not a folder')
+    results = probe([('program-files-remain', folder) for folder in folders.values()])
+    assert dict(zip(folders, results)) == {
+        'missing': 'no', 'empty': 'no', 'empty-subfolders': 'no', 'file': 'yes', 'file-in-subfolder': 'yes',
+        'uninstaller-only': 'yes', 'link-inside': 'yes', 'a-file-not-a-folder': 'yes'}
+
+
+def test_program_files_remain_when_the_install_folder_cannot_be_read(probe, tmp_path):
+    folder = tmp_path / 'unreadable'
+    folder.mkdir()
+    account = os.environ['USERNAME']
+    subprocess.run(['icacls', str(folder), '/deny', f'{account}:(RD)'], check=True, capture_output=True)
+    try:
+        assert probe([('program-files-remain', folder)]) == ['yes']
+    finally:
+        subprocess.run(['icacls', str(folder), '/remove:d', account], check=True, capture_output=True)
+
+
 def make_user_data(profile):
     data = profile / DATA_FOLDER
     (data / 'thumbnails/ab').mkdir(parents=True)

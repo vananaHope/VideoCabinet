@@ -308,15 +308,25 @@ begin
   if not IsUnattended(UninstallSilent) then Result := ShowUninstallForm(UserDataRemovalRequested);
 end;
 
+function UnfinishedUninstallMessage(const InstallFolder: String): String;
+var
+  DataFolder: String;
+begin
+  Result := '{#AppDisplayName} 제거를 끝내지 못했습니다. 설치 폴더에 파일이 남아 있습니다.' + #13#10 +
+    '사용자 데이터는 삭제하지 않았습니다.' + #13#10 + #13#10 + '남은 설치 폴더:' + #13#10 + InstallFolder;
+  if UserDataFolder(UserProfileDirectory, DataFolder) then
+    Result := Result + #13#10 + #13#10 + '사용자 데이터 폴더:' + #13#10 + DataFolder;
+  Result := Result + #13#10 + #13#10 + '앱을 완전히 종료한 뒤 남은 폴더를 직접 삭제하세요.';
+end;
+
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 var
   Folder: String;
   Guard: TUserDataGuard;
 begin
   if (CurUninstallStep <> usPostUninstall) or not UserDataRemovalRequested then Exit;
-  if FileExists(ExpandConstant('{app}\my-video-manager.exe')) then begin
-    MsgBox('{#AppDisplayName} 실행 파일이 남아 있어 제거를 끝내지 못했습니다. 앱이 실행 중인지 확인하세요.' + #13#10 +
-      '사용자 데이터는 삭제하지 않았습니다.', mbError, MB_OK);
+  if ProgramFilesRemain(ExpandConstant('{app}')) then begin
+    MsgBox(UnfinishedUninstallMessage(ExpandConstant('{app}')), mbError, MB_OK);
     Exit;
   end;
   case RemoveUserData(Folder, Guard) of
