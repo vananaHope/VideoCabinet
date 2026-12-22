@@ -65,7 +65,7 @@ end;
 function Evaluate(Line: String): String;
 var
   Name, First, Second: String;
-  Patch, Unattended, Found: Boolean;
+  Patch, Unattended, ProfileSafe, Found: Boolean;
 begin
   Name := NextField(Line);
   if Name = 'version' then begin
@@ -79,12 +79,12 @@ begin
     Result := YesNo(OffersMaintenance(Patch, Unattended, Found, First, NextField(Line)));
   end else if Name = 'unattended' then
     Result := YesNo(IsUnattended(NextFlag(Line)))
-  else if Name = 'folder' then
-    Result := UserDataFolder(NextField(Line))
-  else if Name = 'guard' then begin
-    First := NextField(Line);
+  else if Name = 'folder' then begin
+    if UserDataFolder(NextField(Line), First) then Result := First else Result := 'unsafe';
+  end else if Name = 'guard' then begin
+    ProfileSafe := NextFlag(Line);
     Found := NextFlag(Line);
-    Result := UserDataStateName(UserDataGuard(First, Found, StrToInt(NextField(Line))));
+    Result := UserDataStateName(UserDataGuard(ProfileSafe, Found, StrToInt(NextField(Line))));
   end else if Name = 'remove' then begin
     Second := UserDataStateName(RemoveUserData(First));
     Result := Second + #9 + First;

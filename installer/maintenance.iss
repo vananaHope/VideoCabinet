@@ -66,22 +66,26 @@ begin
     if CompareText(ParamStr(I), '/SUPPRESSMSGBOXES') = 0 then Result := True;
 end;
 
-function UserDataFolder(const Profile: String): String;
-var
-  Folder: String;
+function IsFolderBelowDriveRoot(const Path: String): Boolean;
 begin
-  Result := '';
-  Folder := RemoveBackslash(Profile);
-  if (Length(Folder) < 4) or (Folder[2] <> ':') or (Folder[3] <> '\') then Exit;
-  if not (((Folder[1] >= 'A') and (Folder[1] <= 'Z')) or ((Folder[1] >= 'a') and (Folder[1] <= 'z'))) then Exit;
-  Folder := Folder + '\' + UserDataFolderName;
-  if ExpandFileName(Folder) <> Folder then Exit;
-  Result := Folder;
+  Result := False;
+  if (Length(Path) < 4) or (Path[2] <> ':') or (Path[3] <> '\') then Exit;
+  Result := ((Path[1] >= 'A') and (Path[1] <= 'Z')) or ((Path[1] >= 'a') and (Path[1] <= 'z'));
 end;
 
-function UserDataGuard(const Folder: String; Found: Boolean; Attributes: Cardinal): TUserDataState;
+function UserDataFolder(const Profile: String; var Folder: String): Boolean;
 begin
-  if Folder = '' then
+  Result := False;
+  Folder := '';
+  if not IsFolderBelowDriveRoot(RemoveBackslash(Profile)) then Exit;
+  Folder := RemoveBackslash(Profile) + '\' + UserDataFolderName;
+  Result := ExpandFileName(Folder) = Folder;
+  if not Result then Folder := '';
+end;
+
+function UserDataGuard(ProfileSafe, Found: Boolean; Attributes: Cardinal): TUserDataState;
+begin
+  if not ProfileSafe then
     Result := udUnsafeProfile
   else if not Found or ((Attributes and FILE_ATTRIBUTE_DIRECTORY) = 0) then
     Result := udAbsent
@@ -103,17 +107,17 @@ end;
 function InspectUserData(var Folder: String): TUserDataState;
 var
   Entry: TFindRec;
-  Found: Boolean;
+  ProfileSafe, Found: Boolean;
   Attributes: Cardinal;
 begin
-  Folder := UserDataFolder(UserProfileDirectory);
+  ProfileSafe := UserDataFolder(UserProfileDirectory, Folder);
   Attributes := 0;
-  Found := (Folder <> '') and FindFirst(Folder, Entry);
+  Found := ProfileSafe and FindFirst(Folder, Entry);
   if Found then begin
     Attributes := Entry.Attributes;
     FindClose(Entry);
   end;
-  Result := UserDataGuard(Folder, Found, Attributes);
+  Result := UserDataGuard(ProfileSafe, Found, Attributes);
 end;
 
 // DelTree는 안쪽의 junction·symlink를 따라 들어가지 않고 링크만 없앤다.

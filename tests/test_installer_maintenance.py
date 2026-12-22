@@ -134,21 +134,21 @@ USER_DATA_FOLDERS = [
     (r'C:\Users\tester', r'C:\Users\tester\.my-video-manager'),
     (r'C:\Users\tester' + '\\', r'C:\Users\tester\.my-video-manager'),
     (r'd:\profiles\한글 이름', r'd:\profiles\한글 이름\.my-video-manager'),
-    ('', ''),
-    ('C:', ''),
-    ('C:\\', ''),
-    ('C:\\\\', ''),
-    (r'C:\Users\tester\..', ''),
-    (r'C:\Users\..\tester', ''),
-    (r'C:\Users\.\tester', ''),
-    (r'C:\Users\tester.', ''),
-    ('C:/Users/tester', ''),
-    (r'C:Users\tester', ''),
-    (r'Users\tester', ''),
-    (r'\Users\tester', ''),
-    (r'\\server\share\tester', ''),
-    (r'\\?\C:\Users\tester', ''),
-    (r'1:\Users\tester', ''),
+    ('', 'unsafe'),
+    ('C:', 'unsafe'),
+    ('C:\\', 'unsafe'),
+    ('C:\\\\', 'unsafe'),
+    (r'C:\Users\tester\..', 'unsafe'),
+    (r'C:\Users\..\tester', 'unsafe'),
+    (r'C:\Users\.\tester', 'unsafe'),
+    (r'C:\Users\tester.', 'unsafe'),
+    ('C:/Users/tester', 'unsafe'),
+    (r'C:Users\tester', 'unsafe'),
+    (r'Users\tester', 'unsafe'),
+    (r'\Users\tester', 'unsafe'),
+    (r'\\server\share\tester', 'unsafe'),
+    (r'\\?\C:\Users\tester', 'unsafe'),
+    (r'1:\Users\tester', 'unsafe'),
 ]
 
 
@@ -157,22 +157,28 @@ def test_user_data_folder_is_only_named_under_an_absolute_profile(probe):
     assert list(zip(USER_DATA_FOLDERS, results)) == [(case, case[1]) for case in USER_DATA_FOLDERS]
 
 
-FOLDER, DIRECTORY, REPARSE = r'C:\Users\tester\.my-video-manager', 0x10, 0x400
+READ_ONLY, HIDDEN, DIRECTORY, ARCHIVE, REPARSE = 0x1, 0x2, 0x10, 0x20, 0x400
+
+
+def guard(profile_safe=1, found=1, attributes=DIRECTORY):
+    return 'guard', profile_safe, found, attributes
+
+
 USER_DATA_GUARDS = [
-    (FOLDER, 1, DIRECTORY, 'removable'),
-    (FOLDER, 1, DIRECTORY | 0x2 | 0x1, 'removable'),
-    (FOLDER, 1, DIRECTORY | REPARSE, 'linked'),
-    (FOLDER, 0, 0, 'absent'),
-    (FOLDER, 1, 0x20, 'absent'),
-    (FOLDER, 1, 0x20 | REPARSE, 'absent'),
-    ('', 0, 0, 'unsafe-profile'),
-    ('', 1, DIRECTORY, 'unsafe-profile'),
+    (guard(), 'removable'),
+    (guard(attributes=DIRECTORY | HIDDEN | READ_ONLY), 'removable'),
+    (guard(attributes=DIRECTORY | REPARSE), 'linked'),
+    (guard(found=0, attributes=0), 'absent'),
+    (guard(attributes=ARCHIVE), 'absent'),
+    (guard(attributes=ARCHIVE | REPARSE), 'absent'),
+    (guard(profile_safe=0, found=0, attributes=0), 'unsafe-profile'),
+    (guard(profile_safe=0), 'unsafe-profile'),
 ]
 
 
 def test_user_data_guard_allows_only_a_real_folder(probe):
-    results = probe([('guard', *case[:3]) for case in USER_DATA_GUARDS])
-    assert list(zip(USER_DATA_GUARDS, results)) == [(case, case[3]) for case in USER_DATA_GUARDS]
+    results = probe([case for case, _ in USER_DATA_GUARDS])
+    assert list(zip(USER_DATA_GUARDS, results)) == [(row, row[1]) for row in USER_DATA_GUARDS]
 
 
 def make_user_data(profile):

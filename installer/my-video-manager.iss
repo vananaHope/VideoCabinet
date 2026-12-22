@@ -219,7 +219,7 @@ begin
   else
     Result := '사용자 데이터 일부를 삭제하지 못했습니다. 남은 폴더를 직접 삭제하세요.';
   end;
-  if Folder <> '' then Result := Result + #13#10 + #13#10 + Folder;
+  if State <> udUnsafeProfile then Result := Result + #13#10 + #13#10 + Folder;
 end;
 
 function ConfirmUserDataRemoval: Boolean;
