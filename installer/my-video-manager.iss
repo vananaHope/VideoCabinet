@@ -308,15 +308,17 @@ begin
   if not IsUnattended(UninstallSilent) then Result := ShowUninstallForm(UserDataRemovalRequested);
 end;
 
-function UnfinishedUninstallMessage(const InstallFolder: String): String;
+function UserDataKeptMessage(const InstallFolder: String): String;
 var
   DataFolder: String;
 begin
-  Result := '{#AppDisplayName} 제거를 끝내지 못했습니다.' + #13#10 + '설치 폴더에 파일이 남아 있습니다.' + #13#10 +
-    '사용자 데이터는 삭제하지 않았습니다.' + #13#10 + #13#10 + '남은 설치 폴더:' + #13#10 + InstallFolder;
+  Result := '설치 폴더에 파일이 남아 있어' + #13#10 + '사용자 데이터를 삭제하지 않았습니다.' + #13#10 + #13#10 +
+    '설치 폴더:' + #13#10 + InstallFolder;
   if UserDataFolder(UserProfileDirectory, DataFolder) then
     Result := Result + #13#10 + #13#10 + '사용자 데이터 폴더:' + #13#10 + DataFolder;
-  Result := Result + #13#10 + #13#10 + '앱을 완전히 종료한 뒤 남은 폴더를 직접 삭제하세요.';
+  Result := Result + #13#10 + #13#10 + '설치 폴더에는 직접 넣은 파일이 있을 수 있습니다.' + #13#10 +
+    '남은 파일을 확인하고, 앱 파일이 남아 있으면' + #13#10 + '앱을 완전히 종료한 뒤 그 파일만 삭제하세요.' + #13#10 + #13#10 +
+    '사용자 데이터 폴더는' + #13#10 + '데이터를 지우려는 경우에만 삭제하세요.';
 end;
 
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
@@ -326,7 +328,7 @@ var
 begin
   if (CurUninstallStep <> usPostUninstall) or not UserDataRemovalRequested then Exit;
   if ProgramFilesRemain(ExpandConstant('{app}')) then begin
-    MsgBox(UnfinishedUninstallMessage(ExpandConstant('{app}')), mbError, MB_OK);
+    MsgBox(UserDataKeptMessage(ExpandConstant('{app}')), mbError, MB_OK);
     Exit;
   end;
   case RemoveUserData(Folder, Guard) of

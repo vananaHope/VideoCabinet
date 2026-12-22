@@ -874,6 +874,18 @@ def scenario_7(run):
     check(tree(run.outside) == outside, '외부 data-dir 폴더나 junction이 가리키던 영상이 바뀌었다')
 
 
+def check_data_kept_notice(run, texts, inno_message):
+    notice = '\n'.join((
+        '설치 폴더에 파일이 남아 있어', '사용자 데이터를 삭제하지 않았습니다.', '',
+        '설치 폴더:', str(run.installed), '',
+        '사용자 데이터 폴더:', str(run.data), '',
+        '설치 폴더에는 직접 넣은 파일이 있을 수 있습니다.', '남은 파일을 확인하고, 앱 파일이 남아 있으면',
+        '앱을 완전히 종료한 뒤 그 파일만 삭제하세요.', '',
+        '사용자 데이터 폴더는', '데이터를 지우려는 경우에만 삭제하세요.'))
+    check(texts[:1] == [notice], f'설치 폴더에 파일이 남았을 때의 안내: {texts}')
+    check(texts[1:] == [run.message(inno_message, DISPLAY_NAME)], f'안내 뒤에 뜬 Inno의 {inno_message}: {texts[1:]}')
+
+
 def check_data_kept_when_a_program_file_is_left(run, locked, shot):
     run.install()
     data = tree(run.data)
@@ -885,9 +897,7 @@ def check_data_kept_when_a_program_file_is_left(run, locked, shot):
         texts = finish_messages(run, shot)
     check((run.installed / locked).is_file(), f'잠근 {locked}가 지워졌다')
     check(tree(run.data) == data, f'제거가 끝나지 않았는데 사용자 데이터가 바뀌었다: {tree(run.data)}')
-    check(len(texts) == 2 and '제거를 끝내지 못했습니다' in texts[0] and '사용자 데이터는 삭제하지 않았습니다' in texts[0]
-          and str(run.installed) in texts[0] and str(run.data) in texts[0], f'제거가 끝나지 않았을 때의 안내: {texts}')
-    check(texts[1] == run.message('UninstalledMost', DISPLAY_NAME), f'Inno의 일부 제거 안내: {texts[1:]}')
+    check_data_kept_notice(run, texts, 'UninstalledMost')
 
 
 def scenario_8(run):
@@ -983,8 +993,27 @@ def scenario_13(run):
     check_data_kept_when_a_program_file_is_left(run, 'python310.dll', 'other-program-file-left')
 
 
+def scenario_14(run):
+    """설치 폴더의 하위 폴더에 직접 넣은 영상 파일이 있음 → 체크 → 예 → 그 파일과 데이터가 그대로고 안내가 뜬다."""
+    run.install()
+    video = run.installed / 'my-videos/movie.mkv'
+    video.parent.mkdir()
+    video.write_bytes(b'personal video')
+    data = tree(run.data)
+    run.uninstaller()
+    tick_and_continue(run, open_data_form(run))
+    run.answer(confirm_removal(run), IDYES)
+    run.answer(confirm_uninstall(run), IDYES)
+    texts = finish_messages(run, 'personal-file-left')
+    check(tree(run.installed) == {'my-videos/movie.mkv': hashlib.sha256(b'personal video').hexdigest(), 'my-videos/': 'folder'},
+          f'설치 폴더에 직접 넣은 파일만 남아야 한다: {tree(run.installed)}')
+    check(run.record() is None, '설치 기록이 남았다')
+    check(tree(run.data) == data, f'설치 폴더에 파일이 남았는데 사용자 데이터가 바뀌었다: {tree(run.data)}')
+    check_data_kept_notice(run, texts, 'UninstalledAll')
+
+
 SCENARIOS = [scenario_1, scenario_2, scenario_3, scenario_4, scenario_5, scenario_6, scenario_7, scenario_8,
-             scenario_9, scenario_10, scenario_11, scenario_12, scenario_13]
+             scenario_9, scenario_10, scenario_11, scenario_12, scenario_13, scenario_14]
 
 
 def main():
