@@ -239,7 +239,7 @@ begin
     MsgBox(UserDataMessage(State, Folder), mbError, MB_OK);
 end;
 
-function AskUserDataRemoval: Boolean;
+function ShowUninstallForm(var UserDataRemoval: Boolean): Boolean;
 var
   Form: TSetupForm;
   Notice: TNewStaticText;
@@ -289,11 +289,12 @@ begin
     Form.ActiveControl := NextButton;
 
     repeat
+      UserDataRemoval := False;
       Refused := False;
       Result := Form.ShowModal() = mrOk;
       if Result and RemoveData.Checked then begin
-        UserDataRemovalRequested := ConfirmUserDataRemoval;
-        Refused := not UserDataRemovalRequested;
+        UserDataRemoval := ConfirmUserDataRemoval;
+        Refused := not UserDataRemoval;
         RemoveData.Checked := False;
       end;
     until not Refused;
@@ -306,7 +307,7 @@ function InitializeUninstall: Boolean;
 begin
   Result := True;
   UserDataRemovalRequested := False;
-  if not IsUnattended(UninstallSilent) then Result := AskUserDataRemoval;
+  if not IsUnattended(UninstallSilent) then Result := ShowUninstallForm(UserDataRemovalRequested);
 end;
 
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
