@@ -435,7 +435,8 @@ def real_state_differences(before, after):
                 differences.append(f'{name}: {"없음" if old is None else "있음"} → {"없음" if new is None else "있음"}')
             continue
         differences += [f'{name}/{item}: {old.get(item, "없음")} → {new.get(item, "없음")}'
-                        for item in sorted(set(old) | set(new)) if old.get(item) != new.get(item)]
+                        for item in sorted(set(old) | set(new))
+                        if (item in old) != (item in new) or old.get(item) != new.get(item)]
     return differences
 
 

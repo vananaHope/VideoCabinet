@@ -311,10 +311,18 @@ def real_state(**changed):
     (real_state(**{'설치 폴더': {}}), ['설치 폴더/my-video-manager.exe: (1000, 10) → 없음']),
     (real_state(**{'제품 제거 키': {'DisplayVersion': '1.9.0'}}), ['제품 제거 키/DisplayVersion: 1.1.1 → 1.9.0']),
     (real_state(**{'제품 제거 키': None}), ['제품 제거 키: 있음 → 없음']),
+    (real_state(**{'제품 제거 키': {'DisplayVersion': '1.1.1', 'EmptyBinary': None}}),
+     ['제품 제거 키/EmptyBinary: 없음 → None']),
 ], ids=['same', 'data-changed', 'data-added', 'data-removed', 'data-folder-removed', 'install-emptied',
-        'record-changed', 'record-removed'])
+        'record-changed', 'record-removed', 'empty-value-added'])
 def test_every_change_to_the_real_folders_or_record_is_a_difference(check_script, after, differences):
     assert check_script.real_state_differences(real_state(), after) == differences
+
+
+def test_removing_an_empty_value_from_the_real_record_is_a_difference(check_script):
+    with_empty_value = real_state(**{'제품 제거 키': {'DisplayVersion': '1.1.1', 'EmptyBinary': None}})
+    assert check_script.real_state_differences(with_empty_value, with_empty_value) == []
+    assert check_script.real_state_differences(with_empty_value, real_state()) == ['제품 제거 키/EmptyBinary: None → 없음']
 
 
 def test_real_folder_or_record_that_appears_is_a_difference(check_script):
