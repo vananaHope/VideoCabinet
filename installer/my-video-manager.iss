@@ -48,6 +48,10 @@
   #endif
 #endif
 
+#if defined(IsolatedTest) && !defined(MaintenanceTestAppId)
+  #define NoInstallRecord
+#endif
+
 [Setup]
 #ifdef MaintenanceTestAppId
 AppId={#MaintenanceTestAppId}
@@ -71,13 +75,11 @@ PrivilegesRequired=lowest
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 #ifdef IsolatedTest
-  #ifdef MaintenanceTestAppId
-Uninstallable=yes
-  #else
+UsePreviousAppDir=no
+#endif
+#ifdef NoInstallRecord
 Uninstallable=no
 CreateUninstallRegKey=no
-  #endif
-UsePreviousAppDir=no
 #else
 Uninstallable=yes
 #endif
@@ -143,7 +145,7 @@ function ReadInstallRecord(var DisplayVersion, UninstallString: String): Boolean
 begin
   DisplayVersion := '';
   UninstallString := '';
-#if defined(IsolatedTest) && !defined(MaintenanceTestAppId)
+#ifdef NoInstallRecord
   Result := False;
 #else
   #define InstallRecordKey "Software\Microsoft\Windows\CurrentVersion\Uninstall\" + StringChange(SetupSetting("AppId"), "{{", "{") + "_is1"
