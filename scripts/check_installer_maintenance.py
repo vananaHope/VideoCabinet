@@ -38,6 +38,7 @@ UNINSTALL_KEYS = r'Software\Microsoft\Windows\CurrentVersion\Uninstall'
 PRODUCT_KEY = UNINSTALL_KEYS + r'\{C50CA559-BED4-4FA2-AD83-C399DAEF2FBD}_is1'
 TEST_APP_ID_PREFIX = 'VideoCabinet-MaintenanceTest-'
 INSTALLED, OLDER, NEWER = '1.9.0', '1.8.0', '1.10.0'
+OLDER_THAN_ANY_RELEASE = '0.0.1'
 FILE_ATTRIBUTE_REPARSE_POINT = 0x400
 
 WM_COMMAND, WM_CLOSE, WM_GETTEXT, WM_GETTEXTLENGTH = 0x0111, 0x0010, 0x000D, 0x000E
@@ -433,7 +434,7 @@ class Run:
         for name, version, defines, patch in (
                 ('same', INSTALLED, maintenance, False), ('older', OLDER, maintenance, False),
                 ('newer', NEWER, maintenance, False), ('patch', INSTALLED, maintenance, True),
-                ('isolated', '0.0.1', [], False)):
+                ('isolated', OLDER_THAN_ANY_RELEASE, [], False)):
             result, installer = compile_installer(compiler, self.bundle, self.work / 'build' / name, version,
                                                   *defines, patch=patch)
             if result.returncode:
