@@ -249,11 +249,6 @@ def read_window(hwnd):
     return Window(hwnd, class_name(hwnd), window_text(hwnd), controls)
 
 
-def read_after_painting(hwnd):
-    time.sleep(0.3)
-    return read_window(hwnd)
-
-
 def stays_unchanged(window, seconds):
     time.sleep(seconds)
     return read_window(window.hwnd).describe() == window.describe()
@@ -554,12 +549,19 @@ class Run:
         user32.EnumWindows(visit, 0)
         return [window for window in found if window.role not in ('other', 'progress')]
 
+    def still_shown_after_painting(self, window):
+        time.sleep(0.3)
+        return next((shown for shown in self.windows() if shown.hwnd == window.hwnd), None)
+
     def next_window(self, timeout=30):
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
             windows = self.windows()
             if windows:
-                return read_after_painting(windows[0].hwnd)
+                window = self.still_shown_after_painting(windows[0])
+                if window:
+                    return window
+                continue
             if not self.job.pids():
                 return None
             time.sleep(0.1)
@@ -571,10 +573,12 @@ class Run:
             windows = self.windows()
             found = [window for window in windows if window.role == role]
             if found:
-                window = read_after_painting(found[0].hwnd)
-                if shot:
-                    self.shot(window, shot)
-                return window
+                window = self.still_shown_after_painting(found[0])
+                if window and window.role == role:
+                    if shot:
+                        self.shot(window, shot)
+                    return window
+                windows = self.windows()
             if time.monotonic() > deadline or not self.job.pids():
                 for window in windows:
                     self.shot(window, f'instead-of-{role}')

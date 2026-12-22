@@ -1,3 +1,4 @@
+import ctypes
 import importlib
 from pathlib import Path
 import os
@@ -5,6 +6,7 @@ import shutil
 import subprocess
 import sys
 import time
+from types import SimpleNamespace
 import uuid
 
 import pytest
@@ -342,6 +344,60 @@ def test_real_folder_or_record_that_appears_is_a_difference(check_script):
     absent = real_state(**{'설치 폴더': None, '제품 제거 키': None})
     assert check_script.real_state_differences(absent, absent) == []
     assert check_script.real_state_differences(absent, real_state()) == ['설치 폴더: 없음 → 있음', '제품 제거 키: 없음 → 있음']
+
+
+@pytest.fixture
+def closed_window_handle(check_script):
+    user32 = ctypes.WinDLL('user32')
+    user32.CreateWindowExW.restype = ctypes.c_void_p
+    user32.CreateWindowExW.argtypes = (
+        ctypes.c_uint32, ctypes.c_wchar_p, ctypes.c_wchar_p, ctypes.c_uint32, ctypes.c_int, ctypes.c_int, ctypes.c_int,
+        ctypes.c_int, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p)
+    user32.DestroyWindow.argtypes = (ctypes.c_void_p,)
+    handle = user32.CreateWindowExW(0, 'Static', None, 0, 0, 0, 0, 0, None, None, None, None)
+    assert handle and user32.DestroyWindow(handle)
+    return handle
+
+
+def run_that_sees(check_script, *window_lists, processes_left):
+    run = object.__new__(check_script.Run)
+    remaining = list(window_lists)
+    run.windows = lambda: remaining.pop(0) if len(remaining) > 1 else remaining[0]
+    run.job = SimpleNamespace(pids=lambda: [1] * processes_left)
+    run.shot = lambda window, name: None
+    return run
+
+
+def test_a_window_that_closes_before_it_is_read_again_is_not_an_unexpected_window(check_script, closed_window_handle):
+    closing = check_script.Window(closed_window_handle, 'TWizardForm', '설치', [])
+    run = run_that_sees(check_script, [closing], [], processes_left=0)
+
+    run.expect_exit()
+
+
+def test_a_window_that_closes_before_it_is_read_again_is_not_the_expected_window(check_script, closed_window_handle):
+    closing = check_script.Window(closed_window_handle, 'TWizardForm', '닫히는 창', [])
+    staying = check_script.Window(closed_window_handle + 4, 'TWizardForm', '남는 창', [])
+    run = run_that_sees(check_script, [closing], [staying], processes_left=1)
+
+    assert run.expect('wizard') is staying
+    assert run.next_window() is staying
+
+
+def test_expecting_a_window_that_closed_with_its_process_reports_that_no_window_is_left(check_script, closed_window_handle):
+    closing = check_script.Window(closed_window_handle, 'TWizardForm', '닫히는 창', [])
+    run = run_that_sees(check_script, [closing], [], processes_left=0)
+
+    with pytest.raises(check_script.CheckFailed, match='wizard 창을 기대했는데 창이 없다'):
+        run.expect('wizard')
+
+
+def test_a_window_that_stays_where_the_run_should_have_ended_is_still_unexpected(check_script, closed_window_handle):
+    staying = check_script.Window(closed_window_handle, '#32770', '설치', [])
+    run = run_that_sees(check_script, [staying], processes_left=1)
+
+    with pytest.raises(check_script.CheckFailed, match="끝나야 하는데 창이 떴다: .*'role': 'message'"):
+        run.expect_exit()
 
 
 @pytest.fixture
