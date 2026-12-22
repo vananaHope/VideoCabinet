@@ -336,10 +336,23 @@ def compile_setup_script(compiler, bundle, output, version, *defines, patch=Fals
     return subprocess.run([*arguments, str(SETUP_SCRIPT)], capture_output=True, text=True, timeout=300)
 
 
-def compile_test_installer(compiler, bundle, output, version, *defines, patch=False):
-    result = compile_setup_script(compiler, bundle, output, version, '/DIsolatedTest',
-                                  f'/DShortcutRoot={output / "shortcuts"}', *defines, patch=patch)
-    return result, output / f'VideoCabinet-{"Patch" if patch else "Setup"}-{version}.exe'
+def isolated_test_defines(output):
+    return ['/DIsolatedTest', f'/DShortcutRoot={output / "shortcuts"}']
+
+
+def installer_file(output, version, patch):
+    return output / f'VideoCabinet-{"Patch" if patch else "Setup"}-{version}.exe'
+
+
+def compile_recordless_product_app_id_installer(compiler, bundle, output, version, patch=False):
+    result = compile_setup_script(compiler, bundle, output, version, *isolated_test_defines(output), patch=patch)
+    return result, installer_file(output, version, patch)
+
+
+def compile_test_app_id_installer(compiler, bundle, output, version, app_id, profile, patch=False):
+    result = compile_setup_script(compiler, bundle, output, version, *isolated_test_defines(output),
+                                  f'/DMaintenanceTestAppId={app_id}', f'/DMaintenanceTestProfile={profile}', patch=patch)
+    return result, installer_file(output, version, patch)
 
 
 def make_bundle(directory, version):
@@ -456,13 +469,13 @@ class Run:
 
     def build(self):
         compiler = inno_compiler()
-        maintenance = [f'/DMaintenanceTestAppId={self.app_id}', f'/DMaintenanceTestProfile={self.profile}']
-        for name, version, defines, patch in (
-                ('same', INSTALLED, maintenance, False), ('older', OLDER, maintenance, False),
-                ('newer', NEWER, maintenance, False), ('patch', INSTALLED, maintenance, True),
-                ('isolated', OLDER_THAN_ANY_RELEASE, [], False)):
-            result, installer = compile_test_installer(compiler, self.bundle, self.work / 'build' / name, version,
-                                                       *defines, patch=patch)
+        builds = {name: compile_test_app_id_installer(compiler, self.bundle, self.work / 'build' / name, version,
+                                                      self.app_id, self.profile, patch=patch)
+                  for name, version, patch in (('same', INSTALLED, False), ('older', OLDER, False),
+                                               ('newer', NEWER, False), ('patch', INSTALLED, True))}
+        builds['isolated'] = compile_recordless_product_app_id_installer(
+            compiler, self.bundle, self.work / 'build/isolated', OLDER_THAN_ANY_RELEASE)
+        for name, (result, installer) in builds.items():
             if result.returncode:
                 raise SystemExit(result.stdout + result.stderr)
             self.installers[name] = installer
