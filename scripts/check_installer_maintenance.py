@@ -411,24 +411,17 @@ def real_app_running():
     return 'my-video-manager.exe' in listing.lower()
 
 
-def compare_real_state(before, after, app_was_running):
-    failures, attributed = [], []
+def real_state_differences(before, after):
+    differences = []
     for name in before:
         old, new = before[name], after[name]
-        if old == new:
-            continue
         if old is None or new is None:
-            failures.append(f'{name}: {"없음" if old is None else "있음"} → {"없음" if new is None else "있음"}')
+            if old != new:
+                differences.append(f'{name}: {"없음" if old is None else "있음"} → {"없음" if new is None else "있음"}')
             continue
-        for item in sorted(set(old) | set(new)):
-            if old.get(item) == new.get(item):
-                continue
-            line = f'{name}/{item}: {old.get(item, "없음")} → {new.get(item, "없음")}'
-            if name == '데이터 폴더' and app_was_running and item in new:
-                attributed.append(line)
-            else:
-                failures.append(line)
-    return failures, attributed
+        differences += [f'{name}/{item}: {old.get(item, "없음")} → {new.get(item, "없음")}'
+                        for item in sorted(set(old) | set(new)) if old.get(item) != new.get(item)]
+    return differences
 
 
 class Run:
@@ -1007,13 +1000,13 @@ def main():
     finally:
         run.close()
     running = running or real_app_running()
-    differences, attributed = compare_real_state(before, real_state(), running)
+    differences = real_state_differences(before, real_state())
     print(f'실제 데이터 폴더·설치 폴더·제품 제거 키: {"다름" if differences else "그대로"}'
           f' (오너의 앱 실행 중: {"예" if running else "아니요"})')
     for line in differences:
         print(f'  다름: {line}')
-    for line in attributed:
-        print(f'  앱이 실행 중이라 바뀔 수 있는 항목: {line}')
+    if differences and running:
+        print('  앱이 실행 중이어서 앱이 바꿨을 수 있습니다. 앱을 완전히 종료하고 다시 실행해 가려내세요.')
     print(f'스크린샷: {arguments.output.resolve()}')
     if failed or differences:
         raise SystemExit(f'실패한 시나리오: {failed or "없음"}, 실제 상태 차이: {len(differences)}건')

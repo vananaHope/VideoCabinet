@@ -3,6 +3,7 @@ from pathlib import Path
 import os
 import shutil
 import subprocess
+import sys
 import time
 import uuid
 
@@ -284,15 +285,47 @@ def test_removal_reports_what_it_could_not_delete(probe, profile):
 
 
 @pytest.fixture
-def check_script(monkeypatch, bundle):
+def check_script(monkeypatch):
+    if sys.platform != 'win32':
+        pytest.skip('scripts/check_installer_maintenance.py requires Windows')
     monkeypatch.syspath_prepend(str(ROOT / 'scripts'))
-    write_test_icon(bundle)
     return importlib.import_module('check_installer_maintenance')
+
+
+def real_state(**changed):
+    return {'데이터 폴더': {'library.sqlite3': (2000000, 100), 'settings.json': (20, 50)},
+            '설치 폴더': {'my-video-manager.exe': (1000, 10)},
+            '제품 제거 키': {'DisplayVersion': '1.1.1'}, **changed}
+
+
+@pytest.mark.parametrize('after, differences', [
+    (real_state(), []),
+    (real_state(**{'데이터 폴더': {'library.sqlite3': (0, 101), 'settings.json': (20, 50)}}),
+     ['데이터 폴더/library.sqlite3: (2000000, 100) → (0, 101)']),
+    (real_state(**{'데이터 폴더': {'library.sqlite3': (2000000, 100), 'settings.json': (20, 50), 'new.tmp': (1, 200)}}),
+     ['데이터 폴더/new.tmp: 없음 → (1, 200)']),
+    (real_state(**{'데이터 폴더': {'settings.json': (20, 50)}}),
+     ['데이터 폴더/library.sqlite3: (2000000, 100) → 없음']),
+    (real_state(**{'데이터 폴더': None}), ['데이터 폴더: 있음 → 없음']),
+    (real_state(**{'설치 폴더': {}}), ['설치 폴더/my-video-manager.exe: (1000, 10) → 없음']),
+    (real_state(**{'제품 제거 키': {'DisplayVersion': '1.9.0'}}), ['제품 제거 키/DisplayVersion: 1.1.1 → 1.9.0']),
+    (real_state(**{'제품 제거 키': None}), ['제품 제거 키: 있음 → 없음']),
+], ids=['same', 'data-changed', 'data-added', 'data-removed', 'data-folder-removed', 'install-emptied',
+        'record-changed', 'record-removed'])
+def test_every_change_to_the_real_folders_or_record_is_a_difference(check_script, after, differences):
+    assert check_script.real_state_differences(real_state(), after) == differences
+
+
+def test_real_folder_or_record_that_appears_is_a_difference(check_script):
+    absent = real_state(**{'설치 폴더': None, '제품 제거 키': None})
+    assert check_script.real_state_differences(absent, absent) == []
+    assert check_script.real_state_differences(absent, real_state()) == ['설치 폴더: 없음 → 있음', '제품 제거 키: 없음 → 있음']
 
 
 @pytest.fixture
 def compile_product(check_script, bundle, tmp_path):
     compiler = inno_compiler()
+    write_test_icon(bundle)
 
     def compile_product(*defines, patch=False):
         return check_script.compile_setup_script(compiler, bundle, tmp_path / 'out', VERSION, *defines, patch=patch)
@@ -303,6 +336,7 @@ def compile_product(check_script, bundle, tmp_path):
 @pytest.fixture
 def compile_test_installer(check_script, bundle, tmp_path):
     compiler = inno_compiler()
+    write_test_icon(bundle)
 
     def compile_test_installer(*defines, patch=False):
         return check_script.compile_test_installer(compiler, bundle, tmp_path / 'out', VERSION, *defines, patch=patch)
