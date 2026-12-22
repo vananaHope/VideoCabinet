@@ -155,22 +155,23 @@ begin
 #endif
 end;
 
-function StartUninstaller(const UninstallString: String): String;
+function StartUninstaller(const UninstallString: String; var Failure: String): Boolean;
 var
   Uninstaller: String;
   ErrorCode: Integer;
 begin
-  Result := '';
+  Result := False;
   Uninstaller := RemoveQuotes(Trim(UninstallString));
   if Uninstaller = '' then
-    Result := '설치 기록에 제거 프로그램 정보가 없습니다.'
+    Failure := '설치 기록에 제거 프로그램 정보가 없습니다.'
   else if not FileExists(Uninstaller) then
-    Result := '제거 프로그램 파일이 없습니다.' + #13#10 + Uninstaller
+    Failure := '제거 프로그램 파일이 없습니다.' + #13#10 + Uninstaller
   else if not Exec(Uninstaller, '', '', SW_SHOWNORMAL, ewNoWait, ErrorCode) then begin
-    Result := SysErrorMessage(ErrorCode);
-    StringChangeEx(Result, '%1', ExtractFileName(Uninstaller), True);
-    Result := '제거 프로그램을 실행하지 못했습니다.' + #13#10 + Result + #13#10 + Uninstaller;
-  end;
+    Failure := SysErrorMessage(ErrorCode);
+    StringChangeEx(Failure, '%1', ExtractFileName(Uninstaller), True);
+    Failure := '제거 프로그램을 실행하지 못했습니다.' + #13#10 + Failure + #13#10 + Uninstaller;
+  end else
+    Result := True;
 end;
 
 function ConfirmInstallOverExisting: Boolean;
@@ -188,9 +189,8 @@ begin
          '이 설치 파일로 다시 설치합니다. 사용자 데이터는 그대로 둡니다.', '제거' + #13#10 + '제거 프로그램을 엽니다.'], 0) of
     IDYES: Exit;
     IDNO: begin
-      Failure := StartUninstaller(UninstallString);
       Result := False;
-      if Failure <> '' then begin
+      if not StartUninstaller(UninstallString, Failure) then begin
         MsgBox('제거 프로그램을 실행할 수 없습니다.' + #13#10 + #13#10 + Failure, mbError, MB_OK);
         Result := TaskDialogMsgBox('재설치(복구)할까요?', '재설치(복구)하면 제거 프로그램도 다시 설치됩니다.',
           mbConfirmation, MB_OKCANCEL, ['재설치(복구)'], 0) = IDOK;
