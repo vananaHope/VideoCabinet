@@ -786,6 +786,16 @@ def scenario_2(run):
     check(tree(run.data) == data, '재설치가 사용자 데이터를 바꿨다')
 
 
+def expect_plain_wizard_from_product_app_id_build_that_ignores_the_product_record(run):
+    product = registry_values(PRODUCT_KEY)
+    print('  기본 IsolatedTest: 이 PC의 제품 설치 기록 '
+          + (f'{product.get("DisplayVersion")} 있음(읽으면 선택 화면이 뜰 조건)' if product else '없음(구별하지 못함)'))
+    remove_tree(run.outside / 'recordless-install')
+    run.launch(run.installers['recordless-product-app-id'], f'/DIR={run.outside / "recordless-install"}')
+    cancel_wizard(run, run.expect('wizard', 'default-isolated-test-wizard'))
+    check(not (run.outside / 'recordless-install').exists(), '기본 IsolatedTest 마법사를 취소했는데 설치됐다')
+
+
 def scenario_3(run):
     """더 새 버전, 패치 → 선택 화면 없이 일반 마법사다. 메시지 상자만 끈 실행과 기본 IsolatedTest 빌드도 같다."""
     run.install()
@@ -794,13 +804,7 @@ def scenario_3(run):
     expect_plain_wizard(run, (run.installers['patch'], f'/DIR={run.installed}'), 'patch-wizard')
     expect_plain_wizard(run, (run.installers['same'], f'/DIR={run.installed}', '/SUPPRESSMSGBOXES'),
                         'suppressed-message-boxes-wizard')
-    product = registry_values(PRODUCT_KEY)
-    print('  기본 IsolatedTest: 이 PC의 제품 설치 기록 '
-          + (f'{product.get("DisplayVersion")} 있음(읽으면 선택 화면이 뜰 조건)' if product else '없음(구별하지 못함)'))
-    remove_tree(run.outside / 'recordless-install')
-    run.launch(run.installers['recordless-product-app-id'], f'/DIR={run.outside / "recordless-install"}')
-    cancel_wizard(run, run.expect('wizard', 'default-isolated-test-wizard'))
-    check(not (run.outside / 'recordless-install').exists(), '기본 IsolatedTest 마법사를 취소했는데 설치됐다')
+    expect_plain_wizard_from_product_app_id_build_that_ignores_the_product_record(run)
     check(tree(run.data) == data, '사용자 데이터가 바뀌었다')
 
 
