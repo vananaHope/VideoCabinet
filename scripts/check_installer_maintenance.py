@@ -307,18 +307,21 @@ def inno_compiler():
     return found
 
 
-def compile_installer(compiler, bundle, output, version, *defines, isolated=True, patch=False):
+def compile_setup_script(compiler, bundle, output, version, *defines, patch=False):
     output.mkdir(parents=True, exist_ok=True)
     display_name = installer_metadata.write_display_name_include(output / 'display-name.iss')
     arguments = [compiler, f'/DAppVersion={version}', f'/DAppDirectory={bundle}', f'/DInstallerOutput={output}',
                  f'/DDisplayNameInclude={display_name}', *defines]
-    if isolated:
-        arguments += ['/DIsolatedTest', f'/DShortcutRoot={output / "shortcuts"}']
     if patch:
         include = output / 'payload.iss'
         patch_payload.write_patch_include(bundle, include, version)
         arguments.append(f'/DPatchInclude={include}')
-    result = subprocess.run([*arguments, str(SETUP_SCRIPT)], capture_output=True, text=True, timeout=300)
+    return subprocess.run([*arguments, str(SETUP_SCRIPT)], capture_output=True, text=True, timeout=300)
+
+
+def compile_test_installer(compiler, bundle, output, version, *defines, patch=False):
+    result = compile_setup_script(compiler, bundle, output, version, '/DIsolatedTest',
+                                  f'/DShortcutRoot={output / "shortcuts"}', *defines, patch=patch)
     return result, output / f'VideoCabinet-{"Patch" if patch else "Setup"}-{version}.exe'
 
 
@@ -448,8 +451,8 @@ class Run:
                 ('same', INSTALLED, maintenance, False), ('older', OLDER, maintenance, False),
                 ('newer', NEWER, maintenance, False), ('patch', INSTALLED, maintenance, True),
                 ('isolated', OLDER_THAN_ANY_RELEASE, [], False)):
-            result, installer = compile_installer(compiler, self.bundle, self.work / 'build' / name, version,
-                                                  *defines, patch=patch)
+            result, installer = compile_test_installer(compiler, self.bundle, self.work / 'build' / name, version,
+                                                       *defines, patch=patch)
             if result.returncode:
                 raise SystemExit(result.stdout + result.stderr)
             self.installers[name] = installer

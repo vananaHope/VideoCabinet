@@ -245,17 +245,30 @@ def test_removal_reports_what_it_could_not_delete(probe, profile):
 
 
 @pytest.fixture
-def compile_installer(monkeypatch, bundle, tmp_path):
-    compiler = inno_compiler()
+def check_script(monkeypatch, bundle):
     monkeypatch.syspath_prepend(str(ROOT / 'scripts'))
-    check = importlib.import_module('check_installer_maintenance')
     write_test_icon(bundle)
+    return importlib.import_module('check_installer_maintenance')
 
-    def compile_installer(*defines, isolated=True, patch=False):
-        return check.compile_installer(compiler, bundle, tmp_path / 'out', VERSION, *defines,
-                                       isolated=isolated, patch=patch)
 
-    return compile_installer
+@pytest.fixture
+def compile_product(check_script, bundle, tmp_path):
+    compiler = inno_compiler()
+
+    def compile_product(*defines, patch=False):
+        return check_script.compile_setup_script(compiler, bundle, tmp_path / 'out', VERSION, *defines, patch=patch)
+
+    return compile_product
+
+
+@pytest.fixture
+def compile_test_installer(check_script, bundle, tmp_path):
+    compiler = inno_compiler()
+
+    def compile_test_installer(*defines, patch=False):
+        return check_script.compile_test_installer(compiler, bundle, tmp_path / 'out', VERSION, *defines, patch=patch)
+
+    return compile_test_installer
 
 
 @pytest.fixture
@@ -283,18 +296,26 @@ def maintenance_defines(app_id, profile):
     return [f'/DMaintenanceTestAppId={app_id}', f'/DMaintenanceTestProfile={profile}']
 
 
-@pytest.mark.parametrize('isolated, maintenance, patch', [
-    (False, False, False), (False, False, True),
-    (True, False, False), (True, False, True),
-    (True, True, False), (True, True, True),
-], ids=['product-setup', 'product-patch', 'isolated-setup', 'isolated-patch', 'maintenance-setup', 'maintenance-patch'])
-def test_every_build_compiles_without_warnings(compile_installer, tmp_path, test_app_id, isolated, maintenance, patch):
-    defines = maintenance_defines(test_app_id, tmp_path / 'profile') if maintenance else []
-    result, installer = compile_installer(*defines, isolated=isolated, patch=patch)
+def assert_compiled_without_warnings(result):
     output = result.stdout + result.stderr
     assert result.returncode == 0, output
     assert 'Successful compile' in output
     assert 'warning' not in output.lower() and 'hint:' not in output.lower(), output
+
+
+@pytest.mark.parametrize('patch', [False, True], ids=['setup', 'patch'])
+def test_product_build_compiles_without_warnings(compile_product, tmp_path, patch):
+    assert_compiled_without_warnings(compile_product(patch=patch))
+    assert [path.name for path in (tmp_path / 'out').glob('*.exe')] == [
+        f'VideoCabinet-{"Patch" if patch else "Setup"}-{VERSION}.exe']
+
+
+@pytest.mark.parametrize('maintenance', [False, True], ids=['isolated', 'maintenance'])
+@pytest.mark.parametrize('patch', [False, True], ids=['setup', 'patch'])
+def test_test_build_compiles_without_warnings(compile_test_installer, tmp_path, test_app_id, maintenance, patch):
+    defines = maintenance_defines(test_app_id, tmp_path / 'profile') if maintenance else []
+    result, installer = compile_test_installer(*defines, patch=patch)
+    assert_compiled_without_warnings(result)
     assert installer.is_file()
 
 
@@ -311,12 +332,12 @@ def test_every_build_compiles_without_warnings(compile_installer, tmp_path, test
 ], ids=['no-isolated-test', 'no-profile', 'no-app-id', 'empty-profile', 'product-app-id', 'product-app-id-escaped',
         'empty-app-id'])
 def test_maintenance_test_defines_must_come_together_and_never_name_the_product(
-        compile_installer, tmp_path, test_app_id, defines, isolated, message):
+        compile_product, compile_test_installer, tmp_path, test_app_id, defines, isolated, message):
     defines = [define.replace('<id>', test_app_id).replace('<profile>', str(tmp_path / 'profile')) for define in defines]
-    result, installer = compile_installer(*defines, isolated=isolated)
+    result = compile_test_installer(*defines)[0] if isolated else compile_product(*defines)
     assert result.returncode != 0
     assert message in result.stdout + result.stderr
-    assert not installer.exists()
+    assert not list((tmp_path / 'out').glob('*.exe'))
 
 
 def test_iss_files_with_korean_are_utf8_with_bom():
@@ -353,11 +374,11 @@ def silent(executable, *switches):
     ('/VERYSILENT',), ('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART'),
 ], ids=['verysilent', 'update-style'])
 def test_unattended_install_and_uninstall_show_nothing_and_keep_user_data(
-        compile_installer, bundle, tmp_path, test_app_id, uninstall_switches):
+        compile_test_installer, bundle, tmp_path, test_app_id, uninstall_switches):
     profile = tmp_path / 'profile'
     data = make_user_data(profile)
     before = snapshot(data)
-    result, installer = compile_installer(*maintenance_defines(test_app_id, profile))
+    result, installer = compile_test_installer(*maintenance_defines(test_app_id, profile))
     assert result.returncode == 0, result.stdout + result.stderr
     installed = tmp_path / 'installed'
     assert silent(installer, f'/DIR={installed}', f'/LOG={tmp_path / "install.log"}') == 0
@@ -373,8 +394,8 @@ def test_unattended_install_and_uninstall_show_nothing_and_keep_user_data(
     assert snapshot(data) == before
 
 
-def test_default_isolated_build_still_registers_no_uninstaller(compile_installer, tmp_path):
-    result, installer = compile_installer()
+def test_default_isolated_build_still_registers_no_uninstaller(compile_test_installer, tmp_path):
+    result, installer = compile_test_installer()
     assert result.returncode == 0, result.stdout + result.stderr
     installed = tmp_path / 'installed'
     assert silent(installer, f'/DIR={installed}', f'/LOG={tmp_path / "install.log"}') == 0
