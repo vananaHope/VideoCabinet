@@ -1,7 +1,4 @@
-﻿; installer/maintenance.iss의 함수를 설치 없이 불러 결과를 파일로 쓰는 시험용 스크립트.
-; tests/test_installer_maintenance.py가 컴파일해 /VERYSILENT /Cases=<파일> /Results=<파일>로 실행한다.
-; 사용자 데이터를 지우는 remove는 컴파일할 때 받은 MaintenanceTestProfile 아래만 본다.
-#ifndef MaintenanceTestProfile
+﻿#ifndef MaintenanceTestProfile
   #error MaintenanceTestProfile is required. The probe never reads USERPROFILE.
 #endif
 #ifndef ProbeOutput

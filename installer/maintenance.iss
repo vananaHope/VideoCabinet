@@ -1,18 +1,11 @@
-﻿// 이미 설치된 PC에서 설치 파일을 다시 실행했을 때의 선택 화면과, 제거할 때 사용자 데이터를 지울지를 판단한다.
-// 화면은 띄우지 않는다. my-video-manager.iss의 [Code] 섹션 안에서 #include되므로 여기서 [Code] 헤더를 다시 열지 않는다.
-// tests/fixtures/installer_maintenance_probe.iss가 같은 파일을 include해 함수를 직접 부른다.
-type
-  // 왼쪽 버전이 오른쪽 버전보다 이전인지, 같은지, 새것인지. 숫자로 읽을 수 없는 버전이 끼면 비교하지 못한다.
+﻿type
   TVersionOrder = (voIncomparable, voOlder, voSame, voNewer);
-  // 사용자 데이터 폴더를 지워도 되는지(udRemovable부터 udLinked)와 지운 결과(udRemoved, udLeftover).
   TUserDataState = (udRemovable, udUnsafeProfile, udAbsent, udLinked, udRemoved, udLeftover);
 
 const
   UserDataFolderName = '.my-video-manager';
   ReparsePointAttribute = $400;
 
-// major.minor.patch[.build] 모양의 숫자 세그먼트 1~4개만 읽는다. 빠진 뒤쪽 세그먼트는 0이다.
-// 세그먼트는 Windows 버전 숫자 범위(0~65535)여야 한다.
 function ParseVersion(const Text: String; var Segments: TArrayOfInteger): Boolean;
 var
   I, Index, Digits: Integer;
@@ -52,8 +45,6 @@ begin
     end;
 end;
 
-// 전체 설치 파일을 대화형으로 실행했고 설치 기록의 버전이 이 설치 파일과 같거나 더 높을 때만 선택 화면을 보인다.
-// 비교할 수 없는 버전이면 묻지 않고 지금까지처럼 설치를 이어 간다.
 function OffersMaintenance(PatchInstaller, Unattended, RecordFound: Boolean;
   const SetupVersion, InstalledVersion: String): Boolean;
 var
@@ -65,7 +56,6 @@ begin
   Result := (Order = voOlder) or (Order = voSame);
 end;
 
-// 사람이 화면을 보고 있지 않은 실행. 앱 내 업데이트(update_install.py의 INSTALLER_ARGUMENTS)가 여기에 든다.
 function IsUnattended(Silent: Boolean): Boolean;
 var
   I: Integer;
@@ -75,8 +65,6 @@ begin
     if CompareText(ParamStr(I), '/SUPPRESSMSGBOXES') = 0 then Result := True;
 end;
 
-// 프로필 폴더 아래의 사용자 데이터 폴더. 프로필이 X:\... 모양의 절대 경로가 아니거나 드라이브 루트이거나,
-// 정규화했을 때 다른 곳을 가리키면('..' 등) 빈 문자열을 돌려준다.
 function UserDataFolder(const Profile: String): String;
 var
   Folder: String;
@@ -90,7 +78,6 @@ begin
   Result := Folder;
 end;
 
-// 실제 폴더일 때만 지울 수 있다. junction·symlink이면 연결된 곳을 지우지 않도록 막는다.
 function UserDataGuard(const Folder: String; Found: Boolean; Attributes: Cardinal): TUserDataState;
 begin
   if Folder = '' then
@@ -128,7 +115,6 @@ begin
   Result := UserDataGuard(Folder, Found, Attributes);
 end;
 
-// 지우기 직전에 다시 확인하고 <프로필>\.my-video-manager 하나만 지운다. --data-dir 폴더와 원본 영상은 건드리지 않는다.
 // DelTree는 안쪽의 junction·symlink를 따라 들어가지 않고 링크만 없앤다.
 function RemoveUserData(var Folder: String): TUserDataState;
 begin

@@ -30,10 +30,6 @@
   #define ShortcutDesktop "{userdesktop}"
 #endif
 
-; 설치 기록 선택 화면·제거·사용자 데이터 삭제를 실제로 돌려 보는 시험 빌드
-; (tests/test_installer_maintenance.py, scripts/check_installer_maintenance.py).
-; 시험 전용 AppId와 사용자 프로필 역할의 임시 폴더를 함께 받아, 제거 키 이름·기본 설치 폴더·사용자 데이터 폴더의 부모가
-; 모두 이 값에서 나온다. 제품의 제거 키와 실제 프로필은 쓰지 않는다. build.ps1은 이 define을 전달하지 않는다.
 #if defined(MaintenanceTestAppId) || defined(MaintenanceTestProfile)
   #ifndef IsolatedTest
     #error MaintenanceTestAppId and MaintenanceTestProfile require IsolatedTest.
@@ -101,7 +97,6 @@ Compression=lzma2
 SolidCompression=yes
 WizardStyle=modern
 
-; 언어가 하나라 언어 선택 창은 뜨지 않는다. Korean.isl은 Inno Setup 6.5.4가 늘 함께 설치한다.
 [Languages]
 Name: "korean"; MessagesFile: "compiler:Languages\Korean.isl"
 
@@ -131,8 +126,6 @@ Name: "{#ShortcutDesktop}\{#AppDisplayName}"; Filename: "{app}\my-video-manager.
 Name: "{#ShortcutDesktop}\{#AppDisplayName}"; Filename: "{app}\my-video-manager.exe"; WorkingDir: "{app}"; IconFilename: "{app}\my_video_manager\app.ico"; Check: HadDesktopShortcut
 
 ; 사용자 데이터(~/.my-video-manager 또는 --data-dir)는 설치 파일에 포함하지 않는다.
-; [UninstallDelete]를 두지 않아 업데이트 후에도, 제거 후에도 사용자 데이터가 남는다.
-; 대화형 제거에서 사용자가 고르고 한 번 더 확인했을 때만 [Code]가 ~/.my-video-manager를 지운다.
 
 [Code]
 #include "maintenance.iss"
@@ -146,8 +139,6 @@ begin
   Result := HadDesktopShortcutBeforeInstall;
 end;
 
-// 이 설치 파일이 남기는 설치 기록(제거 키)을 읽는다. 기본 격리 설치 테스트는 기록을 남기지 않으므로 읽지도 않는다
-// (같은 AppId를 쓰는 이 PC의 실제 설치 기록과 섞이지 않는다).
 function ReadInstallRecord(var DisplayVersion, UninstallString: String): Boolean;
 begin
   DisplayVersion := '';
@@ -162,7 +153,6 @@ begin
 #endif
 end;
 
-// 설치 기록의 제거 프로그램을 대화형으로(무인 인자 없이) 띄운다. 띄우지 못하면 이유를 돌려준다.
 function StartUninstaller(const UninstallString: String): String;
 var
   Uninstaller: String;
@@ -181,7 +171,6 @@ begin
   end;
 end;
 
-// 같은 버전이나 더 높은 버전이 이미 설치돼 있으면 무엇을 할지 묻는다. 설치를 이어 갈 때만 True를 돌려준다.
 function ConfirmInstallOverExisting: Boolean;
 var
   DisplayVersion, UninstallString, Failure: String;
@@ -233,7 +222,6 @@ begin
   if Folder <> '' then Result := Result + #13#10 + #13#10 + Folder;
 end;
 
-// 사용자 데이터를 지우기 전의 2차 확인. 기본 단추는 아니요다.
 function ConfirmUserDataRemoval: Boolean;
 var
   Folder: String;
@@ -249,7 +237,6 @@ begin
     MsgBox(UserDataMessage(State, Folder), mbError, MB_OK);
 end;
 
-// 제거를 시작하기 전에 사용자 데이터도 지울지 묻는다. 제거를 이어 갈 때만 True를 돌려준다.
 function AskUserDataRemoval: Boolean;
 var
   Form: TSetupForm;
@@ -313,7 +300,6 @@ begin
   end;
 end;
 
-// 무인 제거는 묻지 않고 사용자 데이터를 지우지 않는다. 사용자 데이터를 지우게 하는 명령줄 인자는 없다.
 function InitializeUninstall: Boolean;
 begin
   Result := True;
@@ -321,7 +307,6 @@ begin
   if not IsUnattended(UninstallSilent) then Result := AskUserDataRemoval;
 end;
 
-// 제거가 실제로 끝난 뒤에만 사용자 데이터를 지운다. 실행 파일이 남았으면(앱 실행 중 등) 제거가 끝나지 않은 것으로 본다.
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 var
   Folder: String;

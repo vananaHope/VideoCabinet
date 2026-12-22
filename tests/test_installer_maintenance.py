@@ -1,7 +1,3 @@
-"""설치 기록이 있을 때의 선택 화면 판단과 제거 때 사용자 데이터 삭제를 Inno 컴파일 결과로 검사한다.
-
-창을 띄우지 않는다. 화면이 있는 흐름은 scripts/check_installer_maintenance.py가 실제 창에서 본다.
-"""
 import importlib
 from pathlib import Path
 import os
@@ -24,7 +20,6 @@ TEST_APP_ID_PREFIX = 'VideoCabinet-MaintenanceTest-'
 
 
 def run_tree(arguments, timeout=60):
-    """화면 없이 끝나야 하는 프로그램을 실행한다. 끝나지 않으면 이 프로세스와 그 자식만 종료하고 실패한다."""
     process = subprocess.Popen([str(argument) for argument in arguments])
     try:
         return process.wait(timeout=timeout)
@@ -36,7 +31,6 @@ def run_tree(arguments, timeout=60):
 
 @pytest.fixture(scope='module')
 def probe(tmp_path_factory):
-    """순수 함수를 부르는 시험용 설치 파일. 사용자 프로필 역할은 이 모듈의 임시 폴더다."""
     directory = tmp_path_factory.mktemp('maintenance-probe')
     profile = directory / 'profile'
     result = subprocess.run([inno_compiler(), '/Q', f'/DProbeOutput={directory}',
@@ -60,7 +54,6 @@ def probe(tmp_path_factory):
 
 @pytest.fixture
 def profile(probe):
-    """probe에 컴파일된 사용자 프로필 폴더를 비워서 준다."""
     shutil.rmtree(probe.profile, ignore_errors=True)
     probe.profile.mkdir()
     yield probe.profile
@@ -104,7 +97,6 @@ def test_versions_compare_by_numeric_segments(probe):
     assert list(zip(VERSION_ORDERS, results)) == [(case, case[2]) for case in VERSION_ORDERS]
 
 
-# (패치 설치 파일, 무인 실행, 설치 기록 있음, 설치 파일 버전, 설치 기록의 버전, 선택 화면)
 MAINTENANCE_OFFERS = [
     (0, 0, 1, '1.3.0', '1.3.0', 'yes'),
     (0, 0, 1, '1.2.0', '1.3.0', 'yes'),
@@ -166,7 +158,6 @@ def test_user_data_folder_is_only_named_under_an_absolute_profile(probe):
 
 
 FOLDER, DIRECTORY, REPARSE = r'C:\Users\tester\.my-video-manager', 0x10, 0x400
-# (대상 폴더, 찾음, 파일 특성, 판정)
 USER_DATA_GUARDS = [
     (FOLDER, 1, DIRECTORY, 'removable'),
     (FOLDER, 1, DIRECTORY | 0x2 | 0x1, 'removable'),
@@ -249,7 +240,6 @@ def test_removal_reports_what_it_could_not_delete(probe, profile):
 
 @pytest.fixture
 def compile_installer(monkeypatch, bundle, tmp_path):
-    """제품 .iss를 실창 검사 스크립트와 같은 방법으로 컴파일한다. isolated=False는 제품 빌드이므로 실행하지 않는다."""
     compiler = inno_compiler()
     monkeypatch.syspath_prepend(str(ROOT / 'scripts'))
     check = importlib.import_module('check_installer_maintenance')
@@ -264,7 +254,6 @@ def compile_installer(monkeypatch, bundle, tmp_path):
 
 @pytest.fixture
 def test_app_id():
-    """이 테스트만 쓰는 시험 AppId. 끝나면 남은 시험용 제거 키를 지운다(제품 키는 건드리지 않는다)."""
     inno_compiler()
     import winreg
     app_id = TEST_APP_ID_PREFIX + uuid.uuid4().hex[:12]
@@ -325,7 +314,6 @@ def test_maintenance_test_defines_must_come_together_and_never_name_the_product(
 
 
 def test_iss_files_with_korean_are_utf8_with_bom():
-    """BOM이 없으면 ISCC가 ANSI로 읽어 한글이 깨질 수 있다."""
     scripts = [*(ROOT / 'installer').glob('*.iss'), *(ROOT / 'tests').rglob('*.iss')]
     assert {SETUP, ROOT / 'installer/maintenance.iss', PROBE} <= set(scripts)
     missing = [path.relative_to(ROOT).as_posix() for path in scripts
@@ -370,7 +358,6 @@ def test_unattended_install_and_uninstall_show_nothing_and_keep_user_data(
     record = install_record(test_app_id)
     assert record == {'DisplayVersion': VERSION, 'UninstallString': f'"{installed / "unins000.exe"}"'}
     assert (installed / 'my-video-manager.exe').read_bytes() == (bundle / 'my-video-manager.exe').read_bytes()
-    # 같은 버전이 설치돼 있어도 무인 실행은 묻지 않고 덮어 설치한다(물으면 이 실행이 끝나지 않는다).
     (installed / 'my-video-manager.exe').write_bytes(b'damaged')
     assert silent(installer, f'/DIR={installed}', f'/LOG={tmp_path / "reinstall.log"}') == 0
     assert (installed / 'my-video-manager.exe').read_bytes() == (bundle / 'my-video-manager.exe').read_bytes()

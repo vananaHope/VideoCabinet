@@ -37,7 +37,6 @@ DATA_FOLDER = '.my-video-manager'
 UNINSTALL_KEYS = r'Software\Microsoft\Windows\CurrentVersion\Uninstall'
 PRODUCT_KEY = UNINSTALL_KEYS + r'\{C50CA559-BED4-4FA2-AD83-C399DAEF2FBD}_is1'
 TEST_APP_ID_PREFIX = 'VideoCabinet-MaintenanceTest-'
-# 설치된 버전과 그보다 이전·새 설치 파일. 1.10.0은 글자 순서로는 1.9.0보다 앞이라 숫자 비교가 아니면 선택 화면이 뜬다.
 INSTALLED, OLDER, NEWER = '1.9.0', '1.8.0', '1.10.0'
 FILE_ATTRIBUTE_REPARSE_POINT = 0x400
 
@@ -98,13 +97,10 @@ def check(condition, message):
 
 
 class Job:
-    """이 스크립트가 띄운 프로세스와 그 자식을 한 묶음으로 든다. 닫으면 남은 프로세스가 모두 끝난다."""
-
     def __init__(self):
         self.handle = kernel32.CreateJobObjectW(None, None)
         if not self.handle:
             raise ctypes.WinError(ctypes.get_last_error())
-        # JOBOBJECT_EXTENDED_LIMIT_INFORMATION에서 LimitFlags만 채운다.
         limits = (ctypes.c_byte * 144)()
         struct.pack_into('<I', limits, 16, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE)
         if not kernel32.SetInformationJobObject(self.handle, 9, limits, len(limits)):
@@ -189,7 +185,6 @@ class Window:
 
     @property
     def role(self):
-        """창이 무엇인지. 선택 화면과 제거 실패 뒤의 물음은 같은 작업 대화상자라 단추 이름으로 가른다."""
         if self.kind == 'TWizardForm':
             return 'wizard'
         if self.kind == 'TUninstallProgressForm':
@@ -241,7 +236,6 @@ def write_png(path, width, height, bgra):
 
 
 def capture(hwnd, path):
-    """다른 창에 가려져 있어도 그 창만 찍는다."""
     rect = wintypes.RECT()
     user32.GetWindowRect(hwnd, ctypes.byref(rect))
     width, height = rect.right - rect.left, rect.bottom - rect.top
@@ -270,7 +264,6 @@ def inno_compiler():
 
 
 def compile_installer(compiler, bundle, output, version, *defines, isolated=True, patch=False):
-    """제품 .iss를 컴파일해 (ISCC 결과, 설치 파일 경로)를 돌려준다. isolated=False로 만든 제품 설치 파일은 실행하지 않는다."""
     output.mkdir(parents=True, exist_ok=True)
     display_name = installer_metadata.write_display_name_include(output / 'display-name.iss')
     arguments = [compiler, f'/DAppVersion={version}', f'/DAppDirectory={bundle}', f'/DInstallerOutput={output}',
@@ -286,7 +279,6 @@ def compile_installer(compiler, bundle, output, version, *defines, isolated=True
 
 
 def make_bundle(directory, version):
-    """설치 파일에 담을 작은 가짜 번들. 실행 파일은 실행하지 않고 있는지와 내용만 본다."""
     files = {
         'my-video-manager.exe': b'installed exe',
         'my_video_manager/build-version.txt': version.encode(),
@@ -295,7 +287,6 @@ def make_bundle(directory, version):
         'licenses/license.txt': b'license',
         'THIRD-PARTY-NOTICES.txt': b'notices',
         'python310.dll': b'runtime',
-        # Inno가 SetupIconFile·바로 가기 아이콘으로 읽을 1픽셀 ICO.
         'my_video_manager/app.ico': struct.pack('<HHHBBBBHHII', 0, 1, 1, 1, 1, 0, 0, 1, 32, 48, 22)
         + struct.pack('<IiiHHIIiiII', 40, 1, 2, 1, 32, 0, 4, 0, 0, 0, 0) + b'\xff\x80\x00\xff' + b'\0' * 4,
     }
@@ -313,7 +304,6 @@ def make_bundle(directory, version):
 
 
 def tree(directory):
-    """폴더의 파일과 내용. junction·symlink는 따라가지 않고 링크로만 적는다."""
     found = {}
     if not os.path.lexists(directory):
         return None
@@ -330,7 +320,6 @@ def tree(directory):
 
 
 def top_level(directory):
-    """실제 폴더의 최상위 항목. 읽기만 하고 내용은 열지 않는다."""
     if not directory.is_dir():
         return None
     entries = {}
@@ -350,7 +339,6 @@ def registry_values(subkey):
 
 
 def real_state():
-    """오너가 실제로 쓰는 데이터 폴더·설치 폴더·제품 제거 키. 읽기 전용이다."""
     return {'데이터 폴더': top_level(Path(os.environ['USERPROFILE']) / DATA_FOLDER),
             '설치 폴더': top_level(Path(os.environ['LOCALAPPDATA']) / 'Programs/MyVideoManager'),
             '제품 제거 키': registry_values(PRODUCT_KEY)}
@@ -363,7 +351,6 @@ def real_app_running():
 
 
 def compare_real_state(before, after, app_was_running):
-    """다른 항목을 하나씩 적는다. 없어진 것은 늘 실패이고, 앱이 켜져 있을 때 데이터 폴더에서 바뀌거나 생긴 것은 따로 적는다."""
     failures, attributed = [], []
     for name in before:
         old, new = before[name], after[name]
@@ -384,8 +371,6 @@ def compare_real_state(before, after, app_was_running):
 
 
 class Run:
-    """한 번의 검사. 시험 AppId 하나와 임시 폴더 하나를 쓰고 끝나면 모두 치운다."""
-
     def __init__(self, output):
         self.output = output
         self.work = Path(tempfile.mkdtemp(prefix='vc-maintenance-check-'))
@@ -424,7 +409,6 @@ class Run:
             self.installers[name] = installer
 
     def reset(self):
-        """앞 시나리오의 프로세스·설치·시험 제거 키를 치우고 사용자 프로필 역할의 폴더를 새로 만든다."""
         self.stop()
         self.job = Job()
         for directory in (self.profile, self.installed, self.outside):
@@ -457,7 +441,6 @@ class Run:
         return self.job.launch(arguments)
 
     def install(self):
-        """설치된 상태를 만든다. 무인 설치라 창이 없다."""
         process = self.launch(self.installers['same'], '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART',
                               f'/DIR={self.installed}')
         check(_winapi.WaitForSingleObject(process, 60000) == 0, '무인 설치가 끝나지 않았다')
@@ -466,7 +449,6 @@ class Run:
         check(self.record() and self.record()['DisplayVersion'] == INSTALLED, '시험 설치 기록이 없다')
 
     def setup(self, name, *switches):
-        """설치 파일을 대화형으로 띄운다. 설치 폴더는 늘 임시 폴더다."""
         return self.launch(self.installers[name], f'/DIR={self.installed}', *switches)
 
     def uninstaller(self, *switches):
@@ -500,12 +482,10 @@ class Run:
         return [window for window in found if window.role not in ('other', 'progress')]
 
     def next_window(self, timeout=30):
-        """조작할 수 있는 다음 창. 띄운 프로세스가 모두 끝나면 None이다."""
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
             windows = self.windows()
             if windows:
-                # 그리기와 단추 배치가 끝난 뒤의 상태를 다시 읽는다.
                 time.sleep(0.3)
                 return read_window(windows[0].hwnd)
             if not self.job.pids():
@@ -514,7 +494,6 @@ class Run:
         raise CheckFailed('창도 프로세스 종료도 나타나지 않았다')
 
     def expect(self, role, shot=None, timeout=20):
-        """그 종류의 창이 뜰 때까지 기다린다. 단추를 누른 직후에는 앞의 창이 잠깐 더 보일 수 있다."""
         deadline = time.monotonic() + timeout
         while True:
             windows = self.windows()
@@ -533,7 +512,6 @@ class Run:
             time.sleep(0.1)
 
     def expect_exit(self, process=None, timeout=30):
-        """창이 더 뜨지 않고 프로세스가 끝난다. process를 주면 그 프로세스의 종료 코드를 돌려준다."""
         window = self.next_window(timeout) if process is None else None
         if window:
             self.shot(window, 'unexpected-window')
@@ -553,11 +531,9 @@ class Run:
             log.write(json.dumps({'file': path.name, **window.describe()}, ensure_ascii=False) + '\n')
 
     def click(self, window, control):
-        """단추를 누른 것과 같은 알림을 그 단추의 부모 창에만 보낸다."""
         user32.PostMessageW(user32.GetParent(control.hwnd), WM_COMMAND, control.identifier & 0xFFFF, control.hwnd)
 
     def answer(self, window, button):
-        """메시지 상자·작업 대화상자의 단추(IDYES 등)를 고르고 창이 닫히기를 기다린다."""
         if window.role == 'message':
             # 확인 단추 하나뿐인 메시지 상자는 그 단추의 ID가 IDCANCEL이다.
             target = window.buttons if button == IDOK and len(window.buttons) == 1 else [
@@ -576,7 +552,6 @@ class Run:
 
 
 def remove_tree(directory, timeout=15):
-    """임시 폴더를 지운다. 방금 끝난 프로세스가 파일을 놓을 때까지 잠깐 기다린다. 안쪽 junction은 링크만 지운다."""
     deadline = time.monotonic() + timeout
     while os.path.lexists(directory):
         try:
@@ -591,7 +566,6 @@ def remove_tree(directory, timeout=15):
 
 
 def list_items(control):
-    """목록 상자의 항목 글자."""
     items = []
     for index in range(send(control.hwnd, LB_GETCOUNT)):
         buffer = ctypes.create_unicode_buffer(send(control.hwnd, LB_GETTEXTLEN, index) + 1)
@@ -614,7 +588,6 @@ def cancel_wizard(run, wizard):
 
 
 def expect_plain_wizard(run, process_arguments, shot):
-    """선택 화면 없이 일반 마법사가 바로 뜬다. 확인한 뒤 취소한다."""
     before = tree(run.installed)
     run.launch(*process_arguments)
     wizard = run.expect('wizard', shot)
@@ -646,7 +619,6 @@ def press_next(run, form):
 
 
 def confirm_removal(run, shot=None):
-    """2차 확인. 지울 폴더의 전체 경로를 보이고 기본 단추는 아니요다."""
     confirm = run.expect('message', shot)
     check('영구 삭제되며 되돌릴 수 없습니다' in confirm.text and '원본 영상 파일은 유지됩니다' in confirm.text
           and str(run.data) in confirm.text, f'2차 확인 문구: {confirm.text!r}')
@@ -655,14 +627,12 @@ def confirm_removal(run, shot=None):
 
 
 def confirm_uninstall(run, shot=None):
-    """Inno의 기본 제거 확인."""
     confirm = run.expect('message', shot)
     check(confirm.text == run.message('ConfirmUninstall', DISPLAY_NAME), f'제거 확인이 아니다: {confirm.describe()}')
     return confirm
 
 
 def finish_messages(run, shot):
-    """제거가 끝날 때까지 뜨는 메시지 상자를 차례로 확인(확인 단추)하고 그 문구를 돌려준다."""
     texts = []
     while True:
         window = run.next_window(60)
@@ -717,7 +687,6 @@ def scenario_2(run):
     process = run.setup('same')
     run.answer(run.expect('choice'), IDYES)
     pressed, tasks = None, []
-    # 지금의 마법사 모양(WizardStyle=modern)은 다음 단추의 ' >'를 빼고 보인다.
     proceed = [run.message(name).removesuffix(' >') for name in ('ButtonNext', 'ButtonInstall', 'ButtonFinish')]
     deadline = time.monotonic() + 120
     while True:
@@ -733,7 +702,6 @@ def scenario_2(run):
         page = window.describe()
         button = [control for control in window.buttons if control.text in proceed and control.enabled]
         if button and page != pressed:
-            # 쪽이 바뀐 직후에는 목록이 아직 그려지지 않았을 수 있다. 같은 쪽이 이어질 때 찍고 넘긴다.
             time.sleep(0.7)
             if read_window(window.hwnd).describe() != page:
                 continue
@@ -757,8 +725,6 @@ def scenario_3(run):
     expect_plain_wizard(run, (run.installers['patch'], f'/DIR={run.installed}'), 'patch-wizard')
     expect_plain_wizard(run, (run.installers['same'], f'/DIR={run.installed}', '/SUPPRESSMSGBOXES'),
                         'suppressed-message-boxes-wizard')
-    # 기본 IsolatedTest 빌드는 제품 AppId를 쓰지만 이 PC의 실제 설치 기록을 읽지 않는다.
-    # 실제 기록이 있으면 0.0.1은 그보다 이전 버전이라, 기록을 읽는 빌드라면 선택 화면이 뜬다.
     product = registry_values(PRODUCT_KEY)
     print('  기본 IsolatedTest: 이 PC의 제품 설치 기록 '
           + (f'{product.get("DisplayVersion")} 있음(읽으면 선택 화면이 뜰 조건)' if product else '없음(구별하지 못함)'))
@@ -883,7 +849,6 @@ def scenario_9(run):
 def scenario_10(run):
     """데이터 폴더 자체가 junction → 연결된 곳이 그대로고 안내가 뜬다."""
     moved = run.outside / 'moved-data'
-    # 폼에서: 이미 링크인 데이터 폴더는 2차 확인 대신 안내가 뜨고, 그대로 제거해도 연결된 곳이 남는다.
     run.install()
     run.data.rename(moved)
     _winapi.CreateJunction(str(moved), str(run.data))
@@ -899,7 +864,6 @@ def scenario_10(run):
     check(finish_messages(run, 'uninstalled-linked') == [run.message('UninstalledAll', DISPLAY_NAME)], '제거 완료 안내가 다르다')
     check_removed(run)
     check(tree(moved) == target and tree(run.profile).get(DATA_FOLDER) == 'link', '연결된 곳이나 링크가 바뀌었다')
-    # 삭제 직전: 2차 확인 뒤에 링크로 바뀌어도 지우기 직전에 다시 보고 막는다.
     run.reset()
     run.install()
     run.uninstaller()
