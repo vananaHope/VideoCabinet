@@ -42,11 +42,29 @@ INPUT_REASONS = {
 def make_runtime_fingerprint(*, dependencies: Mapping[str, str], python: Mapping[str, str],
                              tools: Mapping[str, str], native_files: Mapping[str, str],
                              hooks: Mapping[str, str], bundle_files: Sequence[str]) -> dict:
-    """Compute a deterministic document from injected inputs, without IO.
+    """Compute a deterministic document for a new build from injected inputs, without IO.
 
     Dependencies are the resolved bundle snapshot, not the whole development
     environment or project metadata. App package aliases are always excluded.
     """
+    destinations = {name for name in _destinations(bundle_files) if not REQUESTED_MARKER.fullmatch(name)}
+    if any(name.startswith(RELEASED_REQUESTED_DIRECTORY) for name in destinations):
+        destinations.add(RELEASED_REQUESTED_MARKER)
+    return _document(dependencies=dependencies, python=python, tools=tools, native_files=native_files,
+                     hooks=hooks, bundle_files=sorted(destinations))
+
+
+def _destinations(bundle_files: Sequence[str]) -> set[str]:
+    if isinstance(bundle_files, (str, bytes)) or not isinstance(bundle_files, Sequence) or any(
+            not isinstance(name, str) or not name for name in bundle_files):
+        raise ValueError('Invalid runtime fingerprint input: bundle_files')
+    return {name.replace('\\', '/').lower() for name in bundle_files}
+
+
+def _document(*, dependencies: Mapping[str, str], python: Mapping[str, str],
+              tools: Mapping[str, str], native_files: Mapping[str, str],
+              hooks: Mapping[str, str], bundle_files: Sequence[str]) -> dict:
+    """Validate, canonicalize and hash inputs: the rules every schema 2 document satisfies."""
     locked = {}
     for name, version in dependencies.items():
         normalized = re.sub(r'[-_.]+', '-', name).lower()
@@ -72,14 +90,7 @@ def make_runtime_fingerprint(*, dependencies: Mapping[str, str], python: Mapping
     for group in ('native_files', 'hooks'):
         if any(not re.fullmatch(r'[0-9a-f]{64}', value) for value in inputs[group].values()):
             raise ValueError(f'Invalid SHA-256: {group}')
-    if isinstance(bundle_files, (str, bytes)) or not isinstance(bundle_files, Sequence) or any(
-            not isinstance(name, str) or not name for name in bundle_files):
-        raise ValueError('Invalid runtime fingerprint input: bundle_files')
-    destinations = {name.replace('\\', '/').lower() for name in bundle_files}
-    destinations = {name for name in destinations if not REQUESTED_MARKER.fullmatch(name)}
-    if any(name.startswith(RELEASED_REQUESTED_DIRECTORY) for name in destinations):
-        destinations.add(RELEASED_REQUESTED_MARKER)
-    inputs['bundle_files'] = sorted(name for name in destinations
+    inputs['bundle_files'] = sorted(name for name in _destinations(bundle_files)
                                     if not any(fnmatchcase(name, pattern) for pattern in APP_OWNED_PATHS))
     payload = {'schema_version': SCHEMA_VERSION, 'inputs': inputs}
     encoded = json.dumps(payload, sort_keys=True, separators=(',', ':'), ensure_ascii=True).encode('utf-8')
@@ -88,7 +99,7 @@ def make_runtime_fingerprint(*, dependencies: Mapping[str, str], python: Mapping
 
 
 def load_runtime_fingerprint(path: Path) -> dict:
-    """Read and validate a document; missing/invalid files raise, for build checks."""
+    """Read and validate a document as recorded; missing/invalid files raise, for build checks."""
     document = json.loads(path.read_text(encoding='utf-8'))
     if not isinstance(document, dict) or type(document.get('schema_version')) is not int or document['schema_version'] != SCHEMA_VERSION:
         raise ValueError('Unsupported runtime fingerprint schema')
@@ -97,7 +108,7 @@ def load_runtime_fingerprint(path: Path) -> dict:
             not isinstance(value, list if group == 'bundle_files' else dict)
             for group, value in inputs.items()):
         raise ValueError('Invalid runtime fingerprint inputs')
-    expected = make_runtime_fingerprint(**inputs)
+    expected = _document(**inputs)
     if document.get('fingerprint') != expected['fingerprint'] or inputs != expected['inputs']:
         raise ValueError('Runtime fingerprint mismatch')
     return document
