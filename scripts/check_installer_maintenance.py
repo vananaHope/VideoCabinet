@@ -892,13 +892,22 @@ def scenario_9(run):
         check(tree(run.installed) == installed and tree(run.data) == data, '설치 폴더나 사용자 데이터가 바뀌었다')
 
 
-def scenario_10(run):
-    """데이터 폴더 자체가 junction → 연결된 곳이 그대로고 안내가 뜬다."""
+def link_data_folder(run):
     moved = run.outside / 'moved-data'
-    run.install()
     run.data.rename(moved)
     _winapi.CreateJunction(str(moved), str(run.data))
-    target = tree(moved)
+    return moved, tree(moved)
+
+
+def check_link_kept(run, moved, target):
+    check_removed(run)
+    check(tree(moved) == target and tree(run.profile).get(DATA_FOLDER) == 'link', '연결된 곳이나 링크가 바뀌었다')
+
+
+def scenario_10(run):
+    """데이터 폴더 자체가 junction → 연결된 곳이 그대로고 안내가 뜬다."""
+    run.install()
+    moved, target = link_data_folder(run)
     run.uninstaller()
     tick_and_continue(run, open_data_form(run))
     notice = run.expect('message', 'linked-data-folder-at-form')
@@ -908,26 +917,25 @@ def scenario_10(run):
     press_next(run, open_data_form(run))
     run.answer(confirm_uninstall(run), IDYES)
     check(finish_messages(run, 'uninstalled-linked') == [run.message('UninstalledAll', DISPLAY_NAME)], '제거 완료 안내가 다르다')
-    check_removed(run)
-    check(tree(moved) == target and tree(run.profile).get(DATA_FOLDER) == 'link', '연결된 곳이나 링크가 바뀌었다')
-    run.reset()
+    check_link_kept(run, moved, target)
+
+
+def scenario_11(run):
+    """2차 확인 뒤에 데이터 폴더가 junction으로 바뀜 → 삭제 직전에 다시 보고 막는다. 연결된 곳이 그대로고 안내가 뜬다."""
     run.install()
     run.uninstaller()
     tick_and_continue(run, open_data_form(run))
     run.answer(confirm_removal(run), IDYES)
     confirm = confirm_uninstall(run)
-    run.data.rename(moved)
-    _winapi.CreateJunction(str(moved), str(run.data))
-    target = tree(moved)
+    moved, target = link_data_folder(run)
     run.answer(confirm, IDYES)
     texts = finish_messages(run, 'linked-data-folder-at-removal')
     check(len(texts) == 2 and '다른 위치로 연결된 링크여서 삭제할 수 없습니다' in texts[0] and str(run.data) in texts[0],
           f'삭제 직전 링크 안내: {texts}')
-    check_removed(run)
-    check(tree(moved) == target and tree(run.profile).get(DATA_FOLDER) == 'link', '연결된 곳이나 링크가 바뀌었다')
+    check_link_kept(run, moved, target)
 
 
-def scenario_11(run):
+def scenario_12(run):
     """/SUPPRESSMSGBOXES만 준 제거 → 폼을 띄우지 않고 사용자 데이터를 지우지 않는다."""
     run.install()
     data = tree(run.data)
@@ -939,7 +947,7 @@ def scenario_11(run):
 
 
 SCENARIOS = [scenario_1, scenario_2, scenario_3, scenario_4, scenario_5, scenario_6, scenario_7, scenario_8,
-             scenario_9, scenario_10, scenario_11]
+             scenario_9, scenario_10, scenario_11, scenario_12]
 
 
 def main():
