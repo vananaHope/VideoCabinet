@@ -473,8 +473,8 @@ class Run:
                                                       self.app_id, self.profile, patch=patch)
                   for name, version, patch in (('same', INSTALLED, False), ('older', OLDER, False),
                                                ('newer', NEWER, False), ('patch', INSTALLED, True))}
-        builds['isolated'] = compile_recordless_product_app_id_installer(
-            compiler, self.bundle, self.work / 'build/isolated', OLDER_THAN_ANY_RELEASE)
+        builds['recordless-product-app-id'] = compile_recordless_product_app_id_installer(
+            compiler, self.bundle, self.work / 'build/recordless-product-app-id', OLDER_THAN_ANY_RELEASE)
         for name, (result, installer) in builds.items():
             if result.returncode:
                 raise SystemExit(result.stdout + result.stderr)
@@ -797,10 +797,10 @@ def scenario_3(run):
     product = registry_values(PRODUCT_KEY)
     print('  기본 IsolatedTest: 이 PC의 제품 설치 기록 '
           + (f'{product.get("DisplayVersion")} 있음(읽으면 선택 화면이 뜰 조건)' if product else '없음(구별하지 못함)'))
-    remove_tree(run.outside / 'isolated-install')
-    run.launch(run.installers['isolated'], f'/DIR={run.outside / "isolated-install"}')
+    remove_tree(run.outside / 'recordless-install')
+    run.launch(run.installers['recordless-product-app-id'], f'/DIR={run.outside / "recordless-install"}')
     cancel_wizard(run, run.expect('wizard', 'default-isolated-test-wizard'))
-    check(not (run.outside / 'isolated-install').exists(), '기본 IsolatedTest 마법사를 취소했는데 설치됐다')
+    check(not (run.outside / 'recordless-install').exists(), '기본 IsolatedTest 마법사를 취소했는데 설치됐다')
     check(tree(run.data) == data, '사용자 데이터가 바뀌었다')
 
 
