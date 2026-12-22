@@ -280,7 +280,7 @@ def one_pixel_icon():
     return directory + image
 
 
-def capture(hwnd, path):
+def print_window(hwnd):
     rect = wintypes.RECT()
     user32.GetWindowRect(hwnd, ctypes.byref(rect))
     width, height = rect.right - rect.left, rect.bottom - rect.top
@@ -297,7 +297,22 @@ def capture(hwnd, path):
         gdi32.DeleteObject(bitmap)
         gdi32.DeleteDC(memory)
         user32.ReleaseDC(None, screen)
-    write_png(path, width, height, bytes(pixels))
+    return width, height, bytes(pixels)
+
+
+def print_window_until_two_in_a_row_match(hwnd):
+    picture = print_window(hwnd)
+    for _ in range(20):
+        time.sleep(0.1)
+        again = print_window(hwnd)
+        if again == picture:
+            break
+        picture = again
+    return picture
+
+
+def capture(hwnd, path):
+    write_png(path, *print_window_until_two_in_a_row_match(hwnd))
 
 
 def inno_compiler():
