@@ -1,6 +1,7 @@
 import json
 import os
 from pathlib import Path
+import sqlite3
 import subprocess
 import sys
 from threading import Event, Thread, enumerate as threads
@@ -8,10 +9,14 @@ import time
 
 import pytest
 
-from my_video_manager.scene_index import SceneIndex, SceneSource, SceneStore
+from my_video_manager.core import AppCore
+from my_video_manager.database import ThreadConnections
+from my_video_manager.scene_index import SceneIndex, SceneSource, SceneStore, SceneVideo
+from test_library import NOW, Media
 from test_scene_index import FakeEncoder, FakeMedia, wait_until
 
 SHUTDOWN_BOUND_SECONDS = 10
+LOCKED_DATABASE_BOUND_SECONDS = 3
 
 
 class Hang:
@@ -95,6 +100,129 @@ def test_shutdown_ends_within_the_deadline_while_the_worker_is_stuck_and_the_lat
         assert stored is not None and stored[0].tolist() == [2.0 * i for i in range(16)]
 
 
+@pytest.mark.parametrize('callback', ['library', 'source', 'check', 'known'])
+def test_library_callback_still_running_when_the_index_closes_cannot_open_the_library_database_again(tmp_path, callback):
+    hang, earlier = Hang(), set(threads())
+    database = tmp_path / 'library.sqlite3'
+    library = ThreadConnections(database)
+    with library() as db:
+        db.execute('CREATE TABLE videos (fingerprint TEXT)')
+
+    def read(stage, result):
+        if stage == callback:
+            hang()
+        with library() as db:
+            db.execute('SELECT fingerprint FROM videos').fetchall()
+        return result
+
+    index = SceneIndex(
+        tmp_path, FakeMedia({'a.mp4': [1, 1]}),
+        lambda video_id: read('source', SceneSource(Path('a.mp4'), 'v1:a', 4.0, 'a', lambda: read('check', None))),
+        lambda: False, encoder=FakeEncoder(), ready=lambda directory: True,
+        known=lambda: read('known', ['v1:a']), library=lambda: read('library', [SceneVideo(1, 'v1:a')]))
+    if callback == 'library':
+        index.search('1')
+    else:
+        index.request([1])
+    try:
+        assert hang.entered.wait(5)
+        index.shutdown(0.05)
+        library.close()
+        os.replace(database, tmp_path / 'library.moved')
+    finally:
+        hang.release.set()
+    try:
+        assert only_earlier_scene_workers_left(earlier)
+        assert not database.exists()
+    finally:
+        library.close()
+
+
+def test_search_waiting_for_the_model_files_when_the_core_closes_does_not_create_the_library_database_again(
+        tmp_path, monkeypatch):
+    hang, earlier = Hang(), set(threads())
+    database = tmp_path / 'data' / 'library.sqlite3'
+    core = AppCore(media=Media(), clock=lambda: NOW, database=database)
+    read_text = Path.read_text
+    monkeypatch.setattr(Path, 'read_text', lambda self, *args, **kwargs: (
+        hang() if self.name == 'ready.json' else None) or read_text(self, *args, **kwargs))
+    core.request_scene_search('바다')
+    try:
+        assert hang.entered.wait(5)
+        core.close()
+        os.replace(database, database.with_name('library.moved'))
+    finally:
+        hang.release.set()
+    assert only_earlier_scene_workers_left(earlier)
+    assert not database.exists()
+
+
+def calls_end_within(seconds, *calls):
+    def run():
+        for call in calls:
+            call()
+
+    thread = Thread(target=run, daemon=True)
+    thread.start()
+    thread.join(seconds)
+    return not thread.is_alive()
+
+
+def test_status_request_stop_and_shutdown_do_not_wait_for_a_scene_database_someone_else_has_locked(tmp_path, monkeypatch):
+    earlier = set(threads())
+    database = tmp_path / 'scene_index.sqlite'
+    other = sqlite3.connect(database, isolation_level=None, check_same_thread=False)
+    other.execute('BEGIN EXCLUSIVE')
+    opening, connect = Event(), sqlite3.connect
+    monkeypatch.setattr(sqlite3, 'connect', lambda *args, **kwargs: opening.set() or connect(*args, **kwargs))
+    index = SceneIndex(tmp_path, FakeMedia({'a.mp4': [1, 1]}),
+                       lambda video_id: SceneSource(Path('a.mp4'), 'v1:a', 4.0, 'a'), lambda: False,
+                       encoder=FakeEncoder(), ready=lambda directory: True, library=lambda: [SceneVideo(1, 'v1:a')])
+    index.search('1')
+    try:
+        assert opening.wait(5)
+        ended = calls_end_within(LOCKED_DATABASE_BOUND_SECONDS, index.status, lambda: index.request([1]), index.stop,
+                                 lambda: index.shutdown(0.2))
+    finally:
+        other.rollback()
+        other.close()
+    assert ended, f'잠긴 장면 DB를 여는 동안 상태·요청·멈춤·종료가 {LOCKED_DATABASE_BOUND_SECONDS}초 안에 돌아오지 않았다'
+    assert only_earlier_scene_workers_left(earlier)
+    with pytest.raises(RuntimeError, match='닫'):
+        index.store()
+    os.replace(database, tmp_path / 'moved.sqlite')
+    late = connect(tmp_path / 'moved.sqlite')
+    tables = late.execute('SELECT count(*) FROM sqlite_master').fetchone()[0]
+    late.close()
+    assert tables == 0
+
+
+def test_shutdown_does_not_wait_for_a_write_another_connection_blocks_and_the_late_write_is_not_kept(tmp_path):
+    earlier, writing = set(threads()), Event()
+    database = tmp_path / 'scene_index.sqlite'
+    index = SceneIndex(tmp_path, FakeMedia({'a.mp4': [1, 1]}),
+                       lambda video_id: SceneSource(Path('a.mp4'), 'v1:a', 4.0, 'a', writing.set), lambda: False,
+                       encoder=FakeEncoder(), ready=lambda directory: True)
+    assert index.store().progress('v1:a') == (0.0, False)
+    other = sqlite3.connect(database, isolation_level=None, check_same_thread=False)
+    other.execute('BEGIN IMMEDIATE')
+    index.request([1])
+    try:
+        assert writing.wait(5)
+        ended = calls_end_within(LOCKED_DATABASE_BOUND_SECONDS, lambda: index.shutdown(0.2))
+    finally:
+        other.rollback()
+        other.close()
+    assert ended, f'다른 연결이 막은 쓰기를 종료가 {LOCKED_DATABASE_BOUND_SECONDS}초 넘게 기다렸다'
+    assert only_earlier_scene_workers_left(earlier)
+    os.replace(database, tmp_path / 'moved.sqlite')
+    store = SceneStore(tmp_path / 'moved.sqlite')
+    try:
+        assert store.vectors('v1:a') is None and store.progress('v1:a') == (0.0, False)
+    finally:
+        store.close()
+
+
 def test_requests_after_shutdown_are_ignored_and_the_store_stays_closed(tmp_path):
     media = FakeMedia({'a.mp4': [1, 1]})
     index = SceneIndex(tmp_path, media, lambda video_id: SceneSource(Path('a.mp4'), 'v1:a', 4.0, 'a'), lambda: False,
@@ -102,6 +230,7 @@ def test_requests_after_shutdown_are_ignored_and_the_store_stays_closed(tmp_path
     index.request([1])
     assert wait_until(lambda: not index.status().running)
     store = index.store()
+    assert store.vectors('v1:a') is not None and store.cached_bytes
     index.shutdown()
     index.request([1])
     assert not index.status().running and media.seen == [('a.mp4', 0.0), ('a.mp4', 2.0)]
