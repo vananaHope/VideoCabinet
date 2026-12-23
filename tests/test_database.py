@@ -188,23 +188,25 @@ def test_interrupt_cuts_the_statement_another_thread_is_running(connect):
         assert worker.submit(notes, connect).result(10) == []
 
 
-def test_interrupt_leaves_connections_outside_a_transaction_alone(connect):
-    connect.close()
-    wal = Path(str(connect.database) + "-wal")
+def test_interrupt_leaves_connections_outside_a_transaction_alone(tmp_path):
+    opened_only_by_the_worker = ThreadConnections(tmp_path / "idle.sqlite3")
+    wal = Path(str(opened_only_by_the_worker.database) + "-wal")
 
     def save():
-        connect.enable_wal()
-        with connect() as db:
+        opened_only_by_the_worker.enable_wal()
+        with opened_only_by_the_worker() as db:
+            db.execute("CREATE TABLE notes (text TEXT)")
             db.execute("INSERT INTO notes VALUES ('saved')")
 
     with ThreadPoolExecutor(max_workers=1) as worker:
         worker.submit(save).result(10)
         assert wal.exists()
-        connect.interrupt()
-        connect.close()
-        assert not wal.exists()
-        connect.interrupt()
-        assert worker.submit(notes, connect).result(10) == ["saved"]
+        opened_only_by_the_worker.interrupt()
+        opened_only_by_the_worker.close()
+        assert not wal.exists(), "쉬는 연결에 건 interrupt가 닫을 때의 체크포인트를 끊었다"
+        opened_only_by_the_worker.interrupt()
+        assert worker.submit(notes, opened_only_by_the_worker).result(10) == ["saved"]
+    opened_only_by_the_worker.close()
 
 
 def test_connection_of_a_finished_thread_is_closed_without_waiting_for_gc(connect):
