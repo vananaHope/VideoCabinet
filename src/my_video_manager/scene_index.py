@@ -387,8 +387,7 @@ class SceneStore:
                 return
             self._cutoff.refuse_after()
             self._path.parent.mkdir(parents=True, exist_ok=True)
-            with self._connections():
-                pass
+            self._wait_for_whoever_locks_the_database()
             self._connections.enable_wal()
             with self._transaction() as db:
                 db.execute('CREATE TABLE IF NOT EXISTS scene_videos (fingerprint TEXT PRIMARY KEY, model TEXT NOT NULL, '
@@ -400,6 +399,10 @@ class SceneStore:
                 for fingerprint in stale:
                     self._forget(db, fingerprint)
             self._opened = True
+
+    def _wait_for_whoever_locks_the_database(self) -> None:
+        with self._connections():
+            pass
 
     def _refuse_closed(self) -> None:
         with self._state:
