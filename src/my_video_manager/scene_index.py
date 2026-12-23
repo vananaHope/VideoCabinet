@@ -54,7 +54,7 @@ SCENE_PAUSE_POLL = 0.5
 SCENE_VECTOR_CACHE_LIMIT_BYTES = 256 * 1024 * 1024
 SCENE_SHUTDOWN_WAIT_SECONDS = 3.0
 SCENE_LOCK_WAIT_SECONDS = 0.1
-SCENE_LATE_COMMIT_WAIT_SECONDS = 0.5
+SCENE_CLOSE_OVERRUN_SECONDS = 0.5
 SCENE_FAILURE_MESSAGE_LENGTH = 200
 
 SCENE_INDEX_FILE = 'scene_index.sqlite'
@@ -380,7 +380,7 @@ class _CloseCutoff:
     def pass_after_waiting_for_a_step(self, seconds: float) -> None:
         between_steps = self._applying.acquire(timeout=seconds)
         self._passed = True
-        if between_steps or self._applying.acquire(timeout=SCENE_LATE_COMMIT_WAIT_SECONDS):
+        if between_steps or self._applying.acquire(timeout=SCENE_CLOSE_OVERRUN_SECONDS):
             self._applying.release()
 
 
@@ -459,7 +459,7 @@ class SceneStore:
         기한이 지난 뒤에는 어떤 쓰기도 새로 커밋을 시작하지 않는다. 표 만들기와 다른 모델의 옛 벡터 지우기도
         한 트랜잭션이라 같다. 기한에 이미 시작한 COMMIT이 다른 연결의 잠금을 기다리는 중이면 SCENE_LOCK_WAIT_SECONDS
         안에 끊기고, 다시 시도하기 전에 기한이 지난 것을 보고 롤백한다. close()는 그 COMMIT이 끊길 때까지
-        SCENE_LATE_COMMIT_WAIT_SECONDS 안에서 더 기다렸다 돌아온다. 잠금을 기다리지 않고 이미 저장 장치에 넘긴
+        SCENE_CLOSE_OVERRUN_SECONDS 안에서 더 기다렸다 돌아온다. 잠금을 기다리지 않고 이미 저장 장치에 넘긴
         COMMIT은 close() 뒤에 끝날 수 있고, 그 결과는 온전한 묶음 하나다.
         기한까지 끝나지 않은 트랜잭션의 연결은 그 스레드가 트랜잭션을 끝낼 때 닫힌다.
         """
