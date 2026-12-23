@@ -428,7 +428,13 @@ def test_scene_results_follow_text_results_play_early_and_update_while_indexing(
     assert data['scenes']['device'] == 'GPU'
     status['value'] = replace(status['value'], device='cpu')
     page.poll_scenes()
-    assert snapshot(page)['scenes']['device'] == 'CPU'
+    assert (snapshot(page)['scenes']['device'], snapshot(page)['scenes']['deviceNotice']) == ('CPU', '')
+    status['value'] = replace(status['value'], gpu_failed=True)
+    page.poll_scenes()
+    assert (snapshot(page)['scenes']['device'], snapshot(page)['scenes']['deviceNotice']) == ('CPU', 'GPU를 쓸 수 없어 CPU로 진행 중')
+    status['value'] = replace(status['value'], phase='waiting')
+    page.poll_scenes()
+    assert (snapshot(page)['scenes']['device'], snapshot(page)['scenes']['deviceNotice']) == ('', '')
 
     choose(page, 'select', 0)
     scenes.append(SearchResult(video.id, video.title, 'scene', '', 90.0, False, score=0.1))
@@ -440,7 +446,7 @@ def test_scene_results_follow_text_results_play_early_and_update_while_indexing(
     assert json.loads(page.bridge.stopScenes()) == {'ok': True} and stopped == [True]
     status['value'] = SceneIndexStatus()
     page.poll_scenes()
-    assert snapshot(page)['scenes'] == {'line': '장면 색인한 영상 1개', 'device': '', 'failure': '', 'running': False, 'indexed': 1,
+    assert snapshot(page)['scenes'] == {'line': '장면 색인한 영상 1개', 'device': '', 'deviceNotice': '', 'failure': '', 'running': False, 'indexed': 1,
                                         'preparing': False, 'truncated': False, 'limit': SCENE_RESULT_LIMIT}
 
     changes = []

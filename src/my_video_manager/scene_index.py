@@ -156,6 +156,7 @@ class SceneIndexStatus:
     message: str = ''
     failures: tuple[SceneFailure, ...] = ()
     device: str = ''  # indexing일 때 이미지 모델이 실제로 도는 장치: gpu / cpu
+    gpu_failed: bool = False  # indexing일 때, 자동인데 GPU를 쓸 수 없어 CPU로 도는지
 
     @property
     def running(self) -> bool:
@@ -265,6 +266,10 @@ class SceneModelError(RuntimeError):
         self.load = load
 
 
+class SceneGpuError(SceneModelError):
+    """GPU에서 연 이미지 모델이 장면을 처리하지 못했다. CPU로 다시 하면 될 수 있다."""
+
+
 class OnnxSceneEncoder:
     """ONNX Runtime으로 이미지와 검색어를 같은 공간의 단위 벡터로 바꾼다. 두 모델은 처음 쓸 때 연다.
 
@@ -308,8 +313,11 @@ class OnnxSceneEncoder:
         """이미지 모델을 이 가속 설정으로 연다. 이미 같은 설정으로 열려 있으면 그대로 쓴다. 실제로 도는 장치(gpu / cpu)를 돌려준다."""
         with self._visual_lock:
             if acceleration != self._acceleration:
-                self._visual, self._acceleration = None, acceleration
-            return 'gpu' if SCENE_GPU_PROVIDER in self._visual_session().get_providers() else 'cpu'
+                # GPU로 열지 못해 이미 CPU로 연 모델은 cpu로 바꿔도 다시 열지 않는다.
+                if self._visual is not None and not (acceleration == 'cpu' and _device(self._visual) == 'cpu'):
+                    self._visual = None
+                self._acceleration = acceleration
+            return _device(self._visual_session())
 
     def _text_tokenizer(self):
         try:
@@ -352,13 +360,12 @@ class OnnxSceneEncoder:
         return _normalized(np.stack(vectors))
 
     def _image_failure(self, session, detail: str) -> SceneModelError:
-        """추론이 실패한 세션을 내려 다음 영상은 새로 열게 하고, GPU에서 실패했으면 CPU로 색인하는 방법을 알린다."""
+        """추론이 실패한 세션을 내려 다음에 새로 열게 한다. GPU에서 실패했으면 SceneGpuError로 구분한다."""
         with self._visual_lock:
             if self._visual is session:
                 self._visual = None
-        if SCENE_GPU_PROVIDER in session.get_providers():
-            return SceneModelError("GPU로 색인하지 못했습니다. 설정의 장면 색인에서 'CPU만 사용'을 고른 뒤 다시 시도하세요. "
-                                   f'({detail})')
+        if _device(session) == 'gpu':
+            return SceneGpuError(f'GPU에서 장면을 처리하지 못했습니다: {detail}')
         return SceneModelError(f'장면 검색 모델이 장면을 처리하지 못했습니다: {detail}')
 
     def encode_text(self, text: str):
@@ -376,6 +383,10 @@ class OnnxSceneEncoder:
         """색인이 끝나면 이미지 모델(약 370MB)을 메모리에서 내린다. 검색어 모델은 검색에 계속 쓴다."""
         with self._visual_lock:
             self._visual = None
+
+
+def _device(session) -> str:
+    return 'gpu' if SCENE_GPU_PROVIDER in session.get_providers() else 'cpu'
 
 
 def _normalized(vectors):
@@ -687,7 +698,8 @@ class SceneIndex:
     known()은 라이브러리의 모든 영상 지문(파일 없음·제외 포함)이다. 색인 작업이 끝나면 거기 없는 지문의 장면을 지운다.
     library()는 장면을 찾을 영상 목록이다. search()가 뒤 작업자에서 부른다.
     acceleration()은 장면 색인 가속(SCENE_ACCELERATIONS)이다. 영상을 읽기 시작하거나 쉬었다 이을 때마다 부르므로,
-    읽는 중에 바꾼 값은 다음 영상이나 다음에 이어 읽을 때부터 쓴다. 벡터는 장치와 상관없이 같은 모델 키로 저장한다.
+    읽는 중에 바꾼 값은 다음 영상이나 다음에 이어 읽을 때부터 쓴다. auto에서 GPU를 열지 못하거나 읽는 중에 GPU가 실패하면
+    그 장면부터 CPU로 잇고, 앱을 끌 때까지 GPU를 다시 쓰지 않는다. 벡터는 장치와 상관없이 같은 모델 키로 저장한다.
     """
 
     def __init__(self, data_directory: Path, media: SceneFrames, source: Callable[[int], SceneSource],
@@ -704,6 +716,8 @@ class SceneIndex:
         self._media, self._source, self._playing = media, source, playing
         self._encoder = encoder
         self._acceleration = acceleration
+        # 자동에서 GPU를 한 번 쓰지 못했으면 앱을 끌 때까지 CPU로 둔다. 영상마다 같은 실패를 되풀이하지 않는다. 색인 작업자만 읽고 쓴다.
+        self._gpu_failed = False
         self._prepare, self._ready, self._damaged, self._known = prepare, ready, damaged, known
         self._lock = Lock()
         self._queue: deque[int] = deque()
@@ -983,9 +997,9 @@ class SceneIndex:
                 if done:
                     return
                 source_needs_recheck = False
-            device = self.encoder().prepare_images(self._read_library_unless_closed(self._acceleration))
+            device, gpu_failed = self._prepare_images(self._read_library_unless_closed(self._acceleration))
             expected = max(1, int(source.duration // SCENE_SAMPLE_SECONDS) + 1) if source.duration > 0 else 0
-            self._set(phase='indexing', title=source.title, message='', device=device,
+            self._set(phase='indexing', title=source.title, message='', device=device, gpu_failed=gpu_failed,
                       fraction=min(1.0, start / SCENE_SAMPLE_SECONDS / expected) if expected else 0.0)
             interrupted = self._read(run, source, start, store, expected)
             if interrupted is None:
@@ -999,6 +1013,24 @@ class SceneIndex:
                 self._version += 1
                 return
             source_needs_recheck = True
+
+    def _prepare_images(self, acceleration: str) -> tuple[str, bool]:
+        """(이미지 모델이 도는 장치, 자동인데 GPU를 쓸 수 없는지)."""
+        device = self.encoder().prepare_images('cpu' if self._gpu_failed else acceleration)
+        gpu_failed = acceleration == 'auto' and device == 'cpu'
+        self._gpu_failed = self._gpu_failed or gpu_failed
+        return device, gpu_failed
+
+    def _encode_images(self, pixels):
+        try:
+            return self.encoder().encode_images(pixels)
+        except SceneGpuError as error:
+            logger.warning('앱을 끌 때까지 장면을 CPU로 색인합니다: %s', error)
+        # except를 벗어난 뒤에 연다. 안에서 열면 예외가 붙잡은 GPU 세션이 CPU 모델과 함께 메모리에 남는다.
+        self._gpu_failed = True
+        device, gpu_failed = self._prepare_images('auto')
+        self._set(device=device, gpu_failed=gpu_failed)
+        return self.encoder().encode_images(pixels)
 
     def _read(self, run: _Run, source: SceneSource, start: float, store: SceneStore,
               expected: int) -> float | bool | None:
@@ -1029,7 +1061,7 @@ class SceneIndex:
 
         def encode(image: bytes):
             pixels = np.frombuffer(image, dtype=np.uint8).reshape(1, SCENE_FRAME_SIZE, SCENE_FRAME_SIZE, 3)
-            vector = np.asarray(self.encoder().encode_images(pixels))
+            vector = np.asarray(self._encode_images(pixels))
             if vector.ndim != 2 or len(vector) != 1 or (vectors and vector.shape[1] != len(vectors[0])):
                 raise SceneModelError(f'장면 한 장의 벡터가 하나가 아니거나 크기가 다릅니다: {vector.shape}')
             return vector[0]

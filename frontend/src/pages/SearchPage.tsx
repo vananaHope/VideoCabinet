@@ -173,6 +173,7 @@ export default function SearchPage() {
     {data?.scenes.line && <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 text-label text-muted-foreground">
       <p role="status" className="min-w-0 wrap-anywhere">{data.scenes.line}</p>
       {data.scenes.device && <StatusBadge variant="outline">{data.scenes.device}</StatusBadge>}
+      {data.scenes.deviceNotice && <p role="status" className="min-w-0 wrap-anywhere">{data.scenes.deviceNotice}</p>}
       {data.scenes.running && <Button size="xs" variant="outline" onClick={stopScenes}>색인 멈추기</Button>}
     </div>}
     {data?.scenes.failure && <p role="status" className="min-w-0 wrap-anywhere text-label text-muted-foreground">{data.scenes.failure}</p>}

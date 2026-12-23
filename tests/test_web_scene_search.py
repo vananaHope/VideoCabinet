@@ -187,7 +187,7 @@ def test_broken_scene_database_does_not_break_find_snapshot_or_poll(window_facto
     assert data['state'] == 'results' and [result['group'] for result in data['results']] == ['text'] * len(data['results'])
     line = data['scenes'].pop('line')
     assert line.startswith('장면 색인을 읽지 못했습니다: ')
-    assert data['scenes'] == {'device': '', 'failure': '', 'running': False, 'indexed': 0, 'preparing': False, 'truncated': False,
+    assert data['scenes'] == {'device': '', 'deviceNotice': '', 'failure': '', 'running': False, 'indexed': 0, 'preparing': False, 'truncated': False,
                               'limit': SCENE_RESULT_LIMIT}
     assert changes[-1]['results'] == data['results'] and changes[-1]['scenes']['line'] == line
 
@@ -208,7 +208,7 @@ def test_scene_state_that_cannot_be_read_leaves_text_search_working(window_facto
     page.poll_scenes()
     data = snapshot(page)
     assert data['state'] == 'results' and data['results'] and data['error'] == ''
-    assert data['scenes'] == {'line': '장면 상태를 읽지 못했습니다: 장면 저장소 고장', 'device': '', 'failure': '', 'running': False,
+    assert data['scenes'] == {'line': '장면 상태를 읽지 못했습니다: 장면 저장소 고장', 'device': '', 'deviceNotice': '', 'failure': '', 'running': False,
                               'indexed': 0, 'preparing': False, 'truncated': False, 'limit': SCENE_RESULT_LIMIT}
     assert json.loads(page.bridge.stopScenes()) == {'ok': True}
 
@@ -256,6 +256,21 @@ def test_play_and_select_for_a_list_that_changed_are_refused_but_progress_alone_
     assert json.loads(page.bridge.play(1, fresh['resultsToken'], fresh['results'][1]['key'])) == {'ok': True}
     QApplication.processEvents()
     assert core.playback.session.video_id == near.id and core.playback.position == 2.0
+
+
+def test_progress_line_shows_the_device_and_the_gpu_failure_notice_only_while_it_applies(open_window, core, monkeypatch):
+    window = open_window()
+    page = search_page(window)
+    notice = 'GPU를 쓸 수 없어 CPU로 진행 중'
+    line = "[...document.querySelectorAll('main[aria-label=\"검색\"] p[role=status]')].find(e => e.textContent.startsWith('장면 색인 중'))?.parentElement.textContent ?? ''"
+    for status, device, noticed in ((SceneIndexStatus('indexing', '나', 0.1, device='gpu'), 'GPU', False),
+                                    (SceneIndexStatus('indexing', '나', 0.2, device='cpu', gpu_failed=True), 'CPU', True),
+                                    (SceneIndexStatus('indexing', '나', 0.3, device='cpu'), 'CPU', False)):
+        monkeypatch.setattr(core, 'scene_index_status', lambda status=status: status)
+        page.poll_scenes()
+        wait_for(lambda: f'{status.fraction:.0%}' in js(window, line))
+        text = js(window, line)
+        assert (notice in text) is noticed and device in text.replace(notice, '')
 
 
 def test_click_on_a_list_that_changed_underneath_shows_a_notice_and_plays_nothing(open_window, core, media, encoder, tmp_path):

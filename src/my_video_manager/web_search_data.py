@@ -31,6 +31,7 @@ class SearchResultData(TypedDict):
 class SceneStatusData(TypedDict):
     line: str
     device: str  # 색인 중일 때 실제로 도는 장치('GPU' / 'CPU'). 그 밖에는 빈 글자
+    deviceNotice: str  # 자동인데 GPU를 쓸 수 없어 CPU로 색인할 때의 안내
     failure: str
     running: bool
     indexed: int
@@ -75,6 +76,7 @@ def result_data(result, query) -> SearchResultData:
 
 
 SCENE_DEVICE_LABELS = {'gpu': 'GPU', 'cpu': 'CPU'}
+SCENE_GPU_FAILED_NOTICE = 'GPU를 쓸 수 없어 CPU로 진행 중'
 
 
 def scene_status_data(status: SceneIndexStatus, scene: SceneSearch, *, preparing: bool, error: str) -> SceneStatusData:
@@ -96,8 +98,10 @@ def scene_status_data(status: SceneIndexStatus, scene: SceneSearch, *, preparing
         line = '장면 검색 준비 중… 처음 한 번 몇 초 걸립니다.'
     else:
         line = f'장면 색인한 영상 {scene.indexed}개' if scene.indexed else ''
-    device = SCENE_DEVICE_LABELS.get(status.device, '') if status.phase == 'indexing' else ''
-    return dict(line=line, device=device, failure=scene_failure_line(status.failures), running=status.running,
+    indexing = status.phase == 'indexing'
+    device = SCENE_DEVICE_LABELS.get(status.device, '') if indexing else ''
+    notice = SCENE_GPU_FAILED_NOTICE if indexing and status.gpu_failed else ''
+    return dict(line=line, device=device, deviceNotice=notice, failure=scene_failure_line(status.failures), running=status.running,
                 indexed=scene.indexed, preparing=preparing, truncated=scene.truncated, limit=SCENE_RESULT_LIMIT)
 
 

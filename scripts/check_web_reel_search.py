@@ -128,9 +128,10 @@ class SceneMedia(Media):
 class SceneEncoder:
     def __init__(self):
         self.opening = None
+        self.gpu = True
 
     def prepare_images(self, acceleration):
-        return 'gpu' if acceleration == 'auto' else 'cpu'
+        return 'gpu' if acceleration == 'auto' and self.gpu else 'cpu'
 
     def encode_images(self, pixels):
         import numpy as np
@@ -435,6 +436,19 @@ def scene_screenshots():
         assert 'GPU' in text, '색인 중인 장치가 진행 줄에 없다'
         assert read(window, SEARCH_LIST_HEIGHT) >= 128
         shoot(window, core, 'search-scene-failure')
+        media.held.pop(slow.locations[0].path.name).set()
+        wait_until(lambda: not core.scene_index_status().running, timeout=60)
+
+        encoder.gpu = False
+        slow = add('GPU 없이 색인하는 영상.mp4', [5] * 31)
+        media.held[slow.locations[0].path.name] = Event()
+        core.request_scene_index([slow.id])
+        wait_until(lambda: core.scene_index_status().phase == 'indexing')
+        window, page = scene_window(core, '바닷가')
+        scene_results_shown(window, page, '바닷가')
+        wait_until(lambda: 'GPU를 쓸 수 없어 CPU로 진행 중' in read(window, SEARCH_TEXT))
+        assert read(window, SEARCH_LIST_HEIGHT) >= 128
+        shoot(window, core, 'search-scene-gpu-failed')
         media.held.pop(slow.locations[0].path.name).set()
         wait_until(lambda: not core.scene_index_status().running, timeout=60)
 

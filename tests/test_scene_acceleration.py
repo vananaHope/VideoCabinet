@@ -7,8 +7,8 @@ import pytest
 
 from my_video_manager.core import AppCore
 from my_video_manager.scene_index import (
-    SCENE_ACCELERATION_KEY, SCENE_GPU_PROVIDER, OnnxSceneEncoder, SceneIndex, SceneMatch, SceneModelError, SceneSource,
-    scene_model_key,
+    SCENE_ACCELERATION_KEY, SCENE_GPU_PROVIDER, OnnxSceneEncoder, SceneGpuError, SceneIndex, SceneMatch,
+    SceneModelError, SceneSource, scene_model_key,
 )
 from test_library import NOW, video_file
 from test_scene_index import FakeEncoder, FakeMedia, finished, make_index, wait_until
@@ -118,6 +118,90 @@ def test_change_applies_when_indexing_resumes_after_playback(tmp_path):
     playing.clear()
     assert finished(index) and encoder.accelerations == ['auto', 'cpu']
     assert index.store().progress('v1:1:a.mp4') == (8.0, True)
+    index.shutdown()
+
+
+class GpuFails(FakeEncoder):
+    """GPU를 열지 못하거나(open), 열었지만 정한 장면 수를 처리한 뒤 실패하는(inference) 인코더."""
+
+    def __init__(self, failure, *, scenes_before_failure=0):
+        super().__init__()
+        self.failure, self.scenes_left = failure, scenes_before_failure
+        self.device = ''
+
+    def prepare_images(self, acceleration):
+        super().prepare_images(acceleration)
+        self.device = 'gpu' if acceleration == 'auto' and self.failure != 'open' else 'cpu'
+        return self.device
+
+    def encode_images(self, pixels):
+        if self.device == 'gpu':
+            if not self.scenes_left:
+                raise SceneGpuError('GPU device removed')
+            self.scenes_left -= 1
+        return super().encode_images(pixels)
+
+
+def device_seen_at_each_scene(index, media):
+    seen = []
+
+    def on_frame(name, seconds):
+        status = index.status()
+        seen.append((name, seconds, status.device, status.gpu_failed))
+    media.on_frame = on_frame
+    return seen
+
+
+@pytest.mark.parametrize('failure,first_scene_on_cpu', [('open', 0), ('inference', 20)])
+def test_gpu_failure_continues_the_same_video_on_the_cpu_and_never_tries_the_gpu_again(tmp_path, failure, first_scene_on_cpu):
+    kinds = [number % 7 for number in range(24)]
+    media, encoder = FakeMedia({'a.mp4': kinds, 'b.mp4': [3]}), GpuFails(failure, scenes_before_failure=20)
+    index = make_index(tmp_path, media, encoder=encoder, sources={1: ('a.mp4', 48.0), 2: ('b.mp4', 2.0)})
+    seen = device_seen_at_each_scene(index, media)
+    index.request([1, 2])
+    assert finished(index) and index.status().failures == ()
+    times, vectors = index.store().vectors('v1:1:a.mp4')
+    assert list(times) == [number * 2.0 for number in range(24)], '실패한 장면도 빠지거나 겹치지 않는다'
+    assert list(np.argmax(vectors, axis=1)) == kinds
+    # on_frame은 장면을 건네기 전에 불리므로 실패한 장면의 다음 장면부터 CPU로 보인다.
+    changed = first_scene_on_cpu + 1 if failure == 'inference' else 0
+    assert [entry[2:] for entry in seen if entry[0] == 'a.mp4'] == [('gpu', False)] * changed + [('cpu', True)] * (24 - changed)
+    assert [entry[2:] for entry in seen if entry[0] == 'b.mp4'] == [('cpu', True)]
+    assert not index.status().gpu_failed
+
+    index.request([1])
+    assert finished(index)
+    assert encoder.accelerations.count('auto') == 1, '앱을 끌 때까지 GPU를 다시 시도하지 않는다'
+    index.shutdown()
+
+
+def test_choosing_cpu_only_shows_no_gpu_failure_even_after_one(tmp_path):
+    setting = Setting('cpu')
+    media, encoder = FakeMedia({name: [1] for name in ('a.mp4', 'b.mp4', 'c.mp4', 'd.mp4')}), GpuFails('open')
+    index = make_index(tmp_path, media, encoder=encoder, acceleration=setting,
+                       sources={number: (name, 2.0) for number, name in enumerate(media.kinds, 1)})
+    seen = device_seen_at_each_scene(index, media)
+    for number, value in enumerate(('cpu', 'auto', 'cpu', 'auto'), 1):
+        setting.value = value
+        index.request([number])
+        assert finished(index)
+    assert [entry[2:] for entry in seen] == [('cpu', False), ('cpu', True), ('cpu', False), ('cpu', True)]
+    assert encoder.accelerations == ['cpu', 'auto', 'cpu', 'cpu']
+    index.shutdown()
+
+
+def test_video_fails_when_the_cpu_cannot_index_it_either(tmp_path):
+    class Broken(GpuFails):
+        def encode_images(self, pixels):
+            if self.device == 'cpu':
+                raise SceneModelError('장면 검색 모델이 장면을 처리하지 못했습니다.')
+            return super().encode_images(pixels)
+
+    index = make_index(tmp_path, FakeMedia({'a.mp4': [1]}), encoder=Broken('inference'), sources={1: ('a.mp4', 2.0)})
+    index.request([1])
+    assert finished(index)
+    assert [failure.message for failure in index.status().failures] == ['장면 검색 모델이 장면을 처리하지 못했습니다.']
+    assert index.store().progress('v1:1:a.mp4') == (0.0, False)
     index.shutdown()
 
 
@@ -335,26 +419,46 @@ def test_auto_opens_the_image_model_on_the_cpu_when_the_gpu_cannot_be_used(tmp_p
 
 
 @pytest.mark.parametrize('broken', ['error', 'nan'])
-def test_failed_gpu_inference_points_to_the_cpu_setting_and_reopens_the_model_next_time(tmp_path, runtime, monkeypatch, broken):
+def test_failed_inference_is_told_apart_by_device_and_never_returns_broken_vectors(tmp_path, runtime, monkeypatch, broken):
     def run(*args):
         if broken == 'error':
             raise RuntimeError('GPU device removed')
         return [np.full((1, 3), np.nan, dtype=np.float32)]
 
     encoder = OnnxSceneEncoder(model_directory(tmp_path))
-    encoder.prepare_images('auto')
-    monkeypatch.setattr(encoder._visual, 'run', run, raising=False)
-    with pytest.raises(SceneModelError, match='CPU만 사용') as failure:
-        encoder.encode_images(colored(1))
-    assert not failure.value.load, '모델 파일 손상으로 알고 다시 내려받으면 안 된다'
-    assert encoder.encode_images(colored(1)).shape == (1, 3)
-    assert runtime.opened == [('visual.onnx', GPU), ('visual.onnx', GPU)]
+    for acceleration, on_gpu in (('auto', True), ('cpu', False)):
+        encoder.prepare_images(acceleration)
+        monkeypatch.setattr(encoder._visual, 'run', run, raising=False)
+        with pytest.raises(SceneModelError) as failure:
+            encoder.encode_images(colored(1))
+        assert isinstance(failure.value, SceneGpuError) is on_gpu
+        assert not failure.value.load, '모델 파일 손상으로 알고 다시 내려받으면 안 된다'
+        assert encoder.encode_images(colored(1)).shape == (1, 3), '실패한 세션은 버리고 새로 연다'
 
-    encoder.prepare_images('cpu')
-    monkeypatch.setattr(encoder._visual, 'run', run, raising=False)
-    with pytest.raises(SceneModelError) as failure:
-        encoder.encode_images(colored(1))
-    assert 'GPU로' not in str(failure.value)
+
+@pytest.mark.parametrize('failure', ['open', 'inference'])
+def test_real_encoder_finishes_every_video_on_the_cpu_after_one_gpu_failure(tmp_path, runtime, monkeypatch, failure):
+    if failure == 'open':
+        runtime.gpu_error = RuntimeError('No devices detected')
+    else:
+        real = OnnxSceneEncoder._visual_session
+
+        def broken_on_gpu(encoder):
+            session = real(encoder)
+            if SCENE_GPU_PROVIDER in session.get_providers():
+                def run(*args):
+                    raise RuntimeError('GPU device removed')
+                monkeypatch.setattr(session, 'run', run, raising=False)
+            return session
+        monkeypatch.setattr(OnnxSceneEncoder, '_visual_session', broken_on_gpu)
+    media = FakeMedia({'a.mp4': [1] * 3, 'b.mp4': [2] * 3})
+    index = make_index(tmp_path, media, encoder=OnnxSceneEncoder(model_directory(tmp_path)),
+                       sources={1: ('a.mp4', 6.0), 2: ('b.mp4', 6.0)})
+    index.request([1, 2])
+    assert finished(index) and index.status().failures == ()
+    assert [len(index.store().vectors(f'v1:{name}')[0]) for name in ('1:a.mp4', '2:b.mp4')] == [3, 3]
+    assert runtime.opened == [('visual.onnx', GPU), ('visual.onnx', CPU)], '다음 영상에서 GPU도 CPU도 다시 열지 않는다'
+    index.shutdown()
 
 
 def test_damaged_image_model_is_still_reported_as_a_load_error_with_a_gpu(tmp_path, runtime):
