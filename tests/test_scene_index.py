@@ -418,13 +418,13 @@ def test_core_indexes_picked_video_pauses_for_playback_and_returns_scene_results
             self.duration = 60
 
     media = SceneMedia()
-    core = AppCore(media=media, clock=lambda: NOW, database=tmp_path / 'data/library.sqlite3')
+    core = AppCore(media=media, clock=lambda: NOW, database=tmp_path / 'data/library.sqlite3',
+                   scene_encoder=FakeEncoder())
     try:
         for name in ('a.mkv', 'b.mkv'):
             core.add_file(video_file(tmp_path / 'videos', name, name.encode()))
             media.kinds[name] = [1, 1, 5, 1]
         a, b = sorted(core.videos(), key=lambda video: video.title)
-        core._scenes._encoder, core._scenes._ready = FakeEncoder(), lambda directory: True
         assert core.scene_model_ready and core.scene_indexed_video_count() == 0
 
         core.switch_to(a.id)  # 재생하는 동안에는 색인을 쉰다.

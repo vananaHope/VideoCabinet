@@ -169,5 +169,7 @@ export default function SearchPage() {
       <p role="status" className="min-w-0 wrap-anywhere">{data.scenes.line}</p>
       {data.scenes.running && <Button size="xs" variant="outline" onClick={stopScenes}>색인 멈추기</Button>}
     </div>}
+    {/* 색인하지 못한 영상. 그 영상을 다시 색인하면 지워진다. */}
+    {data?.scenes.failure && <p role="status" className="min-w-0 wrap-anywhere text-label text-muted-foreground">{data.scenes.failure}</p>}
   </main>
 }

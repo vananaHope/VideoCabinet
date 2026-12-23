@@ -26,9 +26,8 @@ class SceneMedia(Media, FakeMedia):
 
 def scene_core(tmp_path, media, encoder=None):
     from my_video_manager.core import AppCore
-    core = AppCore(media=media, clock=lambda: NOW, database=tmp_path / 'data/library.sqlite3')
-    core._scenes._encoder, core._scenes._ready = encoder or FakeEncoder(), lambda directory: True
-    return core
+    return AppCore(media=media, clock=lambda: NOW, database=tmp_path / 'data/library.sqlite3',
+                   scene_encoder=encoder or FakeEncoder())
 
 
 def settled(core):
@@ -253,9 +252,10 @@ def test_scenes_read_while_the_file_was_being_replaced_are_dropped(tmp_path):
         core.request_scene_index([video.id])
         assert settled(core)
         core.prepare_scene_search()
-        assert core.scene_search('5') == () and len(core.scene_search('1')) == 1
+        assert core.scene_search('5') == () and [r.start for r in core.scene_search('1')] == [0.0, 20.0]
         assert len(media.seen) == 20 and '바뀌' in core.scene_index_status().failures[0].message
         media.seen.clear()
+        media.on_frame = None
         path.write_bytes(b'a.mkv')
         core.request_scene_index([video.id])  # 끝났다고 굳지 않았으므로 저장한 곳부터 잇는다.
         assert settled(core)

@@ -274,16 +274,32 @@ def _scene_frames_command(ffmpeg: str, path: Path, start: float, interval: float
             "-f", "rawvideo", "-pix_fmt", "rgb24", "pipe:1"]
 
 
+def _first_scene_frame_command(ffmpeg: str, path: Path, size: int) -> list[str]:
+    return [ffmpeg, "-v", "error", "-nostdin", "-threads", "2", "-i", str(path), "-map", "0:V:0", "-an", "-sn", "-dn",
+            "-frames:v", "1", "-vf", f"scale={size}:{size}:flags=bicubic", "-f", "rawvideo", "-pix_fmt", "rgb24", "pipe:1"]
+
+
 def scene_frames(ffmpeg: str, path: Path, *, start: float, interval: float, size: int,
                  cancellation: Event) -> Iterator[tuple[float, bytes]]:
     """장면 검색 색인용: start초부터 interval초마다 size×size RGB 한 장씩 (시각, 화소)로 내보낸다.
 
     낮은 우선순위·디코딩 스레드 2개로 돌리고 취소되면 ffmpeg를 바로 끝낸다. 실패하면 RuntimeError를 낸다.
+    처음부터 읽는데 한 장도 나오지 않으면(fps 필터는 간격의 반보다 짧은 영상에서 아무것도 내지 않는다) 첫 프레임을 0초 장면으로 낸다.
     """
+    count = 0
+    for pixels in _scene_pixels(_scene_frames_command(ffmpeg, path, start, interval, size), size, cancellation):
+        yield start + count * interval, pixels
+        count += 1
+    if count == 0 and start <= 0 and not cancellation.is_set():
+        for pixels in _scene_pixels(_first_scene_frame_command(ffmpeg, path, size), size, cancellation):
+            yield 0.0, pixels
+            return
+
+
+def _scene_pixels(command: list[str], size: int, cancellation: Event) -> Iterator[bytes]:
     flags = (subprocess.CREATE_NO_WINDOW | subprocess.BELOW_NORMAL_PRIORITY_CLASS) if sys.platform == "win32" else 0
     try:
-        process = subprocess.Popen(_scene_frames_command(ffmpeg, path, start, interval, size),
-                                   stdout=subprocess.PIPE, stderr=subprocess.PIPE, creationflags=flags)
+        process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, creationflags=flags)
     except OSError as error:
         raise RuntimeError(f"장면을 읽을 수 없습니다: {error}") from error
     finished = Event()
@@ -306,14 +322,12 @@ def scene_frames(ffmpeg: str, path: Path, *, start: float, interval: float, size
         watcher.start()
         error_reader.start()
         frame_size = size * size * 3
-        index = 0
         pixels = b""
         while not cancellation.is_set():
             pixels = process.stdout.read(frame_size)
             if cancellation.is_set() or len(pixels) != frame_size:
                 break
-            yield start + index * interval, pixels
-            index += 1
+            yield pixels
         code = process.wait()
         error_reader.join()
         if not cancellation.is_set():

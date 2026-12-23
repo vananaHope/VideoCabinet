@@ -1,5 +1,6 @@
 """내용 지문으로 영상을 식별하고 위치와 제외 상태를 보존한다."""
 
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from enum import Enum
@@ -573,6 +574,37 @@ class Library:
                 return location
             self._forget_location(location.path)
         raise ValueError("파일 없음: 영상의 위치가 없습니다. 다시 검사하거나 파일을 다시 연결해 주세요.")
+
+    def verified_location(self, video_id: int) -> tuple[Path, Callable[[], None]]:
+        """재생할 위치의 파일 내용이 지금도 이 영상의 지문과 같은지 확인하고 (경로, 다시 확인하는 함수)를 돌려준다.
+
+        파일이 없거나 제외됐거나 내용이 바뀌었으면 ValueError를 낸다. 다시 확인하는 함수는 그 뒤로 파일이
+        바뀌었거나(크기·수정 시각) 영상이 제외됐으면 ValueError를 낸다.
+        """
+        changed = "파일 내용이 바뀌었습니다. 라이브러리를 다시 검사한 뒤 색인하세요."
+        path = self.playback_location(video_id).path
+        with self._connect() as db:
+            fingerprint = db.execute("SELECT fingerprint FROM videos WHERE id=?", (video_id,)).fetchone()[0]
+        try:
+            signature = _signature(path)
+            if _fingerprint(path) != fingerprint or _signature(path) != signature:
+                raise ValueError(changed)
+        except OSError as error:
+            raise ValueError(f"파일을 읽을 수 없습니다: {error}") from error
+
+        def check():
+            with self._connect() as db:
+                video = db.execute("SELECT excluded FROM videos WHERE id=?", (video_id,)).fetchone()
+            if video is None or video[0]:
+                raise ValueError("색인하는 동안 제외된 영상입니다. 제외 목록에서 되돌린 뒤 다시 색인하세요.")
+            try:
+                same = _signature(path) == signature
+            except OSError:
+                same = False
+            if not same:
+                raise ValueError("색인하는 동안 " + changed)
+
+        return path, check
 
     def _scan_roots(self, folders):
         watched = [folder.path for folder in self.watched_folders()]

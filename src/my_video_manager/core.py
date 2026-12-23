@@ -50,7 +50,7 @@ from .external_subtitles import ExternalSubtitleFile, ExternalSubtitleFileSummar
 from .resolution import ResolutionBackfill, ResolutionResult
 from .library_views import build_index, default_options, normalize_options, upgrade_options
 from .thumbnails import ThumbnailBackfill
-from .scene_index import SceneIndex, SceneIndexStatus, SceneSource
+from .scene_index import SceneEncoder, SceneIndex, SceneIndexStatus, SceneSource, SceneSourceError
 from .seek_preview import PreviewFrame, SeekPreviews
 from .subtitle_delay import STEP as SUBTITLE_DELAY_STEP, SubtitleDelays
 from .random_continuous_play import RandomContinuousPlay, RandomPlayScope, ScopeLabel
@@ -196,6 +196,7 @@ class AppCore:
         update_installation=None,
         random_choice: Callable[[tuple[int, ...]], int] | None = None,
         ocr_engine: OcrEngine | None = None,
+        scene_encoder: SceneEncoder | None = None,
     ):
         self.database = (Path(database) if database is not None else default_data_directory() / "library.sqlite3").resolve()
         self.database.parent.mkdir(parents=True, exist_ok=True)
@@ -290,8 +291,11 @@ class AppCore:
             self._seek_previews = SeekPreviews(media, self._seek_preview_source, self.database.parent / 'previews')
             self.playback.subscribe(self._seek_previews)
             # 장면 검색: 고른 영상만 뒤에서 색인하고, 재생하는 동안은 쉰다.
+            # 인코더를 주입하면(테스트) 모델 파일 없이 그 인코더를 쓴다.
+            injected = dict(encoder=scene_encoder, ready=lambda directory: True) if scene_encoder is not None else {}
             self._scenes = SceneIndex(self.database.parent, media, self._scene_source,
-                                      lambda: self.playback.session is not None)
+                                      lambda: self.playback.session is not None,
+                                      known=self._scene_fingerprints, **injected)
         except BaseException:
             self._connections.close()
             raise
@@ -302,7 +306,21 @@ class AppCore:
 
     def _scene_source(self, video_id: int) -> SceneSource:
         video = self.video(video_id)
-        return SceneSource(self.playback_location(video_id).path, video.fingerprint, video.duration, video.title)
+        try:
+            path, check = self._library.verified_location(video_id)
+        except ValueError as error:
+            raise SceneSourceError(str(error), title=video.title) from error
+        return SceneSource(path, video.fingerprint, video.duration, video.title, check)
+
+    def _scene_fingerprints(self) -> set[str]:
+        return {video.fingerprint for video in (*self.videos(), *self.excluded_videos())}
+
+    def prune_scene_index(self) -> int:
+        """라이브러리에 없는 영상의 장면을 지운다. 파일 없음·제외 상태의 영상은 되돌릴 수 있으므로 지우지 않는다.
+
+        색인 작업이 끝날 때마다 저절로 한다. 지운 영상 수를 돌려준다.
+        """
+        return self._scenes.prune(self._scene_fingerprints())
 
     @property
     def scene_model_ready(self) -> bool:

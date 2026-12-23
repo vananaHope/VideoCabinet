@@ -28,6 +28,7 @@ class SearchResultData(TypedDict):
 
 class SceneStatusData(TypedDict):
     line: str
+    failure: str
     running: bool
     indexed: int
     preparing: bool
@@ -82,4 +83,15 @@ def scene_status_data(status, indexed: int, *, preparing: bool, error: str) -> S
         line = '장면 검색 준비 중… 처음 한 번 몇 초 걸립니다.'
     else:
         line = f'장면 색인한 영상 {indexed}개' if indexed else ''
-    return dict(line=line, running=status.running, indexed=indexed, preparing=preparing)
+    return dict(line=line, failure=scene_failure_line(status.failures), running=status.running, indexed=indexed,
+                preparing=preparing)
+
+
+def scene_failure_line(failures) -> str:
+    """색인하지 못한 영상 수와 가장 최근 실패의 제목·까닭. 다시 색인을 요청하면 그 영상의 실패는 지워진다."""
+    if not failures:
+        return ''
+    last = failures[-1]
+    name = f"'{last.title}'" if last.title else f'영상 {last.video_id}'
+    return (f"장면을 색인하지 못한 영상 {len(failures)}개 · {name}: {last.message} · "
+            "영상 메뉴의 '장면 색인 만들기'로 다시 시도할 수 있습니다.")

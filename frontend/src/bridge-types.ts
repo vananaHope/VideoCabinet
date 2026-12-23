@@ -566,6 +566,7 @@ export interface SearchResultData {
 
 export interface SceneStatusData {
   line: string
+  failure: string
   running: boolean
   indexed: number
   preparing: boolean

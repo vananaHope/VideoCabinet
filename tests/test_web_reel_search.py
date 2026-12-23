@@ -391,7 +391,8 @@ def test_scene_results_follow_text_results_play_early_and_update_while_indexing(
     assert json.loads(page.bridge.stopScenes()) == {'ok': True} and stopped == [True]
     status['value'] = SceneIndexStatus()
     page.poll_scenes()
-    assert snapshot(page)['scenes'] == {'line': '장면 색인한 영상 1개', 'running': False, 'indexed': 1, 'preparing': False}
+    assert snapshot(page)['scenes'] == {'line': '장면 색인한 영상 1개', 'failure': '', 'running': False, 'indexed': 1,
+                                        'preparing': False}
 
     # 모델 받기 진행과 실패는 색인 버전이 그대로여도 화면에 보낸다.
     changes = []
