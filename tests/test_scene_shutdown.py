@@ -391,7 +391,7 @@ def one_scene_written_from_another_thread(store):
     def write():
         try:
             store.append('v1:b', [0.0], np.eye(1, 4), sampled_until=2.0)
-        except Exception:  # noqa: BLE001 - 닫힌 저장소의 거절이든 끊긴 문장이든, 남은 행으로 판정한다.
+        except SceneStoreClosed:
             pass
 
     return Thread(target=write, name='scene-test-writer', daemon=True)
