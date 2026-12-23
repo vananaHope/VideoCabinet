@@ -669,7 +669,7 @@ class SceneIndex:
         if self._closed:
             raise SceneStoreClosed()
 
-    def _library_call(self, call, *args):
+    def _call_library_unless_closed(self, call, *args):
         with entry_guard(self._refuse_closed):
             self._refuse_closed()
             return call(*args)
@@ -689,7 +689,7 @@ class SceneIndex:
             return 0
         store = self.store()
         candidates = store.fingerprints()
-        pruned = store.forget(candidates - set(self._library_call(self._known)))
+        pruned = store.forget(candidates - set(self._call_library_unless_closed(self._known)))
         if pruned:
             self._version += 1
         return pruned
@@ -856,7 +856,7 @@ class SceneIndex:
     def _index(self, run: _Run) -> None:
         if run.cancellation.is_set():
             return
-        source = self._library_call(self._source, run.video_id)
+        source = self._call_library_unless_closed(self._source, run.video_id)
         run.title = source.title
         store = self.store()
         start, done = store.progress(source.fingerprint)
@@ -873,7 +873,7 @@ class SceneIndex:
                 source_needs_recheck = True
                 continue
             if source_needs_recheck:
-                source = self._library_call(self._source, run.video_id)
+                source = self._call_library_unless_closed(self._source, run.video_id)
                 start, done = store.progress(source.fingerprint)
                 if done:
                     return
@@ -885,7 +885,7 @@ class SceneIndex:
             reading = Event()
             def check_or_discard_unverified_scenes(check: Callable[[], None]) -> None:
                 try:
-                    self._library_call(check)
+                    self._call_library_unless_closed(check)
                 except SceneStoreClosed:
                     raise
                 except Exception:
@@ -1107,7 +1107,7 @@ class SceneIndex:
         ready = None
         try:
             ready = bool(self.model_ready)
-            videos = list(self._library_call(self._library)) if self._library is not None else []
+            videos = list(self._call_library_unless_closed(self._library)) if self._library is not None else []
             known = self.indexed()
             candidates = [video for video in videos if video.fingerprint in known]
         except SceneStoreClosed:
