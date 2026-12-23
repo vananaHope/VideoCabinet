@@ -351,7 +351,7 @@ class _CloseCutoff:
         if self._passed:
             raise SceneStoreClosed()
 
-    def apply_unless_passed(self, step: Callable[[], None]) -> None:
+    def _apply_unless_passed(self, step: Callable[[], None]) -> None:
         patience = time.monotonic() + BUSY_TIMEOUT
         while True:
             with self._applying:
@@ -367,7 +367,13 @@ class _CloseCutoff:
             self.refuse_after()
             return
         db.execute(f'PRAGMA busy_timeout = {int(SCENE_LOCK_WAIT_SECONDS * 1000)}')
-        self.apply_unless_passed(db.commit)
+        self._apply_unless_passed(db.commit)
+
+    def enable_wal(self, connections: ThreadConnections) -> None:
+        def step():
+            with busy_timeout(SCENE_LOCK_WAIT_SECONDS):
+                connections.enable_wal()
+        self._apply_unless_passed(step)
 
     def pass_after_waiting_for_a_step(self, seconds: float) -> None:
         between_steps = self._applying.acquire(timeout=seconds)
@@ -405,7 +411,7 @@ class SceneStore:
                 return
             self._cutoff.refuse_after()
             self._path.parent.mkdir(parents=True, exist_ok=True)
-            self._cutoff.apply_unless_passed(self._enable_wal_waiting_briefly_for_locks)
+            self._cutoff.enable_wal(self._connections)
             with self._transaction() as db:
                 db.execute('BEGIN IMMEDIATE')
                 db.execute('CREATE TABLE IF NOT EXISTS scene_videos (fingerprint TEXT PRIMARY KEY, model TEXT NOT NULL, '
@@ -417,10 +423,6 @@ class SceneStore:
                 for fingerprint in stale:
                     self._forget(db, fingerprint)
             self._opened = True
-
-    def _enable_wal_waiting_briefly_for_locks(self) -> None:
-        with busy_timeout(SCENE_LOCK_WAIT_SECONDS):
-            self._connections.enable_wal()
 
     def _refuse_closed(self) -> None:
         with self._state:
