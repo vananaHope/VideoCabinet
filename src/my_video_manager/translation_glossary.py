@@ -45,7 +45,13 @@ def prompt_glossary(entries):
     return list(reversed(selected))
 
 
+def _searchable(lines):
+    # 화면·외부 자막은 한 줄 안에서도 줄을 바꾼다. 용어가 그 자리에 걸쳐도 찾되 다른 자막 줄까지 잇지는 않는다.
+    return '\n'.join(' '.join(line.text.split()) for line in lines)
+
+
 def _appears(term, text):
+    term = ' '.join(term.split())
     # CJK는 조사나 다른 글자에 붙어 쓰인다. 'Jon은'처럼 CJK와 맞닿은 자리도 CJK 외 단어의 경계로 본다.
     left = f'(?<!{_WORD_CHARACTER})' if _WORD_EDGE.match(term[0]) else ''
     right = f'(?!{_WORD_CHARACTER})' if _WORD_EDGE.match(term[-1]) else ''
@@ -66,8 +72,7 @@ class Glossary:
 
     def updated(self, lines, translations, additions=()):
         """원문 줄과 번역 줄 양쪽에 실제로 나온 새 용어만 등록한다."""
-        original = '\n'.join(line.text for line in lines)
-        translated = '\n'.join(line.text for line in translations)
+        original, translated = _searchable(lines), _searchable(translations)
         entries = {entry.source: entry for entry in self.entries}
         for entry in additions:
             source, target = entry.source.strip(), entry.target.strip()

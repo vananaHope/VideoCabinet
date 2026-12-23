@@ -351,7 +351,7 @@ def test_regeneration_during_inflight_response_discards_old_lines_and_glossary(s
     def delayed(lines, kwargs):
         entered.set()
         assert release.wait(10)
-        return TranslationResponse(tuple(TranslatedLine(l.id, '낡은 응답') for l in lines), (GlossaryEntry('stale', '낡음'),))
+        return TranslationResponse(tuple(TranslatedLine(l.id, '낡은 응답') for l in lines), (GlossaryEntry('Next', '낡은'),))
     adapter.action = delayed
     with ThreadPoolExecutor(max_workers=1) as pool:
         work = pool.submit(core.process_next_translation)
@@ -390,7 +390,7 @@ def test_changed_source_generation_discards_inflight_response_without_replacing_
     video = core.videos()[0].id
     regions = [(1, 'fff'), (2, 'aaa')]
     original = [TranslationSourceLines(onscreen_generation_token(regions), video, 'en',
-                tuple(TranscriptLine(str(i), i, i + 1, f'Line {i}') for i in range(3)))]
+                tuple(TranscriptLine(str(i), i, i + 1, f'Jon {i}') for i in range(3)))]
     test_source = 'injected-region-generations'
     core.register_translation_source(test_source, lambda video_id, *, connection=None: original[0], queue_kind=test_source)
     before = core.request_translation(video, source=test_source)

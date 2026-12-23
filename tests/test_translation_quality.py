@@ -292,7 +292,7 @@ def test_request_replacement_keeps_committed_glossary_but_not_stale_result(quali
     def edit_during_response(lines, kwargs):
         core.edit_transcript_line(video, transcript.lines[30].id, 'new')
         return TranslationResponse(tuple(TranslatedLine(l.id, '낡음') for l in lines),
-                                   (GlossaryEntry('stale', '낡음'),))
+                                   (GlossaryEntry('line', '낡음'),))
 
     adapter.action = edit_during_response
     core.process_next_translation()

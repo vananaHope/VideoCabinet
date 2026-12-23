@@ -2,6 +2,7 @@
 from datetime import datetime, timedelta, timezone
 import json
 import logging
+import sqlite3
 
 from wait_helpers import CHILD_READY_TIMEOUT
 
@@ -9,13 +10,14 @@ import pytest
 
 from my_video_manager.core import AppCore
 from my_video_manager.subtitles import TranscriberResult, TranscriptSegment
-from my_video_manager.translation import TranslatedLine, TranslationError, TranslationResponse
+from my_video_manager.translation import TranslatedLine, TranslationError, TranslationResponse, Translations
 from my_video_manager.translation_glossary import GlossaryEntry
 from my_video_manager.translation_source import ONSCREEN
 from test_onscreen_translation import read_screen, screen
 from test_opencode_go import LocalTransport, completion, server
 from test_translation import Media, Transcriber, finish, source
 from test_translation_cli import fake_cli
+from test_translation_connection import connected
 
 
 class ScriptedTranslator:
@@ -117,6 +119,7 @@ def registered_terms(create, adapter, texts, language, response):
     ('en', 'The IT crowd', '우리는 ITEM을 샀다', ('IT', 'IT'), False),
     ('en', 'Unit 7 reporting', '제7부대 보고', ('7', '7'), True),
     ('en', 'Unit 7 reporting', '제17부대 보고', ('7', '7'), False),
+    ('en', 'Welcome to New\nYork', '뉴\n욕에 온 걸 환영', ('New York', '뉴 욕'), True),   # 한 자막 줄 안의 줄바꿈
     ('ja', '太郎が来た', '타로가 왔다', ('太郎', '타로'), True),
     ('zh', '今天小明来了', '오늘 샤오밍이 왔다', ('小明', '샤오밍'), True),
     ('ko', '한빛은 왔어요', '한빛은 왔어요.', ('한빛', '한빛'), True),
@@ -126,6 +129,12 @@ def test_only_terms_used_in_both_texts_are_registered(library, language, origina
     result = registered_terms(create, adapter, [original], language, lambda lines: TranslationResponse(
         tuple(TranslatedLine(line.id, korean) for line in lines), (GlossaryEntry(*term),)))
     assert result == ([(term[0].strip(), term[1].strip())] if registered else [])
+
+
+def test_term_is_not_matched_across_subtitle_lines(library):
+    create, adapter, _ = library
+    assert registered_terms(create, adapter, ['Something New', 'York is far'], 'en', lambda lines: TranslationResponse(
+        tuple(TranslatedLine(line.id, '뉴욕') for line in lines), (GlossaryEntry('New York', '뉴욕'),))) == []
 
 
 def test_first_verified_spelling_wins_over_unverified_proposal(library):
@@ -228,6 +237,21 @@ def test_usage_limit_during_recovery_holds_the_batch(library):
     clock[0] += timedelta(minutes=16)
     assert core.process_next_translation().state == 'completed'
     assert adapter.requested[-1] == ['one', 'two', 'three', 'four']
+
+
+@pytest.mark.usefixtures('portable_dpapi')
+def test_database_error_is_not_handed_over_to_fallback_provider(connected, monkeypatch):
+    core, http, cli, store, _, _ = connected
+    store.save('fake-key-1234')
+    source(core, core.videos()[0].id)
+
+    def locked(*args):
+        raise sqlite3.OperationalError('database is locked')
+
+    monkeypatch.setattr(Translations, '_context', locked)
+    result = core.process_next_translation()
+    assert result.state == 'failed' and result.notice == ''
+    assert not cli.calls and not http.requests
 
 
 def test_glossary_from_every_response_is_checked_against_the_whole_batch(library):

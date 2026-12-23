@@ -114,6 +114,8 @@ class BatchProgress:
 
 
 class Translator(Protocol):
+    """응답에서 쓸 수 있는 줄만 돌려줄 수 있다. 모자란 줄은 번역 실행기가 다시 요청한다."""
+
     def translate(self, lines: tuple[TranscriptLine, ...], spoken_language: str, *,
                   cli: str, cancellation: Event, model: str = "", effort: str = "",
                   context: tuple[ContextLine, ...] = (), glossary: tuple[GlossaryEntry, ...] = (),
@@ -631,8 +633,14 @@ class Translations:
                 context = self._context(db, transcript, targets, queue_id, source)
             # 이번 묶음에서 이미 받은 번역은 아직 저장 전이라 문맥에 직접 채운다.
             context = tuple(replace(line, translation=accepted.get(line.id, line.translation)) for line in context)
-            return adapter.translate(targets, language, cli=cli, cancellation=cancellation,
-                                     context=context, glossary=glossary.entries, **kwargs)
+            try:
+                return adapter.translate(targets, language, cli=cli, cancellation=cancellation,
+                                         context=context, glossary=glossary.entries, **kwargs)
+            except (TranslationError, TranslationCancelled):
+                raise
+            except Exception as error:
+                # 어댑터 오류만 번역 실패로 바꾼다. 위의 DB 오류는 이어받기 대상이 아니다.
+                raise TranslationError('other', str(error)) from error
 
         while True:
             lines = remaining[:min(progress.size, ceiling)]
@@ -671,14 +679,6 @@ class Translations:
                     raise
                 if cli in CLI_PROVIDERS:
                     error.log_cli_failure(cli, False)
-            except TranslationCancelled:
-                raise
-            except Exception as error:
-                progress.successes = 0
-                failure = TranslationError('other', str(error))
-                if cli in CLI_PROVIDERS:
-                    failure.cli_model = selected.get('model', '')
-                raise failure from error
 
     def _check_current(self, queue_id, source, cancellation):
         """취소했거나 요청·원어가 바뀐 작업은 외부 호출을 더 하지 않는다."""
