@@ -49,7 +49,7 @@ powershell -ExecutionPolicy Bypass -File scripts/setup.ps1 -Worktree
 빠른 모드는 전체 pytest, 프런트 lint·타입 검사, FFmpeg·7-Zip의 winget 설치를 건너뜁니다.
 `npm ci`, `npm run build`, 브리지 타입 생성 검사(`--check`), WebEngine·FFmpeg·CUDA 확인은 유지합니다.
 FFmpeg/ffprobe나 7-Zip이 없으면 전체 모드를 먼저 실행하라는 안내와 함께 실패합니다.
-제출 전에는 별도로 전체 `pytest -n auto`와 프런트 lint·타입 검사를 실행하세요.
+제출 전에는 별도로 관련 테스트와 프런트 lint·타입 검사를 실행하세요. 전체 pytest는 PR의 Windows tests가 돌리며 필수 체크가 아니므로 병합 전에 결과를 직접 확인하세요.
 `-Worktree` 없이 실행하면 이 검사들을 모두 포함한 전체 준비 절차를 실행합니다.
 
 libmpv는 [mpv 공식 설치 안내](https://mpv.io/installation/)에 연결된
@@ -237,7 +237,7 @@ TanStack Virtual은 행 단위 가상화·overscan·scrollToIndex를 제공하�
    구역 전환·비동기 준비 완료처럼 툴바·작업 단추의 자리가 바뀌는 상태는 `useLayoutChange(...)`(`@/lib/layout-change`)에 넘겨, 떠 있는 셸 안내 묶음이 그 단추를 피해 모서리를 다시 고르게 합니다(목록 스크롤에는 쓰지 않습니다). 공용 `Notice`·`NoticeStack`은 생기고 사라질 때와 펼치기·접기에서 스스로 신호를 보내므로 안내 상태는 넘기지 않아도 됩니다.
    `pages/index.ts`에 컴포넌트 import와 `search: SearchPage` 한 줄을 추가합니다. 웹 페이지만 등록하고 `null` 항목은 두지 않습니다.
    키 안내 '지금 화면'에 보일 이 페이지만의 키는 페이지 파일에 `export const keyGuide: readonly KeyGuideGroup[]`(`@/lib/key-guide`, 키가 없으면 `[]`)로 두고, `pages/index.ts`에 `import { keyGuide as searchKeys } from "./SearchPage"`와 `pageKeyGuides`의 `search: searchKeys,`를 한 줄씩 추가합니다(빠지면 typecheck가 실패합니다). 키 배치로 바꿀 수 있는 키는 여기에 글자로 쓰지 않고 `key_guide.py`가 지금 키 배치에서 읽어 넘깁니다.
-5. `.venv/Scripts/python scripts/generate_web_types.py`로 재생성한 뒤 `--check`, 전체 pytest,
+5. `.venv/Scripts/python scripts/generate_web_types.py`로 재생성한 뒤 `--check`, `pytest -n auto tests/test_web_*.py tests/test_page_bridge_lint.py`와 새 페이지의 테스트,
    `frontend/`의 `npm run lint`, `npm run typecheck`, `npm run build`를 실행합니다.
    `scripts/check_web_library.py`로 1100×720 화면·단축키·Qt/mpv 왕복도 확인합니다.
    스크린샷은 `--offscreen`으로 찍고, 실창 입력 검사는 `--no-screenshots`로 캡처 없이 실행할 수 있습니다.
