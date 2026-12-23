@@ -576,26 +576,26 @@ class Library:
         raise ValueError("파일 없음: 영상의 위치가 없습니다. 다시 검사하거나 파일을 다시 연결해 주세요.")
 
     def verified_location(self, video_id: int) -> tuple[Path, Callable[[], None]]:
-        """재생할 위치의 파일 내용이 지금도 이 영상의 지문과 같은지 확인하고 (경로, 다시 확인하는 함수)를 돌려준다.
+        """내용이 지금도 이 영상의 지문과 같은 위치를 찾아 (경로, 다시 확인하는 함수)를 돌려준다.
 
-        파일이 없거나 제외됐거나 내용이 바뀌었으면 ValueError를 낸다. 다시 확인하는 함수는 그 뒤로 파일이
-        바뀌었거나(크기·수정 시각) 영상이 제외됐으면 ValueError를 낸다.
+        영상이 없거나 제외됐거나, 파일이 없거나 내용이 바뀌었으면 ValueError를 낸다. 다시 확인하는 함수는 그 뒤로
+        영상이 제외됐거나 파일이 바뀌었으면(크기·수정 시각) ValueError를 낸다.
+        둘 다 DB를 먼저 읽고 파일을 나중에 본다. 네트워크 드라이브에서 파일 확인이 오래 막혔다 돌아와도 그 뒤에 DB를 쓰지 않는다.
         """
         changed = "파일 내용이 바뀌었습니다. 라이브러리를 다시 검사한 뒤 색인하세요."
-        path = self.playback_location(video_id).path
         with self._connect() as db:
-            fingerprint = db.execute("SELECT fingerprint FROM videos WHERE id=?", (video_id,)).fetchone()[0]
-        try:
-            signature = _signature(path)
-            if _fingerprint(path) != fingerprint or _signature(path) != signature:
-                raise ValueError(changed)
-        except OSError as error:
-            raise ValueError(f"파일을 읽을 수 없습니다: {error}") from error
+            video = db.execute("SELECT fingerprint, excluded FROM videos WHERE id=?", (video_id,)).fetchone()
+            paths = [Path(row[0]) for row in db.execute(
+                "SELECT path FROM locations WHERE video_id=? ORDER BY path", (video_id,))]
+        if video is None:
+            raise ValueError("영상을 찾을 수 없습니다.")
+        if video[1]:
+            raise ValueError("제외된 영상입니다. 제외 목록에서 되돌려 주세요.")
 
-        def check():
+        def check_unchanged(path, signature):
             with self._connect() as db:
-                video = db.execute("SELECT excluded FROM videos WHERE id=?", (video_id,)).fetchone()
-            if video is None or video[0]:
+                current = db.execute("SELECT excluded FROM videos WHERE id=?", (video_id,)).fetchone()
+            if current is None or current[0]:
                 raise ValueError("색인하는 동안 제외된 영상입니다. 제외 목록에서 되돌린 뒤 다시 색인하세요.")
             try:
                 same = _signature(path) == signature
@@ -604,7 +604,18 @@ class Library:
             if not same:
                 raise ValueError("색인하는 동안 " + changed)
 
-        return path, check
+        other_content = False
+        for path in paths:
+            try:
+                signature = _signature(path)
+                same = _fingerprint(path) == video[0] and _signature(path) == signature
+            except OSError:
+                continue
+            if same:
+                return path, lambda: check_unchanged(path, signature)
+            other_content = True
+        raise ValueError(changed if other_content else
+                         "파일 없음: 영상의 위치가 없습니다. 다시 검사하거나 파일을 다시 연결해 주세요.")
 
     def _scan_roots(self, folders):
         watched = [folder.path for folder in self.watched_folders()]

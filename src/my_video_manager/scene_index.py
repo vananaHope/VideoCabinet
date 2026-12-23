@@ -10,6 +10,7 @@
 
 from collections import deque
 from collections.abc import Callable, Iterable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, replace
 import hashlib
 import json
@@ -18,7 +19,8 @@ from pathlib import Path
 import shutil
 import stat
 import string
-from threading import Event, Lock, Thread
+from threading import Condition, Event, Lock, Thread
+import time
 from typing import Protocol
 
 from .cuda_runtime import PreparationError, RuntimeDownloadAdapter
@@ -49,6 +51,9 @@ SCENE_PAD_TOKEN = '<pad>'
 # 재생 중에는 색인을 쉬고, 이 간격으로 재생이 끝났는지 본다.
 SCENE_PAUSE_POLL = 0.5
 
+# 종료할 때 작업자와 진행 중인 저장을 기다리는 기한(초). 멈출 수 없는 단계(네트워크 드라이브의 파일 확인, 모델 로드,
+# 추론)에 걸린 작업자는 이 기한이 지나면 그대로 두고 저장소를 닫는다.
+SCENE_SHUTDOWN_SECONDS = 3.0
 # 실패한 영상마다 화면에 보일 까닭의 최대 길이. ffmpeg 오류는 여러 줄일 수 있다.
 SCENE_FAILURE_MESSAGE_LENGTH = 200
 
@@ -300,19 +305,30 @@ def _normalized(vectors):
     return vectors / np.maximum(norms, 1e-12)
 
 
+class SceneStoreClosed(RuntimeError):
+    def __init__(self):
+        super().__init__('장면 저장소를 닫았습니다.')
+
+
 class SceneStore:
-    """장면 벡터 저장소. 영상 지문마다 어디까지 색인했는지와 장면 시각별 float16 벡터를 둔다."""
+    """장면 벡터 저장소. 영상 지문마다 어디까지 색인했는지와 장면 시각별 float16 벡터를 둔다.
+
+    close() 뒤의 모든 호출은 연결을 다시 열지 않고 SceneStoreClosed로 끝난다.
+    """
 
     def __init__(self, path: Path, model: str | None = None):
         self.model = model = model or scene_model_key()
         path.parent.mkdir(parents=True, exist_ok=True)
         self._connections = ThreadConnections(path)
         self._connections.enable_wal()
+        # 닫았는지와 진행 중인 트랜잭션 수. 닫을 때 진행 중인 것이 끝나기를 기다린다.
+        self._state = Condition()
+        self._closed, self._active = False, 0
         self._cache: dict[str, tuple] = {}
         # 지문마다 바뀐 횟수. 읽는 사이 저장이 끝나 무효화됐으면 읽은 옛 값을 캐시에 넣지 않는다.
         self._changes: dict[str, int] = {}
         self._cache_lock = Lock()
-        with self._connections() as db:
+        with self._db() as db:
             db.execute('CREATE TABLE IF NOT EXISTS scene_videos (fingerprint TEXT PRIMARY KEY, model TEXT NOT NULL, '
                        'sampled_until REAL NOT NULL, done INTEGER NOT NULL)')
             db.execute('CREATE TABLE IF NOT EXISTS scene_vectors (fingerprint TEXT NOT NULL, seconds REAL NOT NULL, '
@@ -322,7 +338,25 @@ class SceneStore:
             for fingerprint in stale:
                 self._forget(db, fingerprint)
 
-    def close(self) -> None:
+    @contextmanager
+    def _db(self):
+        with self._state:
+            if self._closed:
+                raise SceneStoreClosed()
+            self._active += 1
+        try:
+            with self._connections() as db:
+                yield db
+        finally:
+            with self._state:
+                self._active -= 1
+                self._state.notify_all()
+
+    def close(self, timeout: float = SCENE_SHUTDOWN_SECONDS) -> None:
+        """연결을 닫는다. 진행 중인 트랜잭션은 timeout초까지 기다리고, 그래도 남으면 그 트랜잭션이 끝날 때 닫힌다."""
+        with self._state:
+            self._closed = True
+            self._state.wait_for(lambda: not self._active, timeout)
         self._connections.close()
 
     @staticmethod
@@ -334,7 +368,7 @@ class SceneStore:
 
     def progress(self, fingerprint: str) -> tuple[float, bool]:
         """(색인한 곳까지의 시각, 끝났는지). 처음이거나 장면이 하나도 없으면 (0, False)."""
-        with self._connections() as db:
+        with self._db() as db:
             row = db.execute(f'SELECT sampled_until, done FROM scene_videos WHERE fingerprint = ? AND {self._HAS_SCENES}',
                              (fingerprint,)).fetchone()
         return (row[0], bool(row[1])) if row else (0.0, False)
@@ -343,7 +377,7 @@ class SceneStore:
         import numpy as np
         rows = [(fingerprint, float(seconds), np.asarray(vector, dtype=np.float16).tobytes())
                 for seconds, vector in zip(times, vectors)]
-        with self._connections() as db:
+        with self._db() as db:
             db.executemany('INSERT OR REPLACE INTO scene_vectors (fingerprint, seconds, vector) VALUES (?, ?, ?)', rows)
             db.execute('INSERT INTO scene_videos (fingerprint, model, sampled_until, done) VALUES (?, ?, ?, 0) '
                        'ON CONFLICT(fingerprint) DO UPDATE SET sampled_until = excluded.sampled_until',
@@ -352,7 +386,7 @@ class SceneStore:
 
     def finish(self, fingerprint: str, sampled_until: float) -> bool:
         """끝까지 색인했다고 적는다. 장면이 하나도 없으면 적지 않고 False를 돌려준다."""
-        with self._connections() as db:
+        with self._db() as db:
             if db.execute('SELECT 1 FROM scene_vectors WHERE fingerprint = ? LIMIT 1', (fingerprint,)).fetchone() is None:
                 return False
             db.execute('UPDATE scene_videos SET done = 1, sampled_until = ? WHERE fingerprint = ?',
@@ -362,13 +396,13 @@ class SceneStore:
 
     def indexed(self) -> set[str]:
         """장면이 하나라도 있는 영상 지문. 색인 도중인 영상도 들어간다."""
-        with self._connections() as db:
+        with self._db() as db:
             return {row[0] for row in db.execute(f'SELECT fingerprint FROM scene_videos WHERE {self._HAS_SCENES}')}
 
     def prune(self, known: Iterable[str]) -> int:
         """known(라이브러리의 모든 영상 지문)에 없는 지문의 장면을 지운다. 지운 영상 수를 돌려준다."""
         known = set(known)
-        with self._connections() as db:
+        with self._db() as db:
             stale = [row[0] for row in db.execute('SELECT fingerprint FROM scene_videos') if row[0] not in known]
             for fingerprint in stale:
                 self._forget(db, fingerprint)
@@ -383,7 +417,7 @@ class SceneStore:
             if fingerprint in self._cache:
                 return self._cache[fingerprint]
             change = self._changes.get(fingerprint, 0)
-        with self._connections() as db:
+        with self._db() as db:
             rows = db.execute('SELECT seconds, vector FROM scene_vectors WHERE fingerprint = ? ORDER BY seconds',
                               (fingerprint,)).fetchall()
         value = None
@@ -474,6 +508,8 @@ class SceneIndex:
 
     def store(self) -> SceneStore:
         with self._lock:
+            if self._closed:
+                raise SceneStoreClosed()
             if self._store is None:
                 self._store = SceneStore(self._store_path)
             return self._store
@@ -526,15 +562,23 @@ class SceneIndex:
             if self._current:
                 self._current.cancellation.set()
 
-    def shutdown(self) -> None:
+    def shutdown(self, timeout: float = SCENE_SHUTDOWN_SECONDS) -> None:
+        """색인을 멈추고 저장소를 닫는다. 그 뒤의 요청은 무시한다.
+
+        멈출 수 없는 단계에 걸린 작업자는 timeout초까지만 기다린다. 늦게 깨어난 작업자는 저장소를 다시 열지 못하고
+        source·check·known도 더 부르지 않는다.
+        """
+        deadline = time.monotonic() + timeout
         with self._lock:
             self._closed = True
-            worker = self._worker
+            worker, store = self._worker, self._store
         self.stop()
         if worker is not None:
-            worker.join()
-        if self._store is not None:
-            self._store.close()
+            worker.join(max(0.0, deadline - time.monotonic()))
+            if worker.is_alive():
+                logger.warning('장면 색인 작업자가 %.0f초 안에 끝나지 않아 그대로 두고 닫습니다.', timeout)
+        if store is not None:
+            store.close(max(0.0, deadline - time.monotonic()))
 
     def _set(self, **changes) -> None:
         with self._lock:
@@ -556,6 +600,8 @@ class SceneIndex:
                     if self._ensure_model(run):
                         self._index(run)
                 except Exception as error:  # noqa: BLE001 - 한 영상의 실패로 줄 전체를 멈추지 않는다.
+                    if self._closed:
+                        continue
                     logger.warning('장면 색인 실패 (영상 %s): %s', run.video_id, error)
                     message = ' '.join(str(error).split())[:SCENE_FAILURE_MESSAGE_LENGTH] or type(error).__name__
                     if isinstance(error, SceneModelError) and error.load and self._discard_damaged_model():
@@ -615,6 +661,9 @@ class SceneIndex:
             return self._encoder
 
     def _index(self, run: _Run) -> None:
+        # 멈춘 뒤에는(종료 포함) source·check를 부르지 않는다. 종료가 기다리다 만 작업자가 닫힌 DB를 다시 열지 않게 한다.
+        if run.cancellation.is_set():
+            return
         source = self._source(run.video_id)
         run.title = source.title
         store = self.store()
@@ -645,6 +694,8 @@ class SceneIndex:
             if interrupted is None:
                 return  # 멈춤
             if interrupted is False:
+                if run.cancellation.is_set():
+                    return
                 source.check()
                 if not store.finish(source.fingerprint, max(start, source.duration)):
                     raise SceneSourceError('장면을 한 장도 읽지 못했습니다. 영상을 재생할 수 있는지 확인하세요.')
@@ -686,7 +737,7 @@ class SceneIndex:
 
         def flush():
             nonlocal sampled
-            if not times:
+            if not times or run.cancellation.is_set():
                 return
             source.check()  # 읽는 사이 파일이 바뀌었거나 제외됐으면 이 장면들은 버린다.
             sampled = times[-1] + SCENE_SAMPLE_SECONDS
