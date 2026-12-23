@@ -279,18 +279,15 @@ def test_vector_cache_is_bounded_and_evicts_the_least_recently_used(tmp_path):
 
 
 def test_shutdown_does_not_wait_forever_for_a_search_stuck_in_the_text_model(tmp_path):
-    from test_scene_shutdown import only_earlier_scene_workers_left
+    from test_scene_shutdown import only_earlier_scene_workers_left, shutdown_keeps_the_deadline
 
     encoder, earlier = RecordingEncoder(), set(threads())
     index, media, library_threads = indexed_library(tmp_path, [[1, 5]], encoder=encoder)
     encoder.hold('5')
     index.search('5')
     assert encoder.entered['5'].wait(5)
-    closing = Thread(target=index.shutdown, daemon=True)
-    closing.start()
-    closing.join(10)
     try:
-        assert not closing.is_alive()
+        assert shutdown_keeps_the_deadline(index)
         database = tmp_path / 'scene_index.sqlite'
         database.replace(tmp_path / 'moved.sqlite')
         calls = len(library_threads), len(encoder.texts)

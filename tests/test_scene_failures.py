@@ -421,8 +421,12 @@ def test_core_prunes_scenes_of_videos_no_longer_in_the_library_but_keeps_missing
         excluded_path, excluded = registered(tmp_path, core, media, [3, 3], 'excluded.mkv')
         core.request_scene_index([kept.id, missing.id, excluded.id])
         assert settled(core) and core.scene_indexed_video_count() == 3
+        core.add_watched_folder(missing_path.parent)
         missing_path.unlink()
+        core.scan()
         core.exclude_video(excluded.id)
+        assert core.video(missing.id).missing and not core.video(kept.id).missing
+        assert [video.id for video in core.excluded_videos()] == [excluded.id]
     finally:
         core.close()
     store = SceneStore(tmp_path / 'data' / 'scene_index.sqlite')

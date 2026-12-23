@@ -181,7 +181,8 @@ def test_indexes_picked_videos_in_batches_and_finds_best_scenes(tmp_path):
     assert finished(index)
     assert index.status().phase == 'idle'
     assert len(media.seen) == 44 and encoder.batches == [1] * 44 and index.version == 6
-    assert encoder.released == 1  # 다 끝나면 이미지 모델을 내린다.
+    # 작업자는 쉬는 상태를 먼저 알리고 그 뒤에 이미지 모델을 내린다.
+    assert wait_until(lambda: encoder.released == 1)
     store = index.store()
     assert store.progress('v1:1:a.mp4') == (82.0, True) and store.progress('v1:2:b.mp4') == (6.0, True)
 

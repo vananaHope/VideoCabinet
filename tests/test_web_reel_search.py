@@ -419,8 +419,19 @@ def test_scene_results_follow_text_results_play_early_and_update_while_indexing(
     lines = [state(change)['scenes']['line'] for change in changes]
     assert len(lines) == 3 and '10%' in lines[0] and '20%' in lines[1] and '모델을 받지 못했습니다.' in lines[2]
 
+    # 첫 색인이 생긴 직후: 주기 확인보다 먼저 새로 찾아도, 주기 확인이 먼저 와도 장면 결과가 나온다.
     indexed['value'] = 0
     page.activated()
+    page.bridge.find(video.title + ' ')
+    data = snapshot(page)
+    assert not [r for r in data['results'] if r['group'] == 'scene'] and data['scenes']['indexed'] == 0
+    indexed['value'] = 1
+    page.bridge.find(video.title)
+    data = snapshot(page)
+    assert [r['start'] for r in data['results'] if r['group'] == 'scene'] == [30.0, 90.0]
+    assert data['scenes']['indexed'] == 1
+
+    indexed['value'] = 0
     page.bridge.find(video.title + ' ')
     data = snapshot(page)
     assert not [r for r in data['results'] if r['group'] == 'scene'] and data['scenes']['indexed'] == 0

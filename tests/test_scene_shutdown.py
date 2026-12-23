@@ -11,12 +11,13 @@ import pytest
 
 from my_video_manager.core import AppCore
 from my_video_manager.database import ThreadConnections
-from my_video_manager.scene_index import SceneIndex, SceneSource, SceneStore, SceneVideo
+from my_video_manager.scene_index import SCENE_SHUTDOWN_WAIT_SECONDS, SceneIndex, SceneSource, SceneStore, SceneVideo
 from test_library import NOW, Media
 from test_scene_index import FakeEncoder, FakeMedia, wait_until
 
-SHUTDOWN_BOUND_SECONDS = 10
-LOCKED_DATABASE_BOUND_SECONDS = 3
+# 종료에 주는 짧은 기한과, 느린 PC에서 스레드가 늦게 깨어나는 만큼 더 봐주는 시간.
+SHORT_DEADLINE_SECONDS = 0.3
+SLACK_SECONDS = 2.5
 
 
 class Hang:
@@ -28,12 +29,19 @@ class Hang:
         self.release.wait(60)
 
 
-def shutdown_within_bound(index):
-    closing = Thread(target=index.shutdown, daemon=True)
-    started = time.monotonic()
-    closing.start()
-    closing.join(SHUTDOWN_BOUND_SECONDS)
-    return not closing.is_alive(), time.monotonic() - started
+def calls_end_within(seconds, *calls):
+    def run():
+        for call in calls:
+            call()
+
+    thread = Thread(target=run, daemon=True)
+    thread.start()
+    thread.join(seconds)
+    return not thread.is_alive()
+
+
+def shutdown_keeps_the_deadline(index):
+    return calls_end_within(SHORT_DEADLINE_SECONDS + SLACK_SECONDS, lambda: index.shutdown(SHORT_DEADLINE_SECONDS))
 
 
 def only_earlier_scene_workers_left(earlier):
@@ -82,8 +90,8 @@ def test_shutdown_ends_within_the_deadline_while_the_worker_is_stuck_and_the_lat
     index.request([1])
     try:
         assert hang.entered.wait(5)
-        ended, seconds = shutdown_within_bound(index)
-        assert ended, f'{stage}: 종료가 {SHUTDOWN_BOUND_SECONDS}초 안에 끝나지 않았다'
+        assert shutdown_keeps_the_deadline(index), (
+            f'{stage}: 기한 {SHORT_DEADLINE_SECONDS}초를 준 종료가 {SHORT_DEADLINE_SECONDS + SLACK_SECONDS}초 안에 끝나지 않았다')
 
         database, moved = tmp_path / 'scene_index.sqlite', tmp_path / 'moved.sqlite'
         if database.exists():
@@ -157,17 +165,6 @@ def test_search_waiting_for_the_model_files_when_the_core_closes_does_not_create
     assert not database.exists()
 
 
-def calls_end_within(seconds, *calls):
-    def run():
-        for call in calls:
-            call()
-
-    thread = Thread(target=run, daemon=True)
-    thread.start()
-    thread.join(seconds)
-    return not thread.is_alive()
-
-
 def test_status_request_stop_and_shutdown_do_not_wait_for_a_scene_database_someone_else_has_locked(tmp_path, monkeypatch):
     earlier = set(threads())
     database = tmp_path / 'scene_index.sqlite'
@@ -181,12 +178,12 @@ def test_status_request_stop_and_shutdown_do_not_wait_for_a_scene_database_someo
     index.search('1')
     try:
         assert opening.wait(5)
-        ended = calls_end_within(LOCKED_DATABASE_BOUND_SECONDS, index.status, lambda: index.request([1]), index.stop,
-                                 lambda: index.shutdown(0.2))
+        ended = calls_end_within(SHORT_DEADLINE_SECONDS + SLACK_SECONDS, index.status, lambda: index.request([1]),
+                                 index.stop, lambda: index.shutdown(SHORT_DEADLINE_SECONDS))
     finally:
         other.rollback()
         other.close()
-    assert ended, f'잠긴 장면 DB를 여는 동안 상태·요청·멈춤·종료가 {LOCKED_DATABASE_BOUND_SECONDS}초 안에 돌아오지 않았다'
+    assert ended, '잠긴 장면 DB를 여는 동안 상태·요청·멈춤과 기한을 준 종료가 제때 돌아오지 않았다'
     assert only_earlier_scene_workers_left(earlier)
     with pytest.raises(RuntimeError, match='닫'):
         index.store()
@@ -209,11 +206,11 @@ def test_shutdown_does_not_wait_for_a_write_another_connection_blocks_and_the_la
     index.request([1])
     try:
         assert writing.wait(5)
-        ended = calls_end_within(LOCKED_DATABASE_BOUND_SECONDS, lambda: index.shutdown(0.2))
+        ended = shutdown_keeps_the_deadline(index)
     finally:
         other.rollback()
         other.close()
-    assert ended, f'다른 연결이 막은 쓰기를 종료가 {LOCKED_DATABASE_BOUND_SECONDS}초 넘게 기다렸다'
+    assert ended, '다른 연결이 막은 쓰기를 종료가 기한을 넘겨 기다렸다'
     assert only_earlier_scene_workers_left(earlier)
     os.replace(database, tmp_path / 'moved.sqlite')
     store = SceneStore(tmp_path / 'moved.sqlite')
@@ -314,6 +311,6 @@ def test_process_exits_within_the_deadline_while_the_scene_worker_is_stuck(tmp_p
         pytest.fail(f'프로세스가 40초 안에 끝나지 않았다: {error.stdout!r} {error.stderr!r}')
     assert done.returncode == 0, done.stderr
     result = json.loads(done.stdout.strip().splitlines()[-1])
-    assert result['shutdown'] < SHUTDOWN_BOUND_SECONDS and result['stuck'] == ['scene-index']
+    assert result['shutdown'] < SCENE_SHUTDOWN_WAIT_SECONDS + SLACK_SECONDS and result['stuck'] == ['scene-index']
     assert time.monotonic() - started < 40
     assert not (tmp_path / 'data' / 'scene_index.sqlite').exists() and not (tmp_path / 'data' / 'library.sqlite3').exists()
