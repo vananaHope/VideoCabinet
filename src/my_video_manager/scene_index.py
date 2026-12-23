@@ -72,12 +72,17 @@ class SceneEncoder(Protocol):
 
 @dataclass(frozen=True)
 class SceneSource:
-    """색인할 영상. source(video_id)가 지금 위치의 파일 내용이 이 지문과 같은지 확인하고 만든다."""
+    """색인할 영상. source(video_id)가 지금 위치의 파일 내용이 이 지문과 같은지 확인하고 만든다.
+
+    check는 그 뒤로 파일이 바뀌었거나 영상이 제외됐으면 예외를 낸다. 장면 묶음을 저장하기 전마다 부른다.
+    check_content는 내용 지문까지 다시 읽어 확인한다. 끝까지 색인했다고 적기 전에 부른다.
+    """
     path: Path
     fingerprint: str
     duration: float
     title: str
     check: Callable[[], None] = lambda: None
+    check_content: Callable[[], None] = lambda: None
 
 
 class SceneSourceError(RuntimeError):
@@ -460,6 +465,16 @@ class SceneStore:
         self._invalidate(fingerprint)
         return True
 
+    def discard_from(self, fingerprint: str, seconds: float) -> bool:
+        """seconds부터의 장면을 지우고 거기까지만 색인한 것으로 되돌린다. 지운 장면이 있으면 True."""
+        with self._db() as db:
+            deleted = db.execute('DELETE FROM scene_vectors WHERE fingerprint = ? AND seconds >= ?',
+                                 (fingerprint, seconds)).rowcount
+            db.execute('UPDATE scene_videos SET sampled_until = ?, done = 0 WHERE fingerprint = ?', (seconds, fingerprint))
+        if deleted:
+            self._invalidate(fingerprint)
+        return bool(deleted)
+
     def indexed(self) -> set[str]:
         """장면이 하나라도 있는 영상 지문. 색인 도중인 영상도 들어간다."""
         with self._db() as db:
@@ -810,6 +825,8 @@ class SceneIndex:
         start, done = store.progress(source.fingerprint)
         if done:
             return
+        # 여기까지의 장면은 내용 지문을 확인한 파일에서 읽은 것이다. source()가 다시 확인할 때마다 옮긴다.
+        confirmed_until = start
         source_needs_recheck = False
         while not run.cancellation.is_set():
             if self._playing():
@@ -824,18 +841,31 @@ class SceneIndex:
                 start, done = store.progress(source.fingerprint)
                 if done:
                     return
+                confirmed_until = start
                 source_needs_recheck = False
             expected = max(1, int(source.duration // SCENE_SAMPLE_SECONDS) + 1) if source.duration > 0 else 0
             self._set(phase='indexing', title=source.title, message='',
                       fraction=min(1.0, start / SCENE_SAMPLE_SECONDS / expected) if expected else 0.0)
             reading = Event()
-            interrupted = self._read(run, reading, source, start, store, expected)
+            def confirm_unchanged(check: Callable[[], None]) -> None:
+                try:
+                    self._library_call(check)
+                except SceneStoreClosed:
+                    raise
+                except Exception:
+                    # 파일이 언제 바뀌었는지 모르므로 내용 지문을 마지막으로 확인한 뒤에 저장한 장면은 모두 버린다.
+                    if store.discard_from(source.fingerprint, confirmed_until):
+                        self._version += 1
+                    raise
+
+            interrupted = self._read(run, reading, source, start, store, expected, confirm_unchanged)
             if interrupted is None:
                 return  # 멈춤
             if interrupted is False:
                 if run.cancellation.is_set():
                     return
-                self._library_call(source.check)
+                confirm_unchanged(source.check)
+                confirm_unchanged(source.check_content)
                 if not store.finish(source.fingerprint, max(start, source.duration)):
                     raise SceneSourceError('장면을 한 장도 읽지 못했습니다. 영상을 재생할 수 있는지 확인하세요.')
                 self._version += 1
@@ -843,7 +873,7 @@ class SceneIndex:
             source_needs_recheck = True
 
     def _read(self, run: _Run, reading: Event, source: SceneSource, start: float, store: SceneStore,
-              expected: int) -> float | bool | None:
+              expected: int, confirm_unchanged: Callable[[Callable[[], None]], None]) -> float | bool | None:
         """끝까지 읽으면 False, 재생이 시작되어 끊으면 이어 읽을 시각, 멈추면 None."""
         import numpy as np
 
@@ -878,7 +908,7 @@ class SceneIndex:
             nonlocal sampled
             if not times or run.cancellation.is_set():
                 return
-            self._library_call(source.check)
+            confirm_unchanged(source.check)
             sampled = times[-1] + SCENE_SAMPLE_SECONDS
             store.append(source.fingerprint, times, np.stack(vectors), sampled)
             self._version += 1

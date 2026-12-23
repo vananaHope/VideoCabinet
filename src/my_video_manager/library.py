@@ -148,6 +148,14 @@ def _signature(path: Path) -> tuple[int, int]:
     return info.st_size, info.st_mtime_ns
 
 
+def _identity(path: Path) -> tuple[int, int, int, int]:
+    """크기·수정 시각에 파일 식별자를 더한 값. 같은 경로에 크기·수정 시각이 같은 다른 파일을 놓아도 달라진다."""
+    info = path.stat()
+    if not stat.S_ISREG(info.st_mode):
+        raise FileNotFoundError(f"파일이 아닙니다: {path}")
+    return info.st_size, info.st_mtime_ns, info.st_dev, info.st_ino
+
+
 LIBRARY_DB_VERSION = 18
 
 
@@ -575,11 +583,12 @@ class Library:
             self._forget_location(location.path)
         raise ValueError("파일 없음: 영상의 위치가 없습니다. 다시 검사하거나 파일을 다시 연결해 주세요.")
 
-    def verified_location(self, video_id: int) -> tuple[Path, Callable[[], None]]:
+    def verified_location(self, video_id: int) -> tuple[Path, Callable[..., None]]:
         """내용이 지금도 이 영상의 지문과 같은 위치를 찾아 (경로, 다시 확인하는 함수)를 돌려준다.
 
         영상이 없거나 제외됐거나, 파일이 없거나 내용이 바뀌었으면 ValueError를 낸다. 다시 확인하는 함수는 그 뒤로
-        영상이 제외됐거나 파일이 바뀌었으면(크기·수정 시각) ValueError를 낸다.
+        영상이 제외됐거나 파일이 바뀌었으면(크기·수정 시각·파일 식별자) ValueError를 낸다. content=True로 부르면
+        내용 지문도 다시 읽어, 제자리에서 크기·수정 시각을 그대로 두고 내용만 바꾼 것도 잡는다.
         둘 다 DB를 먼저 읽고 파일을 나중에 본다. 네트워크 드라이브에서 파일 확인이 오래 막혔다 돌아와도 그 뒤에 DB를 쓰지 않는다.
         """
         changed = "파일 내용이 바뀌었습니다. 라이브러리를 다시 검사한 뒤 색인하세요."
@@ -592,13 +601,15 @@ class Library:
         if video[1]:
             raise ValueError("제외된 영상입니다. 제외 목록에서 되돌려 주세요.")
 
-        def check_unchanged(path, signature):
+        def check_unchanged(path, identity, content):
             with self._connect() as db:
                 current = db.execute("SELECT excluded FROM videos WHERE id=?", (video_id,)).fetchone()
             if current is None or current[0]:
                 raise ValueError("색인하는 동안 제외된 영상입니다. 제외 목록에서 되돌린 뒤 다시 색인하세요.")
             try:
-                same = _signature(path) == signature
+                same = _identity(path) == identity
+                if same and content:
+                    same = _fingerprint(path) == video[0] and _identity(path) == identity
             except OSError:
                 same = False
             if not same:
@@ -607,12 +618,12 @@ class Library:
         other_content = False
         for path in paths:
             try:
-                signature = _signature(path)
-                same = _fingerprint(path) == video[0] and _signature(path) == signature
+                identity = _identity(path)
+                same = _fingerprint(path) == video[0] and _identity(path) == identity
             except OSError:
                 continue
             if same:
-                return path, lambda: check_unchanged(path, signature)
+                return path, lambda content=False: check_unchanged(path, identity, content)
             other_content = True
         raise ValueError(changed if other_content else
                          "파일 없음: 영상의 위치가 없습니다. 다시 검사하거나 파일을 다시 연결해 주세요.")

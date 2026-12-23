@@ -367,13 +367,14 @@ def test_file_replaced_right_before_the_end_is_not_marked_done(tmp_path):
         media.scene_frames = replaced_at_the_end
         core.request_scene_index([video.id])
         assert settled(core)
-        assert '바뀌' in core.scene_index_status().failures[0].message
+        assert '바뀌' in core.scene_index_status().failures[0].message and core.scene_indexed_video_count() == 0
         media.scene_frames = frames
         media.seen.clear()
         path.write_bytes(b'a.mkv')
         core.request_scene_index([video.id])
         assert settled(core)
-        assert core.scene_index_status().failures == () and media.seen == []
+        assert core.scene_index_status().failures == () and len(media.seen) == 16
+        assert core.scene_indexed_video_count() == 1
     finally:
         core.close()
 
