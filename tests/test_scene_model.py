@@ -1,6 +1,8 @@
 from functools import partial
 import json
 from pathlib import Path
+import shutil
+import sys
 from threading import Event
 
 import numpy as np
@@ -9,7 +11,7 @@ import pytest
 from my_video_manager import scene_index
 from my_video_manager.cuda_runtime import PreparationError
 from my_video_manager.scene_index import (
-    SCENE_FRAME_SIZE, OnnxSceneEncoder, SceneIndex, SceneSource, SceneVideo, model_ready, prepare_model,
+    SCENE_FRAME_SIZE, OnnxSceneEncoder, SceneIndex, SceneMatch, SceneSource, SceneVideo, model_ready, prepare_model,
 )
 from scene_models import image_model
 from test_scene_index import FakeAdapter, FakeEncoder, FakeMedia, assets_for, finished, make_index, wait_until
@@ -156,6 +158,65 @@ def test_search_that_found_the_text_model_damaged_says_the_model_is_not_ready(tm
     assert '손상' in state.error and not index.model_ready
     assert state.model_ready is False
     index.shutdown()
+
+
+@pytest.fixture
+def check_script(monkeypatch):
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1] / 'scripts'))
+    import check_scene_model
+    return check_scene_model
+
+
+class NoNetwork(FakeAdapter):
+    def __init__(self):
+        super().__init__({})
+
+    def download(self, asset, target, cancellation, progress):
+        raise PreparationError('network', asset.name)
+
+
+def someone_elses_partial_folder(parent):
+    neighbour = parent / 'test.partial' / 'unrelated.txt'
+    neighbour.parent.mkdir(parents=True)
+    neighbour.write_text('남의 파일', encoding='utf-8')
+    return neighbour
+
+
+@pytest.mark.skipif(shutil.which('ffmpeg') is None, reason='ffmpeg 없음')
+def test_check_script_that_cannot_download_leaves_the_neighbouring_partial_folder_alone(
+        tmp_path, monkeypatch, capsys, check_script):
+    neighbour = someone_elses_partial_folder(tmp_path / 'models')
+    monkeypatch.setattr(scene_index, 'RuntimeDownloadAdapter', NoNetwork)
+    monkeypatch.setattr(sys, 'argv', ['check_scene_model.py', '--model-directory', str(tmp_path / 'models' / 'test')])
+    assert check_script.main() == 1
+    assert neighbour.read_text(encoding='utf-8') == '남의 파일'
+    assert [path.name for path in (tmp_path / 'models').iterdir()] == ['test.partial']
+    result = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
+    assert not result['ok'] and any('인터넷' in problem for problem in result['problems'])
+
+
+def test_check_script_downloads_inside_a_folder_of_its_own_and_moves_only_the_finished_model(tmp_path, check_script):
+    payloads = {'visual.onnx': b'v' * 30, 'textual.onnx': b't' * 10}
+    assets = assets_for(payloads)
+    neighbour = someone_elses_partial_folder(tmp_path)
+    target = tmp_path / 'test'
+    target.mkdir()
+    check_script.download_model(target, Event(), lambda fraction: None,
+                                prepare=partial(prepare_model, assets=assets, adapter=FakeAdapter(payloads)))
+    assert model_ready(target, assets) and neighbour.read_text(encoding='utf-8') == '남의 파일'
+    assert sorted(path.name for path in tmp_path.iterdir()) == ['test', 'test.partial']
+
+
+def test_check_script_fails_a_query_whose_search_result_is_empty_or_starts_outside_the_expected_span(check_script):
+    query = check_script.Query('en', 'a solid red screen', 'colors.mp4', 0.0, 18.0)
+
+    def match(title, seconds):
+        return SceneMatch(1, seconds, 0.2, title)
+
+    assert check_script.search_problem(query, ())
+    assert check_script.search_problem(query, (match('colors.mp4', 20.0), match('colors.mp4', 4.0)))
+    assert check_script.search_problem(query, (match('pattern.mp4', 4.0),))
+    assert check_script.search_problem(query, (match('colors.mp4', 4.0), match('pattern.mp4', 30.0))) is None
 
 
 def test_intact_model_that_cannot_be_loaded_is_not_downloaded_again(tmp_path):
