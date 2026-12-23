@@ -85,8 +85,6 @@
 
 화면 구성: Python + PySide6 창 안의 웹 UI(React·shadcn), 재생은 libmpv입니다.
 
-<sub>스크린샷은 `scripts/readme_screenshots.py`가 만든 데모 라이브러리로 찍었습니다. 영상·제목·대사는 모두 지어낸 것입니다.</sub>
-
 ## 설치해서 쓰기
 
 1. [Releases](https://github.com/vananaHope/VideoCabinet/releases/latest)에서 `VideoCabinet-Setup-<버전>.exe`를 받아 실행합니다. 관리자 권한은 필요 없습니다.
