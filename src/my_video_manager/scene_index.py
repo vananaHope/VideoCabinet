@@ -1028,8 +1028,8 @@ class SceneIndex:
             logger.warning('앱을 끌 때까지 장면을 CPU로 색인합니다: %s', error)
         # except를 벗어난 뒤에 연다. 안에서 열면 예외가 붙잡은 GPU 세션이 CPU 모델과 함께 메모리에 남는다.
         self._gpu_failed = True
-        device, gpu_failed = self._prepare_images('auto')
-        self._set(device=device, gpu_failed=gpu_failed)
+        self._set(device='cpu', gpu_failed=True)
+        self.encoder().prepare_images('cpu')
         return self.encoder().encode_images(pixels)
 
     def _read(self, run: _Run, source: SceneSource, start: float, store: SceneStore,
