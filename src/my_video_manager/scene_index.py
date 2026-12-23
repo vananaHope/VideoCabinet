@@ -354,17 +354,17 @@ def _again_while_locked(attempt, rest: Callable[[], None] = lambda: None):
 
 class _CloseDeadline:
     def __init__(self):
-        self._at: float | None = None
+        self._monotonic_time: float | None = None
         self._moved = Condition()
 
-    def bring_forward_to(self, at: float) -> None:
+    def bring_forward_to(self, monotonic_time: float) -> None:
         with self._moved:
-            if self._at is None or at < self._at:
-                self._at = at
+            if self._monotonic_time is None or monotonic_time < self._monotonic_time:
+                self._monotonic_time = monotonic_time
             self._moved.notify_all()
 
     def remaining(self) -> float:
-        return inf if self._at is None else self._at - time.monotonic()
+        return inf if self._monotonic_time is None else self._monotonic_time - time.monotonic()
 
     def refuse_after(self) -> None:
         if self.remaining() <= 0:
