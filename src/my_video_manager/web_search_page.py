@@ -135,8 +135,8 @@ class WebSearchPage(WebPageController):
         answered = self.scene.query == self.query
         scene = self.scene if answered else replace(self.scene, results=(), truncated=False, error='')
         error = self.scene_request_error or self.scene_read_error or scene.error
-        preparing = (self.listing() and not answered and not error
-                     and (scene.model_ready is None or scene.indexed > 0))
+        known_to_have_no_scenes = scene.model_ready is not None and scene.indexed == 0
+        preparing = self.listing() and not answered and not error and not known_to_have_no_scenes
         return scene_status_data(self.scene_status, scene, preparing=preparing, error=error)
 
     def compose(self, kept=None):

@@ -101,7 +101,7 @@ TypeScript 배열, 고정 길이 tuple을 TypeScript tuple로 확장합니다. �
 
 프레임은 ffmpeg로 2초마다 224×224(늘이기, bicubic)로 읽고 스레드 2개·낮은 우선순위로 인코딩합니다.
 이미지 모델의 입력은 고정 배치 1(`[1, 3, 224, 224]`)이라 한 장씩 추론하고, 출력이 한 장에 벡터 하나가 아니면
-저장하지 않고 실패로 둡니다. DB 저장만 `SCENE_BATCH`(16)장씩 묶습니다. 간격보다 짧아 한 장도 나오지 않는 영상은
+저장하지 않고 실패로 둡니다. DB 저장만 `SCENE_SAVE_BATCH`(16)장씩 묶습니다. 간격보다 짧아 한 장도 나오지 않는 영상은
 첫 프레임 한 장을 0초 장면으로 씁니다. 그것도 없으면 그 영상은 실패이며, 장면이 없는 영상은 끝난 것으로 적지 않습니다.
 재생 중에는 쉬었다가 `sampled_until`부터 이어 갑니다.
 
@@ -116,14 +116,14 @@ TypeScript 배열, 고정 길이 tuple을 TypeScript tuple로 확장합니다. �
 
 장면 찾기는 `SceneIndex.search(query)`가 뒤 작업자(`scene-search`)에 맡기고 `search_state()`로 읽습니다. 가장 새 검색어만
 찾고, 더 새 요청이 온 검색어의 결과는 버립니다. 검색어 벡터와 영상별로 고른 장면을 기억해 장면이 바뀐 영상만 다시 읽으며,
-읽은 벡터는 `SCENE_CACHE_BYTES`(256 MB) 안에서 가장 오래 안 쓴 것부터 내립니다. 결과는 영상당 최대 3개(20초 간격),
+읽은 벡터는 `SCENE_VECTOR_CACHE_LIMIT_BYTES`(256 MB) 안에서 가장 오래 안 쓴 것부터 내립니다. 결과는 영상당 최대 3개(20초 간격),
 모두 합쳐 `SCENE_RESULT_LIMIT`(30)개이고 넘치면 `truncated`입니다. 검색 화면(`web_search_page`)은
 `AppCore.request_scene_search`와 `scene_search_state`·`scene_index_status`만 부르며 화면 스레드에서 장면 DB·모델 파일·
 검색어 모델을 건드리지 않습니다. 이 호출이 실패해도 그 까닭을 장면 줄에 적고 글자 결과는 그대로 보냅니다.
 payload의 `resultsToken`은 결과 목록(결과 키의 차례)이 바뀔 때만 오르고, `select`·`play`는 순번과 함께 토큰과
 결과 키(영상·출처·시각)를 받아 다르면 거부합니다.
 
-종료(`SceneIndex.shutdown`, 기한 `SCENE_SHUTDOWN_SECONDS`)는 멈춤 신호를 듣지 않는 단계(파일 확인, 모델 로드, 추론)에
+종료(`SceneIndex.shutdown`, 기한 `SCENE_SHUTDOWN_WAIT_SECONDS`)는 멈춤 신호를 듣지 않는 단계(파일 확인, 모델 로드, 추론)에
 걸린 작업자를 기한까지만 기다린 뒤 저장소를 닫습니다. 작업자는 모두 daemon 스레드이고, 닫힌 저장소는 다시 열리지 않아
 늦게 깨어난 작업자의 읽기·쓰기는 `SceneStoreClosed`로 끝납니다.
 

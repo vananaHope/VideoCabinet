@@ -153,6 +153,22 @@ def test_late_scene_answer_of_an_older_query_is_not_shown_under_the_new_query(wi
     assert main_thread() not in encoder.threads
 
 
+def test_search_does_not_announce_a_scene_wait_when_no_video_is_indexed(window_factory, core, media, tmp_path):
+    add(core, media, tmp_path, '바다.mkv', [1, 5])
+    core.prepare_search()
+    window = window_factory()
+    window.show_search()
+    page = search_page(window)
+    wait_for(lambda: snapshot(page)['scenes']['indexed'] == 0 and core.scene_search_state().model_ready is True
+             and not core.scene_search_state().searching)
+    page.poll_scenes()
+    changes = published(page)
+    page.bridge.find('바다')
+    assert wait_until(lambda: core.scene_search_state().query == '바다' and not core.scene_search_state().searching)
+    page.poll_scenes()
+    assert changes and all(change['results'] and not change['scenes']['preparing'] for change in changes)
+
+
 def test_broken_scene_database_does_not_break_find_snapshot_or_poll(window_factory, core, media, tmp_path):
     add(core, media, tmp_path, '바다.mkv', [1, 5])
     core.prepare_search()
@@ -400,9 +416,9 @@ window.deleteLater()
 app.sendPostedEvents(None, QEvent.Type.DeferredDelete)
 started = time.monotonic()
 core.close()
-waiting = sorted(thread.name for thread in threading.enumerate()
-                 if thread is not threading.main_thread() and thread.is_alive() and not thread.daemon)
-print(json.dumps({'close': time.monotonic() - started, 'waiting': waiting}), flush=True)
+exit_waits_for = sorted(thread.name for thread in threading.enumerate()
+                        if thread is not threading.main_thread() and thread.is_alive() and not thread.daemon)
+print(json.dumps({'close': time.monotonic() - started, 'exit_waits_for': exit_waits_for}), flush=True)
 '''
 
 
@@ -417,5 +433,5 @@ def test_process_exits_while_the_search_page_waits_for_a_text_model_that_never_o
         pytest.fail(f'프로세스가 90초 안에 끝나지 않았다: {error.stdout!r} {str(error.stderr)[-2000:]!r}')
     assert done.returncode == 0, done.stderr[-4000:]
     result = json.loads(done.stdout.strip().splitlines()[-1])
-    assert result['waiting'] == [] and result['close'] < 10
+    assert result['exit_waits_for'] == [] and result['close'] < 10
     assert time.monotonic() - started < 90

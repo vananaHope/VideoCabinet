@@ -2,7 +2,8 @@
 
     python scripts/check_scene_model.py --model-directory <폴더>
 
-모델 폴더에 받아 둔 모델이 없으면 내려받아 해시를 확인하고, 있으면 그대로 쓴다. 이 폴더는 지우지 않는다.
+모델 폴더에 받아 둔 모델이 있으면 그대로 쓰고, 폴더가 없거나 비어 있으면 내려받아 해시를 확인한다.
+받아 둔 모델이 아닌 다른 것이 든 폴더는 쓰지 않고 실패한다(내려받기가 폴더를 통째로 바꾸기 때문이다). 이 폴더는 지우지 않는다.
 영상과 장면 DB는 임시 폴더에 만들고 끝나면 지운다. 결과는 표준 출력에 JSON 한 줄로 내고, 통과하면 0으로 끝난다.
 SCENE_MIN_SCORE는 바꾸지 않는다. 실제 점수가 그 값 위인지 아래인지만 적는다.
 """
@@ -15,20 +16,34 @@ import sys
 import tempfile
 import time
 from pathlib import Path
+from typing import NamedTuple
 
 from my_video_manager.adapters import FFmpegMediaReader
-from my_video_manager.scene_index import (SCENE_BATCH, SCENE_MIN_SCORE, SCENE_SAMPLE_SECONDS, OnnxSceneEncoder, SceneIndex,
+from my_video_manager.scene_index import (SCENE_SAVE_BATCH, SCENE_MIN_SCORE, SCENE_SAMPLE_SECONDS, OnnxSceneEncoder, SceneIndex,
                                           SceneSource, SceneVideo, model_ready, prepare_model)
 
+class SyntheticVideo(NamedTuple):
+    name: str
+    lavfi_inputs: tuple[str, ...]
+
+
+class Query(NamedTuple):
+    language: str
+    text: str
+    best_video: str
+    best_from_seconds: float
+    best_to_seconds: float
+
+
 VIDEOS = (
-    ('colors.mp4', ('color=c=red:s=320x240:r=5:d=20', 'color=c=blue:s=320x240:r=5:d=20')),
-    ('pattern.mp4', ('testsrc2=size=320x240:rate=5:duration=36',)),
+    SyntheticVideo('colors.mp4', ('color=c=red:s=320x240:r=5:d=20', 'color=c=blue:s=320x240:r=5:d=20')),
+    SyntheticVideo('pattern.mp4', ('testsrc2=size=320x240:rate=5:duration=36',)),
 )
 QUERIES = (
-    ('ko', '빨간색 화면', 'colors.mp4', (0.0, 18.0)),
-    ('en', 'a solid red screen', 'colors.mp4', (0.0, 18.0)),
-    ('ko', '파란색 화면', 'colors.mp4', (20.0, 38.0)),
-    ('en', 'a solid blue screen', 'colors.mp4', (20.0, 38.0)),
+    Query('ko', '빨간색 화면', 'colors.mp4', 0.0, 18.0),
+    Query('en', 'a solid red screen', 'colors.mp4', 0.0, 18.0),
+    Query('ko', '파란색 화면', 'colors.mp4', 20.0, 38.0),
+    Query('en', 'a solid blue screen', 'colors.mp4', 20.0, 38.0),
 )
 INDEX_TIMEOUT = 1800
 SEARCH_TIMEOUT = 300
@@ -100,13 +115,13 @@ def check(model_directory, data):
             if vectors is not None:
                 stored[source.title] = vectors
                 result['vector_dimension'] = int(vectors[1].shape[1])
-            if scenes != expected or scenes <= SCENE_BATCH:
-                problems.append(f'{source.title}: 저장된 장면 {scenes}개 (기대 {expected}개, 한 묶음 {SCENE_BATCH}개보다 많아야 함)')
+            if scenes != expected or scenes <= SCENE_SAVE_BATCH:
+                problems.append(f'{source.title}: 저장된 장면 {scenes}개 (기대 {expected}개, 한 묶음 {SCENE_SAVE_BATCH}개보다 많아야 함)')
             result['videos'].append({'name': source.title, 'duration': round(source.duration, 2), 'scenes': scenes,
                                      'expected_scenes': expected})
 
         result['queries'] = []
-        for language, query, wanted, (first, last) in QUERIES:
+        for language, query, wanted, first, last in QUERIES:
             asked = time.perf_counter()
             index.search(query)
             if not wait(lambda: index.search_state().query == query and not index.search_state().searching, SEARCH_TIMEOUT):
@@ -143,9 +158,15 @@ def main():
     args = parser.parse_args()
     logging.basicConfig(level=logging.WARNING, stream=sys.stderr)
     sys.stdout.reconfigure(encoding='utf-8')
+    model_directory = args.model_directory.resolve()
+    if model_directory.exists() and not model_ready(model_directory) and any(model_directory.iterdir()):
+        print(json.dumps({'ok': False, 'model_directory': str(model_directory), 'problems': [
+            '모델 폴더에 받아 둔 모델이 아닌 다른 것이 있습니다. 내려받기가 폴더를 통째로 바꾸므로 쓰지 않습니다. '
+            '비어 있거나 없는 폴더를 주세요.']}, ensure_ascii=False))
+        return 1
     data = Path(tempfile.mkdtemp(prefix='mvm-scene-check-'))
     try:
-        result = check(args.model_directory.resolve(), data)
+        result = check(model_directory, data)
     finally:
         shutil.rmtree(data, ignore_errors=True)
     result['data_directory_removed'] = not data.exists()

@@ -113,7 +113,7 @@ def test_search_again_after_new_scenes_reads_only_the_changed_video(tmp_path):
     index, media, library_threads = indexed_library(tmp_path, [[1, 5], [5, 2], [3, 3]], encoder=encoder, request=[1, 3])
     index.search('5')
     assert searched(index, '5')
-    assert (index.search_state().scanned, index.search_state().indexed) == (2, 2)
+    assert (index.search_state().rescored_videos, index.search_state().indexed) == (2, 2)
     index.search('5')
     assert not index.search_state().searching
 
@@ -122,10 +122,10 @@ def test_search_again_after_new_scenes_reads_only_the_changed_video(tmp_path):
     index.search('5')
     assert wait_until(lambda: index.search_state().indexed == 3 and not index.search_state().searching)
     state = index.search_state()
-    assert state.scanned == 1 and [(m.video_id, m.seconds) for m in state.matches] == [(1, 2.0), (2, 0.0)]
+    assert state.rescored_videos == 1 and [(m.video_id, m.seconds) for m in state.matches] == [(1, 2.0), (2, 0.0)]
     assert encoder.texts.count('5') == 1
     index.search('3')
-    assert searched(index, '3') and index.search_state().scanned == 3
+    assert searched(index, '3') and index.search_state().rescored_videos == 3
     index.shutdown()
 
 
@@ -204,7 +204,7 @@ def test_vector_cache_is_bounded_and_evicts_the_least_recently_used(tmp_path):
 
 
 def test_shutdown_does_not_wait_forever_for_a_search_stuck_in_the_text_model(tmp_path):
-    from test_scene_shutdown import workers_ended
+    from test_scene_shutdown import only_earlier_scene_workers_left
 
     encoder, earlier = RecordingEncoder(), set(threads())
     index, media, library_threads = indexed_library(tmp_path, [[1, 5]], encoder=encoder)
@@ -221,7 +221,7 @@ def test_shutdown_does_not_wait_forever_for_a_search_stuck_in_the_text_model(tmp
         calls = len(library_threads), len(encoder.texts)
     finally:
         encoder.release['5'].set()
-    assert workers_ended(earlier)
+    assert only_earlier_scene_workers_left(earlier)
     assert not database.exists() and calls == (len(library_threads), len(encoder.texts))
     assert index.search_state().query == ''
     index.search('1')

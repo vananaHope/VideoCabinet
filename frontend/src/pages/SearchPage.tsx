@@ -64,8 +64,8 @@ export default function SearchPage() {
           // 같은 검색어를 다시 찾은 결과는 코어가 고르던 결과를 지켜 보내므로 보던 자리를 그대로 둔다.
           if (awaiting.current) document.getElementById("search-results")?.scrollTo(0, 0)
           setData(next); setPending(false); setSearching(false)
-          const waiting = next.state === "preparing" || (next.scenes.preparing && !next.results.length)
-          if (focusAfterSearch.current && !waiting) {
+          const mayStillGetResults = next.state === "preparing" || (next.scenes.preparing && !next.results.length)
+          if (focusAfterSearch.current && !mayStillGetResults) {
             focusAfterSearch.current = false
             if (next.results.length && document.activeElement?.id === "search-query") focusList("search-results")
           }
@@ -106,18 +106,18 @@ export default function SearchPage() {
   }
   const results = useMemo(() => data?.results ?? [], [data?.results])
   const selectedIndex = data?.selectedIndex
-  const token = data?.resultsToken ?? 0
+  const resultsToken = data?.resultsToken ?? 0
   const select = useCallback((index: number) => {
     const result = results[index]
     if (!result) return
     setData(previous => previous && { ...previous, selectedIndex: index })
-    if (bridge) request(reply => bridge.select(index, token, result.key, reply)).catch(showError)
+    if (bridge) request(reply => bridge.select(index, resultsToken, result.key, reply)).catch(showError)
     document.getElementById(`search-result-${index}`)?.scrollIntoView({ block: "nearest" })
-  }, [bridge, results, token, showError])
+  }, [bridge, results, resultsToken, showError])
   const play = useCallback((index: number) => {
     const result = results[index]
-    if (bridge && result) { setError(""); request(reply => bridge.play(index, token, result.key, reply)).catch(showError) }
-  }, [bridge, results, token, showError])
+    if (bridge && result) { setError(""); request(reply => bridge.play(index, resultsToken, result.key, reply)).catch(showError) }
+  }, [bridge, results, resultsToken, showError])
   const stopScenes = useCallback(() => {
     if (bridge) request(reply => bridge.stopScenes(reply)).catch(showError)
   }, [bridge, showError])

@@ -3,8 +3,8 @@ from typing import TypedDict
 
 from .web_contract_types import GenerationData
 
-from .scene_index import SCENE_RESULT_LIMIT
-from .search import SOURCE_LABELS
+from .scene_index import SCENE_RESULT_LIMIT, SceneIndexStatus
+from .search import SOURCE_LABELS, SceneSearch
 from .search_matching import match_spans
 from .web_external_subtitle_data import language_label
 
@@ -73,7 +73,7 @@ def result_data(result, query) -> SearchResultData:
                 start=result.start, missing=result.missing)
 
 
-def scene_status_data(status, scene, *, preparing: bool, error: str) -> SceneStatusData:
+def scene_status_data(status: SceneIndexStatus, scene: SceneSearch, *, preparing: bool, error: str) -> SceneStatusData:
     """검색 화면 아래의 장면 색인 한 줄. 진행 중이면 멈추기 단추를 함께 보인다."""
     remaining = f' · 남은 영상 {status.queued}개' if status.queued else ''
     if status.phase == 'checking':

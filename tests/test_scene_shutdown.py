@@ -11,7 +11,7 @@ import pytest
 from my_video_manager.scene_index import SceneIndex, SceneSource, SceneStore
 from test_scene_index import FakeEncoder, FakeMedia, wait_until
 
-BOUND = 10
+SHUTDOWN_BOUND_SECONDS = 10
 
 
 class Hang:
@@ -27,11 +27,11 @@ def shutdown_within_bound(index):
     closing = Thread(target=index.shutdown, daemon=True)
     started = time.monotonic()
     closing.start()
-    closing.join(BOUND)
+    closing.join(SHUTDOWN_BOUND_SECONDS)
     return not closing.is_alive(), time.monotonic() - started
 
 
-def workers_ended(earlier):
+def only_earlier_scene_workers_left(earlier):
     return wait_until(lambda: not any(thread.name.startswith('scene-') and thread not in earlier for thread in threads()),
                       seconds=10)
 
@@ -78,7 +78,7 @@ def test_shutdown_ends_within_the_deadline_while_the_worker_is_stuck_and_the_lat
     try:
         assert hang.entered.wait(5)
         ended, seconds = shutdown_within_bound(index)
-        assert ended, f'{stage}: 종료가 {BOUND}초 안에 끝나지 않았다'
+        assert ended, f'{stage}: 종료가 {SHUTDOWN_BOUND_SECONDS}초 안에 끝나지 않았다'
 
         database, moved = tmp_path / 'scene_index.sqlite', tmp_path / 'moved.sqlite'
         if database.exists():
@@ -86,7 +86,7 @@ def test_shutdown_ends_within_the_deadline_while_the_worker_is_stuck_and_the_lat
         before = list(calls)
     finally:
         hang.release.set()
-    assert workers_ended(earlier)
+    assert only_earlier_scene_workers_left(earlier)
     assert not database.exists() and calls == before
     if moved.exists():
         store = SceneStore(moved)
@@ -185,6 +185,6 @@ def test_process_exits_within_the_deadline_while_the_scene_worker_is_stuck(tmp_p
         pytest.fail(f'프로세스가 40초 안에 끝나지 않았다: {error.stdout!r} {error.stderr!r}')
     assert done.returncode == 0, done.stderr
     result = json.loads(done.stdout.strip().splitlines()[-1])
-    assert result['shutdown'] < BOUND and result['stuck'] == ['scene-index']
+    assert result['shutdown'] < SHUTDOWN_BOUND_SECONDS and result['stuck'] == ['scene-index']
     assert time.monotonic() - started < 40
     assert not (tmp_path / 'data' / 'scene_index.sqlite').exists() and not (tmp_path / 'data' / 'library.sqlite3').exists()

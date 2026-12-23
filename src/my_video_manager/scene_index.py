@@ -22,7 +22,7 @@ import stat
 import string
 from threading import Condition, Event, Lock, Thread
 import time
-from typing import Protocol
+from typing import NamedTuple, Protocol
 
 from .cuda_runtime import PreparationError, RuntimeDownloadAdapter
 from .database import ThreadConnections
@@ -33,7 +33,7 @@ SCENE_SAMPLE_SECONDS = 2.0
 # 모델 입력 크기(px). 영상 비율과 상관없이 정사각형으로 눌러 맞춘다(모델의 학습 방식, preprocess_cfg의 squash).
 SCENE_FRAME_SIZE = 224
 SCENE_PREPROCESS_VERSION = 1
-SCENE_BATCH = 16
+SCENE_SAVE_BATCH = 16
 # ONNX Runtime 스레드 수. ffmpeg 디코딩 2개와 합쳐 4코어 PC에서도 화면이 버벅이지 않게 둔다.
 SCENE_THREADS = 2
 # 영상 하나에서 보여 줄 장면 수와, 같은 영상에서 고른 장면끼리 떨어져야 하는 최소 간격(초).
@@ -50,8 +50,8 @@ SCENE_PAD_TOKEN = '<pad>'
 # 재생 중에는 색인을 쉬고, 이 간격으로 재생이 끝났는지 본다.
 SCENE_PAUSE_POLL = 0.5
 
-SCENE_CACHE_BYTES = 256 * 1024 * 1024
-SCENE_SHUTDOWN_SECONDS = 3.0
+SCENE_VECTOR_CACHE_LIMIT_BYTES = 256 * 1024 * 1024
+SCENE_SHUTDOWN_WAIT_SECONDS = 3.0
 SCENE_FAILURE_MESSAGE_LENGTH = 200
 
 SCENE_INDEX_FILE = 'scene_index.sqlite'
@@ -125,7 +125,7 @@ class SceneSearchState:
     indexed: int = 0
     model_ready: bool | None = None
     version: int = -1
-    scanned: int = 0
+    rescored_videos: int = 0
 
 
 @dataclass(frozen=True)
@@ -337,7 +337,7 @@ class SceneStore:
     close() 뒤의 모든 호출은 연결을 다시 열지 않고 SceneStoreClosed로 끝난다.
     """
 
-    def __init__(self, path: Path, model: str | None = None, *, cache_bytes: int = SCENE_CACHE_BYTES):
+    def __init__(self, path: Path, model: str | None = None, *, cache_bytes: int = SCENE_VECTOR_CACHE_LIMIT_BYTES):
         self.model = model = model or scene_model_key()
         path.parent.mkdir(parents=True, exist_ok=True)
         self._connections = ThreadConnections(path)
@@ -372,7 +372,7 @@ class SceneStore:
                 self._active -= 1
                 self._state.notify_all()
 
-    def close(self, timeout: float = SCENE_SHUTDOWN_SECONDS) -> None:
+    def close(self, timeout: float = SCENE_SHUTDOWN_WAIT_SECONDS) -> None:
         """연결을 닫는다. 진행 중인 트랜잭션은 timeout초까지 기다리고, 그래도 남으면 그 트랜잭션이 끝날 때 닫힌다."""
         with self._state:
             self._closed = True
@@ -490,6 +490,17 @@ def best_scenes(times, scores, *, count: int = SCENE_RESULTS_PER_VIDEO, spacing:
     return picked
 
 
+class _VideoPicks(NamedTuple):
+    scene_change_count: int
+    picks: list[tuple[float, float]]
+
+
+class _Scored(NamedTuple):
+    matches: tuple[SceneMatch, ...]
+    truncated: bool
+    rescored_videos: int
+
+
 class _Run:
     def __init__(self, video_id: int):
         self.video_id = video_id
@@ -541,7 +552,7 @@ class SceneIndex:
         self._score_lock = Lock()
         self._scored_query: str | None = None
         self._scored_text = None
-        self._scored: dict[str, tuple[int, list[tuple[float, float]]]] = {}
+        self._scored: dict[str, _VideoPicks] = {}
 
     # --- 상태 ---
 
@@ -613,7 +624,7 @@ class SceneIndex:
             if self._current:
                 self._current.cancellation.set()
 
-    def shutdown(self, timeout: float = SCENE_SHUTDOWN_SECONDS) -> None:
+    def shutdown(self, timeout: float = SCENE_SHUTDOWN_WAIT_SECONDS) -> None:
         """색인을 멈추고 저장소를 닫는다. 그 뒤의 요청은 무시한다.
 
         멈출 수 없는 단계에 걸린 작업자는 timeout초까지만 기다린다. 늦게 깨어난 작업자는 저장소를 다시 열지 못하고
@@ -685,10 +696,10 @@ class SceneIndex:
             logger.warning('장면 검색 모델 확인 실패: %s', error)
             return False
         if damaged:
-            self._model_known(False)
+            self._publish_model_ready(False)
         return damaged
 
-    def _model_known(self, ready: bool) -> None:
+    def _publish_model_ready(self, ready: bool) -> None:
         with self._search:
             self._search_state = replace(self._search_state, model_ready=ready)
 
@@ -698,24 +709,29 @@ class SceneIndex:
                 return True
             self._set(phase='download', title='', fraction=0.0, message='')
             self._prepare(self.model_directory, run.cancellation, lambda fraction: self._set(fraction=fraction))
-            self._model_known(True)
+            self._publish_model_ready(True)
             return True
         except Exception as error:
             kind = error.kind if isinstance(error, PreparationError) else ''
             message = DOWNLOAD_MESSAGES.get(kind) or f'장면 검색 모델을 준비하지 못했습니다: {error}'
             with self._lock:
                 self._current = None
-                stopped = run.cancellation.is_set()
-                if stopped:
-                    self._status = SceneIndexStatus('checking') if self._queue else SceneIndexStatus()
+                failed_after_stop = run.cancellation.is_set()
+                if failed_after_stop:
+                    self._keep_requests_made_after_stop()
                 else:
-                    self._queue.clear()
-                    self._status = (SceneIndexStatus() if kind == 'cancelled' else
-                                    SceneIndexStatus('error', message=message))
-            if not stopped and kind != 'cancelled':
+                    self._drop_requests_waiting_for_model(kind, message)
+            if not failed_after_stop and kind != 'cancelled':
                 logger.warning('장면 검색 모델 준비 실패: %s (%s)', kind or type(error).__name__,
                                getattr(error, 'detail', error))
             return False
+
+    def _keep_requests_made_after_stop(self) -> None:
+        self._status = SceneIndexStatus('checking') if self._queue else SceneIndexStatus()
+
+    def _drop_requests_waiting_for_model(self, kind: str, message: str) -> None:
+        self._queue.clear()
+        self._status = SceneIndexStatus() if kind == 'cancelled' else SceneIndexStatus('error', message=message)
 
     def encoder(self) -> SceneEncoder:
         with self._lock:
@@ -732,21 +748,21 @@ class SceneIndex:
         start, done = store.progress(source.fingerprint)
         if done:
             return
-        resumed = False
+        source_needs_recheck = False
         while not run.cancellation.is_set():
             if self._playing():
                 # 재생 중에는 쉬었다가, 재생이 끝나면 저장해 둔 곳부터 다시 읽는다.
                 self._set(phase='waiting', title=source.title)
                 while self._playing() and not run.cancellation.wait(SCENE_PAUSE_POLL):
                     pass
-                resumed = True
+                source_needs_recheck = True
                 continue
-            if resumed:
+            if source_needs_recheck:
                 source = self._source(run.video_id)
                 start, done = store.progress(source.fingerprint)
                 if done:
                     return
-                resumed = False
+                source_needs_recheck = False
             expected = max(1, int(source.duration // SCENE_SAMPLE_SECONDS) + 1) if source.duration > 0 else 0
             self._set(phase='indexing', title=source.title, message='',
                       fraction=min(1.0, start / SCENE_SAMPLE_SECONDS / expected) if expected else 0.0)
@@ -762,7 +778,7 @@ class SceneIndex:
                     raise SceneSourceError('장면을 한 장도 읽지 못했습니다. 영상을 재생할 수 있는지 확인하세요.')
                 self._version += 1
                 return
-            resumed = True
+            source_needs_recheck = True
 
     def _read(self, run: _Run, reading: Event, source: SceneSource, start: float, store: SceneStore,
               expected: int) -> float | bool | None:
@@ -819,7 +835,7 @@ class SceneIndex:
                     raise RuntimeError('장면 프레임 크기가 맞지 않습니다.')
                 vectors.append(encode(image))
                 times.append(seconds)
-                if len(times) == SCENE_BATCH:
+                if len(times) == SCENE_SAVE_BATCH:
                     flush()
             else:
                 if not cancelled():
@@ -865,9 +881,10 @@ class SceneIndex:
         candidates = [SceneVideo(video_id, fingerprint) for video_id, fingerprint in videos if fingerprint in indexed]
         if not candidates:
             return ()
-        return self._score(query, candidates)[0]
+        return self._score(query, candidates).matches
 
-    def _score(self, query: str, candidates: list[SceneVideo], superseded: Callable[[], bool] = lambda: False):
+    def _score(self, query: str, candidates: list[SceneVideo],
+               superseded: Callable[[], bool] = lambda: False) -> _Scored | None:
         import numpy as np
         with self._score_lock:
             if self._scored_query != query:
@@ -875,25 +892,25 @@ class SceneIndex:
                 self._scored_query, self._scored_text, self._scored = query, text, {}
             text, store = self._scored_text, self.store()
             matches: list[SceneMatch] = []
-            scored: dict[str, tuple[int, list[tuple[float, float]]]] = {}
-            scanned = 0
+            scored: dict[str, _VideoPicks] = {}
+            rescored_videos = 0
             for video in candidates:
                 if superseded():
                     self._scored.update(scored)
                     return None
                 change = store.change(video.fingerprint)
                 picked = self._scored.get(video.fingerprint)
-                if picked is None or picked[0] != change:
+                if picked is None or picked.scene_change_count != change:
                     stored = store.vectors(video.fingerprint)
                     picks = best_scenes(stored[0], stored[1].astype(np.float32) @ text) if stored is not None else []
-                    picked = (change, picks)
-                    scanned += 1
+                    picked = _VideoPicks(change, picks)
+                    rescored_videos += 1
                 scored[video.fingerprint] = picked
                 matches += [SceneMatch(video.video_id, seconds, score, video.title, video.missing)
-                            for seconds, score in picked[1]]
+                            for seconds, score in picked.picks]
             self._scored = scored
             matches.sort(key=lambda match: -match.score)
-            return tuple(matches[:SCENE_RESULT_LIMIT]), len(matches) > SCENE_RESULT_LIMIT, scanned
+            return _Scored(tuple(matches[:SCENE_RESULT_LIMIT]), len(matches) > SCENE_RESULT_LIMIT, rescored_videos)
 
     def search_state(self) -> SceneSearchState:
         with self._search:
@@ -984,5 +1001,5 @@ class SceneIndex:
             return replace(found, error=f'장면을 찾지 못했습니다: {error}')
         if scored is None:
             return None
-        matches, truncated, scanned = scored
-        return replace(found, matches=matches, truncated=truncated, scanned=scanned)
+        matches, truncated, rescored_videos = scored
+        return replace(found, matches=matches, truncated=truncated, rescored_videos=rescored_videos)
