@@ -366,3 +366,15 @@ def test_core_prunes_scenes_of_videos_no_longer_in_the_library_but_keeps_missing
     store = SceneStore(tmp_path / 'data' / 'scene_index.sqlite')
     assert store.indexed() == {kept.fingerprint, missing.fingerprint, excluded.fingerprint}
     store.close()
+
+
+def test_scenes_of_videos_unknown_to_the_library_are_forgotten_after_an_index_session(tmp_path):
+    media = FakeMedia({'a.mp4': [1, 1]})
+    index = make_index(tmp_path, media, sources={1: ('a.mp4', 4.0)},
+                       known=lambda: ['v1:1:a.mp4', 'v1:missing-file'])
+    for fingerprint in ('v1:gone', 'v1:missing-file'):
+        index.store().append(fingerprint, [0.0], np.eye(1, 8), sampled_until=2.0)
+    index.request([1])
+    assert wait_until(lambda: index.indexed() == {'v1:1:a.mp4', 'v1:missing-file'})
+    assert index.store().progress('v1:1:a.mp4') == (4.0, True)
+    index.shutdown()
