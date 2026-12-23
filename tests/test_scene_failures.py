@@ -338,6 +338,56 @@ def test_content_replaced_in_place_after_a_resume_keeps_the_scenes_saved_before_
         core.close()
 
 
+@pytest.mark.parametrize('interruption,at', [('stop', 32.0), ('playback', 32.0), ('decoder error', 32.0),
+                                             ('close', 32.0), ('playback', 10.0)])
+def test_scenes_of_content_replaced_in_place_are_not_kept_when_the_run_is_interrupted_before_the_end(
+        tmp_path, interruption, at):
+    media = SceneMedia()
+    core = scene_core(tmp_path, media)
+    reached, resume = Event(), Event()
+    try:
+        path, video = registered(tmp_path, core, media, [5] * 30)
+
+        def replaced_at_the_first_scene_and_held_later(name, seconds):
+            if seconds == 0.0:
+                keeping_size_and_time(path, lambda: overwrite_in_place(path, b'b.mkv'))
+            if seconds == at:
+                reached.set()
+                assert resume.wait(10)
+                if interruption == 'decoder error':
+                    raise RuntimeError('decoder failed')
+
+        media.on_frame = replaced_at_the_first_scene_and_held_later
+        core.request_scene_index([video.id])
+        assert wait_until(lambda: reached.is_set() or not core.scene_index_status().running)
+        if reached.is_set():
+            if interruption == 'stop':
+                core.stop_scene_index()
+            if interruption == 'playback':
+                core.switch_to(video.id)
+            resume.set()
+            if interruption == 'playback':
+                assert wait_until(lambda: core.scene_index_status().phase in ('waiting', 'idle'))
+                core.end_playback()
+            if interruption == 'close':
+                core.close()
+                core = scene_core(tmp_path, media)
+        assert settled(core)
+        assert core.scene_indexed_video_count() == 0
+
+        media.kinds['a.mkv'], media.on_frame = [1] * 30, None
+        media.seen.clear()
+        path.write_bytes(b'a.mkv')
+        core.request_scene_index([video.id])
+        assert settled(core)
+        assert media.seen[0] == ('a.mkv', 0.0) and core.scene_index_status().failures == ()
+        core.prepare_scene_search()
+        assert core.scene_search('5') == () and core.scene_indexed_video_count() == 1
+    finally:
+        resume.set()
+        core.close()
+
+
 def test_video_excluded_while_it_is_being_read_gets_no_scenes(tmp_path):
     media = SceneMedia()
     core = scene_core(tmp_path, media)
