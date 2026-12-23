@@ -36,6 +36,11 @@ def snapshot(page):
     return state(page.bridge.snapshot())
 
 
+def scenes_answered(page):
+    wait_for(lambda: not snapshot(page)['scenes']['preparing'])
+    return snapshot(page)
+
+
 def choose(page, action, index):
     data = snapshot(page)
     key = data['results'][index]['key'] if 0 <= index < len(data['results']) else ''
@@ -210,7 +215,7 @@ def test_search_scene_return_keeps_query_results_selection_and_playlist(window_f
     window.show_search()
     page = window.web_host.controllers['search']
     page.bridge.find('Python')
-    data = snapshot(page)
+    data = scenes_answered(page)
     index = next(i for i, r in enumerate(data['results']) if r['start'] == 12.125)
     choose(page, 'select', index)
     expected = snapshot(page)
@@ -240,7 +245,7 @@ def test_external_search_scene_language_and_return(window_factory, core, suffix,
     window.show_search()
     page = window.web_host.controllers['search']
     page.bridge.find('외부장면')
-    expected = snapshot(page)
+    expected = scenes_answered(page)
     result, = expected['results']
     assert (result['source'], result['language'], result['languageLabel']) == ('외부 자막', language, label)
     assert [p['text'] for p in result['text'] if p['matched']] == ['외부 장면']
