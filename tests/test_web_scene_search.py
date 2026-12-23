@@ -10,7 +10,7 @@ os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 
 import pytest
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QApplication
+from PySide6.QtWidgets import QApplication, QMessageBox
 
 from qt_wait import wait_for
 from test_library import NOW, video_file
@@ -376,7 +376,7 @@ def test_title_and_missing_file_of_a_listed_scene_that_changed_are_sent_again_un
     assert plain_title(changes[-1]['results'][0]) == '바다' and not changes[-1]['results'][0]['missing']
 
     core.rename_video(sea.id, '파도')
-    window.web_host.content_changed()
+    page.deactivated()
     page.activated()
     wait_for(lambda: plain_title(changes[-1]['results'][0]) == '파도')
     assert (changes[-1]['resultsToken'], changes[-1]['results'][0]['key']) == (token, key)
@@ -384,7 +384,7 @@ def test_title_and_missing_file_of_a_listed_scene_that_changed_are_sent_again_un
     sea.locations[0].path.unlink()
     core.scan()
     assert core.video(sea.id).missing
-    window.web_host.content_changed()
+    page.deactivated()
     page.activated()
     wait_for(lambda: changes[-1]['results'][0]['missing'])
     assert (changes[-1]['resultsToken'], scene_rows(changes[-1])) == (token, [(sea.id, 4.0)])
@@ -412,20 +412,65 @@ def test_finding_the_same_query_again_with_the_same_results_keeps_the_token(wind
     assert json.loads(page.bridge.select(0, old['resultsToken'], old['results'][0]['key'])) == {'ok': True}
 
 
-@pytest.mark.parametrize('first_read', ['still running', 'already finished'])
-def test_opening_the_search_page_reads_the_library_for_scenes_once(window_factory, core, media, encoder, tmp_path,
-                                                                   first_read):
+def test_scene_whose_file_vanished_is_shown_as_missing_after_playing_it_failed_and_the_search_tab_is_shown_again(
+        window_factory, core, media, encoder, tmp_path, monkeypatch):
     sea = add(core, media, tmp_path, '바다.mkv', [1, 1, 5, 1])
     index(core, sea)
     core.prepare_search()
+    failures = []
+    monkeypatch.setattr(QMessageBox, 'critical', lambda *args: failures.append(args[2]))
+    window = window_factory()
+    window.player_factory = Player
+    window.show_search()
+    page = search_page(window)
+    changes = published(page)
+    page.bridge.find('5')
+    wait_for(lambda: scene_rows(changes[-1]) == [(sea.id, 4.0)])
+    data = snapshot(page)
+    token, key = data['resultsToken'], data['results'][0]['key']
+    assert not data['results'][0]['missing']
+
+    sea.locations[0].path.unlink()
+    shell_change = window.web_host.change
+    assert json.loads(page.bridge.play(0, token, key)) == {'ok': True}
+    wait_for(lambda: failures)
+    assert core.video(sea.id).missing and core.playback.session is None
+    assert window.web_host.change == shell_change
+
     reads = SceneLibraryReads(core)
     try:
-        if first_read == 'still running':
-            reads.hold()
+        window.web_host.show_page('library')
+        window.show_search()
+        wait_for(lambda: changes[-1]['results'] and changes[-1]['results'][0]['missing'])
+        assert scenes_settled(core) and reads.count == 1
+    finally:
+        reads.restore()
+    assert window.web_host.change == shell_change
+    assert (changes[-1]['resultsToken'], scene_rows(changes[-1])) == (token, [(sea.id, 4.0)])
+
+
+@pytest.mark.parametrize('second_request', ['while the first is running', 'after the first has finished'])
+def test_opening_the_search_page_reads_the_library_for_scenes_once_and_not_before_it_is_opened(
+        window_factory, core, media, encoder, tmp_path, monkeypatch, second_request):
+    from my_video_manager.web_search_page import WebSearchPage
+
+    sea = add(core, media, tmp_path, '바다.mkv', [1, 1, 5, 1])
+    index(core, sea)
+    core.prepare_search()
+    frontend_ready, hidden_page_ready = WebSearchPage.frontend_ready, Event()
+    monkeypatch.setattr(WebSearchPage, 'frontend_ready', lambda page: (frontend_ready(page), hidden_page_ready.set()))
+    reads = SceneLibraryReads(core)
+    try:
         window = window_factory()
-        wait_for(reads.reading.is_set)
-        if first_read == 'already finished':
-            assert scenes_settled(core)
+        wait_for(hidden_page_ready.is_set)
+        assert not core.scene_search_state().searching and reads.count == 0
+
+        page = search_page(window)
+        refresh = page.refresh
+        if second_request == 'while the first is running':
+            reads.hold()
+        else:
+            page.refresh = lambda: scenes_settled(core) and refresh()
         window.show_search()
         reads.go.set()
         wait_for(lambda: core.scene_search_state().indexed == 1 and not core.scene_search_state().searching)

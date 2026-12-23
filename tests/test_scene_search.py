@@ -240,6 +240,48 @@ def test_refresh_for_the_same_library_state_tries_again_after_a_failure(tmp_path
     index.shutdown()
 
 
+@pytest.mark.parametrize('answered', ['before the model was ready', 'late, after the model became ready'])
+def test_empty_answer_made_without_the_model_is_not_reused_once_the_model_is_ready(tmp_path, answered):
+    ready, gate = [True], LibraryGate()
+
+    def prepare(directory, cancellation, progress):
+        ready[0] = True
+
+    index, media, library_threads = indexed_library(tmp_path, [[1, 5]], library_read=gate, prepare=prepare,
+                                                    ready=lambda directory: ready[0])
+    ready[0], scenes_saved = False, index.version
+    if answered == 'before the model was ready':
+        index.search('5')
+        assert searched(index, '5')
+        assert (index.search_state().model_ready, index.search_state().matches) == (False, ())
+    else:
+        gate.hold()
+        index.search('5')
+        assert gate.entered.wait(5)
+
+    index.request([1])
+    assert finished(index) and ready[0] and index.version == scenes_saved
+    gate.release.set()
+    assert searched(index, '5') and wait_until(lambda: index.search_state().model_ready is True)
+
+    index.search('5')
+    assert wait_until(lambda: [m.seconds for m in index.search_state().matches] == [2.0])
+    index.shutdown()
+
+
+def test_refresh_finds_scenes_after_the_model_files_came_back_outside_the_app(tmp_path):
+    ready = [True]
+    index, media, library_threads = indexed_library(tmp_path, [[1, 5]], ready=lambda directory: ready[0])
+    ready[0] = False
+    index.search('5')
+    assert searched(index, '5') and index.search_state().matches == ()
+    ready[0] = True
+    index.search('5', refresh=True)
+    assert wait_until(lambda: [m.seconds for m in index.search_state().matches] == [2.0])
+    assert index.search_state().model_ready is True
+    index.shutdown()
+
+
 def test_asking_again_for_the_query_being_searched_does_not_restart_it(tmp_path):
     encoder = RecordingEncoder()
     index, media, library_threads = indexed_library(tmp_path, [[1, 5]], encoder=encoder)
