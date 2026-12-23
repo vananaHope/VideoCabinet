@@ -4,13 +4,13 @@ from pathlib import Path
 import sqlite3
 import subprocess
 import sys
-from threading import Event, Thread, enumerate as threads
+from threading import Event, Thread, current_thread, enumerate as threads, main_thread
 import time
 
 import pytest
 
 from my_video_manager.core import AppCore
-from my_video_manager.database import ThreadConnections
+from my_video_manager.database import ThreadConnections, close_connections
 from my_video_manager.scene_index import SCENE_SHUTDOWN_WAIT_SECONDS, SceneIndex, SceneSource, SceneStore, SceneVideo
 from test_library import NOW, Media
 from test_scene_index import FakeEncoder, FakeMedia, wait_until
@@ -30,14 +30,48 @@ class Hang:
 
 
 def calls_end_within(seconds, *calls):
+    errors = []
+
     def run():
-        for call in calls:
-            call()
+        try:
+            for call in calls:
+                call()
+        except BaseException as error:
+            errors.append(error)
 
     thread = Thread(target=run, daemon=True)
     thread.start()
     thread.join(seconds)
+    if errors:
+        raise errors[0]
     return not thread.is_alive()
+
+
+class SqlStarted:
+    """뒤 스레드가 database에 여는 연결마다 trace callback을 달아, 그 연결이 어떤 SQL을 시작했는지 알린다."""
+
+    def __init__(self, monkeypatch, database):
+        self.statements, self.waiting = [], []
+        connect = sqlite3.connect
+
+        def traced(target, *args, **kwargs):
+            connection = connect(target, *args, **kwargs)
+            if Path(target).name == database.name and current_thread() is not main_thread():
+                connection.set_trace_callback(self.started)
+            return connection
+
+        monkeypatch.setattr(sqlite3, 'connect', traced)
+
+    def started(self, statement):
+        self.statements.append(statement)
+        for prefixes, event in self.waiting:
+            if statement.startswith(prefixes):
+                event.set()
+
+    def event(self, *prefixes):
+        event = Event()
+        self.waiting.append((prefixes, event))
+        return event
 
 
 def shutdown_keeps_the_deadline(index):
@@ -194,13 +228,69 @@ def test_status_request_stop_and_shutdown_do_not_wait_for_a_scene_database_someo
     assert tables == 0
 
 
-def test_shutdown_does_not_wait_for_a_write_another_connection_blocks_and_the_late_write_is_not_kept(tmp_path):
-    earlier, writing = set(threads()), Event()
+def test_status_request_and_stop_do_not_wait_for_the_path_of_the_scene_database_to_be_resolved(tmp_path, monkeypatch):
+    hang, earlier = Hang(), set(threads())
+    (tmp_path / 'scene_index.sqlite').touch()
+    index = SceneIndex(tmp_path, FakeMedia({'a.mp4': [1, 1]}),
+                       lambda video_id: SceneSource(Path('a.mp4'), 'v1:a', 4.0, 'a'), lambda: False,
+                       encoder=FakeEncoder(), ready=lambda directory: True, library=lambda: [SceneVideo(1, 'v1:a')])
+    resolve = Path.resolve
+    monkeypatch.setattr(Path, 'resolve', lambda self, *args, **kwargs: (
+        hang() if self.name == 'scene_index.sqlite' else None) or resolve(self, *args, **kwargs))
+    index.search('1')
+    try:
+        assert wait_until(lambda: hang.entered.is_set() or not index.search_state().searching)
+        ended = calls_end_within(SLOW_MACHINE_SLACK_SECONDS, index.status, lambda: index.request([1]), index.stop)
+    finally:
+        hang.release.set()
+    assert ended, '장면 DB의 경로를 푸는 동안 상태·요청·멈춤이 돌아오지 않았다'
+    index.shutdown()
+    assert only_earlier_scene_workers_left(earlier)
+
+
+@pytest.mark.parametrize('work', ['search', 'index'])
+def test_core_closes_within_the_deadline_while_a_scene_worker_waits_for_a_locked_library_database(tmp_path, work):
+    earlier, reading = set(threads()), Event()
+    database = tmp_path / 'data' / 'library.sqlite3'
+    core = AppCore(media=Media(), clock=lambda: NOW, database=database, scene_encoder=FakeEncoder())
+
+    def announced(read):
+        def announce_then_read(*args, **kwargs):
+            if current_thread().name.startswith('scene-'):
+                reading.set()
+            return read(*args, **kwargs)
+        return announce_then_read
+
+    core.videos, core.video = announced(core.videos), announced(core.video)
+    close_connections(database)
+    other = sqlite3.connect(database, isolation_level=None, check_same_thread=False)
+    other.execute('PRAGMA locking_mode = EXCLUSIVE')
+    other.execute('BEGIN EXCLUSIVE')
+    other.execute('SELECT count(*) FROM videos').fetchall()
+    if work == 'search':
+        core.request_scene_search('바다')
+    else:
+        core.request_scene_index([1])
+    try:
+        assert reading.wait(5)
+        ended = calls_end_within(SCENE_SHUTDOWN_WAIT_SECONDS + SLOW_MACHINE_SLACK_SECONDS, core.close)
+    finally:
+        other.rollback()
+        other.close()
+    assert ended, '장면 작업자가 잠긴 라이브러리 DB를 기다리는 동안 AppCore.close()가 기한 안에 끝나지 않았다'
+    assert only_earlier_scene_workers_left(earlier)
+    os.replace(database, database.with_name('library.moved'))
+    assert not database.exists()
+
+
+def test_shutdown_does_not_wait_for_a_write_another_connection_blocks_and_the_late_write_is_not_kept(tmp_path, monkeypatch):
+    earlier = set(threads())
     database = tmp_path / 'scene_index.sqlite'
     index = SceneIndex(tmp_path, FakeMedia({'a.mp4': [1, 1]}),
-                       lambda video_id: SceneSource(Path('a.mp4'), 'v1:a', 4.0, 'a', writing.set), lambda: False,
+                       lambda video_id: SceneSource(Path('a.mp4'), 'v1:a', 4.0, 'a'), lambda: False,
                        encoder=FakeEncoder(), ready=lambda directory: True)
     assert index.store().progress('v1:a') == (0.0, False)
+    writing = SqlStarted(monkeypatch, database).event('INSERT')
     other = sqlite3.connect(database, isolation_level=None, check_same_thread=False)
     other.execute('BEGIN IMMEDIATE')
     index.request([1])
@@ -218,6 +308,60 @@ def test_shutdown_does_not_wait_for_a_write_another_connection_blocks_and_the_la
         assert store.vectors('v1:a') is None and store.progress('v1:a') == (0.0, False)
     finally:
         store.close()
+
+
+def test_commit_that_was_waiting_for_another_connection_when_the_deadline_passed_is_not_kept(tmp_path, monkeypatch):
+    earlier = set(threads())
+    database = tmp_path / 'scene_index.sqlite'
+    index = SceneIndex(tmp_path, FakeMedia({'a.mp4': [1, 1]}),
+                       lambda video_id: SceneSource(Path('a.mp4'), 'v1:a', 4.0, 'a'), lambda: False,
+                       encoder=FakeEncoder(), ready=lambda directory: True)
+    assert index.store().progress('v1:a') == (0.0, False)
+    close_connections(database)
+    other = sqlite3.connect(database, isolation_level=None, check_same_thread=False)
+    assert other.execute('PRAGMA journal_mode = DELETE').fetchone()[0] == 'delete'
+    other.execute('BEGIN')
+    other.execute('SELECT count(*) FROM sqlite_master').fetchall()
+    committing = SqlStarted(monkeypatch, database).event('COMMIT')
+    index.request([1])
+    try:
+        assert committing.wait(5)
+        ended = shutdown_keeps_the_deadline(index)
+    finally:
+        other.rollback()
+        other.close()
+    assert ended, '다른 연결을 기다리는 COMMIT을 종료가 기한을 넘겨 기다렸다'
+    assert only_earlier_scene_workers_left(earlier)
+    os.replace(database, tmp_path / 'moved.sqlite')
+    store = SceneStore(tmp_path / 'moved.sqlite')
+    try:
+        assert store.vectors('v1:a') is None and store.progress('v1:a') == (0.0, False)
+    finally:
+        store.close()
+
+
+def test_tables_are_not_created_after_the_deadline_when_another_connection_blocked_creating_them(tmp_path, monkeypatch):
+    earlier = set(threads())
+    database = tmp_path / 'scene_index.sqlite'
+    other = sqlite3.connect(database, isolation_level=None, check_same_thread=False)
+    assert other.execute('PRAGMA journal_mode = WAL').fetchone()[0] == 'wal'
+    other.execute('BEGIN IMMEDIATE')
+    creating = SqlStarted(monkeypatch, database).event('BEGIN IMMEDIATE', 'CREATE TABLE')
+    index = SceneIndex(tmp_path, FakeMedia({'a.mp4': [1, 1]}),
+                       lambda video_id: SceneSource(Path('a.mp4'), 'v1:a', 4.0, 'a'), lambda: False,
+                       encoder=FakeEncoder(), ready=lambda directory: True, library=lambda: [SceneVideo(1, 'v1:a')])
+    index.search('1')
+    try:
+        assert creating.wait(5)
+        ended = shutdown_keeps_the_deadline(index)
+    finally:
+        other.rollback()
+    assert ended, '다른 연결이 막은 표 만들기를 종료가 기한을 넘겨 기다렸다'
+    assert only_earlier_scene_workers_left(earlier)
+    tables = other.execute('SELECT count(*) FROM sqlite_master').fetchone()[0]
+    other.close()
+    assert tables == 0
+    os.replace(database, tmp_path / 'moved.sqlite')
 
 
 def test_requests_after_shutdown_are_ignored_and_the_store_stays_closed(tmp_path):
