@@ -189,7 +189,7 @@ def test_interrupt_cuts_the_statement_another_thread_is_running(connect):
 
 
 def test_interrupt_leaves_connections_outside_a_transaction_alone(connect):
-    connect.close()  # 작업자만 WAL 연결을 갖게 한다.
+    connect.close()
     wal = Path(str(connect.database) + "-wal")
 
     def save():
@@ -202,7 +202,7 @@ def test_interrupt_leaves_connections_outside_a_transaction_alone(connect):
         assert wal.exists()
         connect.interrupt()
         connect.close()
-        assert not wal.exists()  # 닫을 때의 체크포인트가 끊기지 않았다.
+        assert not wal.exists()
         connect.interrupt()
         assert worker.submit(notes, connect).result(10) == ["saved"]
 

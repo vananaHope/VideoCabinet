@@ -112,8 +112,7 @@ class _Scope:
 
     def interrupt(self) -> None:
         if self._lock.acquire(blocking=False):
-            # 트랜잭션 밖의 연결은 건드리지 않는다. 쉬는 연결에 건 interrupt는 다음 문장이 시작될 때까지 남아,
-            # 그 연결을 닫을 때의 WAL 체크포인트를 끊는다.
+            # 쉬는 연결에 건 interrupt는 다음 문장이 시작될 때까지 남아, 그 연결을 닫을 때의 WAL 체크포인트를 끊는다.
             self._lock.release()
             return
         connection = self.connection
@@ -121,7 +120,7 @@ class _Scope:
             try:
                 connection.interrupt()
             except sqlite3.ProgrammingError:
-                pass  # 그 사이 닫혔다.
+                pass
 
     def close(self, wait: bool = True) -> None:
         if not self._lock.acquire(blocking=wait) and self._left_closing_to_the_transaction_owner():

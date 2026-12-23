@@ -104,7 +104,6 @@ class WebSearchPage(WebPageController):
         self.timer.timeout.connect(self.refresh)
         self.scene, self.scene_status = SceneSearch(), SceneIndexStatus()
         self.scene_request_error, self.scene_read_error = '', ''
-        # 이번에 보이는 동안 장면이 라이브러리를 다시 읽게 한 때의 셸 변경 번호. 보이지 않게 되면 None이다.
         self.scenes_reread_at = None
         self.sent_scenes, self.sent_scene_results = None, None
         self.scene_timer = QTimer(self)
@@ -157,8 +156,6 @@ class WebSearchPage(WebPageController):
         return self.results[self.selected_index] if 0 <= self.selected_index < len(self.results) else None
 
     def request_scenes(self, *, refresh=False):
-        # 활성화와 복귀의 갱신이 한 번의 보임에 둘 다 와도 라이브러리는 한 번만 다시 읽힌다.
-        # 그 뒤 셸 변경 번호가 오르거나 답이 실패로 끝나면 다음 refresh 요청이 또 읽힌다.
         reread = refresh and self.scenes_reread_at != self.host.change
         try:
             self.core.request_scene_search(self.query, refresh=reread)

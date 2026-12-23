@@ -263,7 +263,6 @@ class OnnxSceneEncoder:
         self.directory = directory
         self.threads = threads
         self._visual = self._textual = self._tokenizer = None
-        # 모델마다 잠금이 따로다. 색인이 이미지 모델을 여는 몇 초 동안 검색어 모델 열기가 기다리지 않는다.
         self._visual_lock, self._textual_lock = Lock(), Lock()
 
     def _session(self, name: str):
@@ -354,8 +353,6 @@ def _again_while_locked(attempt, rest: Callable[[], None] = lambda: None):
 
 
 class _CloseDeadline:
-    """저장소를 닫는 기한(time.monotonic()의 시각). 알려진 기한이 지나면 장면 DB의 어떤 단계도 새로 시작하지 않는다."""
-
     def __init__(self):
         self._at: float | None = None
         self._moved = Condition()
@@ -374,10 +371,6 @@ class _CloseDeadline:
             raise SceneStoreClosed()
 
     def start_unless_passed(self, step: Callable[[], T]) -> T:
-        """step을 시작하기 직전마다 기한을 본다. step이 여는 트랜잭션은 SQLite 안에서 잠금을 기다리지 않는다.
-
-        다른 연결이 잠가 두었으면 조각과 기한까지 남은 시간 중 짧은 쪽만 쉬고 다시 한다.
-        """
         def attempt():
             self.refuse_after()
             with busy_timeout(0):
@@ -462,7 +455,7 @@ class SceneStore:
                 with self._transaction(write=write) as db:
                     yield db
         except sqlite3.OperationalError:
-            self._deadline.refuse_after()  # 기한에 끊긴 문장은 닫힌 저장소의 거절로 알린다.
+            self._deadline.refuse_after()
             raise
         finally:
             with self._state:
@@ -478,9 +471,6 @@ class SceneStore:
 
         모든 커밋은 시작하기 직전에 기한과 대조하고, 기한이 지났으면 시작하지 않고 롤백한다. 표 만들기와 다른 모델의
         옛 벡터 지우기도 한 트랜잭션이라 같다.
-        장면 DB의 연결은 SQLite 안에서 다른 연결의 잠금을 기다리지 않는다. 잠겨 있으면(연결 열기, 쓰기를 시작하는
-        BEGIN IMMEDIATE, 읽기, COMMIT) SCENE_LOCK_WAIT_SLICE_SECONDS와 기한까지 남은 시간 중 짧은 쪽만 쉬었다가 기한을
-        다시 보고 다시 시도한다. 그래서 잠금을 기다리던 COMMIT은 기한 뒤에 잠금이 풀려도 시작하지 않는다.
         기한이 되면 실행 중인 문장을 끊는다. 기한 전에 시작해 이미 저장 장치에 넘긴 COMMIT만 close() 뒤에 끝날 수 있고,
         그 결과는 온전한 묶음 하나다.
         기한까지 끝나지 않은 트랜잭션의 연결은 그 스레드가 트랜잭션을 끝낼 때 닫힌다.
@@ -673,7 +663,6 @@ class SceneIndex:
         self._wanted: str | None = None
         self._inflight: str | None = None
         self._search_state = SceneSearchState()
-        # 지금 답을 만들 때 모델이 준비돼 있었는지. 그 뒤에 알려진 준비 상태(_search_state.model_ready)와 다르면 옛 답이다.
         self._answered_model_ready: bool | None = None
         self._model_ready_announcements = 0
         self._searcher: Thread | None = None
@@ -1162,7 +1151,6 @@ class SceneIndex:
                     return None
         except Exception as error:
             logger.warning('장면 검색어 모델 준비 실패: %s', error)
-            # 여는 데 실패해 모델을 버렸으면 이 답이 본 준비 상태는 '없음'이다.
             return replace(found, error=f'장면 검색을 준비하지 못했습니다: {error}', model_ready=bool(self.model_ready))
         try:
             scored = self._score(query, candidates, self._superseded)
