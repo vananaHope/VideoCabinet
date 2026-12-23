@@ -17,7 +17,7 @@ from test_library import NOW, video_file
 from test_library_return_ui import Player
 from test_scene_index import DIMENSION, wait_until
 from test_scene_search import RecordingEncoder, SceneMedia
-from test_scene_shutdown import SLACK_SECONDS
+from test_scene_shutdown import SLOW_MACHINE_SLACK_SECONDS
 from test_web_library_page import window_factory
 from test_web_search_pending import (BUSY, OPTIONS, PAGE_TEXT, PENDING, click, frames_since, hold, js, open_window,
                                      page_of, press, read, release, type_query)
@@ -536,5 +536,5 @@ def test_process_exits_while_the_search_page_waits_for_a_text_model_that_never_o
         pytest.fail(f'프로세스가 90초 안에 끝나지 않았다: {error.stdout!r} {str(error.stderr)[-2000:]!r}')
     assert done.returncode == 0, done.stderr[-4000:]
     result = json.loads(done.stdout.strip().splitlines()[-1])
-    assert result['exit_waits_for'] == [] and result['close'] < SCENE_SHUTDOWN_WAIT_SECONDS + SLACK_SECONDS
+    assert result['exit_waits_for'] == [] and result['close'] < SCENE_SHUTDOWN_WAIT_SECONDS + SLOW_MACHINE_SLACK_SECONDS
     assert time.monotonic() - started < 90
