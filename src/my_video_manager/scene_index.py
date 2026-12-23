@@ -370,12 +370,14 @@ class _CloseDeadline:
         if self.remaining() <= 0:
             raise SceneStoreClosed()
 
-    def start_unless_passed(self, step: Callable[[], T]) -> T:
-        def attempt():
-            self.refuse_after()
-            with busy_timeout(0):
-                return step()
-        return _again_while_locked(attempt, self._rest_a_slice_or_until_it_passes)
+    def retry_while_locked_until_it_passes(self, step: Callable[[], T]) -> T:
+        return _again_while_locked(lambda: self._start_without_waiting_inside_sqlite(step),
+                                   self._rest_a_slice_or_until_it_passes)
+
+    def _start_without_waiting_inside_sqlite(self, step: Callable[[], T]) -> T:
+        self.refuse_after()
+        with busy_timeout(0):
+            return step()
 
     def _rest_a_slice_or_until_it_passes(self) -> None:
         with self._moved:
@@ -383,7 +385,7 @@ class _CloseDeadline:
 
     def commit(self, db) -> None:
         if db.in_transaction:
-            self.start_unless_passed(db.commit)
+            self.retry_while_locked_until_it_passes(db.commit)
         else:
             self.refuse_after()
 
@@ -417,7 +419,7 @@ class SceneStore:
                 return
             self._deadline.refuse_after()
             self._path.parent.mkdir(parents=True, exist_ok=True)
-            self._deadline.start_unless_passed(self._connections.enable_wal)
+            self._deadline.retry_while_locked_until_it_passes(self._connections.enable_wal)
             with self._transaction(write=True) as db:
                 db.execute('CREATE TABLE IF NOT EXISTS scene_videos (fingerprint TEXT PRIMARY KEY, model TEXT NOT NULL, '
                            'sampled_until REAL NOT NULL, done INTEGER NOT NULL)')
@@ -437,9 +439,9 @@ class SceneStore:
     @contextmanager
     def _transaction(self, *, write: bool):
         with ExitStack() as transaction:
-            db = self._deadline.start_unless_passed(lambda: transaction.enter_context(self._connections()))
+            db = self._deadline.retry_while_locked_until_it_passes(lambda: transaction.enter_context(self._connections()))
             if write:
-                self._deadline.start_unless_passed(lambda: db.execute('BEGIN IMMEDIATE'))
+                self._deadline.retry_while_locked_until_it_passes(lambda: db.execute('BEGIN IMMEDIATE'))
             yield db
             self._deadline.commit(db)
 
@@ -485,7 +487,7 @@ class SceneStore:
 
     def _select(self, sql: str, parameters: tuple = ()) -> list:
         with self._db() as db:
-            return self._deadline.start_unless_passed(lambda: db.execute(sql, parameters).fetchall())
+            return self._deadline.retry_while_locked_until_it_passes(lambda: db.execute(sql, parameters).fetchall())
 
     @staticmethod
     def _forget(db, fingerprint: str) -> None:
