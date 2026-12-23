@@ -27,6 +27,24 @@ class RecordingEncoder(FakeEncoder):
         return super().encode_text(text)
 
 
+class ReadyGate:
+    """모델 파일 확인(ready). hold_call(n)하면 지금부터 n번째 확인을 붙잡는다."""
+
+    def __init__(self):
+        self.calls, self.held_call = 0, None
+        self.entered, self.release = Event(), Event()
+
+    def hold_call(self, number):
+        self.held_call = self.calls + number
+
+    def __call__(self, directory):
+        self.calls += 1
+        if self.calls == self.held_call:
+            self.entered.set()
+            assert self.release.wait(10)
+        return True
+
+
 class LibraryGate:
     def __init__(self):
         self.reads = 0
@@ -144,7 +162,35 @@ def test_query_replaced_while_another_search_holds_the_scoring_lock_is_not_encod
     index.shutdown()
 
 
-def test_refresh_for_the_same_query_and_library_state_joins_the_search_already_running(tmp_path):
+@pytest.mark.parametrize('replaced_by', ['empty query', 'shutdown'])
+def test_query_replaced_while_the_model_files_are_checked_before_opening_does_not_open_the_text_model(
+        tmp_path, replaced_by):
+    from test_scene_shutdown import only_earlier_scene_workers_left
+
+    encoder, ready, earlier = RecordingEncoder(), ReadyGate(), set(threads())
+    index, media, library_threads = indexed_library(tmp_path, [[1, 5]], encoder=encoder, ready=ready)
+    the_check_right_before_opening = 2
+    ready.hold_call(the_check_right_before_opening)
+    index.search('1')
+    try:
+        assert ready.entered.wait(5) and index.search_state().opening
+        if replaced_by == 'empty query':
+            index.search('')
+        else:
+            index.shutdown(0.05)
+    finally:
+        ready.release.set()
+    if replaced_by == 'empty query':
+        assert searched(index, '') and not index.search_state().opening
+        assert encoder.texts == []
+        index.search('5')
+        assert searched(index, '5') and encoder.texts == ['', '5']
+        index.shutdown()
+    assert only_earlier_scene_workers_left(earlier)
+    assert [text for text in encoder.texts if text != '5'] == ([] if replaced_by == 'shutdown' else [''])
+
+
+def test_refresh_for_the_same_query_and_library_state_does_not_read_the_library_again(tmp_path):
     encoder, gate = RecordingEncoder(), LibraryGate()
     index, media, library_threads = indexed_library(tmp_path, [[1, 5]], encoder=encoder, library_read=gate)
     gate.hold()
@@ -155,13 +201,36 @@ def test_refresh_for_the_same_query_and_library_state_joins_the_search_already_r
     gate.release.set()
     assert searched(index, '5') and gate.reads == 1
 
-    gate.hold()
     index.search('5', refresh=True, library_change=7)
-    assert gate.entered.wait(5) and gate.reads == 2
+    assert not index.search_state().searching and gate.reads == 1
+
+    gate.hold()
     index.search('5', refresh=True, library_change=8)
+    assert gate.entered.wait(5) and gate.reads == 2
+    index.search('5', refresh=True, library_change=9)
     gate.release.set()
     assert wait_until(lambda: gate.reads == 3) and searched(index, '5')
     assert [m.seconds for m in index.search_state().matches] == [2.0] and encoder.texts.count('5') == 1
+
+    index.search('5', refresh=True)
+    assert wait_until(lambda: gate.reads == 4) and searched(index, '5')
+    index.shutdown()
+
+
+def test_refresh_for_the_same_library_state_tries_again_after_a_failure(tmp_path):
+    failing = [True]
+
+    def library_read():
+        if failing[0]:
+            raise RuntimeError('library is busy')
+
+    index, media, library_threads = indexed_library(tmp_path, [[1, 5]], library_read=library_read)
+    index.search('5', library_change=7)
+    assert searched(index, '5') and 'library is busy' in index.search_state().error
+    failing[0] = False
+    index.search('5', refresh=True, library_change=7)
+    assert wait_until(lambda: not index.search_state().searching and not index.search_state().error)
+    assert [m.seconds for m in index.search_state().matches] == [2.0]
     index.shutdown()
 
 

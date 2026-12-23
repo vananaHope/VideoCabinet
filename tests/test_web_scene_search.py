@@ -334,6 +334,34 @@ def plain_title(result):
     return ''.join(part['text'] for part in result['title'])
 
 
+class SceneLibraryReads:
+    """장면 찾기 작업자가 라이브러리를 읽은 횟수. hold()한 뒤로는 읽기 직전에 붙잡고 go로 푼다."""
+
+    def __init__(self, core):
+        self.core, self.videos = core, core.videos
+        self.count, self.reading, self.go = 0, Event(), Event()
+        self.go.set()
+        core.videos = self.read
+
+    def hold(self):
+        self.go.clear()
+
+    def read(self):
+        if current_thread().name == 'scene-search':
+            self.count += 1
+            self.reading.set()
+            assert self.go.wait(10)
+        return self.videos()
+
+    def restore(self):
+        self.go.set()
+        self.core.videos = self.videos
+
+
+def scenes_settled(core):
+    return wait_until(lambda: core.scene_search_state().model_ready is not None and not core.scene_search_state().searching)
+
+
 def test_title_and_missing_file_of_a_listed_scene_that_changed_are_sent_again_under_the_same_token(
         window_factory, core, media, encoder, tmp_path):
     sea = add(core, media, tmp_path, '바다.mkv', [1, 1, 5, 1])
@@ -350,6 +378,7 @@ def test_title_and_missing_file_of_a_listed_scene_that_changed_are_sent_again_un
     assert plain_title(changes[-1]['results'][0]) == '바다' and not changes[-1]['results'][0]['missing']
 
     core.rename_video(sea.id, '파도')
+    window.web_host.content_changed()
     page.activated()
     wait_for(lambda: plain_title(changes[-1]['results'][0]) == '파도')
     assert (changes[-1]['resultsToken'], changes[-1]['results'][0]['key']) == (token, key)
@@ -357,6 +386,7 @@ def test_title_and_missing_file_of_a_listed_scene_that_changed_are_sent_again_un
     sea.locations[0].path.unlink()
     core.scan()
     assert core.video(sea.id).missing
+    window.web_host.content_changed()
     page.activated()
     wait_for(lambda: changes[-1]['results'][0]['missing'])
     assert (changes[-1]['resultsToken'], scene_rows(changes[-1])) == (token, [(sea.id, 4.0)])
@@ -384,31 +414,61 @@ def test_finding_the_same_query_again_with_the_same_results_keeps_the_token(wind
     assert json.loads(page.bridge.select(0, old['resultsToken'], old['results'][0]['key'])) == {'ok': True}
 
 
-def test_opening_the_search_page_reads_the_library_for_scenes_once(window_factory, core, media, encoder, tmp_path):
+@pytest.mark.parametrize('first_read', ['still running', 'already finished'])
+def test_opening_the_search_page_reads_the_library_for_scenes_once(window_factory, core, media, encoder, tmp_path,
+                                                                   first_read):
     sea = add(core, media, tmp_path, '바다.mkv', [1, 1, 5, 1])
     index(core, sea)
     core.prepare_search()
-    reads, reading, go = [], Event(), Event()
-    videos = core.videos
-
-    def counted():
-        if current_thread().name == 'scene-search':
-            reads.append(current_thread())
-            reading.set()
-            assert go.wait(10)
-        return videos()
-
-    core.videos = counted
+    reads = SceneLibraryReads(core)
     try:
+        if first_read == 'still running':
+            reads.hold()
         window = window_factory()
-        wait_for(reading.is_set)
+        wait_for(reads.reading.is_set)
+        if first_read == 'already finished':
+            assert scenes_settled(core)
         window.show_search()
-        go.set()
+        reads.go.set()
         wait_for(lambda: core.scene_search_state().indexed == 1 and not core.scene_search_state().searching)
-        assert len(reads) == 1
+        assert reads.count == 1
     finally:
-        go.set()
-        core.videos = videos
+        reads.restore()
+
+
+@pytest.mark.parametrize('first_read', ['still running', 'already finished'])
+def test_returning_from_playback_reads_the_library_for_scenes_once_and_shows_what_changed(
+        window_factory, core, media, encoder, tmp_path, first_read):
+    sea = add(core, media, tmp_path, '바다.mkv', [1, 1, 5, 1])
+    index(core, sea)
+    core.prepare_search()
+    window = window_factory()
+    window.player_factory = Player
+    window.show_search()
+    page = search_page(window)
+    changes = published(page)
+    page.bridge.find('5')
+    wait_for(lambda: scene_rows(changes[-1]) == [(sea.id, 4.0)])
+    data = snapshot(page)
+    assert json.loads(page.bridge.play(0, data['resultsToken'], data['results'][0]['key'])) == {'ok': True}
+    QApplication.processEvents()
+    assert core.playback.session is not None and scenes_settled(core)
+    core.rename_video(sea.id, '파도')
+
+    reads, refresh = SceneLibraryReads(core), page.refresh
+    try:
+        if first_read == 'still running':
+            reads.hold()
+        else:
+            page.refresh = lambda: scenes_settled(core) and refresh()
+        window.back_to_list()
+        reads.go.set()
+        wait_for(lambda: not window.web_host.return_pending)
+        wait_for(lambda: plain_title(changes[-1]['results'][0]) == '파도')
+        assert scenes_settled(core) and reads.count == 1
+    finally:
+        page.refresh = refresh
+        reads.restore()
 
 
 def test_text_and_scene_limits_are_announced_separately_with_the_numbers_of_the_core(
