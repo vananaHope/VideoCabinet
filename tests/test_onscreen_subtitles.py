@@ -70,6 +70,7 @@ class FakeMedia:
 class FakeOcr:
     def __init__(self, languages=("en",)):
         self.languages = set(languages)
+        self.version = "fake 1"
         self.calls = 0
         self.readings = set()  # (읽은 글자, 읽을 언어)
 
@@ -78,6 +79,9 @@ class FakeOcr:
 
     def missing_language_guidance(self, language):
         return f"{language} 언어 팩을 설치하세요."
+
+    def engine_version(self):
+        return self.version
 
     def read_text(self, image, language):
         self.calls += 1

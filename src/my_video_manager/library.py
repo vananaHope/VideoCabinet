@@ -155,7 +155,7 @@ def _identity(path: Path) -> tuple[int, int, int, int]:
     return info.st_size, info.st_mtime_ns, info.st_dev, info.st_ino
 
 
-LIBRARY_DB_VERSION = 18
+LIBRARY_DB_VERSION = 19
 
 
 def migrate_library(db, *, before_upgrade=None) -> None:
@@ -300,6 +300,11 @@ def migrate_library(db, *, before_upgrade=None) -> None:
             from .segments import migrate_chapter_segments
             migrate_chapter_segments(db)
             db.execute("PRAGMA user_version = 18")
+        if version < 19:
+            # 화면 자막 읽기의 체크포인트. 기존 라이브러리에는 없어 대기 중이던 읽기는 처음부터 읽는다.
+            from .onscreen_checkpoint import migrate_onscreen_checkpoints
+            migrate_onscreen_checkpoints(db)
+            db.execute("PRAGMA user_version = 19")
         db.commit()
     except BaseException:
         db.rollback()

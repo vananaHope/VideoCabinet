@@ -93,6 +93,9 @@ class Ocr:
     def missing_language_guidance(self, language):
         return ''
 
+    def engine_version(self):
+        return 'check 1'
+
     def read_text(self, image, language):
         return SHOWN[image.pixels]
 

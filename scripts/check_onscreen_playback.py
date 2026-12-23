@@ -64,6 +64,9 @@ class Ocr:
     def missing_language_guidance(self, language):
         return ''
 
+    def engine_version(self):
+        return 'check 1'
+
     def read_text(self, image, language):
         if sum(image.pixels) / len(image.pixels) < 128:
             return ''

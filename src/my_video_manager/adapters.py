@@ -24,6 +24,8 @@ from .onscreen_subtitles import RegionImage, RegionRect
 # 화면 자막 영역 읽기 전 영상 크기 조사(ffprobe)의 제한 시간. 일반 읽기(read)와 같은 120초로,
 # 받아쓰기 등으로 바쁜 PC에서도 실패하지 않으면서 응답 없는 파일에서 끝없이 기다리지는 않는다.
 REGION_PROBE_TIMEOUT_SECONDS = 120
+# 영역을 중간부터 읽을 때 그 시각보다 이만큼 앞에서 푼다. 흔한 키프레임 간격(길어야 10초 안팎)보다 길다.
+REGION_SEEK_MARGIN_SECONDS = 15
 
 
 class ProbeTimeout(RuntimeError):
@@ -194,7 +196,17 @@ class FFmpegMediaReader:
         width = min(info.width - x, max(1, int(region.width * info.width)))
         height = min(info.height - y, max(1, int(region.height * info.height)))
         # 색차 서브샘플링 영상에서도 홀수 크기와 위치를 그대로 잘라야 한다.
-        filters = f"crop={width}:{height}:{x}:{y}:exact=1,fps={fps}"
+        seek, sampling = [], f"fps={fps}"
+        if start:
+            # 중간부터 읽어도 처음부터 읽을 때와 같은 장을 고르게, 시각을 영상 처음 기준으로 둔 채 앞의 장 수만큼 버린다.
+            # 시각을 옮기거나(-ss 기본 동작) 탐색 지점 앞의 그림을 버리면 장 사이가 빈 영상에서 그림이 밀린다.
+            skipped = int(start * fps + 1e-6)
+            sampling += (f":start_time={max(0.0, start - skipped / fps):.6f}"
+                         f",trim=start_frame={skipped},setpts=PTS-STARTPTS")
+            # 탐색표가 없는 영상(TS)은 탐색한 자리의 다음 키프레임부터 온전하다. 그 사이는 버릴 장이 되게 더 앞에서 푼다.
+            seek = ["-copyts", "-start_at_zero", "-noaccurate_seek",
+                    "-ss", f"{max(0.0, start - REGION_SEEK_MARGIN_SECONDS):.6f}"]
+        filters = f"crop={width}:{height}:{x}:{y}:exact=1,{sampling}"
         if max(width, height) > 2560:
             ratio = 2560 / max(width, height)
             width, height = max(1, round(width * ratio)), max(1, round(height * ratio))
@@ -202,8 +214,6 @@ class FFmpegMediaReader:
         filters += ",format=gray"
         flags = (subprocess.CREATE_NO_WINDOW | subprocess.BELOW_NORMAL_PRIORITY_CLASS) if sys.platform == "win32" else 0
         try:
-            # 입력 앞 -ss는 그 시각부터 정확히 디코딩한다(트랜스코딩). 나오는 장의 시각은 0부터라 offset을 더한다.
-            seek = ["-ss", f"{start:.6f}"] if start else []
             limit = ["-t", f"{end - (start or 0):.6f}"] if end is not None else []
             process = subprocess.Popen(
                 [self.ffmpeg, "-v", "error", "-nostdin", *seek, "-i", str(path), *limit,

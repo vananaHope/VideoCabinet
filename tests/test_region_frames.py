@@ -225,3 +225,41 @@ def test_range_reads_only_that_interval_with_video_times(reader, tmp_path):
     bright = {time: sum(image.pixels) / len(image.pixels) > 200 for time, image in images}
     assert bright[1.5] and bright[1.75]
     assert not any(value for time, value in bright.items() if time > 2.1)
+
+
+def variable_rate(reader, path):
+    """장 사이가 최대 3초까지 비는 영상(슬라이드·화면 녹화). 장마다 그림이 다르다."""
+    subprocess.run([reader.ffmpeg, "-v", "error", "-nostdin", "-y", "-f", "lavfi", "-i", "testsrc2=s=320x240:r=30:d=20",
+                    "-vf", "select='not(mod(n,97))+not(mod(n,211))+between(n,300,330)'",
+                    "-c:v", "libx264", "-preset", "ultrafast", "-threads", "1", str(path)], check=True, capture_output=True)
+    return path
+
+
+def long_gop(reader, path):
+    """탐색표가 없고 키프레임이 10초마다 있는 영상."""
+    subprocess.run([reader.ffmpeg, "-v", "error", "-nostdin", "-y", "-f", "lavfi",
+                    "-i", "testsrc2=s=320x240:r=24000/1001:d=20", "-c:v", "libx264", "-preset", "veryfast",
+                    "-g", "240", "-threads", "1", str(path)], check=True, capture_output=True)
+    return path
+
+
+def old_time_base(reader, path):
+    """시각의 단위(1001/24000초)가 0.25초로 나누어떨어지지 않는 영상."""
+    subprocess.run([reader.ffmpeg, "-v", "error", "-nostdin", "-y", "-f", "lavfi",
+                    "-i", "testsrc2=s=320x240:r=24000/1001:d=40", "-c:v", "mpeg4", "-g", "120", str(path)],
+                   check=True, capture_output=True)
+    return path
+
+
+@pytest.mark.parametrize("make, name", [(variable_rate, "vfr.mkv"), (long_gop, "gop.ts"), (old_time_base, "old.avi")])
+def test_reading_from_the_middle_gives_the_same_images_as_reading_from_the_beginning(reader, tmp_path, make, name):
+    """중단한 화면 자막 읽기를 이어도 한 번에 읽은 것과 같은 그림·시각이어야 줄이 같다(#548)."""
+    path = make(reader, tmp_path / name)
+    region = RegionRect(.2, .2, .4, .4)
+    whole = frames(reader, path, region)
+    assert len(whole) > 60
+    for index in (1, 13, 30, 41, 66, len(whole) * 2 // 3, len(whole) - 1, len(whole)):
+        rest = list(reader.region_frames(path, region, fps=4, cancellation=Event(), start=index / 4))
+        assert [time for time, _ in rest] == [time for time, _ in whole[index:]], index
+        # 화소를 그대로 단언하면 실패 설명이 너무 길다. 다른 장의 번호만 본다.
+        assert [number for number, pair in enumerate(zip(rest, whole[index:])) if pair[0] != pair[1]] == [], index

@@ -1,6 +1,7 @@
 """Windows 내장 OCR을 화면 자막 엔진 경계에 연결한다."""
 
 import asyncio
+import platform
 import re
 from threading import local
 
@@ -50,6 +51,10 @@ class WindowsOcrEngine:
         return ("Windows 설정 > 시간 및 언어 > 언어 및 지역 > 언어 추가에서 "
                 f"{onscreen_language_name(language)} 언어 팩을 설치하고"
                 "(광학 문자 인식 포함) 다시 시도하세요.")
+
+    def engine_version(self) -> str:
+        """내장 OCR은 따로 버전이 없고 Windows와 함께 바뀐다. 앞의 1은 이 어댑터의 글자 정리(normalize_ocr_text) 규칙이다."""
+        return f"windows-ocr 1 {platform.version()}"
 
     def read_text(self, image: RegionImage, language: str) -> str:
         try:

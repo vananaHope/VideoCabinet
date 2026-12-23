@@ -18,6 +18,7 @@ from threading import Event, Lock
 from typing import Iterable, Iterator, Protocol, Sequence
 from uuid import uuid4
 
+from .onscreen_checkpoint import OnScreenCheckpoints, ReadingConditions, delete_checkpoints
 from .review import widen_range
 from .subtitle_queue_kind import ONSCREEN_SUBTITLE
 from .translation_source import ONSCREEN
@@ -38,6 +39,8 @@ JITTER_SAMPLES = 4
 # 압축 잡음은 넘기고, 글자 하나가 바뀌는 정도의 변화는 놓치지 않는 값이다.
 CHANGED_PIXEL_DELTA = 24
 CHANGED_PIXEL_RATIO = 1 / 5000
+# 읽는 중 이 장 수(영상 1분)마다 체크포인트를 남긴다. 앱이 꺼지면 많아야 이만큼을 다시 읽는다.
+CHECKPOINT_SAMPLES = 60 * SAMPLES_PER_SECOND
 # 영역의 가로·세로 최소 비율. 이보다 좁으면 글자를 읽을 수 없다.
 MIN_REGION_SIZE = 0.01
 
@@ -125,7 +128,8 @@ class RegionFrameReader(Protocol):
     def region_frames(self, path: Path, region: RegionRect, *, fps: float, cancellation: Event,
                       start: float | None = None, end: float | None = None) -> Iterator[tuple[float, RegionImage]]:
         """영상 전체(start·end를 주면 그 구간, 영상 시각 초)에서 영역만 잘라 (영상 시각 초, 영역 이미지)를
-        시각 순서로 내보낸다. 구간을 읽어도 시각은 영상 처음 기준이다.
+        시각 순서로 1/fps초마다 빠짐없이 내보낸다. 구간을 읽어도 시각은 영상 처음 기준이고, 그림은 영상 전체를 읽을 때
+        같은 시각에 나오는 그림과 같다(멈춘 읽기를 중간부터 이어도 결과가 같아야 한다).
 
         이미지는 디스크에 쓰지 않는다. 취소 신호를 받으면 곧 멈춘다. 읽지 못하면 RuntimeError를 던진다.
         """
@@ -144,6 +148,10 @@ class OcrEngine(Protocol):
 
     def missing_language_guidance(self, language: str) -> str:
         """언어 팩이 없을 때 설치 방법 안내."""
+        ...
+
+    def engine_version(self) -> str:
+        """엔진 이름과 버전. 같은 그림을 다르게 읽을 수 있게 바뀌면 값도 바뀐다(다른 엔진이 읽던 결과를 잇지 않는다)."""
         ...
 
 
@@ -359,9 +367,10 @@ class OnScreenSubtitles:
         self._active_video = None
         self._active_cancellation = None
         self._progress = {}
+        self._checkpoints = OnScreenCheckpoints(connect)
         with connect() as db:
             create_onscreen_tables(db)
-            # 앱이 처리 도중 끝났으면 다음 실행에서 처음부터 다시 읽는다.
+            # 앱이 처리 도중 끝났으면 다음 실행에서 체크포인트부터 이어 읽는다.
             db.execute("UPDATE subtitle_queue SET state = 'queued' WHERE state = 'reading' AND kind = ?",
                        (ONSCREEN_SUBTITLE,))
 
@@ -650,7 +659,7 @@ class OnScreenSubtitles:
         self._cancellation.clear()
 
     def stop_processing(self) -> None:
-        """현재 처리를 멈춘다. 멈춘 작업은 대기로 돌아가 다음 실행에서 처음부터 읽는다."""
+        """현재 처리를 멈춘다. 멈춘 작업은 대기로 돌아가 다음 실행에서 체크포인트부터 이어 읽는다."""
         self._cancellation.set()
         with self._activity:
             if self._active_cancellation:
@@ -703,6 +712,7 @@ class OnScreenSubtitles:
                         line_count += db.execute("SELECT COUNT(*) FROM onscreen_subtitle_lines WHERE generation_id = ?",
                                                  (generation,)).fetchone()[0]
                     db.execute("DELETE FROM subtitle_queue WHERE id = ?", (pending.id,))
+                    delete_checkpoints(db, pending.video_id)
                     if self.translations is not None:
                         if any(interval is None for _, interval, _ in lines):
                             self.translations.request(pending.video_id, automatic=True, connection=db, source=ONSCREEN)
@@ -738,7 +748,7 @@ class OnScreenSubtitles:
         """아직 세대가 없는 영역 전체와 구간 요청이 있는 영역의 그 구간을 차례로 훑는다. DB는 잠그지 않는다.
 
         결과는 (영역 ID, 구간 기록 또는 None(영역 전체), 줄)이다. 구간 줄은 구간 안으로 자른다. 다시 읽기 기록(whole)은
-        영역 전체처럼 영상 전체를 읽는다.
+        영역 전체처럼 영상 전체를 읽는다. 조건이 같은 체크포인트가 있으면 그 뒤부터 읽고, 다 읽은 영역은 다시 읽지 않는다.
         """
         if self._frames is None or self._ocr is None:
             raise RuntimeError("화면 자막 어댑터가 설정되지 않았습니다.")
@@ -746,6 +756,7 @@ class OnScreenSubtitles:
             reads = _pending_reads(db, pending.video_id)
             work = tuple((region, reads[region.id]) for region in self.regions(pending.video_id, connection=db)
                          if region.id in reads)
+            fingerprint = db.execute("SELECT fingerprint FROM videos WHERE id = ?", (pending.video_id,)).fetchone()[0]
         path = self._playback_location(pending.video_id).path
         result = []
         for index, (region, interval) in enumerate(work):
@@ -753,25 +764,49 @@ class OnScreenSubtitles:
                 raise OcrLanguageUnavailable(region.language, self._ocr.missing_language_guidance(region.language))
             whole = interval is None or bool(interval["whole"])
             begin, finish = (0.0, duration) if whole else (interval["start"], interval["end"])
-            samples, anchor, text = [], None, ""
-            for seconds, image in self._frames.region_frames(
-                    path, region.rect, fps=SAMPLES_PER_SECOND, cancellation=cancellation,
-                    start=None if whole else begin, end=None if whole else finish):
-                if cancellation.is_set():
-                    break
-                if anchor is None or not images_similar(anchor, image):
-                    text = normalize_onscreen_text(self._ocr.read_text(image, region.language))
-                    anchor = image
-                samples.append((seconds, text))
-                done = (index + min(1.0, (seconds - begin) / max(finish - begin, 0.001))) / len(work)
-                self._progress[pending.id] = min(0.99, max(0.0, done))
-            if cancellation.is_set():
-                raise _Cancelled
-            lines = merge_samples(samples)
+            reading = self._checkpoints.resume(region.id, pending.video_id, ReadingConditions(
+                fingerprint, *_rect_values(region.rect), region.language, self._ocr.engine_version(),
+                whole, begin, finish))
+            if not reading.completed:
+                self._read_region(pending.id, path, region.rect, reading, cancellation,
+                                  lambda share: (index + share) / len(work))
+            lines = merge_samples([(_sample_time(begin, number), text) for number, text in enumerate(reading.texts)])
             if not whole:
                 lines = tuple((max(begin, s), min(finish, e), t) for s, e, t in lines if max(begin, s) < min(finish, e))
             result.append((region.id, interval, lines))
         return result
+
+    def _read_region(self, queue_id, path, rect, reading, cancellation, overall):
+        """영역 하나를 reading이 멈춘 자리부터 끝까지 읽는다. overall은 이 영역의 진행률을 작업 전체의 진행률로 바꾼다."""
+        conditions, texts = reading.conditions, reading.texts
+        begin, finish = conditions.start, conditions.end
+        text = texts[-1] if texts else ""
+        anchor = RegionImage(*reading.image) if reading.image else None
+        for _, image in self._frames.region_frames(
+                path, rect, fps=SAMPLES_PER_SECOND, cancellation=cancellation,
+                start=None if conditions.whole and not texts else _sample_time(begin, len(texts)),
+                end=None if conditions.whole else finish):
+            if cancellation.is_set():
+                break
+            if anchor is None or not images_similar(anchor, image):
+                text = normalize_onscreen_text(self._ocr.read_text(image, conditions.language))
+                anchor = image
+                reading.image = image.width, image.height, image.pixels
+            seconds = _sample_time(begin, len(texts))
+            texts.append(text)
+            done = overall(min(1.0, (seconds - begin) / max(finish - begin, 0.001)))
+            self._progress[queue_id] = min(0.99, max(0.0, done))
+            if len(texts) - reading.saved >= CHECKPOINT_SAMPLES:
+                self._checkpoints.save(queue_id, reading, _sample_time(begin, len(texts)))
+        if cancellation.is_set():
+            raise _Cancelled
+        reading.completed = True
+        self._checkpoints.save(queue_id, reading, finish)
+
+
+def _sample_time(begin: float, number: int) -> float:
+    """begin부터 읽은 number번째 장의 영상 시각. 이어 읽어도 한 번에 읽을 때와 같은 값이 되게 늘 begin에서 센다."""
+    return begin + number / SAMPLES_PER_SECOND
 
 
 def _pending_reads(db, video_id) -> dict:

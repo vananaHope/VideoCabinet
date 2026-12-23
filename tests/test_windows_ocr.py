@@ -33,6 +33,14 @@ def test_missing_language_guidance():
     assert "Windows 설정" in guidance
 
 
+def test_engine_version_follows_the_operating_system(monkeypatch):
+    """Windows 내장 OCR은 따로 버전이 없어 운영체제가 바뀌면 다른 엔진으로 본다."""
+    before = WindowsOcrEngine().engine_version()
+    assert before == WindowsOcrEngine().engine_version()
+    monkeypatch.setattr("my_video_manager.windows_ocr.platform.version", lambda: "10.0.99999")
+    assert WindowsOcrEngine().engine_version() != before
+
+
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows 내장 OCR")
 def test_language_available_matches_installed_languages():
     from winrt.windows.media.ocr import OcrEngine
