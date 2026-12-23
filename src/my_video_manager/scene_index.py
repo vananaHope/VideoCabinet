@@ -263,7 +263,8 @@ class OnnxSceneEncoder:
         self.directory = directory
         self.threads = threads
         self._visual = self._textual = self._tokenizer = None
-        self._lock = Lock()
+        # 모델마다 잠금이 따로다. 색인이 이미지 모델을 여는 몇 초 동안 검색어 모델 열기가 기다리지 않는다.
+        self._visual_lock, self._textual_lock = Lock(), Lock()
 
     def _session(self, name: str):
         try:
@@ -293,7 +294,7 @@ class OnnxSceneEncoder:
         이미지 모델의 입력은 고정 배치 1(`[1, 3, 224, 224]`)이라 한 장씩 넣는다.
         """
         import numpy as np
-        with self._lock:
+        with self._visual_lock:
             if self._visual is None:
                 self._visual = self._session('visual.onnx')
             session = self._visual
@@ -314,7 +315,7 @@ class OnnxSceneEncoder:
 
     def encode_text(self, text: str):
         import numpy as np
-        with self._lock:
+        with self._textual_lock:
             if self._textual is None:
                 self._tokenizer, self._textual = self._text_tokenizer(), self._session('textual.onnx')
             session, tokenizer = self._textual, self._tokenizer
@@ -325,7 +326,7 @@ class OnnxSceneEncoder:
 
     def release_images(self) -> None:
         """색인이 끝나면 이미지 모델(약 370MB)을 메모리에서 내린다. 검색어 모델은 검색에 계속 쓴다."""
-        with self._lock:
+        with self._visual_lock:
             self._visual = None
 
 
