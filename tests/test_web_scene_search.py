@@ -1,7 +1,3 @@
-"""검색 화면의 장면 결과: 화면 스레드 밖에서 찾고, 장면 쪽 실패를 가두고, 바뀐 목록으로 온 선택·재생을 거부한다.
-
-브리지 슬롯과 발행 payload, 실제 웹 셸(offscreen)의 화면으로 확인한다.
-"""
 import json
 import os
 import subprocess
@@ -32,8 +28,6 @@ FOCUSED = 'document.activeElement.id'
 
 
 class Encoder(RecordingEncoder):
-    """검색어 'k'는 종류 k인 장면과 꼭 닮고 종류 k+1인 장면과 반쯤 닮는다."""
-
     def encode_text(self, text):
         vector = super().encode_text(text)
         vector[(int(text or 0) + 1) % DIMENSION] = 0.5
@@ -60,7 +54,6 @@ def core(tmp_path, media, encoder):
 
 
 def add(core, media, tmp_path, name, kinds):
-    """2초마다 kinds의 장면이 나오는 영상을 라이브러리에 넣는다."""
     media.kinds[name] = list(kinds)
     core.add_file(video_file(tmp_path / 'videos', name, name.encode()))
     return next(video for video in core.videos() if video.locations[0].path.name == name)
@@ -96,9 +89,6 @@ def published(page):
     return changes
 
 
-# --- M4: 화면 스레드 밖에서 가장 새 검색어만 ---
-
-
 def test_find_answers_at_once_and_scene_results_are_pushed_from_the_worker(window_factory, core, media, encoder, tmp_path):
     sea = add(core, media, tmp_path, '바다 5.mkv', [1, 1, 5, 1])
     hill = add(core, media, tmp_path, '언덕.mkv', [5, 2])
@@ -113,11 +103,9 @@ def test_find_answers_at_once_and_scene_results_are_pushed_from_the_worker(windo
     encoder.hold('5')
 
     assert json.loads(page.bridge.find('5')) == {'ok': True}
-    # 검색어 모델에 걸려 있어도 글자 결과는 바로 온다. 장면은 기다리는 중이라고 알린다.
     data = snapshot(page)
     assert [result['group'] for result in data['results']] == ['text'] * texts and data['state'] == 'results'
     assert data['scenes']['preparing'] and changes[-1] == data
-    # 검색어 모델을 처음 여는 동안에는 오래 걸리는 까닭을 장면 줄에 적는다.
     assert encoder.entered['5'].wait(5)
     wait_for(lambda: changes[-1]['scenes']['line'] == '장면 검색 준비 중… 처음 한 번 몇 초 걸립니다.')
     assert changes[-1]['scenes']['preparing'] and changes[-1]['results'] == data['results']
@@ -150,7 +138,6 @@ def test_late_scene_answer_of_an_older_query_is_not_shown_under_the_new_query(wi
     page.bridge.find('5')
     assert encoder.entered['5'].wait(5)
     data = snapshot(page)
-    # 앞 검색어의 장면을 새 검색어 아래에 두지 않는다. 검색어 모델은 이미 열려 있어 준비 안내는 없다.
     assert (data['query'], scene_rows(data), data['scenes']['preparing']) == ('5', [], True)
     assert data['scenes']['line'] == '장면 색인한 영상 2개'
 
@@ -164,9 +151,6 @@ def test_late_scene_answer_of_an_older_query_is_not_shown_under_the_new_query(wi
     for change in changes:
         assert set(scene_rows(change)) <= allowed.get(change['query'], set()), change['query']
     assert main_thread() not in encoder.threads
-
-
-# --- M2: 장면 상태 조회의 실패를 가둔다 ---
 
 
 def test_broken_scene_database_does_not_break_find_snapshot_or_poll(window_factory, core, media, tmp_path):
@@ -211,9 +195,6 @@ def test_scene_state_that_cannot_be_read_leaves_text_search_working(window_facto
     assert json.loads(page.bridge.stopScenes()) == {'ok': True}
 
 
-# --- M5: 바뀐 목록으로 온 선택·재생 ---
-
-
 def test_play_and_select_for_a_list_that_changed_are_refused_but_progress_alone_changes_nothing(
         window_factory, core, media, encoder, tmp_path, monkeypatch):
     near = add(core, media, tmp_path, '가.mkv', [1, 1, 6, 1])
@@ -231,7 +212,6 @@ def test_play_and_select_for_a_list_that_changed_are_refused_but_progress_alone_
     token, key = old['resultsToken'], old['results'][0]['key']
     assert key and old['selectedIndex'] == 0
 
-    # 색인 진행률만 바뀐 메시지는 목록이 그대로라 토큰을 바꾸지 않는다. 그 뒤의 클릭은 그대로 받는다.
     sent = len(changes)
     with monkeypatch.context() as patch:
         for fraction in (0.1, 0.2):
@@ -241,7 +221,6 @@ def test_play_and_select_for_a_list_that_changed_are_refused_but_progress_alone_
     assert all((change['resultsToken'], change['results']) == (token, old['results']) for change in changes[sent:])
     assert json.loads(page.bridge.select(0, token, key)) == {'ok': True}
 
-    # 새 장면이 저장돼 더 닮은 장면이 앞에 선다. 옛 목록의 0번을 누른 요청이 그 뒤에 닿는다.
     index(core, exact)
     page.poll_scenes()
     wait_for(lambda: scene_rows(changes[-1]) == [(exact.id, 0.0), (near.id, 4.0)])
@@ -251,7 +230,6 @@ def test_play_and_select_for_a_list_that_changed_are_refused_but_progress_alone_
     assert json.loads(page.bridge.select(0, token, key)) == {'stale': True}
     QApplication.processEvents()
     assert core.playback.session is None and snapshot(page)['selectedIndex'] == 1
-    # 토큰이 맞아도 그 자리의 결과가 아니면 받지 않는다.
     assert 'error' in json.loads(page.bridge.play(0, fresh['resultsToken'], key))
     assert 'error' in json.loads(page.bridge.select(2, fresh['resultsToken'], key))
     QApplication.processEvents()
@@ -270,7 +248,6 @@ def test_click_on_a_list_that_changed_underneath_shows_a_notice_and_plays_nothin
     type_query(window, '5')
     wait_for(lambda: js(window, OPTIONS) == 1 and js(window, BUSY) == 'false')
 
-    # 새 장면이 저장돼 뒤쪽 목록은 바뀌었지만 그 소식이 화면에 닿기 전이다.
     hold(window)
     index(core, exact)
     wait_for(lambda: len(page_of(window).results) == 2)
@@ -287,9 +264,6 @@ def test_click_on_a_list_that_changed_underneath_shows_a_notice_and_plays_nothin
     assert core.playback.session.video_id == near.id and core.playback.position == 2.0
 
 
-# --- m3: 장면만 일치할 때 ---
-
-
 def test_scene_only_match_waits_for_scenes_instead_of_saying_no_results_and_then_takes_focus(
         open_window, core, media, encoder, tmp_path):
     sea = add(core, media, tmp_path, '바다.mkv', [1, 1, 5, 1])
@@ -298,10 +272,9 @@ def test_scene_only_match_waits_for_scenes_instead_of_saying_no_results_and_then
     encoder.hold('5')
     typed = read(window, 'performance.now()')
     type_query(window, '5')
-    press(window, Qt.Key.Key_Return)  # 디바운스 전 Enter: 곧바로 찾고, 결과가 오면 목록으로 간다.
+    press(window, Qt.Key.Key_Return)
     assert encoder.entered['5'].wait(5)
     wait_for(lambda: js(window, PENDING) == '장면 찾는 중…')
-    # 글자로는 찾지 못했지만 장면을 아직 찾는 중이다. "없음"이라 하지 않고 기다림 표시만 두며 바쁨을 알린다.
     text = js(window, PAGE_TEXT)
     assert '검색 결과가 없습니다' not in text and '검색 결과 0개' not in text
     assert js(window, BUSY) == 'true' and js(window, OPTIONS) == 0 and js(window, FOCUSED) == 'search-query'
@@ -313,20 +286,16 @@ def test_scene_only_match_waits_for_scenes_instead_of_saying_no_results_and_then
     frames = frames_since(window, typed)
     assert frames and all('검색 결과가 없습니다' not in frame['text'] for frame in frames)
 
-    # 장면까지 찾고도 없으면 그때 "없음"이라 하고 초점은 검색 칸에 둔다.
     type_query(window, '7')
     press(window, Qt.Key.Key_Return)
     wait_for(lambda: '검색 결과가 없습니다' in js(window, PAGE_TEXT) and js(window, BUSY) == 'false')
     assert js(window, FOCUSED) == 'search-query'
 
 
-# --- m4: 글자와 장면의 상한 ---
-
-
 def test_text_and_scene_limits_are_announced_separately_with_the_numbers_of_the_core(
         open_window, core, media, encoder, tmp_path, monkeypatch):
     videos = [add(core, media, tmp_path, f'영상 {name}.mkv', [5] * 31) for name in '가나다라마바사아자차카타']
-    index(core, *videos)  # 영상마다 20초 간격으로 3개씩 = 36개
+    index(core, *videos)
     window = open_window(None)
     page = page_of(window)
     scene_notice = f'장면은 가장 닮은 {SCENE_RESULT_LIMIT}개까지 표시합니다.'
@@ -353,9 +322,6 @@ def test_text_and_scene_limits_are_announced_separately_with_the_numbers_of_the_
     wait_for(lambda: js(window, OPTIONS) == SEARCH_LIMIT and js(window, BUSY) == 'false')
     text = js(window, PAGE_TEXT)
     assert scene_notice not in text and text_notice in text
-
-
-# --- 색인 확인 창: 모델을 받았는지를 화면 스레드에서 파일로 확인하지 않는다 ---
 
 
 @pytest.mark.parametrize('known,download', [(None, True), (False, True), (True, False)])
@@ -387,8 +353,6 @@ def test_scene_index_dialog_uses_the_model_state_the_worker_already_read(window_
     assert requested == [(video.id,)]
 
 
-# --- M7: 검색어 모델에 걸린 채 끝내기 ---
-
 CHILD = r'''
 import json, os, sys, threading, time
 from pathlib import Path
@@ -413,7 +377,6 @@ entered, never = Event(), Event()
 
 class Encoder(FakeEncoder):
     def encode_text(self, text):
-        # 검색어 모델을 여는 일이 돌아오지 않는다.
         entered.set()
         never.wait()
 
@@ -454,6 +417,5 @@ def test_process_exits_while_the_search_page_waits_for_a_text_model_that_never_o
         pytest.fail(f'프로세스가 90초 안에 끝나지 않았다: {error.stdout!r} {str(error.stderr)[-2000:]!r}')
     assert done.returncode == 0, done.stderr[-4000:]
     result = json.loads(done.stdout.strip().splitlines()[-1])
-    # 인터프리터는 끝날 때 daemon이 아닌 스레드를 기다린다. 걸린 작업을 그런 스레드에 두지 않는다.
     assert result['waiting'] == [] and result['close'] < 10
     assert time.monotonic() - started < 90

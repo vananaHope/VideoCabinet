@@ -20,12 +20,10 @@ from my_video_manager.adapters import FFmpegMediaReader
 from my_video_manager.scene_index import (SCENE_BATCH, SCENE_MIN_SCORE, SCENE_SAMPLE_SECONDS, OnnxSceneEncoder, SceneIndex,
                                           SceneSource, SceneVideo, model_ready, prepare_model)
 
-# (파일 이름, ffmpeg lavfi 입력들). 한 묶음(SCENE_BATCH장)보다 많은 장면이 나오게 32초보다 길다.
 VIDEOS = (
     ('colors.mp4', ('color=c=red:s=320x240:r=5:d=20', 'color=c=blue:s=320x240:r=5:d=20')),
     ('pattern.mp4', ('testsrc2=size=320x240:rate=5:duration=36',)),
 )
-# (언어, 검색어, 가장 닮아야 하는 영상, 그 영상 안의 시각 범위)
 QUERIES = (
     ('ko', '빨간색 화면', 'colors.mp4', (0.0, 18.0)),
     ('en', 'a solid red screen', 'colors.mp4', (0.0, 18.0)),
@@ -77,7 +75,6 @@ def check(model_directory, data):
         make_video(media.ffmpeg, path, inputs)
         videos[number] = SceneSource(path, f'check:{name}', media.read(path).duration, name)
     encoder = OnnxSceneEncoder(model_directory)
-    # 모델이 없으면 앱과 같은 길(색인 작업자의 내려받기)로 받는다. 이 스크립트는 모델 폴더의 무엇도 지우지 않는다.
     index = SceneIndex(data, media, videos.__getitem__, lambda: False, encoder=encoder,
                        ready=lambda directory: model_ready(model_directory),
                        prepare=lambda directory, cancellation, progress: prepare_model(model_directory, cancellation, progress),
@@ -121,7 +118,6 @@ def check(model_directory, data):
                                  for match in state.matches]}
             if state.error:
                 problems.append(f'{query}: {state.error}')
-            # 점수 하한과 상관없이 가장 닮은 장면을 따로 본다. 전처리나 채널 차례가 틀리면 여기서 드러난다.
             text = encoder.encode_text(query).astype(np.float32)
             best = max(((float(score), name, float(seconds)) for name, (times, vectors) in stored.items()
                         for seconds, score in zip(times, vectors.astype(np.float32) @ text)), default=None)

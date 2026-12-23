@@ -102,13 +102,10 @@ class Translator:
         return tuple(TranslatedLine(line.id, '화면 번역 ' + line.text) for line in lines)
 
 
-# 검색어 → 닮은 장면의 종류. 장면 검색 화면 촬영용 가짜 인코더가 쓴다. 여기 없는 검색어는 어느 장면과도 닮지 않는다.
 SCENE_WORDS = {'바닷가': 5}
 
 
 class SceneMedia(Media):
-    """영상마다 정해 둔 종류의 장면을 2초마다 낸다. broken 영상은 읽다 실패하고, held 영상은 놓아줄 때까지 첫 장면에서 기다린다."""
-
     def __init__(self):
         self.kinds, self.broken, self.held = {}, set(), {}
 
@@ -126,10 +123,8 @@ class SceneMedia(Media):
 
 
 class SceneEncoder:
-    """화소 값이 k인 장면과 SCENE_WORDS의 값이 k인 검색어를 같은 축의 단위 벡터로 바꾼다."""
-
     def __init__(self):
-        self.opening = None  # 검색어 모델을 여는 데 오래 걸리는 것처럼 붙잡아 둘 때의 Event
+        self.opening = None
 
     def encode_images(self, pixels):
         import numpy as np
@@ -372,14 +367,12 @@ def scene_window(core, text):
 
 
 def scene_results_shown(window, page, text):
-    """글자 결과와 장면 결과가 모두 와서 화면에 그려질 때까지 기다린다."""
     wait_until(lambda: page.query == text and page.scene.query == text and not page.scene.searching
                and read(window, SEARCH_OPTIONS) == len(page.results) and read(window, SEARCH_BUSY) == 'false')
     return [result.source == 'scene' for result in page.results]
 
 
 def scene_screenshots():
-    """#511 장면 검색: 장면을 기다리는 화면, 글자+장면 결과(긴 제목), 결과 없음, 색인 진행과 영상별 실패, 두 상한."""
     media, encoder = SceneMedia(), SceneEncoder()
     core = AppCore(media=media, clock=lambda: datetime.now(timezone.utc), database=directory / 'scenes.sqlite3',
                    scene_encoder=encoder)
@@ -400,7 +393,6 @@ def scene_screenshots():
         index(waves)
         core.prepare_search()
 
-        # 글자로는 못 찾았고 장면은 검색어 모델을 여는 중이다. "없음"이라 하지 않고 기다림만 알린다.
         encoder.opening = Event()
         window, page = scene_window(core, '바닷가')
         wait_until(lambda: read(window, "document.querySelector('main[aria-label=\"검색\"] [data-slot=pending-status]').textContent === '장면 찾는 중…'"))
@@ -424,7 +416,6 @@ def scene_screenshots():
         assert scenes.count(True) == 1 and scenes.count(False) >= 1 and '장면 · 색인한 영상에서 검색어와 닮은 장면' in text
         shoot(window, core, 'search-scene-few')
 
-        # 한 영상은 읽다 실패했고 다른 영상은 색인하는 중이다.
         broken, slow = add('깨진 영상 ' + 'BrokenTitle' * 12 + '.mp4', [5]), add('색인 중 영상.mp4', [5] * 31)
         media.broken.add(broken.locations[0].path.name)
         media.held[slow.locations[0].path.name] = Event()
@@ -440,7 +431,6 @@ def scene_screenshots():
         media.held.pop(slow.locations[0].path.name).set()
         wait_until(lambda: not core.scene_index_status().running, timeout=60)
 
-        # 글자 결과와 장면 결과가 모두 상한에 닿았다. 색인하지 못한 영상 줄도 함께 있다.
         index(*(add(f'바다 영상 {name} ' + 'LongTitle' * 10 + '.mp4', [5] * 31) for name in '가나다라마바사아자차카타'))
         for number in range(SEARCH_LIMIT + 1):
             mark(core, waves, 10 + number / 100, note=f'바닷가 장면 {number:03d}')

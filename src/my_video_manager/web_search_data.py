@@ -15,7 +15,7 @@ class SearchTextData(TypedDict):
 
 
 class SearchResultData(TypedDict):
-    key: str  # 영상·출처·시각. 선택·재생 요청이 그 자리의 결과가 맞는지 확인하는 데 쓴다.
+    key: str
     videoId: int
     group: str  # 'text' 또는 'scene'
     score: float | None
@@ -33,15 +33,15 @@ class SceneStatusData(TypedDict):
     failure: str
     running: bool
     indexed: int
-    preparing: bool  # 지금 검색어의 장면을 아직 찾는 중(검색어 모델을 여는 중 포함)
-    truncated: bool  # 닮은 장면이 limit보다 많아 잘랐다
+    preparing: bool
+    truncated: bool
     limit: int
 
 
 class SearchData(GenerationData):
     query: str
     results: list[SearchResultData]
-    resultsToken: int  # 결과 목록이 바뀔 때만 바뀐다. 선택·재생 요청에 함께 보낸다.
+    resultsToken: int
     selectedIndex: int
     state: str
     truncated: bool
@@ -74,10 +74,7 @@ def result_data(result, query) -> SearchResultData:
 
 
 def scene_status_data(status, scene, *, preparing: bool, error: str) -> SceneStatusData:
-    """검색 화면 아래의 장면 색인 한 줄. 진행 중이면 멈추기 단추를 함께 보인다.
-
-    status는 색인 진행(SceneIndexStatus), scene은 뒤에서 끝난 장면 찾기의 상태(SceneSearch)다.
-    """
+    """검색 화면 아래의 장면 색인 한 줄. 진행 중이면 멈추기 단추를 함께 보인다."""
     remaining = f' · 남은 영상 {status.queued}개' if status.queued else ''
     if status.phase == 'checking':
         line = f'장면 색인을 시작하는 중…{remaining}'
@@ -92,7 +89,6 @@ def scene_status_data(status, scene, *, preparing: bool, error: str) -> SceneSta
     elif error:
         line = error
     elif preparing and scene.opening:
-        # 그냥 찾는 중인 것은 화면이 preparing으로 기다림 표시를 한다. 오래 걸리는 까닭이 있을 때만 여기에 적는다.
         line = '장면 검색 준비 중… 처음 한 번 몇 초 걸립니다.'
     else:
         line = f'장면 색인한 영상 {scene.indexed}개' if scene.indexed else ''
@@ -101,7 +97,6 @@ def scene_status_data(status, scene, *, preparing: bool, error: str) -> SceneSta
 
 
 def scene_failure_line(failures) -> str:
-    """색인하지 못한 영상 수와 가장 최근 실패의 제목·까닭. 다시 색인을 요청하면 그 영상의 실패는 지워진다."""
     if not failures:
         return ''
     last = failures[-1]

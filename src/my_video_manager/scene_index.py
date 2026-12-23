@@ -32,9 +32,7 @@ from .runtime_assets import SCENE_MODEL_FILES, SCENE_MODEL_ID, DownloadAsset
 SCENE_SAMPLE_SECONDS = 2.0
 # 모델 입력 크기(px). 영상 비율과 상관없이 정사각형으로 눌러 맞춘다(모델의 학습 방식, preprocess_cfg의 squash).
 SCENE_FRAME_SIZE = 224
-# 장면을 모델 입력으로 바꾸는 방식(크기, 눌러 맞추기, bicubic, mean·std 0.5)의 버전. 바꾸면 올려서 이전 벡터를 버린다.
 SCENE_PREPROCESS_VERSION = 1
-# 한 번에 저장하는 장 수. 모델에는 한 장씩 넣고(고정 배치 1) 이만큼 모이면 저장하므로 중간에 멈춰도 이 단위로 이어서 색인한다.
 SCENE_BATCH = 16
 # ONNX Runtime 스레드 수. ffmpeg 디코딩 2개와 합쳐 4코어 PC에서도 화면이 버벅이지 않게 둔다.
 SCENE_THREADS = 2
@@ -52,13 +50,8 @@ SCENE_PAD_TOKEN = '<pad>'
 # 재생 중에는 색인을 쉬고, 이 간격으로 재생이 끝났는지 본다.
 SCENE_PAUSE_POLL = 0.5
 
-# 메모리에 두는 장면 벡터의 상한(바이트). 넘으면 가장 오래 안 읽은 영상부터 내리고 다음에 찾을 때 디스크에서 다시 읽는다.
-# 상한이 없으면 1,000시간을 색인했을 때 float16 벡터만 약 2.76GB를 쥔다.
 SCENE_CACHE_BYTES = 256 * 1024 * 1024
-# 종료할 때 작업자와 진행 중인 저장을 기다리는 기한(초). 멈출 수 없는 단계(네트워크 드라이브의 파일 확인, 모델 로드,
-# 추론)에 걸린 작업자는 이 기한이 지나면 그대로 두고 저장소를 닫는다.
 SCENE_SHUTDOWN_SECONDS = 3.0
-# 실패한 영상마다 화면에 보일 까닭의 최대 길이. ffmpeg 오류는 여러 줄일 수 있다.
 SCENE_FAILURE_MESSAGE_LENGTH = 200
 
 SCENE_INDEX_FILE = 'scene_index.sqlite'
@@ -84,7 +77,6 @@ class SceneSource:
     fingerprint: str
     duration: float
     title: str
-    # 그 뒤로 파일이 바뀌었거나 영상이 제외됐으면 예외를 낸다. 장면을 저장하기 전과 끝났다고 적기 전에 부른다.
     check: Callable[[], None] = lambda: None
 
 
@@ -106,7 +98,6 @@ class SceneFailure:
 
 @dataclass(frozen=True)
 class SceneVideo:
-    """장면을 찾을 라이브러리 영상."""
     video_id: int
     fingerprint: str
     title: str = ''
@@ -125,16 +116,16 @@ class SceneMatch:
 @dataclass(frozen=True)
 class SceneSearchState:
     """뒤에서 찾은 장면 결과와 장면 검색 상태. 읽는 쪽은 DB·디스크를 건드리지 않는다."""
-    query: str = ''  # matches가 답하는 검색어. 더 새 검색어를 찾는 동안에도 이전 결과가 남는다.
+    query: str = ''
     matches: tuple[SceneMatch, ...] = ()
-    truncated: bool = False  # 닮은 장면이 SCENE_RESULT_LIMIT보다 많아 잘랐는지
-    searching: bool = False  # 더 새 요청을 처리하는 중
-    opening: bool = False  # 그중 검색어 모델을 처음 여는 중(몇 초)
+    truncated: bool = False
+    searching: bool = False
+    opening: bool = False
     error: str = ''
-    indexed: int = 0  # 장면이 있는 라이브러리 영상 수
-    model_ready: bool | None = None  # 모델을 받아 두었는지. 아직 확인하지 않았으면 None
-    version: int = -1  # 이 결과를 낸 때의 색인 버전
-    scanned: int = 0  # 이번에 벡터를 다시 읽어 점수를 매긴 영상 수. 나머지는 지난 점수를 그대로 썼다.
+    indexed: int = 0
+    model_ready: bool | None = None
+    version: int = -1
+    scanned: int = 0
 
 
 @dataclass(frozen=True)
@@ -351,10 +342,8 @@ class SceneStore:
         path.parent.mkdir(parents=True, exist_ok=True)
         self._connections = ThreadConnections(path)
         self._connections.enable_wal()
-        # 닫았는지와 진행 중인 트랜잭션 수. 닫을 때 진행 중인 것이 끝나기를 기다린다.
         self._state = Condition()
         self._closed, self._active = False, 0
-        # 가장 오래 안 읽은 영상이 맨 앞이다.
         self._cache: OrderedDict[str, tuple] = OrderedDict()
         self._cache_limit, self._cached = cache_bytes, 0
         # 지문마다 바뀐 횟수. 읽는 사이 저장이 끝나 무효화됐으면 읽은 옛 값을 캐시에 넣지 않는다.
@@ -365,7 +354,6 @@ class SceneStore:
                        'sampled_until REAL NOT NULL, done INTEGER NOT NULL)')
             db.execute('CREATE TABLE IF NOT EXISTS scene_vectors (fingerprint TEXT NOT NULL, seconds REAL NOT NULL, '
                        'vector BLOB NOT NULL, PRIMARY KEY (fingerprint, seconds)) WITHOUT ROWID')
-            # 모델(revision 포함)이나 전처리가 바뀌면 이전 벡터는 같은 공간이 아니므로 버린다.
             stale = [row[0] for row in db.execute('SELECT fingerprint FROM scene_videos WHERE model != ?', (model,))]
             for fingerprint in stale:
                 self._forget(db, fingerprint)
@@ -544,14 +532,12 @@ class SceneIndex:
         self._version = 0  # 새 장면이 저장될 때마다 오른다. 화면이 결과를 다시 찾을지 정한다.
         self._query_ready = False
         self._closed = False
-        # 뒤에서 찾기: 기다리는 검색어는 가장 새것 하나뿐이다. 처리 중인 검색어보다 새 요청이 오면 그 결과는 버린다.
         self._library = library
         self._search = Condition()
         self._wanted: str | None = None
         self._inflight: str | None = None
         self._search_state = SceneSearchState()
         self._searcher: Thread | None = None
-        # 지금 검색어의 벡터와 영상별 (장면이 바뀐 횟수, 고른 장면). 장면이 그대로인 영상은 다시 읽지 않는다.
         self._score_lock = Lock()
         self._scored_query: str | None = None
         self._scored_text = None
@@ -686,7 +672,7 @@ class SceneIndex:
             elif self._known is not None and not self._closed:
                 try:
                     self.prune(self._known())
-                except Exception as error:  # noqa: BLE001
+                except Exception as error:
                     logger.warning('장면 색인 정리 실패: %s', error)
             release = getattr(self._encoder, 'release_images', None)
             if release:
@@ -695,7 +681,7 @@ class SceneIndex:
     def _discard_damaged_model(self) -> bool:
         try:
             damaged = self._damaged(self.model_directory)
-        except Exception as error:  # noqa: BLE001
+        except Exception as error:
             logger.warning('장면 검색 모델 확인 실패: %s', error)
             return False
         if damaged:
@@ -703,7 +689,6 @@ class SceneIndex:
         return damaged
 
     def _model_known(self, ready: bool) -> None:
-        """모델을 받았는지가 바뀐 것을 장면 검색 상태에도 적는다. 화면은 파일을 보지 않고 그 상태만 읽는다."""
         with self._search:
             self._search_state = replace(self._search_state, model_ready=ready)
 
@@ -715,12 +700,11 @@ class SceneIndex:
             self._prepare(self.model_directory, run.cancellation, lambda fraction: self._set(fraction=fraction))
             self._model_known(True)
             return True
-        except Exception as error:  # noqa: BLE001 - 모델이 없으면 줄의 어느 영상도 색인할 수 없다.
+        except Exception as error:
             kind = error.kind if isinstance(error, PreparationError) else ''
             message = DOWNLOAD_MESSAGES.get(kind) or f'장면 검색 모델을 준비하지 못했습니다: {error}'
             with self._lock:
                 self._current = None
-                # 멈춘 실행의 실패다. stop()이 그때의 줄을 이미 비웠으므로 지금 줄에 있는 것은 그 뒤에 들어온 요청이다.
                 stopped = run.cancellation.is_set()
                 if stopped:
                     self._status = SceneIndexStatus('checking') if self._queue else SceneIndexStatus()
@@ -740,7 +724,6 @@ class SceneIndex:
             return self._encoder
 
     def _index(self, run: _Run) -> None:
-        # 멈춘 뒤에는(종료 포함) source·check를 부르지 않는다. 종료가 기다리다 만 작업자가 닫힌 DB를 다시 열지 않게 한다.
         if run.cancellation.is_set():
             return
         source = self._source(run.video_id)
@@ -759,7 +742,6 @@ class SceneIndex:
                 resumed = True
                 continue
             if resumed:
-                # 쉬는 동안 같은 경로의 파일이 바뀌었을 수 있다. 지금 위치와 내용 지문을 다시 확인한다.
                 source = self._source(run.video_id)
                 start, done = store.progress(source.fingerprint)
                 if done:
@@ -780,7 +762,7 @@ class SceneIndex:
                     raise SceneSourceError('장면을 한 장도 읽지 못했습니다. 영상을 재생할 수 있는지 확인하세요.')
                 self._version += 1
                 return
-            resumed = True  # 재생이 시작되어 끊겼다.
+            resumed = True
 
     def _read(self, run: _Run, reading: Event, source: SceneSource, start: float, store: SceneStore,
               expected: int) -> float | bool | None:
@@ -818,7 +800,7 @@ class SceneIndex:
             nonlocal sampled
             if not times or run.cancellation.is_set():
                 return
-            source.check()  # 읽는 사이 파일이 바뀌었거나 제외됐으면 이 장면들은 버린다.
+            source.check()
             sampled = times[-1] + SCENE_SAMPLE_SECONDS
             store.append(source.fingerprint, times, np.stack(vectors), sampled)
             self._version += 1
@@ -886,7 +868,6 @@ class SceneIndex:
         return self._score(query, candidates)[0]
 
     def _score(self, query: str, candidates: list[SceneVideo], superseded: Callable[[], bool] = lambda: False):
-        """(닮은 순 장면, 상한을 넘어 잘랐는지, 벡터를 다시 읽은 영상 수). 도중에 superseded()가 참이 되면 None."""
         import numpy as np
         with self._score_lock:
             if self._scored_query != query:
@@ -904,7 +885,6 @@ class SceneIndex:
                 picked = self._scored.get(video.fingerprint)
                 if picked is None or picked[0] != change:
                     stored = store.vectors(video.fingerprint)
-                    # float32로 바꾼 행렬은 영상 하나만큼만 잠깐 쓴다.
                     picks = best_scenes(stored[0], stored[1].astype(np.float32) @ text) if stored is not None else []
                     picked = (change, picks)
                     scanned += 1
@@ -914,8 +894,6 @@ class SceneIndex:
             self._scored = scored
             matches.sort(key=lambda match: -match.score)
             return tuple(matches[:SCENE_RESULT_LIMIT]), len(matches) > SCENE_RESULT_LIMIT, scanned
-
-    # --- 뒤에서 찾기 ---
 
     def search_state(self) -> SceneSearchState:
         with self._search:
@@ -962,7 +940,7 @@ class SceneIndex:
                 state = self._answer(query, version)
             except SceneStoreClosed:
                 state = None
-            except Exception as error:  # noqa: BLE001 - 장면 검색만 못 할 뿐이다.
+            except Exception as error:
                 logger.warning('장면 찾기 실패: %s', error)
                 state = SceneSearchState(query, error=f'장면을 찾지 못했습니다: {error}', version=version)
             with self._search:
@@ -973,7 +951,6 @@ class SceneIndex:
                     self._search_state = state
 
     def _answer(self, query: str, version: int) -> SceneSearchState | None:
-        """query의 결과. 더 새 요청이 와서 그만뒀으면 None."""
         ready = None
         try:
             ready = bool(self.model_ready)
@@ -982,7 +959,7 @@ class SceneIndex:
             candidates = [video for video in videos if video.fingerprint in known]
         except SceneStoreClosed:
             raise
-        except Exception as error:  # noqa: BLE001
+        except Exception as error:
             logger.warning('장면 색인 읽기 실패: %s', error)
             return SceneSearchState(query, error=f'장면 색인을 읽지 못했습니다: {error}', model_ready=ready,
                                     version=version)
@@ -995,14 +972,14 @@ class SceneIndex:
                     if not self._superseded():
                         self._search_state = replace(self._search_state, opening=True)
                 self.prepare_query()
-        except Exception as error:  # noqa: BLE001
+        except Exception as error:
             logger.warning('장면 검색어 모델 준비 실패: %s', error)
             return replace(found, error=f'장면 검색을 준비하지 못했습니다: {error}')
         try:
             scored = self._score(query, candidates, self._superseded)
         except SceneStoreClosed:
             raise
-        except Exception as error:  # noqa: BLE001
+        except Exception as error:
             logger.warning('장면 찾기 실패: %s', error)
             return replace(found, error=f'장면을 찾지 못했습니다: {error}')
         if scored is None:

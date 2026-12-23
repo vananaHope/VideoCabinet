@@ -1,4 +1,3 @@
-"""장면 검색 모델: 고정 배치 ONNX 그래프의 실제 추론, 준비 표시 읽기, 손상된 모델 다시 받기, 내려받기 취소."""
 from functools import partial
 import json
 from pathlib import Path
@@ -17,7 +16,6 @@ from test_scene_index import FakeAdapter, FakeEncoder, FakeMedia, assets_for, fi
 
 
 def colored(count):
-    """장마다 색이 다른 (count, 224, 224, 3) uint8 장면."""
     pixels = np.zeros((count, SCENE_FRAME_SIZE, SCENE_FRAME_SIZE, 3), dtype=np.uint8)
     for index in range(count):
         pixels[index] = (10 * index, 255 - 10 * index, 60)
@@ -37,7 +35,7 @@ def test_fixed_batch_image_model_encodes_many_frames_one_at_a_time(tmp_path):
     vectors = encoder.encode_images(pixels)
     assert vectors.shape == (16, 3) and vectors.dtype == np.float32
     assert np.allclose(np.linalg.norm(vectors, axis=1), 1.0)
-    for index in (0, 7, 15):  # 묶어 넣어도 한 장씩 넣은 것과 같다.
+    for index in (0, 7, 15):
         assert np.allclose(vectors[index], encoder.encode_images(pixels[index:index + 1])[0])
     assert not np.allclose(vectors[0], vectors[15])
 
@@ -89,7 +87,6 @@ def test_model_ready_is_false_when_a_file_cannot_be_read(tmp_path, monkeypatch):
     prepare_model(tmp_path / 'model', Event(), lambda fraction: None, assets=assets, adapter=FakeAdapter(payloads))
     assert model_ready(tmp_path / 'model', assets)
     (tmp_path / 'model' / 'visual.onnx').unlink()
-    # 있는지 본 뒤 크기를 읽기 전에 파일이 사라진 순간을 만든다.
     monkeypatch.setattr(Path, 'is_file', lambda self: True)
     assert model_ready(tmp_path / 'model', assets) is False
 
@@ -120,7 +117,6 @@ def test_damaged_image_model_is_noticed_on_load_and_downloaded_again(tmp_path):
     assert finished(index) and index.store().progress('v1:a') == (6.0, True)
     index.shutdown()
 
-    # 받은 뒤 디스크에서 깨진 모델: 크기는 같아 준비 표시만으로는 알 수 없다.
     (index.model_directory / 'visual.onnx').write_bytes(b'x' * len(payloads['visual.onnx']))
     again = real_model_index(tmp_path, FakeMedia({'a.mp4': [1, 2, 3]}), payloads, adapter, fingerprint='v1:b')
     assert again.model_ready
@@ -128,7 +124,7 @@ def test_damaged_image_model_is_noticed_on_load_and_downloaded_again(tmp_path):
     assert finished(again)
     assert not again.model_ready and again.store().progress('v1:b') == (0.0, False)
     assert adapter.downloads == ['visual.onnx']
-    again.request([1])  # 다시 요청하면 모델을 다시 받아 색인한다.
+    again.request([1])
     assert finished(again)
     assert adapter.downloads == ['visual.onnx'] * 2 and again.store().progress('v1:b') == (6.0, True)
     again.shutdown()
@@ -207,7 +203,6 @@ def test_ready_json_lists_the_pinned_files(tmp_path):
 
 
 def blocked_download(kind):
-    """첫 내려받기는 멈출 때까지 기다렸다가 kind 오류로 끝나고, 둘째는 바로 끝난다."""
     entered, release, calls, ready = Event(), Event(), [], {'value': False}
 
     def prepare(directory, cancellation, progress):
@@ -223,7 +218,6 @@ def blocked_download(kind):
 
 @pytest.mark.parametrize('kind', ['cancelled', 'network', 'hash_mismatch'])
 def test_request_made_right_after_stopping_the_download_is_kept(tmp_path, kind):
-    # 취소 처리가 끝나기 전에 다시 요청한다. 취소와 거의 동시에 다른 오류로 끝나도 새 요청은 남는다.
     prepare, ready, entered, release, calls = blocked_download(kind)
     media = FakeMedia({'a.mp4': [1, 1], 'b.mp4': [2, 2]})
     index = make_index(tmp_path, media, sources={1: ('a.mp4', 4.0), 2: ('b.mp4', 4.0)}, prepare=prepare, ready=ready)
@@ -237,7 +231,7 @@ def test_request_made_right_after_stopping_the_download_is_kept(tmp_path, kind):
     status = index.status()
     assert (status.phase, status.message, len(calls)) == ('idle', '', 2)
     assert index.store().progress('v1:2:b.mp4') == (4.0, True)
-    assert index.store().progress('v1:1:a.mp4') == (0.0, False)  # 멈추기 전에 고른 영상은 색인하지 않는다.
+    assert index.store().progress('v1:1:a.mp4') == (0.0, False)
     index.shutdown()
 
 
@@ -255,7 +249,6 @@ def test_stopped_download_without_a_new_request_ends_idle(tmp_path):
 
 
 def test_failed_download_clears_only_the_requests_that_were_waiting_for_it(tmp_path):
-    # 멈추지 않은 내려받기가 실패하면 그 내려받기를 기다리던 줄은 비우고 오류를 보인다. 그 뒤의 요청은 다시 받는다.
     prepare, ready, entered, release, calls = blocked_download('network')
     media = FakeMedia({'a.mp4': [1, 1], 'b.mp4': [2, 2]})
     index = make_index(tmp_path, media, sources={1: ('a.mp4', 4.0), 2: ('b.mp4', 4.0)}, prepare=prepare, ready=ready)
@@ -272,8 +265,6 @@ def test_failed_download_clears_only_the_requests_that_were_waiting_for_it(tmp_p
 
 
 class HalfDownload(FakeAdapter):
-    """파일을 반쯤 쓰고 실패한다."""
-
     def __init__(self, payloads, error):
         super().__init__(payloads)
         self.error = error

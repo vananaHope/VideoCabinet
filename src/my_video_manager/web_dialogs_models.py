@@ -179,7 +179,6 @@ class DialogModel:
             def index_scenes():
                 self.core.request_scene_index((video.id,))
                 self.owner.pop(accepted=True)
-            # 모델을 받았는지는 뒤 작업자가 읽어 둔 값을 쓴다. 화면 스레드에서 모델 파일을 확인하지 않는다.
             ready = self.core.scene_search_state().model_ready
             download = ('' if ready else
                         f"{'아직 받지 않았다면 ' if ready is None else ''}"

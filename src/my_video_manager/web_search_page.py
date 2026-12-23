@@ -1,9 +1,4 @@
-"""검색 상태는 컨트롤러에 보존하고 색인 준비만 기존 작업자에 맡긴다.
-
-장면 결과는 글자 결과 뒤에 따로 붙인다. 장면은 코어의 뒤 작업자가 찾고, 이 화면은 코어가 기억해 둔 상태만 읽는다.
-화면 스레드에서는 장면 DB·모델 파일·검색어 모델을 건드리지 않는다. 보이는 동안 1초마다 색인 진행을 확인하고,
-장면을 찾는 동안에는 더 자주 확인한다.
-"""
+"""검색 상태는 컨트롤러에 보존하고 색인 준비만 기존 작업자에 맡긴다."""
 from dataclasses import replace
 
 from PySide6.QtCore import QObject, QTimer
@@ -56,7 +51,6 @@ class SearchBridge(QObject):
     @SEARCH.slot('select')
     def select(self, index, token, key):
         if token != self.page.results_token:
-            # 화면이 본 목록이 그 사이 바뀌었다. 새 목록이 고른 결과와 함께 이미 가고 있으므로 옛 순번은 버린다.
             return encode({'stale': True})
         if not self.listed(index, key):
             return encode({'error': UNKNOWN_RESULT})
@@ -72,7 +66,6 @@ class SearchBridge(QObject):
     @SEARCH.slot('play')
     def play(self, index, token, key):
         if token != self.page.results_token:
-            # 옛 순번은 지금 목록에서 다른 영상·시각일 수 있다. 틀지 않고 다시 고르게 한다.
             return encode({'error': CHANGED_RESULTS})
         if self.busy or not self.listed(index, key):
             return encode({'error': UNKNOWN_RESULT})
@@ -102,7 +95,6 @@ class WebSearchPage(WebPageController):
         super().__init__(host)
         self.query, self.selected_index = '', -1
         self.state, self.error, self.truncated, self.dirty = 'empty', '', False, True
-        # 결과 목록은 글자 결과 뒤에 장면 결과다. 토큰은 목록(결과 키의 차례)이 바뀔 때만 오른다.
         self.text_results, self.scene_results = [], []
         self.results, self.result_keys, self.results_token = [], (), 0
         self.preparation = SearchPreparation(self.core, self)
@@ -110,10 +102,8 @@ class WebSearchPage(WebPageController):
         self.timer.setSingleShot(True)
         self.timer.setInterval(200)
         self.timer.timeout.connect(self.refresh)
-        # 코어에서 마지막으로 읽은 장면 찾기 상태와 색인 진행. 요청하거나 읽지 못했으면 그 까닭.
         self.scene, self.scene_status = SceneSearch(), SceneIndexStatus()
         self.scene_request_error, self.scene_read_error = '', ''
-        # 마지막으로 화면에 밀어 보낸 장면 상태. 받기 진행처럼 목록이 그대로인 변화도 이것과 비교해 보낸다.
         self.sent_scenes = None
         self.scene_timer = QTimer(self)
         self.scene_timer.setInterval(1000)
@@ -125,7 +115,6 @@ class WebSearchPage(WebPageController):
         self.bridge = SearchBridge(self)
         self.focus_requested = self.bridge.focusRequested
         host.register_page(self)
-        # 색인한 영상 수와 모델을 받았는지를 뒤에서 읽어 둔다. 색인 확인 창도 이 상태를 쓴다.
         self.request_scenes()
 
     def payload(self):
@@ -144,16 +133,13 @@ class WebSearchPage(WebPageController):
 
     def scene_payload(self):
         answered = self.scene.query == self.query
-        # 앞 검색어의 잘림·오류를 새 검색어 아래에 보이지 않는다.
         scene = self.scene if answered else replace(self.scene, results=(), truncated=False, error='')
         error = self.scene_request_error or self.scene_read_error or scene.error
-        # 색인한 영상이 없다고 이미 알면 장면 답을 기다린다고 하지 않는다. 답은 곧 빈 채로 온다.
         preparing = (self.listing() and not answered and not error
                      and (scene.model_ready is None or scene.indexed > 0))
         return scene_status_data(self.scene_status, scene, preparing=preparing, error=error)
 
     def compose(self, kept=None):
-        """글자 결과 뒤에 장면 결과를 붙인다. kept가 남아 있으면 그대로 고르고, 없으면 첫 결과다."""
         self.results = self.text_results + self.scene_results
         keys = tuple(result_key(result) for result in self.results)
         if keys != self.result_keys:
@@ -166,23 +152,21 @@ class WebSearchPage(WebPageController):
         return self.results[self.selected_index] if 0 <= self.selected_index < len(self.results) else None
 
     def request_scenes(self, *, refresh=False):
-        """지금 검색어의 장면을 코어의 뒤 작업자가 찾게 한다. 바로 돌아오고, 같은 답이 이미 있으면 아무 일도 없다."""
         try:
             self.core.request_scene_search(self.query, refresh=refresh)
             self.scene_request_error = ''
-        except Exception as error:  # noqa: BLE001 - 장면 쪽이 실패해도 글자 검색은 그대로 쓴다.
+        except Exception as error:
             self.scene_request_error = f'장면 상태를 읽지 못했습니다: {error}'
 
     def read_scenes(self):
         try:
             self.scene, self.scene_status = self.core.scene_search_state(), self.core.scene_index_status()
             self.scene_read_error = ''
-        except Exception as error:  # noqa: BLE001 - 장면 쪽이 실패해도 글자 검색은 그대로 쓴다.
+        except Exception as error:
             self.scene, self.scene_status = SceneSearch(), SceneIndexStatus()
             self.scene_read_error = f'장면 상태를 읽지 못했습니다: {error}'
 
     def take_scenes(self):
-        """코어가 기억해 둔 장면 상태를 읽고, 지금 검색어의 답이면 글자 결과는 둔 채 장면 결과만 바꾼다."""
         self.read_scenes()
         if not self.listing() or self.scene.query != self.query:
             return
@@ -193,12 +177,10 @@ class WebSearchPage(WebPageController):
             self.compose(kept)
             self.state = 'results' if self.results else 'no-results'
         else:
-            # 목록은 그대로여도 제목·파일 없음 같은 내용은 새 답의 것을 쓴다.
             self.scene_results = scenes
             self.results = self.text_results + self.scene_results
 
     def sync_scenes(self):
-        """장면 찾기와 색인 진행을 읽어 바뀐 것만 화면에 보낸다. 장면을 찾는 동안에는 곧 다시 본다."""
         token = self.results_token
         self.take_scenes()
         if token != self.results_token or self.scene_payload() != self.sent_scenes:
@@ -210,7 +192,6 @@ class WebSearchPage(WebPageController):
             self.scene_wait.start()
 
     def poll_scenes(self):
-        """보이는 동안 1초마다: 새 장면이 저장됐으면 다시 찾게 하고, 색인 진행과 그사이 끝난 장면 찾기를 보낸다."""
         if not self.is_active():
             self.scene_timer.stop()
             return
@@ -233,8 +214,6 @@ class WebSearchPage(WebPageController):
             else:
                 response = self.core.search(self.query)
                 self.text_results, self.truncated = list(response.results), response.truncated
-                # 장면은 뒤에서 찾는다. 이 검색어의 답이 이미 있으면 그대로 붙이고, 없으면 올 때까지 글자 결과만 보인다.
-                # 숨어 있던 동안 라이브러리가 바뀌었거나 지난번에 실패했으면 답이 있어도 다시 찾는다.
                 self.request_scenes(refresh=self.outdated or bool(self.scene.error))
                 self.read_scenes()
                 self.scene_results = list(self.scene.results) if self.scene.query == self.query else []
@@ -250,7 +229,6 @@ class WebSearchPage(WebPageController):
             self.synced_change = None
 
     def activated(self):
-        # 다시 보일 때 실패했던 장면 찾기를 다시 해 보고, 숨어 있던 동안 바뀐 라이브러리를 반영한다.
         self.request_scenes(refresh=True)
         self.scene_timer.start()
         self.scene_wait.start()

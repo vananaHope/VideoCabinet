@@ -64,7 +64,6 @@ export default function SearchPage() {
           // 같은 검색어를 다시 찾은 결과는 코어가 고르던 결과를 지켜 보내므로 보던 자리를 그대로 둔다.
           if (awaiting.current) document.getElementById("search-results")?.scrollTo(0, 0)
           setData(next); setPending(false); setSearching(false)
-          // 글자로는 못 찾았어도 장면을 아직 찾는 중이면 목록으로 갈 약속을 지켜 둔다. 그사이 다른 곳으로 간 초점은 빼앗지 않는다.
           const waiting = next.state === "preparing" || (next.scenes.preparing && !next.results.length)
           if (focusAfterSearch.current && !waiting) {
             focusAfterSearch.current = false
@@ -107,8 +106,6 @@ export default function SearchPage() {
   }
   const results = useMemo(() => data?.results ?? [], [data?.results])
   const selectedIndex = data?.selectedIndex
-  // 순번은 이 목록 안에서만 뜻이 있다. 목록 토큰과 결과 키를 함께 보내, 그사이 목록이 바뀌었으면 백엔드가 거부한다.
-  // 거부된 선택은 조용히 버리고(새 목록이 고른 결과와 함께 온다), 거부된 재생은 안내를 보인다.
   const token = data?.resultsToken ?? 0
   const select = useCallback((index: number) => {
     const result = results[index]
@@ -127,16 +124,13 @@ export default function SearchPage() {
   // 장면 결과는 글자 결과 뒤에 따로 모은다. 첫 장면 결과 앞에 묶음 이름을 둔다.
   const firstScene = useMemo(() => results.findIndex(result => result.group === "scene"), [results])
   const sceneCount = firstScene < 0 ? 0 : results.length - firstScene
-  // 흐린 이전 결과(글자·장면 상한까지)를 둔 채 글자를 칠 때마다 다시 그리지 않도록 결과·선택·흐림이 바뀔 때만 만든다.
   const rows = useMemo(() => results.map((result, index) => [index === firstScene && <div key="scene-heading" role="presentation" className="px-1 pt-3 pb-1 text-label-strong text-muted-foreground">장면 · 색인한 영상에서 검색어와 닮은 장면</div>, <ResultRow key={index} id={`search-result-${index}`} selected={index === selectedIndex} stale={pending} onClick={() => { if (pending) return; select(index); document.getElementById("search-results")?.focus({ preventScroll: true }); play(index) }}>
     <div className="min-w-0 flex-1 space-y-1"><p title={result.title.map(part => part.text).join("")} className="line-clamp-2 wrap-anywhere text-body-strong"><MatchedText parts={result.title} /></p>
       <div className="flex flex-wrap items-center gap-3"><StatusBadge variant={result.languageLabel !== null ? "outline" : undefined}>{result.source}</StatusBadge>{result.languageLabel !== null && <StatusBadge variant="outline">{result.languageLabel}</StatusBadge>}{result.start !== null && <span className="text-label-strong text-foreground tabular-nums">{timestamp(result.start)}</span>}{result.missing && <span className="text-label text-muted-foreground">파일 없음</span>}</div>
       {result.group !== "scene" && <p className="whitespace-pre-wrap wrap-anywhere text-body"><MatchedText parts={result.text} /></p>}</div>
   </ResultRow>]), [results, selectedIndex, pending, select, play, firstScene])
   const state = data?.state ?? "empty"
-  // 글자 결과는 왔지만 장면은 아직 찾는 중이다. 장면만 일치할 수 있으므로 "없음"이라 하기에는 이르다.
   const scenesPending = !pending && (data?.scenes.preparing ?? false)
-  // 새 검색 중이거나 장면을 기다리는데 보일 결과가 없으면 안내(없음·오류·입력 안내)를 비우고 기다림 표시만 둔다.
   const quiet = (pending || scenesPending) && !results.length
   const empty = state === "preparing" ? ["검색 색인을 준비하고 있습니다", "처음 한 번만 걸립니다. 준비가 끝나면 입력한 검색어로 바로 찾습니다."]
     : state === "no-results" ? ["검색 결과가 없습니다", "다른 낱말로 찾거나 더 짧게 입력해 보세요."]
@@ -179,7 +173,6 @@ export default function SearchPage() {
       <p role="status" className="min-w-0 wrap-anywhere">{data.scenes.line}</p>
       {data.scenes.running && <Button size="xs" variant="outline" onClick={stopScenes}>색인 멈추기</Button>}
     </div>}
-    {/* 색인하지 못한 영상. 그 영상을 다시 색인하면 지워진다. */}
     {data?.scenes.failure && <p role="status" className="min-w-0 wrap-anywhere text-label text-muted-foreground">{data.scenes.failure}</p>}
   </main>
 }

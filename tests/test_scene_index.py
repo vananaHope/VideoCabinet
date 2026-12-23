@@ -102,7 +102,6 @@ def wait_until(predicate, seconds=5):
 
 
 def finished(index):
-    """요청한 색인이 모두 끝났는지. 요청을 받은 순간부터 줄이 빌 때까지 상태는 진행 중이다."""
     return wait_until(lambda: not index.status().running)
 
 
@@ -181,7 +180,6 @@ def test_indexes_picked_videos_in_batches_and_finds_best_scenes(tmp_path):
     index.request([1, 2, 1])
     assert finished(index)
     assert index.status().phase == 'idle'
-    # 모델에는 한 장씩 넣고(고정 배치 1), 저장은 16장씩 묶는다: a는 16·16·9장과 끝 표시, b는 3장과 끝 표시.
     assert len(media.seen) == 44 and encoder.batches == [1] * 44 and index.version == 6
     assert encoder.released == 1  # 다 끝나면 이미지 모델을 내린다.
     store = index.store()

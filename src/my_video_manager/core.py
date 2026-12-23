@@ -291,7 +291,6 @@ class AppCore:
             self._seek_previews = SeekPreviews(media, self._seek_preview_source, self.database.parent / 'previews')
             self.playback.subscribe(self._seek_previews)
             # 장면 검색: 고른 영상만 뒤에서 색인하고, 재생하는 동안은 쉰다.
-            # 인코더를 주입하면(테스트) 모델 파일 없이 그 인코더를 쓴다.
             injected = dict(encoder=scene_encoder, ready=lambda directory: True) if scene_encoder is not None else {}
             self._scenes = SceneIndex(self.database.parent, media, self._scene_source,
                                       lambda: self.playback.session is not None,

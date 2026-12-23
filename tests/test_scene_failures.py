@@ -1,4 +1,3 @@
-"""장면 색인의 실패와 오염 막기: 영상별 실패 기록, 0장 영상, 바뀐 파일, 모델·전처리 버전, 고아 지문 정리."""
 from pathlib import Path
 import shutil
 import sqlite3
@@ -38,9 +37,6 @@ def failures(index):
     return [(failure.video_id, failure.title) for failure in index.status().failures]
 
 
-# --- M6: 영상별 실패 ---
-
-
 class BrokenMedia(FakeMedia):
     broken = True
 
@@ -53,7 +49,7 @@ class BrokenMedia(FakeMedia):
 def test_failed_videos_are_reported_and_the_rest_of_the_queue_goes_on(tmp_path):
     media = BrokenMedia({'a.mp4': [1, 1], 'broken.mp4': [2, 2]})
     index = make_index(tmp_path, media, sources={1: ('broken.mp4', 4.0), 3: ('a.mp4', 4.0)})
-    index.request([1, 2, 3])  # 2는 라이브러리에 없는 영상이다.
+    index.request([1, 2, 3])
     assert finished(index)
     status = index.status()
     assert status.phase == 'idle' and not status.running
@@ -88,7 +84,7 @@ def test_model_error_and_storage_error_are_reported_per_video(tmp_path):
     assert failures(index) == [(1, 'a.mp4')] and 'out of memory' in index.status().failures[0].message
     index.shutdown()
 
-    (tmp_path / 'disk' / 'scene_index.sqlite').mkdir(parents=True)  # 저장소를 열 수 없는 디스크
+    (tmp_path / 'disk' / 'scene_index.sqlite').mkdir(parents=True)
     index = make_index(tmp_path / 'disk', media, sources={1: ('a.mp4', 4.0)})
     index.request([1])
     assert finished(index)
@@ -103,7 +99,7 @@ def test_video_without_any_scene_fails_instead_of_being_marked_done(tmp_path):
     assert finished(index)
     assert failures(index) == [(1, 'short.mp4')]
     assert index.store().progress('v1:1:short.mp4') == (0.0, False) and index.indexed() == set()
-    media.kinds['short.mp4'] = [4]  # 다시 요청하면 다시 읽는다.
+    media.kinds['short.mp4'] = [4]
     index.request([1])
     assert finished(index)
     assert failures(index) == [] and index.store().progress('v1:1:short.mp4')[1]
@@ -125,7 +121,6 @@ def test_video_left_done_without_scenes_by_an_earlier_build_is_indexed_again(tmp
     index = make_index(tmp_path, media, sources={1: ('short.mp4', 0.6)})
     model = index.store().model
     index.shutdown()
-    # 이전 빌드가 남긴 디스크 모양: 장면 없이 끝났다고만 적힌 행.
     with sqlite3.connect(tmp_path / 'scene_index.sqlite') as db:
         db.execute('INSERT INTO scene_videos (fingerprint, model, sampled_until, done) VALUES (?, ?, 0.0, 1)',
                    ('v1:1:short.mp4', model))
@@ -147,8 +142,7 @@ def test_ffmpeg_gives_the_first_frame_of_a_video_shorter_than_the_interval(tmp_p
                     '-pix_fmt', 'yuv420p', str(video)], check=True)
     frames = list(scene_frames('ffmpeg', video, start=0, interval=2.0, size=32, cancellation=Event()))
     assert [seconds for seconds, _ in frames] == [0.0] and len(frames[0][1]) == 32 * 32 * 3
-    assert len(set(frames[0][1])) > 1  # 검은 화면이 아니라 실제 첫 장면이다.
-    # 이어 읽을 때(start > 0) 남은 장면이 없는 것은 끝까지 읽은 것이다.
+    assert len(set(frames[0][1])) > 1
     assert list(scene_frames('ffmpeg', video, start=2.0, interval=2.0, size=32, cancellation=Event())) == []
 
 
@@ -198,9 +192,6 @@ def test_scene_status_line_shows_failed_videos():
     assert running['running'] and '50%' in running['line'] and "'첫 영상'" in running['failure']
 
 
-# --- M3: 바뀐 파일과 제외된 영상 ---
-
-
 def registered(tmp_path, core, media, kinds, name='a.mkv'):
     path = video_file(tmp_path / 'videos', name, name.encode())
     core.add_file(path)
@@ -219,7 +210,7 @@ def test_file_replaced_at_the_same_path_before_a_rescan_is_not_indexed_as_the_ol
         assert core.scene_indexed_video_count() == 0 and media.seen == []
         failure, = core.scene_index_status().failures
         assert (failure.video_id, failure.title) == (video.id, video.title) and '바뀌' in failure.message
-        path.write_bytes(b'a.mkv')  # 원래 내용으로 돌아오면 다시 요청해 색인한다.
+        path.write_bytes(b'a.mkv')
         core.request_scene_index([video.id])
         assert settled(core)
         assert core.scene_indexed_video_count() == 1 and core.scene_index_status().failures == ()
@@ -248,7 +239,6 @@ def test_scenes_read_while_the_file_was_being_replaced_are_dropped(tmp_path):
     media = SceneMedia()
     core = scene_core(tmp_path, media)
     try:
-        # 16장을 저장한 뒤(32초) 파일이 바뀐다. 그 뒤에 읽은 4장(종류 5)은 다른 영상의 장면일 수 있어 버린다.
         path, video = registered(tmp_path, core, media, [1] * 16 + [5] * 4)
         media.on_frame = lambda name, seconds: path.write_bytes(b'replaced while reading') if seconds == 34.0 else None
         core.request_scene_index([video.id])
@@ -259,7 +249,7 @@ def test_scenes_read_while_the_file_was_being_replaced_are_dropped(tmp_path):
         media.seen.clear()
         media.on_frame = None
         path.write_bytes(b'a.mkv')
-        core.request_scene_index([video.id])  # 끝났다고 굳지 않았으므로 저장한 곳부터 잇는다.
+        core.request_scene_index([video.id])
         assert settled(core)
         assert media.seen[0] == ('a.mkv', 32.0) and [r.start for r in core.scene_search('5')] == [32.0]
     finally:
@@ -285,7 +275,6 @@ def test_file_replaced_right_before_the_end_is_not_marked_done(tmp_path):
     media = SceneMedia()
     core = scene_core(tmp_path, media)
     try:
-        # 16장째에서 저장이 끝난 뒤, 더 읽을 장면이 없는 채로 파일이 바뀐다. 끝 표시 전에 다시 확인한다.
         path, video = registered(tmp_path, core, media, [1] * 16)
         frames = media.scene_frames
 
@@ -302,12 +291,9 @@ def test_file_replaced_right_before_the_end_is_not_marked_done(tmp_path):
         path.write_bytes(b'a.mkv')
         core.request_scene_index([video.id])
         assert settled(core)
-        assert core.scene_index_status().failures == () and media.seen == []  # 저장한 16장 뒤로는 읽을 것이 없다.
+        assert core.scene_index_status().failures == () and media.seen == []
     finally:
         core.close()
-
-
-# --- m5: 모델·전처리 버전, 고아 지문 ---
 
 
 def test_scenes_of_another_model_revision_or_preprocessing_are_dropped(tmp_path):
@@ -315,7 +301,7 @@ def test_scenes_of_another_model_revision_or_preprocessing_are_dropped(tmp_path)
                *SCENE_MODEL_FILES[1:])
     key = scene_index.scene_model_key()
     assert key.startswith(SCENE_MODEL_ID) and key == scene_index.scene_model_key(SCENE_MODEL_FILES)
-    assert scene_index.scene_model_key(changed) != key  # 같은 모델 ID의 다른 revision
+    assert scene_index.scene_model_key(changed) != key
     assert scene_index.scene_model_key(preprocess=scene_index.SCENE_PREPROCESS_VERSION + 1) != key
 
     for other in (scene_index.scene_model_key(changed),
@@ -325,7 +311,7 @@ def test_scenes_of_another_model_revision_or_preprocessing_are_dropped(tmp_path)
         store.append('v1:x', [0.0], np.eye(1, 4), sampled_until=2.0)
         store.finish('v1:x', 2.0)
         store.close()
-        store = SceneStore(path)  # 지금 고정값으로 연다.
+        store = SceneStore(path)
         assert store.model == key and store.indexed() == set() and store.vectors('v1:x') is None
         assert store.progress('v1:x') == (0.0, False)
         store.close()
@@ -357,7 +343,7 @@ def test_core_prunes_scenes_of_videos_no_longer_in_the_library_but_keeps_missing
     finally:
         core.close()
     store = SceneStore(tmp_path / 'data' / 'scene_index.sqlite')
-    store.append('v1:gone', [0.0], np.eye(1, 8), sampled_until=2.0)  # 라이브러리에 없는 영상의 장면
+    store.append('v1:gone', [0.0], np.eye(1, 8), sampled_until=2.0)
     store.close()
 
     core = scene_core(tmp_path, media)

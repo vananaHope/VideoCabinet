@@ -31,7 +31,6 @@ def _node(op: str, inputs, output: str, attributes: bytes = b'') -> bytes:
 
 
 def image_model(*, batch: int = 1, rows: int = 1) -> bytes:
-    """입력 `[batch, 3, 224, 224]` → 채널 평균 `[batch * rows, 3]`. rows가 2면 한 장에 두 줄을 내는 잘못된 모델이다."""
     nodes = [_node('GlobalAveragePool', ['image'], 'pooled'), _node('Flatten', ['pooled'], 'flat')]
     last = 'flat'
     if rows > 1:
