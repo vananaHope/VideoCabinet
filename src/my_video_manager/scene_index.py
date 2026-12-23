@@ -636,7 +636,7 @@ class SceneIndex:
         self._wanted_library_change: object = None
         self._inflight_library_change: object = None
         self._search_state = SceneSearchState()
-        self._model_ready_publications = 0
+        self._model_ready_announcements = 0
         self._searcher: Thread | None = None
         self._score_lock = Lock()
         self._scored_query: str | None = None
@@ -809,8 +809,13 @@ class SceneIndex:
 
     def _publish_model_ready(self, ready: bool) -> None:
         with self._search:
-            self._model_ready_publications += 1
+            self._model_ready_announcements += 1
             self._search_state = replace(self._search_state, model_ready=ready)
+
+    def _keeping_model_ready_announced_since(self, announcements: int, state: SceneSearchState) -> SceneSearchState:
+        if self._model_ready_announcements == announcements:
+            return state
+        return replace(state, model_ready=self._search_state.model_ready)
 
     def _ensure_model(self, run: _Run) -> bool:
         try:
@@ -1083,7 +1088,7 @@ class SceneIndex:
                 query, self._wanted = self._wanted, None
                 self._inflight, self._inflight_library_change = query, self._wanted_library_change
                 version = self._version
-                model_ready_publications = self._model_ready_publications
+                announcements = self._model_ready_announcements
             try:
                 state = self._answer(query, version)
             except SceneStoreClosed:
@@ -1096,9 +1101,7 @@ class SceneIndex:
                 if self._closed:
                     return
                 if state is not None and self._wanted is None:
-                    if self._model_ready_publications != model_ready_publications:
-                        state = replace(state, model_ready=self._search_state.model_ready)
-                    self._search_state = state
+                    self._search_state = self._keeping_model_ready_announced_since(announcements, state)
 
     def _answer(self, query: str, version: int) -> SceneSearchState | None:
         ready = None
