@@ -120,7 +120,8 @@ def prepare_model(directory: Path, cancellation: Event, progress: Callable[[floa
                   assets: tuple[DownloadAsset, ...] = SCENE_MODEL_FILES, adapter=None) -> None:
     """모델 파일을 내려받아 해시를 확인한 뒤 한꺼번에 제자리로 옮긴다. 실패하면 PreparationError를 낸다.
 
-    중간 파일은 `.partial` 폴더에만 쓰고, 다 받은 뒤 ready.json을 쓰고 폴더째 바꾼다. 다음 시도는 처음부터 받는다.
+    중간 파일은 `.partial` 폴더에만 쓰고, 다 받은 뒤 ready.json을 쓰고 폴더째 바꾼다.
+    실패하거나 멈추면 `.partial`을 지운다. 다음 시도는 처음부터 받는다.
     """
     if model_ready(directory, assets):
         return
@@ -148,6 +149,8 @@ def prepare_model(directory: Path, cancellation: Event, progress: Callable[[floa
         stage.replace(directory)
     except OSError as error:
         raise PreparationError('storage', error) from error
+    finally:
+        shutil.rmtree(stage, ignore_errors=True)
 
 
 def discard_damaged_model(directory: Path, assets: tuple[DownloadAsset, ...] = SCENE_MODEL_FILES, *,
@@ -515,10 +518,16 @@ class SceneIndex:
             kind = error.kind if isinstance(error, PreparationError) else ''
             message = DOWNLOAD_MESSAGES.get(kind) or f'장면 검색 모델을 준비하지 못했습니다: {error}'
             with self._lock:
-                self._queue.clear()
                 self._current = None
-                self._status = SceneIndexStatus() if kind == 'cancelled' else SceneIndexStatus('error', message=message)
-            if kind != 'cancelled':
+                # 멈춘 실행의 실패다. stop()이 그때의 줄을 이미 비웠으므로 지금 줄에 있는 것은 그 뒤에 들어온 요청이다.
+                stopped = run.cancellation.is_set()
+                if stopped:
+                    self._status = SceneIndexStatus('checking') if self._queue else SceneIndexStatus()
+                else:
+                    self._queue.clear()
+                    self._status = (SceneIndexStatus() if kind == 'cancelled' else
+                                    SceneIndexStatus('error', message=message))
+            if not stopped and kind != 'cancelled':
                 logger.warning('장면 검색 모델 준비 실패: %s (%s)', kind or type(error).__name__,
                                getattr(error, 'detail', error))
             return False
