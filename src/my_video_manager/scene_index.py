@@ -862,7 +862,7 @@ class SceneIndex:
         start, done = store.progress(source.fingerprint)
         if done:
             return
-        confirmed_until = start
+        content_verified_until = start
         source_needs_recheck = False
         while not run.cancellation.is_set():
             if self._playing():
@@ -877,30 +877,30 @@ class SceneIndex:
                 start, done = store.progress(source.fingerprint)
                 if done:
                     return
-                confirmed_until = start
+                content_verified_until = start
                 source_needs_recheck = False
             expected = max(1, int(source.duration // SCENE_SAMPLE_SECONDS) + 1) if source.duration > 0 else 0
             self._set(phase='indexing', title=source.title, message='',
                       fraction=min(1.0, start / SCENE_SAMPLE_SECONDS / expected) if expected else 0.0)
             reading = Event()
-            def confirm_unchanged(check: Callable[[], None]) -> None:
+            def check_or_discard_unverified_scenes(check: Callable[[], None]) -> None:
                 try:
                     self._library_call(check)
                 except SceneStoreClosed:
                     raise
                 except Exception:
-                    if store.discard_from(source.fingerprint, confirmed_until):
+                    if store.discard_from(source.fingerprint, content_verified_until):
                         self._version += 1
                     raise
 
-            interrupted = self._read(run, reading, source, start, store, expected, confirm_unchanged)
+            interrupted = self._read(run, reading, source, start, store, expected, check_or_discard_unverified_scenes)
             if interrupted is None:
                 return  # 멈춤
             if interrupted is False:
                 if run.cancellation.is_set():
                     return
-                confirm_unchanged(source.check)
-                confirm_unchanged(source.check_content)
+                check_or_discard_unverified_scenes(source.check)
+                check_or_discard_unverified_scenes(source.check_content)
                 if not store.finish(source.fingerprint, max(start, source.duration)):
                     raise SceneSourceError('장면을 한 장도 읽지 못했습니다. 영상을 재생할 수 있는지 확인하세요.')
                 self._version += 1
@@ -908,7 +908,7 @@ class SceneIndex:
             source_needs_recheck = True
 
     def _read(self, run: _Run, reading: Event, source: SceneSource, start: float, store: SceneStore,
-              expected: int, confirm_unchanged: Callable[[Callable[[], None]], None]) -> float | bool | None:
+              expected: int, check_or_discard_unverified_scenes: Callable[[Callable[[], None]], None]) -> float | bool | None:
         """끝까지 읽으면 False, 재생이 시작되어 끊으면 이어 읽을 시각, 멈추면 None."""
         import numpy as np
 
@@ -943,7 +943,7 @@ class SceneIndex:
             nonlocal sampled
             if not times or run.cancellation.is_set():
                 return
-            confirm_unchanged(source.check)
+            check_or_discard_unverified_scenes(source.check)
             sampled = times[-1] + SCENE_SAMPLE_SECONDS
             store.append(source.fingerprint, times, np.stack(vectors), sampled)
             self._version += 1
