@@ -207,6 +207,48 @@ def test_check_script_downloads_inside_a_folder_of_its_own_and_moves_only_the_fi
     assert sorted(path.name for path in tmp_path.iterdir()) == ['test', 'test.partial']
 
 
+def test_check_script_moves_the_model_into_an_empty_folder_that_was_already_there_and_the_ready_mark_last(
+        tmp_path, monkeypatch, check_script):
+    payloads = {'visual.onnx': b'v' * 30, 'textual.onnx': b't' * 10}
+    assets = assets_for(payloads)
+    target = tmp_path / 'test'
+    target.mkdir()
+    folder = target.stat().st_ino
+    arrived, rename = [], Path.rename
+
+    def recorded(self, destination):
+        if Path(destination).parent == target:
+            arrived.append(Path(destination).name)
+        return rename(self, destination)
+
+    monkeypatch.setattr(Path, 'rename', recorded)
+    check_script.download_model(target, Event(), lambda fraction: None,
+                                prepare=partial(prepare_model, assets=assets, adapter=FakeAdapter(payloads)))
+    assert model_ready(target, assets) and target.stat().st_ino == folder
+    assert sorted(arrived[:-1]) == ['textual.onnx', 'visual.onnx'] and arrived[-1] == 'ready.json'
+    assert [path.name for path in tmp_path.iterdir()] == ['test']
+
+
+def test_check_script_that_cannot_finish_moving_takes_back_only_the_files_it_moved(tmp_path, check_script):
+    payloads = {'visual.onnx': b'v' * 30, 'textual.onnx': b't' * 10}
+    assets = assets_for(payloads)
+    target = tmp_path / 'test'
+    target.mkdir()
+    folder = target.stat().st_ino
+
+    def prepare_while_someone_else_writes_into_the_folder(directory, cancellation, progress):
+        prepare_model(directory, cancellation, progress, assets=assets, adapter=FakeAdapter(payloads))
+        (target / 'visual.onnx').write_text('남의 파일', encoding='utf-8')
+
+    with pytest.raises(PreparationError) as raised:
+        check_script.download_model(target, Event(), lambda fraction: None,
+                                    prepare=prepare_while_someone_else_writes_into_the_folder)
+    assert raised.value.kind == 'storage' and target.stat().st_ino == folder
+    assert [path.name for path in target.iterdir()] == ['visual.onnx']
+    assert (target / 'visual.onnx').read_text(encoding='utf-8') == '남의 파일'
+    assert [path.name for path in tmp_path.iterdir()] == ['test']
+
+
 def test_check_script_fails_a_query_whose_search_result_is_empty_or_starts_outside_the_expected_span(check_script):
     query = check_script.Query('en', 'a solid red screen', 'colors.mp4', 0.0, 18.0)
 
