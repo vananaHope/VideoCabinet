@@ -18,6 +18,7 @@ from threading import Event, Lock
 from typing import Iterable, Iterator, Protocol, Sequence
 from uuid import uuid4
 
+from .library import _fingerprint
 from .onscreen_checkpoint import OnScreenCheckpoints, ReadingConditions, delete_checkpoints
 from .review import widen_range
 from .subtitle_queue_kind import ONSCREEN_SUBTITLE
@@ -126,10 +127,11 @@ class RegionImage:
 
 class RegionFrameReader(Protocol):
     def region_frames(self, path: Path, region: RegionRect, *, fps: float, cancellation: Event,
-                      start: float | None = None, end: float | None = None) -> Iterator[tuple[float, RegionImage]]:
+                      start: float | None = None, end: float | None = None,
+                      skip: int = 0) -> Iterator[tuple[float, RegionImage]]:
         """영상 전체(start·end를 주면 그 구간, 영상 시각 초)에서 영역만 잘라 (영상 시각 초, 영역 이미지)를
-        시각 순서로 1/fps초마다 빠짐없이 내보낸다. 구간을 읽어도 시각은 영상 처음 기준이고, 그림은 영상 전체를 읽을 때
-        같은 시각에 나오는 그림과 같다(멈춘 읽기를 중간부터 이어도 결과가 같아야 한다).
+        시각 순서로 1/fps초마다 빠짐없이 내보낸다. 구간을 읽어도 시각은 영상 처음 기준이다. skip을 주면 같은 읽기의 앞
+        skip장을 뺀 나머지를 그대로 내보낸다(멈춘 읽기를 이어도 한 번에 읽은 것과 같은 그림이어야 한다).
 
         이미지는 디스크에 쓰지 않는다. 취소 신호를 받으면 곧 멈춘다. 읽지 못하면 RuntimeError를 던진다.
         """
@@ -756,8 +758,9 @@ class OnScreenSubtitles:
             reads = _pending_reads(db, pending.video_id)
             work = tuple((region, reads[region.id]) for region in self.regions(pending.video_id, connection=db)
                          if region.id in reads)
-            fingerprint = db.execute("SELECT fingerprint FROM videos WHERE id = ?", (pending.video_id,)).fetchone()[0]
         path = self._playback_location(pending.video_id).path
+        # 라이브러리 검사 전에 파일이 제자리에서 바뀌었을 수 있으므로 DB의 지문이 아니라 지금 읽을 파일의 지문을 쓴다.
+        fingerprint = _fingerprint(path)
         result = []
         for index, (region, interval) in enumerate(work):
             if not self._ocr.language_available(region.language):
@@ -782,10 +785,11 @@ class OnScreenSubtitles:
         begin, finish = conditions.start, conditions.end
         text = texts[-1] if texts else ""
         anchor = RegionImage(*reading.image) if reading.image else None
+        next_save = len(texts) + CHECKPOINT_SAMPLES
         for _, image in self._frames.region_frames(
                 path, rect, fps=SAMPLES_PER_SECOND, cancellation=cancellation,
-                start=None if conditions.whole and not texts else _sample_time(begin, len(texts)),
-                end=None if conditions.whole else finish):
+                start=None if conditions.whole else begin, end=None if conditions.whole else finish,
+                skip=len(texts)):
             if cancellation.is_set():
                 break
             if anchor is None or not images_similar(anchor, image):
@@ -796,7 +800,8 @@ class OnScreenSubtitles:
             texts.append(text)
             done = overall(min(1.0, (seconds - begin) / max(finish - begin, 0.001)))
             self._progress[queue_id] = min(0.99, max(0.0, done))
-            if len(texts) - reading.saved >= CHECKPOINT_SAMPLES:
+            if len(texts) >= next_save:
+                next_save += CHECKPOINT_SAMPLES  # 남기지 못했어도 바로 다음 장이 아니라 다음 차례에 다시 해 본다.
                 self._checkpoints.save(queue_id, reading, _sample_time(begin, len(texts)))
         if cancellation.is_set():
             raise _Cancelled

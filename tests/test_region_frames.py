@@ -227,39 +227,66 @@ def test_range_reads_only_that_interval_with_video_times(reader, tmp_path):
     assert not any(value for time, value in bright.items() if time > 2.1)
 
 
-def variable_rate(reader, path):
-    """장 사이가 최대 3초까지 비는 영상(슬라이드·화면 녹화). 장마다 그림이 다르다."""
-    subprocess.run([reader.ffmpeg, "-v", "error", "-nostdin", "-y", "-f", "lavfi", "-i", "testsrc2=s=320x240:r=30:d=20",
-                    "-vf", "select='not(mod(n,97))+not(mod(n,211))+between(n,300,330)'",
-                    "-c:v", "libx264", "-preset", "ultrafast", "-threads", "1", str(path)], check=True, capture_output=True)
-    return path
-
-
-def long_gop(reader, path):
-    """탐색표가 없고 키프레임이 10초마다 있는 영상."""
+def encode_moving(reader, path, *output, rate="24000/1001", duration=40):
+    """장마다 그림이 다른 영상. 이어 읽는 자리가 건너뛸 여유(15초)보다 충분히 뒤가 되게 길다."""
     subprocess.run([reader.ffmpeg, "-v", "error", "-nostdin", "-y", "-f", "lavfi",
-                    "-i", "testsrc2=s=320x240:r=24000/1001:d=20", "-c:v", "libx264", "-preset", "veryfast",
-                    "-g", "240", "-threads", "1", str(path)], check=True, capture_output=True)
+                    "-i", f"testsrc2=s=160x120:r={rate}:d={duration}", *output, str(path)], check=True, capture_output=True)
     return path
 
 
-def old_time_base(reader, path):
-    """시각의 단위(1001/24000초)가 0.25초로 나누어떨어지지 않는 영상."""
-    subprocess.run([reader.ffmpeg, "-v", "error", "-nostdin", "-y", "-f", "lavfi",
-                    "-i", "testsrc2=s=320x240:r=24000/1001:d=40", "-c:v", "mpeg4", "-g", "120", str(path)],
-                   check=True, capture_output=True)
+H264 = ("-c:v", "libx264", "-preset", "veryfast", "-threads", "1")
+
+
+def variable_rate(reader, folder):
+    """장 사이가 최대 3초까지 비는 영상(슬라이드·화면 녹화)."""
+    return encode_moving(reader, folder / "vfr.mkv", "-vf", "select='not(mod(n,97))+not(mod(n,211))+between(n,500,530)'",
+                         *H264, rate=30)
+
+
+def long_gop_mp4(reader, folder):
+    return encode_moving(reader, folder / "gop.mp4", *H264, "-g", "900")
+
+
+def long_gop_ts(reader, folder):
+    """탐색표가 없고 키프레임 간격(20초)이 건너뛸 여유보다 길다."""
+    return encode_moving(reader, folder / "gop.ts", *H264, "-g", "480", "-sc_threshold", "0")
+
+
+def joined_ts(reader, folder):
+    """이어 붙인 녹화: 중간에 시각이 처음으로 돌아간다."""
+    part = encode_moving(reader, folder / "part.ts", *H264, duration=20).read_bytes()
+    path = folder / "joined.ts"
+    path.write_bytes(part + part)
     return path
 
 
-@pytest.mark.parametrize("make, name", [(variable_rate, "vfr.mkv"), (long_gop, "gop.ts"), (old_time_base, "old.avi")])
-def test_reading_from_the_middle_gives_the_same_images_as_reading_from_the_beginning(reader, tmp_path, make, name):
-    """중단한 화면 자막 읽기를 이어도 한 번에 읽은 것과 같은 그림·시각이어야 줄이 같다(#548)."""
-    path = make(reader, tmp_path / name)
-    region = RegionRect(.2, .2, .4, .4)
-    whole = frames(reader, path, region)
-    assert len(whole) > 60
-    for index in (1, 13, 30, 41, 66, len(whole) * 2 // 3, len(whole) - 1, len(whole)):
-        rest = list(reader.region_frames(path, region, fps=4, cancellation=Event(), start=index / 4))
-        assert [time for time, _ in rest] == [time for time, _ in whole[index:]], index
-        # 화소를 그대로 단언하면 실패 설명이 너무 길다. 다른 장의 번호만 본다.
-        assert [number for number, pair in enumerate(zip(rest, whole[index:])) if pair[0] != pair[1]] == [], index
+def b_frame_avi(reader, folder):
+    """시각의 단위가 0.25초로 나누어떨어지지 않고 B 프레임이 있다."""
+    return encode_moving(reader, folder / "old.avi", "-c:v", "mpeg4", "-g", "300", "-bf", "2")
+
+
+@pytest.mark.parametrize("make", [variable_rate, long_gop_mp4, long_gop_ts, joined_ts, b_frame_avi])
+def test_skipping_frames_already_read_gives_the_rest_of_the_same_reading(reader, tmp_path, make):
+    """멈춘 화면 자막 읽기를 이어도 한 번에 읽은 것과 같은 그림·시각이어야 줄이 같다(#548)."""
+    path, region = make(reader, tmp_path), RegionRect(.2, .2, .4, .4)
+
+    def read(**options):
+        return list(reader.region_frames(path, region, fps=4, cancellation=Event(), **options))
+    for interval in ({}, {"start": 3.1, "end": 36}):
+        whole = read(**interval)
+        assert len(whole) > 60
+        for skip in (1, 61, 77, 100, len(whole) - 1, len(whole)):
+            rest = read(**interval, skip=skip)
+            assert [time for time, _ in rest] == [time for time, _ in whole[skip:]], skip
+            # 화소를 그대로 단언하면 실패 설명이 너무 길다. 다른 장의 번호만 본다.
+            assert [number for number, pair in enumerate(zip(rest, whole[skip:])) if pair[0] != pair[1]] == [], skip
+
+
+def test_resuming_an_indexed_file_does_not_decode_the_part_already_read(reader, tmp_path, monkeypatch):
+    path = encode_moving(reader, tmp_path / "indexed.mkv", *H264)
+    commands, popen = [], subprocess.Popen
+    monkeypatch.setattr(adapters.subprocess, "Popen",
+                        lambda command, *args, **kwargs: (commands.append(command), popen(command, *args, **kwargs))[1])
+    list(reader.region_frames(path, RegionRect(0, 0, 1, 1), fps=4, cancellation=Event(), skip=120))
+    command = commands[-1]
+    assert float(command[command.index("-ss") + 1]) == 30 - adapters.REGION_SEEK_MARGIN_SECONDS

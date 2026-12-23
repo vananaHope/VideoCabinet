@@ -24,7 +24,10 @@ from .onscreen_subtitles import RegionImage, RegionRect
 # 화면 자막 영역 읽기 전 영상 크기 조사(ffprobe)의 제한 시간. 일반 읽기(read)와 같은 120초로,
 # 받아쓰기 등으로 바쁜 PC에서도 실패하지 않으면서 응답 없는 파일에서 끝없이 기다리지는 않는다.
 REGION_PROBE_TIMEOUT_SECONDS = 120
-# 영역을 중간부터 읽을 때 그 시각보다 이만큼 앞에서 푼다. 흔한 키프레임 간격(길어야 10초 안팎)보다 길다.
+# 이어 읽을 때 앞부분을 건너뛸 수 있는 형식(ffprobe format_name). 탐색하면 늘 키프레임에서 시작하고 시각이 끊기지 않는다.
+# TS·AVI 등은 탐색한 자리의 그림이 깨지거나 시각이 달라질 수 있어, 처음부터 풀고 이미 읽은 장을 버린다.
+REGION_SEEKABLE_FORMATS = frozenset({"matroska", "mov"})
+# 이어 읽을 자리보다 이만큼 앞에서 풀기 시작한다. 시각 반올림과 순서가 뒤바뀐 장(B 프레임)에 여유를 둔다.
 REGION_SEEK_MARGIN_SECONDS = 15
 
 
@@ -177,9 +180,10 @@ class FFmpegMediaReader:
 
     def region_frames(
         self, path: Path, region: RegionRect, *, fps: float, cancellation: Event,
-        start: float | None = None, end: float | None = None,
+        start: float | None = None, end: float | None = None, skip: int = 0,
     ) -> Iterator[tuple[float, RegionImage]]:
-        """표시 방향의 영역을 디스크에 쓰지 않고 회색조 프레임으로 읽는다. start·end를 주면 그 구간만 읽는다."""
+        """표시 방향의 영역을 디스크에 쓰지 않고 회색조 프레임으로 읽는다. start·end를 주면 그 구간만 읽는다.
+        skip을 주면 그 읽기의 앞 skip장을 뺀 나머지를 낸다."""
         # 크기 조사도 취소를 받는다. 취소되면 아무 장도 내보내지 않고 끝나 실패가 아닌 대기로 돌아간다.
         try:
             info = self.read_resolution(path, cancellation=cancellation, timeout=REGION_PROBE_TIMEOUT_SECONDS)
@@ -196,16 +200,16 @@ class FFmpegMediaReader:
         width = min(info.width - x, max(1, int(region.width * info.width)))
         height = min(info.height - y, max(1, int(region.height * info.height)))
         # 색차 서브샘플링 영상에서도 홀수 크기와 위치를 그대로 잘라야 한다.
-        seek, sampling = [], f"fps={fps}"
-        if start:
-            # 중간부터 읽어도 처음부터 읽을 때와 같은 장을 고르게, 시각을 영상 처음 기준으로 둔 채 앞의 장 수만큼 버린다.
-            # 시각을 옮기거나(-ss 기본 동작) 탐색 지점 앞의 그림을 버리면 장 사이가 빈 영상에서 그림이 밀린다.
-            skipped = int(start * fps + 1e-6)
-            sampling += (f":start_time={max(0.0, start - skipped / fps):.6f}"
-                         f",trim=start_frame={skipped},setpts=PTS-STARTPTS")
-            # 탐색표가 없는 영상(TS)은 탐색한 자리의 다음 키프레임부터 온전하다. 그 사이는 버릴 장이 되게 더 앞에서 푼다.
-            seek = ["-copyts", "-start_at_zero", "-noaccurate_seek",
-                    "-ss", f"{max(0.0, start - REGION_SEEK_MARGIN_SECONDS):.6f}"]
+        # 입력 앞 -ss는 그 시각부터 정확히 디코딩한다(트랜스코딩). 나오는 장의 시각은 0부터라 offset을 더한다.
+        seek, sampling = ["-ss", f"{start:.6f}"] if start else [], f"fps={fps}"
+        index = 0
+        ahead = skip / fps - REGION_SEEK_MARGIN_SECONDS
+        if not start and end is None and ahead > 0 and REGION_SEEKABLE_FORMATS.intersection(info.format.split(",")):
+            # 영상 전체를 이어 읽을 때는 앞부분을 풀지 않는다. 시각을 영상 처음 기준으로 둬야(-copyts) 같은 장이 골라지고,
+            # 탐색 지점 앞의 그림도 넘겨야(-noaccurate_seek) 장 사이가 빈 영상에서 그림이 밀리지 않는다.
+            seek = ["-copyts", "-start_at_zero", "-noaccurate_seek", "-ss", f"{ahead:.6f}"]
+            sampling += f":start_time=0,trim=start_frame={skip},setpts=PTS-STARTPTS"
+            index = skip
         filters = f"crop={width}:{height}:{x}:{y}:exact=1,{sampling}"
         if max(width, height) > 2560:
             ratio = 2560 / max(width, height)
@@ -244,14 +248,14 @@ class FFmpegMediaReader:
             watcher.start()
             error_reader.start()
             frame_size = width * height
-            index = 0
             while not cancellation.is_set():
                 pixels = process.stdout.read(frame_size)
                 if cancellation.is_set():
                     return
                 if len(pixels) != frame_size:
                     break
-                yield (start or 0) + index / fps, RegionImage(width, height, pixels)
+                if index >= skip:
+                    yield (start or 0) + index / fps, RegionImage(width, height, pixels)
                 index += 1
             code = process.wait()
             error_reader.join()

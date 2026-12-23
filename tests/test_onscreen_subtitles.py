@@ -43,6 +43,7 @@ class FakeMedia:
         self.error_at = None  # 이 장 번호(영상 처음부터 센다)에서 읽기 실패
         self.calls = []
         self.intervals = []  # (영역, 시작, 끝). 구간 없이 읽으면 시작·끝이 None이다.
+        self.skipped = []  # 읽기마다 이어 읽느라 건너뛴 장 수
 
     def read(self, path):
         return MediaInfo(self.duration, "matroska", 1280, 720)
@@ -50,11 +51,12 @@ class FakeMedia:
     def capture(self, path, destination, seconds):
         destination.write_bytes(b"thumbnail")
 
-    def region_frames(self, path, region, *, fps, cancellation, start=None, end=None):
+    def region_frames(self, path, region, *, fps, cancellation, start=None, end=None, skip=0):
         self.calls.append((Path(path), region, fps))
         self.intervals.append((region, start, end))
+        self.skipped.append(skip)
         first, last = round((start or 0) * fps), round((self.duration if end is None else end) * fps)
-        for index in range(first, last):
+        for index in range(first + skip, last):
             if cancellation.is_set():
                 return
             if self.error_at == index:

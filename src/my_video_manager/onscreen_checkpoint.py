@@ -75,15 +75,13 @@ class OnScreenCheckpoints:
         self._connect = connect
 
     def resume(self, region_id: int, video_id: int, conditions: ReadingConditions) -> RegionReading:
-        """조건이 모두 같은 체크포인트가 있으면 거기까지 읽은 상태, 없으면 처음 상태. 조건이 다른 것은 지운다."""
+        """조건이 모두 같은 체크포인트가 있으면 거기까지 읽은 상태, 없으면 처음 상태.
+        조건이 다른 것은 쓰지 않으며, 새로 읽은 첫 체크포인트(save)가 대신한다."""
         reading = RegionReading(region_id, video_id, conditions)
         with self._connect() as db:
-            db.execute("BEGIN IMMEDIATE")  # 머리와 장별 글자를 함께 읽고, 조건이 다르면 바로 지운다.
+            db.execute("BEGIN")  # 머리와 장별 글자를 같은 읽기 스냅샷에서 읽는다.
             row = db.execute("SELECT * FROM onscreen_subtitle_checkpoints WHERE region_id = ?", (region_id,)).fetchone()
-            if row is None:
-                return reading
-            if tuple(row[name] for name in _CONDITIONS) != astuple(conditions):
-                db.execute("DELETE FROM onscreen_subtitle_checkpoints WHERE region_id = ?", (region_id,))
+            if row is None or tuple(row[name] for name in _CONDITIONS) != astuple(conditions):
                 return reading
             for sample in db.execute("SELECT count, text FROM onscreen_subtitle_checkpoint_samples "
                                      "WHERE region_id = ? ORDER BY first", (region_id,)):
@@ -113,6 +111,8 @@ class OnScreenCheckpoints:
                                   "ON r.video_id = q.video_id WHERE q.id = ? AND q.kind = ? AND r.id = ?",
                                   (queue_id, ONSCREEN_SUBTITLE, reading.region_id)).fetchone():
                     return
+                if not reading.saved:  # 조건이 달라 쓰지 않은 이전 체크포인트를 버린다.
+                    db.execute("DELETE FROM onscreen_subtitle_checkpoints WHERE region_id = ?", (reading.region_id,))
                 db.execute(
                     f"INSERT INTO onscreen_subtitle_checkpoints(region_id, video_id, {', '.join(_CONDITIONS)}, "
                     "completed_until, completed, image_width, image_height, image) "
