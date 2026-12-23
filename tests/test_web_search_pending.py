@@ -101,6 +101,8 @@ PAGE_TEXT = 'document.querySelector("main[aria-label=\\"검색\\"]").innerText'
 FIRST_TITLE = 'document.querySelector("#search-results [role=option] p")?.textContent ?? null'
 LIST_BOX = ('JSON.stringify((r => [r.x, r.y, r.width, r.height].map(v => Math.round(v * 10) / 10))'
             '(document.getElementById("search-results").getBoundingClientRect()))')
+# 셸이 탭을 보이며 보낸 초점 요청은 웹이 받은 지 두 프레임 뒤에 적용되고, 그때 목록 스크롤도 요청 때의 값으로 되돌린다.
+FRAMES_UNTIL_SHELL_FOCUS_IS_APPLIED = 3
 
 
 def js(window, source):
@@ -146,6 +148,7 @@ def open_window(core, monkeypatch, qapp):
             type_query(window, first)
             expected = len(core.search(first).results)
             wait_for(lambda: js(window, OPTIONS) == expected and js(window, BUSY) == 'false')
+            wait_for_frames(window, FRAMES_UNTIL_SHELL_FOCUS_IS_APPLIED)
         return window
 
     yield create
@@ -153,6 +156,11 @@ def open_window(core, monkeypatch, qapp):
         window.tray.quit()
         window.deleteLater()
     qapp.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+
+
+def wait_for_frames(window, count):
+    drawn = read(window, 'window.__searchLog.frames.length')
+    wait_for(lambda: read(window, 'window.__searchLog.frames.length') >= drawn + count)
 
 
 def type_query(window, text):
