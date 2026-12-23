@@ -104,7 +104,7 @@ class WebSearchPage(WebPageController):
         self.timer.timeout.connect(self.refresh)
         self.scene, self.scene_status = SceneSearch(), SceneIndexStatus()
         self.scene_request_error, self.scene_read_error = '', ''
-        self.scenes_reread_at = None
+        self.shell_change_at_the_reread_of_this_showing = None
         self.sent_scenes, self.sent_scene_results = None, None
         self.scene_timer = QTimer(self)
         self.scene_timer.setInterval(1000)
@@ -155,13 +155,19 @@ class WebSearchPage(WebPageController):
     def selected(self):
         return self.results[self.selected_index] if 0 <= self.selected_index < len(self.results) else None
 
+    def scenes_reread_in_this_showing_at_the_current_shell_change(self):
+        return self.shell_change_at_the_reread_of_this_showing == self.host.change
+
+    def let_scenes_be_reread(self):
+        self.shell_change_at_the_reread_of_this_showing = None
+
     def request_scenes(self, *, refresh=False):
-        reread = refresh and self.scenes_reread_at != self.host.change
+        reread = refresh and not self.scenes_reread_in_this_showing_at_the_current_shell_change()
         try:
             self.core.request_scene_search(self.query, refresh=reread)
             self.scene_request_error = ''
             if reread:
-                self.scenes_reread_at = self.host.change
+                self.shell_change_at_the_reread_of_this_showing = self.host.change
         except Exception as error:
             self.scene_request_error = f'장면 상태를 읽지 못했습니다: {error}'
 
@@ -170,7 +176,7 @@ class WebSearchPage(WebPageController):
             self.scene, self.scene_status = self.core.scene_search_state(), self.core.scene_index_status()
             self.scene_read_error = ''
             if self.scene.error and not self.scene.searching:
-                self.scenes_reread_at = None
+                self.let_scenes_be_reread()
         except Exception as error:
             self.scene, self.scene_status = SceneSearch(), SceneIndexStatus()
             self.scene_read_error = f'장면 상태를 읽지 못했습니다: {error}'
@@ -239,7 +245,7 @@ class WebSearchPage(WebPageController):
         self.scene_wait.start()
 
     def deactivated(self):
-        self.scenes_reread_at = None
+        self.let_scenes_be_reread()
         self.timer.stop()
         self.scene_timer.stop()
         self.scene_wait.stop()
