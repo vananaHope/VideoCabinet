@@ -36,6 +36,13 @@ def snapshot(page):
     return state(page.bridge.snapshot())
 
 
+def choose(page, action, index):
+    """지금 목록의 index번 검색 결과를 화면이 하듯 고르거나(select) 재생한다(play)."""
+    data = snapshot(page)
+    key = data['results'][index]['key'] if 0 <= index < len(data['results']) else ''
+    return json.loads(getattr(page.bridge, action)(index, data['resultsToken'], key))
+
+
 def test_reel_play_uses_web_filter_without_populating_hidden_qt_list(window_factory, core):
     video = core.videos()[0]
     mark(core, video, 10, 15)
@@ -206,9 +213,9 @@ def test_search_scene_return_keeps_query_results_selection_and_playlist(window_f
     page.bridge.find('Python')
     data = snapshot(page)
     index = next(i for i, r in enumerate(data['results']) if r['start'] == 12.125)
-    page.bridge.select(index)
+    choose(page, 'select', index)
     expected = snapshot(page)
-    assert json.loads(page.bridge.play(index)) == {'ok': True}
+    assert choose(page, 'play', index) == {'ok': True}
     QApplication.processEvents()
     assert core.playback.position == 12.125
     assert window.playback_list == tuple(dict.fromkeys(r['videoId'] for r in data['results']))
@@ -238,7 +245,7 @@ def test_external_search_scene_language_and_return(window_factory, core, suffix,
     result, = expected['results']
     assert (result['source'], result['language'], result['languageLabel']) == ('외부 자막', language, label)
     assert [p['text'] for p in result['text'] if p['matched']] == ['외부 장면']
-    assert json.loads(page.bridge.play(0)) == {'ok': True}
+    assert choose(page, 'play', 0) == {'ok': True}
     QApplication.processEvents()
     assert core.playback.position == 12.125
     window.back_to_list()
@@ -276,9 +283,9 @@ def test_search_preparing_empty_no_results_limit_and_missing(window_factory, cor
     data = snapshot(page)
     assert len(data['results']) == 500 and data['truncated']
     assert data['limit'] == 500
-    assert 'error' in json.loads(page.bridge.play(0))
+    assert 'error' in choose(page, 'play', 0)
     assert core.playback.session is None
-    assert 'error' in json.loads(page.bridge.select(500))
+    assert 'error' in choose(page, 'select', 500)
 
 
 @pytest.mark.parametrize('text,query,match', [
@@ -353,18 +360,24 @@ def test_dismissed_reel_completion_reappears_after_next_web_play(window_factory,
 
 
 def test_scene_results_follow_text_results_play_early_and_update_while_indexing(window_factory, core, monkeypatch):
-    from my_video_manager.scene_index import SceneIndexStatus
+    from my_video_manager.scene_index import SCENE_RESULT_LIMIT, SceneIndexStatus
+    from my_video_manager.search import SceneSearch
 
     core.prepare_search()
     video = core.videos()[0]
-    version = {'value': 1}
     scenes = [SearchResult(video.id, video.title, 'scene', '', 30.0, False, score=0.2)]
+    indexed = {'value': 1}
+    found = {'value': SceneSearch()}
     status = {'value': SceneIndexStatus('indexing', video.title, 0.5, 1)}
     stopped = []
-    monkeypatch.setattr(core, 'scene_indexed_video_count', lambda: 1)
-    monkeypatch.setattr(type(core), 'scene_search_ready', property(lambda self: True))
-    monkeypatch.setattr(type(core), 'scene_index_version', property(lambda self: version['value']))
-    monkeypatch.setattr(core, 'scene_search', lambda query: tuple(scenes))
+
+    def request(query, *, refresh=False):
+        # 뒤 작업자가 곧바로 답한 것처럼 한다.
+        found['value'] = SceneSearch(query, tuple(scenes) if query.strip() and indexed['value'] else (),
+                                     indexed=indexed['value'], model_ready=True)
+
+    monkeypatch.setattr(core, 'request_scene_search', request)
+    monkeypatch.setattr(core, 'scene_search_state', lambda: found['value'])
     monkeypatch.setattr(core, 'scene_index_status', lambda: status['value'])
     monkeypatch.setattr(core, 'stop_scene_index', lambda: stopped.append(True))
     window = window_factory()
@@ -379,10 +392,9 @@ def test_scene_results_follow_text_results_play_early_and_update_while_indexing(
     assert data['results'][-1]['source'] == '장면' and data['results'][-1]['start'] == 30.0
     assert data['scenes']['running'] and '50%' in data['scenes']['line'] and '남은 영상 1개' in data['scenes']['line']
 
-    # 새 장면이 저장되면 글자 결과와 고르던 결과는 그대로 두고 장면 결과만 다시 찾는다.
-    page.bridge.select(0)
+    # 새 장면이 저장되면 글자 결과와 고르던 결과는 그대로 두고 장면 결과만 바꾼다.
+    choose(page, 'select', 0)
     scenes.append(SearchResult(video.id, video.title, 'scene', '', 90.0, False, score=0.1))
-    version['value'] = 2
     page.poll_scenes()
     data = snapshot(page)
     assert [r['start'] for r in data['results'] if r['group'] == 'scene'] == [30.0, 90.0]
@@ -392,9 +404,9 @@ def test_scene_results_follow_text_results_play_early_and_update_while_indexing(
     status['value'] = SceneIndexStatus()
     page.poll_scenes()
     assert snapshot(page)['scenes'] == {'line': '장면 색인한 영상 1개', 'failure': '', 'running': False, 'indexed': 1,
-                                        'preparing': False}
+                                        'preparing': False, 'truncated': False, 'limit': SCENE_RESULT_LIMIT}
 
-    # 모델 받기 진행과 실패는 색인 버전이 그대로여도 화면에 보낸다.
+    # 모델 받기 진행과 실패는 장면 결과가 그대로여도 화면에 보낸다.
     changes = []
     page.bridge.changed.connect(changes.append)
     for fraction in (0.1, 0.2):
@@ -406,20 +418,20 @@ def test_scene_results_follow_text_results_play_early_and_update_while_indexing(
     lines = [state(change)['scenes']['line'] for change in changes]
     assert len(lines) == 3 and '10%' in lines[0] and '20%' in lines[1] and '모델을 받지 못했습니다.' in lines[2]
 
-    # 색인한 영상이 0개로 기억된 뒤 첫 영상이 저장되면, 다음 확인 전에 찾아도 그 영상의 장면이 나온다.
-    indexed = {'value': 0}
-    monkeypatch.setattr(core, 'scene_indexed_video_count', lambda: indexed['value'])
+    # 색인한 영상이 없다가 첫 영상이 저장되면, 다음 확인 때 그 영상의 장면과 영상 수가 나온다.
+    indexed['value'] = 0
     page.activated()
     page.bridge.find(video.title + ' ')
-    assert not [r for r in snapshot(page)['results'] if r['group'] == 'scene']
-    indexed['value'], version['value'] = 1, 3
-    page.bridge.find(video.title)
-    assert [r['start'] for r in snapshot(page)['results'] if r['group'] == 'scene'] == [30.0, 90.0]
+    data = snapshot(page)
+    assert not [r for r in data['results'] if r['group'] == 'scene'] and data['scenes']['indexed'] == 0
+    indexed['value'] = 1
     page.poll_scenes()
-    assert snapshot(page)['scenes']['indexed'] == 1
+    data = snapshot(page)
+    assert [r['start'] for r in data['results'] if r['group'] == 'scene'] == [30.0, 90.0]
+    assert data['scenes']['indexed'] == 1
 
     # 장면은 2초마다 한 장이라 조금 앞에서 튼다.
-    assert json.loads(page.bridge.play(len(data['results']) - 2)) == {'ok': True}
+    assert choose(page, 'play', len(data['results']) - 2) == {'ok': True}
     QApplication.processEvents()
     assert core.playback.position == 28.0
     window.back_to_list()
