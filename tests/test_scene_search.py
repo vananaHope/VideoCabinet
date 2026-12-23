@@ -276,6 +276,57 @@ def test_refresh_finds_scenes_after_the_model_files_came_back_outside_the_app(tm
     index.shutdown()
 
 
+def test_search_does_not_wait_for_the_image_model_being_opened_and_opens_the_text_model_only_while_the_query_is_wanted(
+        tmp_path):
+    from pathlib import Path
+    from types import SimpleNamespace
+
+    from my_video_manager.scene_index import OnnxSceneEncoder, SceneIndex, SceneSource, SceneVideo
+    from test_scene_model import model_directory
+
+    class TextSession:
+        def get_inputs(self):
+            return [SimpleNamespace(name='text', type='tensor(int32)')]
+
+        def run(self, outputs, feed):
+            return [np.ones((1, 3), dtype=np.float32)]
+
+    class ImageModelHeldWhileOpening(OnnxSceneEncoder):
+        def __init__(self, directory):
+            super().__init__(directory)
+            self.opened, self.opening_the_image_model, self.resume = [], Event(), Event()
+
+        def _session(self, name):
+            self.opened.append(name)
+            if name != 'visual.onnx':
+                return TextSession()
+            self.opening_the_image_model.set()
+            assert self.resume.wait(10)
+            return super()._session(name)
+
+        def _text_tokenizer(self):
+            self.opened.append('tokenizer.json')
+            return SimpleNamespace(encode=lambda text: SimpleNamespace(ids=[len(text)]))
+
+    encoder = ImageModelHeldWhileOpening(model_directory(tmp_path))
+    index = SceneIndex(tmp_path, FakeMedia({'a.mp4': [1, 1]}),
+                       lambda video_id: SceneSource(Path('a.mp4'), 'v1:a', 4.0, 'a'), lambda: False, encoder=encoder,
+                       ready=lambda directory: True, library=lambda: [SceneVideo(1, 'v1:a'), SceneVideo(2, 'v1:b')])
+    index.store().append('v1:b', [0.0], np.eye(1, 3), sampled_until=2.0)
+    index.request([1])
+    try:
+        assert encoder.opening_the_image_model.wait(5)
+        index.search('5')
+        assert searched(index, '5'), '이미지 모델을 여는 동안 검색어 모델 열기가 그 잠금을 기다렸다'
+        assert [m.video_id for m in index.search_state().matches] == [2]
+        index.search('')
+    finally:
+        encoder.resume.set()
+    assert finished(index) and searched(index, '')
+    assert encoder.opened == ['visual.onnx', 'tokenizer.json', 'textual.onnx']
+    index.shutdown()
+
+
 def test_asking_again_for_the_query_being_searched_does_not_restart_it(tmp_path):
     encoder = RecordingEncoder()
     index, media, library_threads = indexed_library(tmp_path, [[1, 5]], encoder=encoder)
