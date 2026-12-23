@@ -337,8 +337,6 @@ class SceneStoreClosed(RuntimeError):
 
 
 class _CloseCutoff:
-    """SceneStore.close()가 트랜잭션을 더 기다리지 않기로 한 때. 그 뒤로는 커밋과 새 연결을 거절한다."""
-
     def __init__(self):
         self._passed, self._committing = False, Lock()
 

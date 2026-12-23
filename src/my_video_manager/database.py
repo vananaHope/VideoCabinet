@@ -105,13 +105,13 @@ class _Scope:
         if self._close_on_exit:
             self.close()
 
-    def _leave_closing_to_the_transaction_owner(self) -> bool:
-        """트랜잭션 중인 스레드가 끝내며 닫게 맡긴다. 그새 트랜잭션이 끝나 잠금을 얻었으면 맡기지 못한 것이다(False)."""
+    def _left_closing_to_the_transaction_owner(self) -> bool:
         self._close_on_exit = True
-        return not self._lock.acquire(blocking=False)
+        transaction_ended_meanwhile = self._lock.acquire(blocking=False)
+        return not transaction_ended_meanwhile
 
     def close(self, wait: bool = True) -> None:
-        if not self._lock.acquire(blocking=wait) and self._leave_closing_to_the_transaction_owner():
+        if not self._lock.acquire(blocking=wait) and self._left_closing_to_the_transaction_owner():
             return
         try:
             if self._depth:
