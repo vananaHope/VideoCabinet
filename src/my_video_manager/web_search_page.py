@@ -113,8 +113,8 @@ class WebSearchPage(WebPageController):
         # 코어에서 마지막으로 읽은 장면 찾기 상태와 색인 진행. 요청하거나 읽지 못했으면 그 까닭.
         self.scene, self.scene_status = SceneSearch(), SceneIndexStatus()
         self.scene_request_error, self.scene_read_error = '', ''
-        # 마지막으로 화면에 밀어 보낸 목록 토큰과 장면 상태. 받기 진행처럼 목록이 그대로인 변화도 이것과 비교해 보낸다.
-        self.sent = None
+        # 마지막으로 화면에 밀어 보낸 장면 상태. 받기 진행처럼 목록이 그대로인 변화도 이것과 비교해 보낸다.
+        self.sent_scenes = None
         self.scene_timer = QTimer(self)
         self.scene_timer.setInterval(1000)
         self.scene_timer.timeout.connect(self.poll_scenes)
@@ -136,7 +136,7 @@ class WebSearchPage(WebPageController):
 
     def send(self):
         data = self.payload()
-        self.sent = (self.results_token, data['scenes'])
+        self.sent_scenes = data['scenes']
         self.publish(self.bridge.changed, data)
 
     def listing(self):
@@ -199,8 +199,9 @@ class WebSearchPage(WebPageController):
 
     def sync_scenes(self):
         """장면 찾기와 색인 진행을 읽어 바뀐 것만 화면에 보낸다. 장면을 찾는 동안에는 곧 다시 본다."""
+        token = self.results_token
         self.take_scenes()
-        if (self.results_token, self.scene_payload()) != self.sent:
+        if token != self.results_token or self.scene_payload() != self.sent_scenes:
             self.send()
         self.follow_scenes()
 
