@@ -53,9 +53,7 @@ SCENE_PAUSE_POLL = 0.5
 
 SCENE_VECTOR_CACHE_LIMIT_BYTES = 256 * 1024 * 1024
 SCENE_SHUTDOWN_WAIT_SECONDS = 3.0
-# 다른 연결의 DB 잠금을 한 번에 기다리는 시간. 지나면 닫혔는지 보고, 닫히지 않았으면 다시 기다린다.
 SCENE_LOCK_WAIT_SECONDS = 0.1
-# 닫기 기한에 이미 잠금을 기다리던 COMMIT(또는 WAL 전환)이 끊길 때까지 닫기가 더 기다리는 상한.
 SCENE_LATE_COMMIT_WAIT_SECONDS = 0.5
 SCENE_FAILURE_MESSAGE_LENGTH = 200
 
@@ -354,7 +352,6 @@ class _CloseCutoff:
             raise SceneStoreClosed()
 
     def apply_unless_passed(self, step: Callable[[], None]) -> None:
-        """step은 다른 연결의 잠금을 SCENE_LOCK_WAIT_SECONDS까지만 기다리는 일이어야 한다. 잠금에 끊기면 기한을 다시 보고 되풀이한다."""
         patience = time.monotonic() + BUSY_TIMEOUT
         while True:
             with self._applying:
@@ -682,11 +679,6 @@ class SceneIndex:
             raise SceneStoreClosed()
 
     def _call_library_unless_closed(self, call, *args):
-        """call은 라이브러리 DB를 읽기만 하는 콜백이다. 그 DB의 잠금을 기다리다 끊기면 닫혔는지 보고 처음부터 다시 부른다.
-
-        잠금을 한 번에 SCENE_LOCK_WAIT_SECONDS만 기다리므로 이 스레드가 라이브러리 DB 연결을 붙잡는 시간이 짧다.
-        그래서 장면 작업자가 잠긴 DB를 읽는 중에도 AppCore.close()의 연결 닫기가 그 연결을 오래 기다리지 않는다.
-        """
         patience = time.monotonic() + BUSY_TIMEOUT
         while True:
             try:
@@ -1000,7 +992,6 @@ class SceneIndex:
         self._open_query_model_unless(lambda: False)
 
     def _open_query_model_unless(self, superseded: Callable[[], bool]) -> bool:
-        """열려 있으면 True. 모델 파일을 확인한 뒤 superseded()면 열지 않고 False."""
         if self._query_ready:
             return True
         if not self.model_ready:

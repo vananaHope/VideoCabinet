@@ -29,8 +29,6 @@ class RecordingEncoder(FakeEncoder):
 
 
 class ReadyGate:
-    """모델 파일 확인(ready). hold_call(n)하면 지금부터 n번째 확인을 붙잡는다."""
-
     def __init__(self):
         self.calls, self.held_call = 0, None
         self.entered, self.release = Event(), Event()
@@ -63,7 +61,6 @@ class LibraryGate:
 
 
 def search_worker_stands_in(function, earlier):
-    """earlier 뒤에 생긴 scene-search 스레드가 지금 function 안에 서 있는지(그 안에서 잠금을 기다리는 것 포함)."""
     frames = sys._current_frames()
     return any(thread.name == 'scene-search' and thread not in earlier and thread.ident in frames
                and frames[thread.ident].f_code.co_name == function for thread in threads())

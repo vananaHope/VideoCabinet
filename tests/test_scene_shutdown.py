@@ -48,8 +48,6 @@ def calls_end_within(seconds, *calls):
 
 
 class SqlStarted:
-    """뒤 스레드가 database에 여는 연결마다 trace callback을 달아, 그 연결이 어떤 SQL을 시작했는지 알린다."""
-
     def __init__(self, monkeypatch, database):
         self.statements, self.waiting = [], []
         connect = sqlite3.connect

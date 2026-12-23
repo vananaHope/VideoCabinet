@@ -82,11 +82,6 @@ def wait(predicate, seconds):
 
 
 def download_model(model_directory, cancellation, progress, *, prepare=prepare_model):
-    """모델 폴더 옆에 새로 만든 폴더 안에서 내려받고, 다 받은 파일을 모델 폴더 안으로 옮긴다. ready.json을 마지막에 옮긴다.
-
-    모델 폴더가 이미 있으면 그 폴더를 그대로 쓴다. 같은 이름이 이미 있으면 덮어쓰지 않고 실패한다.
-    실패하면 이번에 옮긴 파일과 이번에 만든 모델 폴더만 지운다.
-    """
     try:
         model_directory.parent.mkdir(parents=True, exist_ok=True)
         own = Path(tempfile.mkdtemp(prefix=f'{model_directory.name}.check-', dir=model_directory.parent))

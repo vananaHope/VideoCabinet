@@ -335,8 +335,6 @@ def plain_title(result):
 
 
 class SceneLibraryReads:
-    """장면 찾기 작업자가 라이브러리를 읽은 횟수. hold()한 뒤로는 읽기 직전에 붙잡고 go로 푼다."""
-
     def __init__(self, core):
         self.core, self.videos = core, core.videos
         self.count, self.reading, self.go = 0, Event(), Event()
