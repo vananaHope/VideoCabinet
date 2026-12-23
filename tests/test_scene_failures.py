@@ -338,10 +338,9 @@ def test_content_replaced_in_place_after_a_resume_keeps_the_scenes_saved_before_
         core.close()
 
 
-@pytest.mark.parametrize('interruption,at', [('stop', 32.0), ('playback', 32.0), ('decoder error', 32.0),
-                                             ('close', 32.0), ('playback', 10.0)])
-def test_scenes_of_content_replaced_in_place_are_not_kept_when_the_run_is_interrupted_before_the_end(
-        tmp_path, interruption, at):
+@pytest.mark.parametrize('interruption', ['stop', 'playback', 'decoder error', 'close'])
+def test_scenes_of_content_replaced_in_place_are_not_kept_when_the_run_is_interrupted_before_the_first_save(
+        tmp_path, interruption):
     media = SceneMedia()
     core = scene_core(tmp_path, media)
     reached, resume = Event(), Event()
@@ -351,7 +350,7 @@ def test_scenes_of_content_replaced_in_place_are_not_kept_when_the_run_is_interr
         def replaced_at_the_first_scene_and_held_later(name, seconds):
             if seconds == 0.0:
                 keeping_size_and_time(path, lambda: overwrite_in_place(path, b'b.mkv'))
-            if seconds == at:
+            if seconds == 10.0:
                 reached.set()
                 assert resume.wait(10)
                 if interruption == 'decoder error':
@@ -359,19 +358,18 @@ def test_scenes_of_content_replaced_in_place_are_not_kept_when_the_run_is_interr
 
         media.on_frame = replaced_at_the_first_scene_and_held_later
         core.request_scene_index([video.id])
-        assert wait_until(lambda: reached.is_set() or not core.scene_index_status().running)
-        if reached.is_set():
-            if interruption == 'stop':
-                core.stop_scene_index()
-            if interruption == 'playback':
-                core.switch_to(video.id)
-            resume.set()
-            if interruption == 'playback':
-                assert wait_until(lambda: core.scene_index_status().phase in ('waiting', 'idle'))
-                core.end_playback()
-            if interruption == 'close':
-                core.close()
-                core = scene_core(tmp_path, media)
+        assert wait_until(reached.is_set)
+        if interruption == 'stop':
+            core.stop_scene_index()
+        if interruption == 'playback':
+            core.switch_to(video.id)
+        resume.set()
+        if interruption == 'playback':
+            assert wait_until(lambda: core.scene_index_status().phase in ('waiting', 'idle'))
+            core.end_playback()
+        if interruption == 'close':
+            core.close()
+            core = scene_core(tmp_path, media)
         assert settled(core)
         assert core.scene_indexed_video_count() == 0
 
@@ -385,6 +383,22 @@ def test_scenes_of_content_replaced_in_place_are_not_kept_when_the_run_is_interr
         assert core.scene_search('5') == () and core.scene_indexed_video_count() == 1
     finally:
         resume.set()
+        core.close()
+
+
+def test_content_replaced_in_place_at_the_first_scene_is_refused_at_the_first_save_and_is_not_read_further(tmp_path):
+    media = SceneMedia()
+    core = scene_core(tmp_path, media)
+    try:
+        path, video = registered(tmp_path, core, media, [5] * 30)
+        media.on_frame = lambda name, seconds: (
+            keeping_size_and_time(path, lambda: overwrite_in_place(path, b'b.mkv')) if seconds == 0.0 else None)
+        core.request_scene_index([video.id])
+        assert settled(core)
+        failure, = core.scene_index_status().failures
+        assert '바뀌' in failure.message and core.scene_indexed_video_count() == 0
+        assert ('a.mkv', 30.0) in media.seen and ('a.mkv', 32.0) not in media.seen
+    finally:
         core.close()
 
 
