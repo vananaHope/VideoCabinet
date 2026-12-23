@@ -80,11 +80,7 @@ def wait(predicate, seconds):
 
 
 def download_model(model_directory, cancellation, progress, *, prepare=prepare_model):
-    """모델 폴더 옆에 새로 만든 폴더 안에서 내려받고, 다 받은 모델만 모델 폴더로 옮긴다.
-
-    prepare_model은 대상 옆의 `<대상>.partial`을 지우고 쓴다. 앱 데이터 폴더에서는 그것이 앱의 이전 잔여물이지만,
-    여기서는 대상의 이웃이 남의 폴더일 수 있다. 그래서 대상과 그 `.partial`이 모두 새로 만든 폴더 안에 놓이게 한다.
-    """
+    """모델 폴더 옆에 새로 만든 폴더 안에서 내려받고, 다 받은 모델만 모델 폴더로 옮긴다."""
     try:
         model_directory.parent.mkdir(parents=True, exist_ok=True)
         own = Path(tempfile.mkdtemp(prefix=f'{model_directory.name}.check-', dir=model_directory.parent))

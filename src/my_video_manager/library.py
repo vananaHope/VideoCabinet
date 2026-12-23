@@ -149,7 +149,6 @@ def _signature(path: Path) -> tuple[int, int]:
 
 
 def _identity(path: Path) -> tuple[int, int, int, int]:
-    """크기·수정 시각에 파일 식별자를 더한 값. 같은 경로에 크기·수정 시각이 같은 다른 파일을 놓아도 달라진다."""
     info = path.stat()
     if not stat.S_ISREG(info.st_mode):
         raise FileNotFoundError(f"파일이 아닙니다: {path}")

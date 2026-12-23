@@ -148,7 +148,6 @@ export default function SearchPage() {
           event.preventDefault()
           if (pending) { focusAfterSearch.current = true; find(query) }
           else if (results.length) document.getElementById("search-results")?.focus()
-          // 글자 결과는 이미 왔고 장면을 찾는 중이다. 다시 찾지 않고, 장면 결과가 오면 목록으로 옮긴다.
           else if (scenesPending) focusAfterSearch.current = true
         }
       }} />

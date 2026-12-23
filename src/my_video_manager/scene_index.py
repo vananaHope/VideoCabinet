@@ -350,7 +350,6 @@ class SceneStore:
         self._opening, self._opened = Lock(), False
         self._state = Condition()
         self._closed, self._active = False, 0
-        # close()가 기다리다 그만둔 뒤. 남아 있던 트랜잭션은 커밋하지 못하고 연결을 새로 잡지도 못한다.
         self._abandoned, self._committing = False, Lock()
         self._cache: OrderedDict[str, tuple] = OrderedDict()
         self._cache_limit, self._cached = cache_bytes, 0
@@ -367,7 +366,6 @@ class SceneStore:
             self._refuse_abandoned()
             self._path.parent.mkdir(parents=True, exist_ok=True)
             with self._connections():
-                # 다른 연결이 DB를 잠그고 있으면 연결을 여는 여기서 기다린다. 그 사이 버려졌으면 아래 진입이 거절된다.
                 pass
             self._connections.enable_wal()
             with self._transaction() as db:
@@ -619,11 +617,9 @@ class SceneIndex:
         self._search = Condition()
         self._wanted: str | None = None
         self._inflight: str | None = None
-        # 찾기를 요청한 쪽이 알던 라이브러리 변경 번호. 같은 검색어·같은 번호의 다시 찾기를 진행 중인 찾기에 합친다.
         self._wanted_change: object = None
         self._inflight_change: object = None
         self._search_state = SceneSearchState()
-        # 모델을 내려받았거나 손상을 확인해 model_ready를 따로 알린 횟수. 그 전에 읽은 값으로 덮지 않는다.
         self._model_ready_publications = 0
         self._searcher: Thread | None = None
         self._score_lock = Lock()
@@ -658,10 +654,6 @@ class SceneIndex:
             raise SceneStoreClosed()
 
     def _library_call(self, call, *args):
-        """라이브러리로 나가는 콜백(source·check·known·library)을 부른다.
-
-        닫은 뒤에는 부르지 않는다. 부르는 사이 닫히면 그 콜백은 SceneStoreClosed로 끝나고 DB 연결을 새로 잡지 못한다.
-        """
         with entry_guard(self._refuse_closed):
             self._refuse_closed()
             return call(*args)
@@ -768,7 +760,6 @@ class SceneIndex:
                     if isinstance(error, SceneModelError) and error.load and self._discard_damaged_model():
                         message = '장면 검색 모델 파일이 손상되었습니다. 다시 색인을 요청하면 모델을 다시 받습니다.'
                     with self._lock:
-                        # 멈춘 실행의 실패는 적지 않는다. 멈춘 뒤 다시 요청했으면 그 요청이 실패 기록을 이미 지웠다.
                         stopped = run.cancellation.is_set()
                         if not stopped:
                             title = getattr(error, 'title', '') or run.title
@@ -850,7 +841,6 @@ class SceneIndex:
         start, done = store.progress(source.fingerprint)
         if done:
             return
-        # 여기까지의 장면은 내용 지문을 확인한 파일에서 읽은 것이다. source()가 다시 확인할 때마다 옮긴다.
         confirmed_until = start
         source_needs_recheck = False
         while not run.cancellation.is_set():
@@ -878,7 +868,6 @@ class SceneIndex:
                 except SceneStoreClosed:
                     raise
                 except Exception:
-                    # 파일이 언제 바뀌었는지 모르므로 내용 지문을 마지막으로 확인한 뒤에 저장한 장면은 모두 버린다.
                     if store.discard_from(source.fingerprint, confirmed_until):
                         self._version += 1
                     raise
@@ -1048,7 +1037,6 @@ class SceneIndex:
                 return
             state = self._search_state
             if self._wanted == query:
-                # 아직 시작하지 않은 찾기는 지금보다 뒤에 라이브러리를 읽는다.
                 self._wanted_change = library_change
                 return
             if self._wanted is None and self._inflight == query:

@@ -28,8 +28,6 @@ class RecordingEncoder(FakeEncoder):
 
 
 class LibraryGate:
-    """library()가 불린 횟수를 센다. hold()한 동안에는 불린 것을 알리고 release할 때까지 붙잡는다."""
-
     def __init__(self):
         self.reads = 0
         self.entered, self.release = Event(), Event()

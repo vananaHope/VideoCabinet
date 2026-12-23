@@ -15,7 +15,6 @@ from my_video_manager.scene_index import SCENE_SHUTDOWN_WAIT_SECONDS, SceneIndex
 from test_library import NOW, Media
 from test_scene_index import FakeEncoder, FakeMedia, wait_until
 
-# 종료에 주는 짧은 기한과, 느린 PC에서 스레드가 늦게 깨어나는 만큼 더 봐주는 시간.
 SHORT_DEADLINE_SECONDS = 0.3
 SLACK_SECONDS = 2.5
 

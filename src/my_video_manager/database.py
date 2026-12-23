@@ -100,12 +100,10 @@ class _Scope:
         finally:
             self._lock.release()
             if self._close_on_exit:
-                # 잠금을 놓는 사이 다른 스레드가 맡긴 닫기(close(wait=False)).
                 self.close()
 
     def close(self, wait: bool = True) -> None:
         if not self._lock.acquire(blocking=wait):
-            # 다른 스레드가 트랜잭션 중이다. 그 스레드가 트랜잭션을 끝내며 닫게 맡기고, 그새 끝났으면 여기서 닫는다.
             self._close_on_exit = True
             if not self._lock.acquire(blocking=False):
                 return

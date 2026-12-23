@@ -115,8 +115,6 @@ class WebSearchPage(WebPageController):
         self.bridge = SearchBridge(self)
         self.focus_requested = self.bridge.focusRequested
         host.register_page(self)
-        # 창을 만드는 동안 라이브러리 탭의 첫 갱신이 변경 번호를 올린다. 그 뒤에 요청해야 곧이어 이 탭에 들어올 때의
-        # 다시 찾기와 번호가 같아 한 번으로 합쳐진다.
         QTimer.singleShot(0, self, self.request_scenes)
 
     def payload(self):
@@ -127,10 +125,6 @@ class WebSearchPage(WebPageController):
                     scenes=self.scene_payload())
 
     def settle_token(self):
-        """내보낼 목록의 결과 키 차례가 지난번에 내보낸 목록과 다를 때만 토큰을 올린다.
-
-        다시 찾는 동안 잠깐 비운 목록처럼 내보내지 않은 중간 목록은 세지 않는다. 제목·파일 없음만 바뀐 목록은 토큰이 그대로다.
-        """
         keys = tuple(result_key(result) for result in self.results)
         if keys != self.result_keys:
             self.result_keys, self.results_token = keys, self.results_token + 1
