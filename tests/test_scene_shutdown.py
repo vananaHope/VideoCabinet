@@ -6,7 +6,7 @@ from pathlib import Path
 import sqlite3
 import subprocess
 import sys
-from threading import Event, Thread, current_thread, enumerate as threads, main_thread
+from threading import Event, Thread, current_thread, main_thread
 import time
 
 import numpy as np
@@ -80,9 +80,27 @@ def shutdown_keeps_the_deadline(index):
     return calls_end_within(SHORT_SHUTDOWN_BOUND_SECONDS, lambda: index.shutdown(SHORT_SHUTDOWN_DEADLINE_SECONDS))
 
 
-def only_earlier_scene_workers_left(earlier):
-    return wait_until(lambda: not any(thread.name.startswith('scene-') and thread not in earlier for thread in threads()),
-                      seconds=10)
+class SceneWorkersStartedInThisTest:
+    def __init__(self, monkeypatch):
+        self.threads, start = [], Thread.start
+
+        def started_and_kept(thread):
+            start(thread)
+            if thread.name.startswith('scene-'):
+                self.threads.append(thread)
+
+        monkeypatch.setattr(Thread, 'start', started_and_kept)
+
+    def have_ended_and_let_go_of_their_connections(self, seconds=10):
+        patience = time.monotonic() + seconds
+        for thread in list(self.threads):
+            thread.join(max(0.0, patience - time.monotonic()))
+        return not any(thread.is_alive() for thread in self.threads)
+
+
+@pytest.fixture
+def scene_workers(monkeypatch):
+    return SceneWorkersStartedInThisTest(monkeypatch)
 
 
 def stuck_index(tmp_path, stage, hang):
@@ -120,8 +138,9 @@ def stuck_index(tmp_path, stage, hang):
 
 
 @pytest.mark.parametrize('stage', ['source', 'ready', 'prepare', 'frames', 'encode'])
-def test_shutdown_ends_within_the_deadline_while_the_worker_is_stuck_and_the_late_worker_touches_nothing(tmp_path, stage):
-    hang, earlier = Hang(), set(threads())
+def test_shutdown_ends_within_the_deadline_while_the_worker_is_stuck_and_the_late_worker_touches_nothing(
+        tmp_path, scene_workers, stage):
+    hang = Hang()
     index, calls = stuck_index(tmp_path, stage, hang)
     index.request([1])
     try:
@@ -135,7 +154,7 @@ def test_shutdown_ends_within_the_deadline_while_the_worker_is_stuck_and_the_lat
         before = list(calls)
     finally:
         hang.release.set()
-    assert only_earlier_scene_workers_left(earlier)
+    assert scene_workers.have_ended_and_let_go_of_their_connections()
     assert not database.exists() and calls == before
     if moved.exists():
         store = SceneStore(moved)
@@ -145,8 +164,9 @@ def test_shutdown_ends_within_the_deadline_while_the_worker_is_stuck_and_the_lat
 
 
 @pytest.mark.parametrize('callback', ['library', 'source', 'check', 'known'])
-def test_library_callback_still_running_when_the_index_closes_cannot_open_the_library_database_again(tmp_path, callback):
-    hang, earlier = Hang(), set(threads())
+def test_library_callback_still_running_when_the_index_closes_cannot_open_the_library_database_again(
+        tmp_path, scene_workers, callback):
+    hang = Hang()
     database = tmp_path / 'library.sqlite3'
     library = ThreadConnections(database)
     with library() as db:
@@ -176,15 +196,15 @@ def test_library_callback_still_running_when_the_index_closes_cannot_open_the_li
     finally:
         hang.release.set()
     try:
-        assert only_earlier_scene_workers_left(earlier)
+        assert scene_workers.have_ended_and_let_go_of_their_connections()
         assert not database.exists()
     finally:
         library.close()
 
 
 def test_search_waiting_for_the_model_files_when_the_core_closes_does_not_create_the_library_database_again(
-        tmp_path, monkeypatch):
-    hang, earlier = Hang(), set(threads())
+        tmp_path, monkeypatch, scene_workers):
+    hang = Hang()
     database = tmp_path / 'data' / 'library.sqlite3'
     core = AppCore(media=Media(), clock=lambda: NOW, database=database)
     read_text = Path.read_text
@@ -197,12 +217,12 @@ def test_search_waiting_for_the_model_files_when_the_core_closes_does_not_create
         os.replace(database, database.with_name('library.moved'))
     finally:
         hang.release.set()
-    assert only_earlier_scene_workers_left(earlier)
+    assert scene_workers.have_ended_and_let_go_of_their_connections()
     assert not database.exists()
 
 
-def test_status_request_stop_and_shutdown_do_not_wait_for_a_scene_database_someone_else_has_locked(tmp_path, monkeypatch):
-    earlier = set(threads())
+def test_status_request_stop_and_shutdown_do_not_wait_for_a_scene_database_someone_else_has_locked(
+        tmp_path, monkeypatch, scene_workers):
     database = tmp_path / 'scene_index.sqlite'
     other = sqlite3.connect(database, isolation_level=None, check_same_thread=False)
     other.execute('BEGIN EXCLUSIVE')
@@ -220,7 +240,7 @@ def test_status_request_stop_and_shutdown_do_not_wait_for_a_scene_database_someo
         other.rollback()
         other.close()
     assert ended, '잠긴 장면 DB를 여는 동안 상태·요청·멈춤과 기한을 준 종료가 제때 돌아오지 않았다'
-    assert only_earlier_scene_workers_left(earlier)
+    assert scene_workers.have_ended_and_let_go_of_their_connections()
     with pytest.raises(RuntimeError, match='닫'):
         index.store()
     os.replace(database, tmp_path / 'moved.sqlite')
@@ -230,8 +250,9 @@ def test_status_request_stop_and_shutdown_do_not_wait_for_a_scene_database_someo
     assert tables == 0
 
 
-def test_status_request_and_stop_do_not_wait_for_the_path_of_the_scene_database_to_be_resolved(tmp_path, monkeypatch):
-    hang, earlier = Hang(), set(threads())
+def test_status_request_and_stop_do_not_wait_for_the_path_of_the_scene_database_to_be_resolved(
+        tmp_path, monkeypatch, scene_workers):
+    hang = Hang()
     (tmp_path / 'scene_index.sqlite').touch()
     index = SceneIndex(tmp_path, FakeMedia({'a.mp4': [1, 1]}),
                        lambda video_id: SceneSource(Path('a.mp4'), 'v1:a', 4.0, 'a'), lambda: False,
@@ -247,12 +268,13 @@ def test_status_request_and_stop_do_not_wait_for_the_path_of_the_scene_database_
         hang.release.set()
     assert ended, '장면 DB의 경로를 푸는 동안 상태·요청·멈춤이 돌아오지 않았다'
     index.shutdown()
-    assert only_earlier_scene_workers_left(earlier)
+    assert scene_workers.have_ended_and_let_go_of_their_connections()
 
 
 @pytest.mark.parametrize('work', ['search', 'index'])
-def test_core_closes_within_the_deadline_while_a_scene_worker_waits_for_a_locked_library_database(tmp_path, work):
-    earlier, reading = set(threads()), Event()
+def test_core_closes_within_the_deadline_while_a_scene_worker_waits_for_a_locked_library_database(
+        tmp_path, scene_workers, work):
+    reading = Event()
     database = tmp_path / 'data' / 'library.sqlite3'
     core = AppCore(media=Media(), clock=lambda: NOW, database=database, scene_encoder=FakeEncoder())
 
@@ -280,13 +302,13 @@ def test_core_closes_within_the_deadline_while_a_scene_worker_waits_for_a_locked
         other.rollback()
         other.close()
     assert ended, '장면 작업자가 잠긴 라이브러리 DB를 기다리는 동안 AppCore.close()가 기한 안에 끝나지 않았다'
-    assert only_earlier_scene_workers_left(earlier)
+    assert scene_workers.have_ended_and_let_go_of_their_connections()
     os.replace(database, database.with_name('library.moved'))
     assert not database.exists()
 
 
-def test_shutdown_does_not_wait_for_a_write_another_connection_blocks_and_the_late_write_is_not_kept(tmp_path, monkeypatch):
-    earlier = set(threads())
+def test_shutdown_does_not_wait_for_a_write_another_connection_blocks_and_the_late_write_is_not_kept(
+        tmp_path, monkeypatch, scene_workers):
     database = tmp_path / 'scene_index.sqlite'
     index = SceneIndex(tmp_path, FakeMedia({'a.mp4': [1, 1]}),
                        lambda video_id: SceneSource(Path('a.mp4'), 'v1:a', 4.0, 'a'), lambda: False,
@@ -303,7 +325,7 @@ def test_shutdown_does_not_wait_for_a_write_another_connection_blocks_and_the_la
         other.rollback()
         other.close()
     assert ended, '다른 연결이 막은 쓰기를 종료가 기한을 넘겨 기다렸다'
-    assert only_earlier_scene_workers_left(earlier)
+    assert scene_workers.have_ended_and_let_go_of_their_connections()
     os.replace(database, tmp_path / 'moved.sqlite')
     store = SceneStore(tmp_path / 'moved.sqlite')
     try:
@@ -312,8 +334,8 @@ def test_shutdown_does_not_wait_for_a_write_another_connection_blocks_and_the_la
         store.close()
 
 
-def test_commit_that_was_waiting_for_another_connection_when_the_deadline_passed_is_not_kept(tmp_path, monkeypatch):
-    earlier = set(threads())
+def test_commit_that_was_waiting_for_another_connection_when_the_deadline_passed_is_not_kept(
+        tmp_path, monkeypatch, scene_workers):
     database = tmp_path / 'scene_index.sqlite'
     index = SceneIndex(tmp_path, FakeMedia({'a.mp4': [1, 1]}),
                        lambda video_id: SceneSource(Path('a.mp4'), 'v1:a', 4.0, 'a'), lambda: False,
@@ -333,7 +355,7 @@ def test_commit_that_was_waiting_for_another_connection_when_the_deadline_passed
         other.rollback()
         other.close()
     assert ended, '다른 연결을 기다리는 COMMIT을 종료가 기한을 넘겨 기다렸다'
-    assert only_earlier_scene_workers_left(earlier)
+    assert scene_workers.have_ended_and_let_go_of_their_connections()
     os.replace(database, tmp_path / 'moved.sqlite')
     store = SceneStore(tmp_path / 'moved.sqlite')
     try:
@@ -342,8 +364,8 @@ def test_commit_that_was_waiting_for_another_connection_when_the_deadline_passed
         store.close()
 
 
-def test_tables_are_not_created_after_the_deadline_when_another_connection_blocked_creating_them(tmp_path, monkeypatch):
-    earlier = set(threads())
+def test_tables_are_not_created_after_the_deadline_when_another_connection_blocked_creating_them(
+        tmp_path, monkeypatch, scene_workers):
     database = tmp_path / 'scene_index.sqlite'
     other = sqlite3.connect(database, isolation_level=None, check_same_thread=False)
     assert other.execute('PRAGMA journal_mode = WAL').fetchone()[0] == 'wal'
@@ -359,7 +381,7 @@ def test_tables_are_not_created_after_the_deadline_when_another_connection_block
     finally:
         other.rollback()
     assert ended, '다른 연결이 막은 표 만들기를 종료가 기한을 넘겨 기다렸다'
-    assert only_earlier_scene_workers_left(earlier)
+    assert scene_workers.have_ended_and_let_go_of_their_connections()
     tables = other.execute('SELECT count(*) FROM sqlite_master').fetchone()[0]
     other.close()
     assert tables == 0
@@ -399,8 +421,9 @@ def one_scene_written_from_another_thread(store):
 
 
 @pytest.mark.parametrize('waiting_in', ['the write lock', 'COMMIT'])
-def test_write_whose_lock_is_released_while_the_shutdown_warning_is_logged_is_not_kept(tmp_path, monkeypatch, waiting_in):
-    hang, earlier = Hang(), set(threads())
+def test_write_whose_lock_is_released_while_the_shutdown_warning_is_logged_is_not_kept(
+        tmp_path, monkeypatch, scene_workers, waiting_in):
+    hang = Hang()
     index, _ = stuck_index(tmp_path, 'source', hang)
     database = tmp_path / 'scene_index.sqlite'
     store = index.store()
@@ -432,7 +455,7 @@ def test_write_whose_lock_is_released_while_the_shutdown_warning_is_logged_is_no
             other.rollback()
     assert ended and warning.acted, '기한이 지나 경고를 쓰는 동안 잠금을 풀지 못했다'
     writer.join(10)
-    assert not writer.is_alive() and only_earlier_scene_workers_left(earlier)
+    assert not writer.is_alive() and scene_workers.have_ended_and_let_go_of_their_connections()
     kept = other.execute('SELECT count(*) FROM scene_vectors').fetchone()[0]
     other.close()
     assert kept == 0, '종료 기한이 지난 뒤에 풀린 쓰기가 커밋됐다'
