@@ -153,6 +153,20 @@ def test_stopping_the_app_normally_resumes_too(setup):
     assert reads(media) == [(BAND, None, None, SAVED)]
 
 
+def test_progress_starts_where_the_reading_stopped(setup):
+    core, media, ocr, (a, _) = setup
+    core.set_onscreen_subtitle_regions(a.id, [(BAND, "en")])
+    core = interrupt(core, media, ocr, 300)
+    shown, region_frames = [], media.region_frames
+
+    def before_the_first_image(*args, **options):
+        shown.append(core.subtitle_queue(kind=ONSCREEN_SUBTITLE)[0].progress)
+        yield from region_frames(*args, **options)
+    media.region_frames = before_the_first_image
+    core.process_next_onscreen_subtitle()
+    assert shown == [SAVED / 400]
+
+
 def test_no_text_is_still_a_completed_result_after_resuming(setup):
     core, media, ocr, (a, _) = setup
     core.set_onscreen_subtitle_regions(a.id, [(BAND, "en")])

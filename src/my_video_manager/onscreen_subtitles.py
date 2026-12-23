@@ -760,7 +760,10 @@ class OnScreenSubtitles:
                          if region.id in reads)
         path = self._playback_location(pending.video_id).path
         # 라이브러리 검사 전에 파일이 제자리에서 바뀌었을 수 있으므로 DB의 지문이 아니라 지금 읽을 파일의 지문을 쓴다.
-        fingerprint = _fingerprint(path)
+        try:
+            fingerprint = _fingerprint(path)
+        except OSError as error:
+            raise RuntimeError(f"영상 파일을 읽을 수 없습니다: {error}") from error
         result = []
         for index, (region, interval) in enumerate(work):
             if not self._ocr.language_available(region.language):
@@ -786,6 +789,11 @@ class OnScreenSubtitles:
         text = texts[-1] if texts else ""
         anchor = RegionImage(*reading.image) if reading.image else None
         next_save = len(texts) + CHECKPOINT_SAMPLES
+
+        def report():
+            done = overall(min(1.0, (_sample_time(begin, len(texts)) - begin) / max(finish - begin, 0.001)))
+            self._progress[queue_id] = min(0.99, max(0.0, done))
+        report()  # 이미 읽은 장을 지나는 동안에도 멈춘 자리의 진행률을 보인다.
         for _, image in self._frames.region_frames(
                 path, rect, fps=SAMPLES_PER_SECOND, cancellation=cancellation,
                 start=None if conditions.whole else begin, end=None if conditions.whole else finish,
@@ -796,10 +804,8 @@ class OnScreenSubtitles:
                 text = normalize_onscreen_text(self._ocr.read_text(image, conditions.language))
                 anchor = image
                 reading.image = image.width, image.height, image.pixels
-            seconds = _sample_time(begin, len(texts))
             texts.append(text)
-            done = overall(min(1.0, (seconds - begin) / max(finish - begin, 0.001)))
-            self._progress[queue_id] = min(0.99, max(0.0, done))
+            report()
             if len(texts) >= next_save:
                 next_save += CHECKPOINT_SAMPLES  # 남기지 못했어도 바로 다음 장이 아니라 다음 차례에 다시 해 본다.
                 self._checkpoints.save(queue_id, reading, _sample_time(begin, len(texts)))

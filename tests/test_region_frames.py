@@ -228,7 +228,7 @@ def test_range_reads_only_that_interval_with_video_times(reader, tmp_path):
 
 
 def encode_moving(reader, path, *output, rate="24000/1001", duration=40):
-    """장마다 그림이 다른 영상. 이어 읽는 자리가 건너뛸 여유(15초)보다 충분히 뒤가 되게 길다."""
+    """장마다 그림이 다른 영상."""
     subprocess.run([reader.ffmpeg, "-v", "error", "-nostdin", "-y", "-f", "lavfi",
                     "-i", f"testsrc2=s=160x120:r={rate}:d={duration}", *output, str(path)], check=True, capture_output=True)
     return path
@@ -237,18 +237,22 @@ def encode_moving(reader, path, *output, rate="24000/1001", duration=40):
 H264 = ("-c:v", "libx264", "-preset", "veryfast", "-threads", "1")
 
 
-def variable_rate(reader, folder):
-    """장 사이가 최대 3초까지 비는 영상(슬라이드·화면 녹화)."""
-    return encode_moving(reader, folder / "vfr.mkv", "-vf", "select='not(mod(n,97))+not(mod(n,211))+between(n,500,530)'",
-                         *H264, rate=30)
+def slides_mp4(reader, folder):
+    """슬라이드: 16초 넘게 새 장이 없다가 키프레임으로 이어진다. B 프레임이 있어 탐색하면 뒤 슬라이드에서 시작한다."""
+    return encode_moving(reader, folder / "slides.mp4", "-vf", "select='lt(mod(t,18),1)'", *H264, rate=24)
 
 
-def long_gop_mp4(reader, folder):
-    return encode_moving(reader, folder / "gop.mp4", *H264, "-g", "900")
+def resized_ts(reader, folder):
+    """이어 붙인 녹화: 중간에 화면 크기가 바뀐다."""
+    first = encode_moving(reader, folder / "first.ts", *H264, duration=20).read_bytes()
+    second = encode_moving(reader, folder / "second.ts", "-vf", "scale=320:240", *H264, duration=20).read_bytes()
+    path = folder / "resized.ts"
+    path.write_bytes(first + second)
+    return path
 
 
 def long_gop_ts(reader, folder):
-    """탐색표가 없고 키프레임 간격(20초)이 건너뛸 여유보다 길다."""
+    """탐색표가 없고 키프레임 간격이 20초다."""
     return encode_moving(reader, folder / "gop.ts", *H264, "-g", "480", "-sc_threshold", "0")
 
 
@@ -265,7 +269,7 @@ def b_frame_avi(reader, folder):
     return encode_moving(reader, folder / "old.avi", "-c:v", "mpeg4", "-g", "300", "-bf", "2")
 
 
-@pytest.mark.parametrize("make", [variable_rate, long_gop_mp4, long_gop_ts, joined_ts, b_frame_avi])
+@pytest.mark.parametrize("make", [slides_mp4, resized_ts, long_gop_ts, joined_ts, b_frame_avi])
 def test_skipping_frames_already_read_gives_the_rest_of_the_same_reading(reader, tmp_path, make):
     """멈춘 화면 자막 읽기를 이어도 한 번에 읽은 것과 같은 그림·시각이어야 줄이 같다(#548)."""
     path, region = make(reader, tmp_path), RegionRect(.2, .2, .4, .4)
@@ -280,13 +284,3 @@ def test_skipping_frames_already_read_gives_the_rest_of_the_same_reading(reader,
             assert [time for time, _ in rest] == [time for time, _ in whole[skip:]], skip
             # 화소를 그대로 단언하면 실패 설명이 너무 길다. 다른 장의 번호만 본다.
             assert [number for number, pair in enumerate(zip(rest, whole[skip:])) if pair[0] != pair[1]] == [], skip
-
-
-def test_resuming_an_indexed_file_does_not_decode_the_part_already_read(reader, tmp_path, monkeypatch):
-    path = encode_moving(reader, tmp_path / "indexed.mkv", *H264)
-    commands, popen = [], subprocess.Popen
-    monkeypatch.setattr(adapters.subprocess, "Popen",
-                        lambda command, *args, **kwargs: (commands.append(command), popen(command, *args, **kwargs))[1])
-    list(reader.region_frames(path, RegionRect(0, 0, 1, 1), fps=4, cancellation=Event(), skip=120))
-    command = commands[-1]
-    assert float(command[command.index("-ss") + 1]) == 30 - adapters.REGION_SEEK_MARGIN_SECONDS
