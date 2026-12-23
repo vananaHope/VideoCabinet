@@ -183,11 +183,10 @@ def test_range_replacement_deletes_old_refinement_and_only_processes_new_lines(r
 
 
 @pytest.mark.parametrize('texts,ids', [([''], ['a']), (['  '], ['a']), (['음'], ['other']), ([], []), (['음', '어'], ['a', 'a'])])
-def test_blank_filler_or_wrong_ids_are_format_errors(texts, ids):
+def test_blank_filler_or_wrong_ids_are_not_usable_translations(texts, ids):
     lines = (TranscriptLine('a', 0, 1, '음'),)
-    with pytest.raises(TranslationError) as failure:
-        parse_translation_response(json.dumps({'lines': [dict(id=i, text=t) for i, t in zip(ids, texts)]}), lines)
-    assert failure.value.kind == 'format'
+    assert parse_translation_response(
+        json.dumps({'lines': [dict(id=i, text=t) for i, t in zip(ids, texts)]}), lines).lines == ()
     assert parse_translation_response('{"lines":[{"id":"a","text":"음"}]}', lines)[0].text == '음'
 
 
@@ -350,8 +349,7 @@ def test_refinement_blank_response_keeps_original_and_translation_rejects(refine
     lines = (TranscriptLine('a', 0, 1, '음, 어…'),)
     payload = json.dumps({'lines': [{'id': 'a', 'text': text}]})
     assert parse_translation_response(payload, lines, spoken_language='ko')[0].text == '음, 어…'
-    with pytest.raises(TranslationError):
-        parse_translation_response(payload, lines, spoken_language='en')
+    assert parse_translation_response(payload, lines, spoken_language='en').lines == ()
 
 
 @pytest.mark.parametrize('language,segments', [('und', (TranscriptSegment(0, 1, '음'),)), ('ko', ())])

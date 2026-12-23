@@ -62,7 +62,7 @@ def migrate_onscreen_translation(db):
         for video_id, source, target in db.execute(
                 'SELECT q.video_id, g.source, g.target FROM translation_glossary g '
                 'JOIN translation_queue q ON q.id=g.queue_id ORDER BY q.requested_at, q.rowid, g.ordinal'):
-            glossaries[video_id] = glossaries.get(video_id, Glossary()).updated((), (GlossaryEntry(source, target),))
+            glossaries[video_id] = glossaries.get(video_id, Glossary()).merged((GlossaryEntry(source, target),))
     db.execute('DROP TABLE translation_glossary')
     db.execute('CREATE TABLE translation_glossary ('
                'video_id INTEGER NOT NULL REFERENCES videos(id) ON DELETE CASCADE, '

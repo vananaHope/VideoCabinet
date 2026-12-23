@@ -262,7 +262,7 @@ def test_queue_failure_detail_is_readable_and_redacted_after_restart(setup, sens
 @pytest.mark.parametrize("response", [
     lambda lines: (),
     lambda lines: [TranslatedLine(lines[0].id, "a")] * len(lines),
-    lambda lines: [TranslatedLine("extra", "a"), TranslatedLine(lines[1].id, "b")],
+    lambda lines: [TranslatedLine("extra", "a"), TranslatedLine("context", "b")],
     lambda lines: [TranslatedLine(line.id, " ") for line in lines],
     lambda lines: None,
 ])

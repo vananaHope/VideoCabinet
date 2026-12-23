@@ -275,16 +275,26 @@ def test_failure_diagnostics_ignore_subtitle_text_and_read_structured_cli_errors
 
 
 @pytest.mark.parametrize("output", [
-    "not json", "[]", "null", '{}', '{"lines":null}', '{"lines":[]}',
-    '{"lines":[{"id":"one","text":"안녕"},{"id":"one","text":"안녕"}]}',
-    '{"lines":[{"id":"one","text":"안녕"},{"id":"extra","text":"세계"}]}',
-    '{"lines":[{"id":"one","text":"안녕"},{"id":"two","text":5}]}',
+    "not json", "[]", "null", '{}', '{"lines":null}', '{"lines":[null]}',
+    '{"lines":[{"id":["one"],"text":"안녕"},{"id":"two","text":"세계"}]}',
     '{"lines":[{"id":"one","text":"안녕","command":"bad"},{"id":"two","text":"세계"}]}',
 ])
 def test_malformed_structured_response_rejected(output):
     with pytest.raises(TranslationError) as error:
         parse_translation_response(output, LINES)
     assert error.value.kind == "format"
+
+
+@pytest.mark.parametrize("output,usable", [
+    ('{"lines":[]}', []),
+    ('{"lines":[{"id":"one","text":"안녕"},{"id":"one","text":"안녕"}]}', []),
+    ('{"lines":[{"id":"extra","text":"세계"},{"id":"one","text":" 안녕 "}]}', ["one"]),
+    ('{"lines":[{"id":"one","text":"안녕"},{"id":"two","text":5}]}', ["one"]),
+    ('{"lines":[{"id":"two","text":" "},{"id":"one","text":"안녕"}]}', ["one"]),
+])
+def test_only_usable_requested_lines_are_returned(output, usable):
+    result = parse_translation_response(output, LINES)
+    assert [(line.id, line.text) for line in result] == [(id_, "안녕") for id_ in usable]
 
 
 def test_prompt_encodes_commands_and_delimiters_as_data_and_parser_never_executes():

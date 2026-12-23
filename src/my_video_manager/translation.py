@@ -1,7 +1,8 @@
 """번역 자막, 묶음 진행 저장, 보류와 재시도. 외부 호출 중 DB 잠금은 없다."""
 
 import json
-from dataclasses import dataclass
+from collections import Counter
+from dataclasses import dataclass, replace
 from contextlib import nullcontext
 from datetime import datetime, timedelta
 from threading import Event, Lock
@@ -24,6 +25,7 @@ ONSCREEN_CONTEXT_MARGIN = 2.0
 ONSCREEN_CONTEXT_LIMIT = 200
 MIN_BATCH_SIZE = 10
 RECOVERY_SUCCESSES = 3
+LINE_RECOVERY_LIMIT = 2
 
 
 class TranslationCancelled(Exception):
@@ -79,6 +81,8 @@ class ContextLine:
 class TranslationResponse:
     lines: tuple[TranslatedLine, ...]
     glossary: tuple[GlossaryEntry, ...] = ()
+    # 일부 줄을 쓸 수 없는 CLI 응답의 진단. 끝내 채우지 못하면 실패 기록에 남긴다.
+    cli_diagnostic: CliFailureDiagnostic | None = None
 
     def __iter__(self):
         return iter(self.lines)
@@ -110,30 +114,34 @@ class BatchProgress:
 
 
 class Translator(Protocol):
+    """응답에서 쓸 수 있는 줄만 돌려줄 수 있다. 모자란 줄은 번역 실행기가 다시 요청한다."""
+
     def translate(self, lines: tuple[TranscriptLine, ...], spoken_language: str, *,
                   cli: str, cancellation: Event, model: str = "", effort: str = "",
                   context: tuple[ContextLine, ...] = (), glossary: tuple[GlossaryEntry, ...] = (),
                   source: str = TRANSCRIPT) -> TranslationResponse: ...
 
 
-def validate_translation(lines, result, *, spoken_language=None, source=TRANSCRIPT) -> tuple[TranslatedLine, ...]:
-    """응답 순서는 무관하지만 대상 ID와 정확히 일대일이어야 한다."""
+def usable_translations(lines, result, *, spoken_language=None, source=TRANSCRIPT) -> dict[str, str]:
+    """요청한 줄 중 한 번만 나오고 비어 있지 않은 번역. 요청하지 않은 ID는 무시한다."""
     try:
         result = tuple(result)
-        if translation_task(spoken_language, source=source).kind == 'refinement':
-            originals = {line.id: line.text for line in lines}
-            result = tuple(TranslatedLine(line.id, originals.get(line.id, line.text))
-                           if isinstance(line.text, str) and not line.text.strip() else line
-                           for line in result)
-        ids = [line.id for line in result]
-        if (len(ids) != len(lines) or len(set(ids)) != len(ids)
-                or set(ids) != {line.id for line in lines}
-                or any(not isinstance(line.text, str) or not line.text.strip() for line in result)):
-            raise ValueError("ID 누락·추가·중복 또는 빈 번역")
-        by_id = {line.id: line.text.strip() for line in result}
-        return tuple(TranslatedLine(line.id, by_id[line.id]) for line in lines)
-    except (TypeError, AttributeError, ValueError) as error:
+        counts = Counter(line.id for line in result)
+        texts = {line.id: line.text for line in result}
+    except (TypeError, AttributeError) as error:
         raise TranslationError("format", str(error)) from error
+    refinement = translation_task(spoken_language, source=source).kind == 'refinement'
+    usable = {}
+    for line in lines:
+        text = texts.get(line.id)
+        if counts[line.id] != 1 or not isinstance(text, str):
+            continue
+        text = text.strip()
+        if refinement and not text:
+            text = line.text.strip()
+        if text:
+            usable[line.id] = text
+    return usable
 
 
 @dataclass(frozen=True)
@@ -618,15 +626,23 @@ class Translations:
         progress = self._batch_progress.setdefault((queue_id, cli), BatchProgress(ceiling))
         positions = {line.id: i for i, line in enumerate(transcript.lines)}
         attempt = 0
-        while True:
-            if cancellation.is_set():
-                raise TranslationCancelled
+
+        def request(targets, accepted):
+            self._check_current(queue_id, source, cancellation)
             with self._connect() as db:
-                current = db.execute("""SELECT 1 FROM translation_queue q WHERE q.id=?
-                    AND NOT EXISTS (SELECT 1 FROM subtitle_queue s WHERE s.video_id=q.video_id AND s.kind=?
-                                    AND s.state IN ('queued', 'transcribing', 'reading'))""", (queue_id, self.sources.queue_kind(source))).fetchone()
-            if not current:
-                raise TranslationCancelled
+                context = self._context(db, transcript, targets, queue_id, source)
+            # 이번 묶음에서 이미 받은 번역은 아직 저장 전이라 문맥에 직접 채운다.
+            context = tuple(replace(line, translation=accepted.get(line.id, line.translation)) for line in context)
+            try:
+                return adapter.translate(targets, language, cli=cli, cancellation=cancellation,
+                                         context=context, glossary=glossary.entries, **kwargs)
+            except (TranslationError, TranslationCancelled):
+                raise
+            except Exception as error:
+                # 어댑터 오류만 번역 실패로 바꾼다. 위의 DB 오류는 이어받기 대상이 아니다.
+                raise TranslationError('other', str(error)) from error
+
+        while True:
             lines = remaining[:min(progress.size, ceiling)]
             if source != ONSCREEN:
                 # 떨어진 각 구간에 적어도 가장 가까운 앞 줄 하나를 줄 수 있게
@@ -641,13 +657,8 @@ class Translations:
                         lines = lines[:offset]
                         break
                     previous = index
-            with self._connect() as db:
-                context = self._context(db, transcript, lines, queue_id, source)
             try:
-                response = adapter.translate(lines, language, cli=cli, cancellation=cancellation,
-                                             context=context, glossary=glossary.entries, **kwargs)
-                return TranslationResponse(validate_translation(lines, response, spoken_language=language, source=source),
-                                           response.glossary if isinstance(response, TranslationResponse) else ())
+                return self._complete_batch(lines, request, language, source)
             except TranslationError as error:
                 if cli in CLI_PROVIDERS:
                     error.cli_model = selected.get('model', '')
@@ -668,14 +679,36 @@ class Translations:
                     raise
                 if cli in CLI_PROVIDERS:
                     error.log_cli_failure(cli, False)
-            except TranslationCancelled:
-                raise
-            except Exception as error:
-                progress.successes = 0
-                failure = TranslationError('other', str(error))
-                if cli in CLI_PROVIDERS:
-                    failure.cli_model = selected.get('model', '')
-                raise failure from error
+
+    def _check_current(self, queue_id, source, cancellation):
+        """취소했거나 요청·원어가 바뀐 작업은 외부 호출을 더 하지 않는다."""
+        if cancellation.is_set():
+            raise TranslationCancelled
+        with self._connect() as db:
+            current = db.execute("""SELECT 1 FROM translation_queue q WHERE q.id=?
+                AND NOT EXISTS (SELECT 1 FROM subtitle_queue s WHERE s.video_id=q.video_id AND s.kind=?
+                                AND s.state IN ('queued', 'transcribing', 'reading'))""",
+                                 (queue_id, self.sources.queue_kind(source))).fetchone()
+        if not current:
+            raise TranslationCancelled
+
+    @staticmethod
+    def _complete_batch(lines, request, language, source):
+        """쓸 수 있는 줄은 지키고 누락·중복·빈 줄만 제한해서 다시 요청한다."""
+        accepted, glossary, missing = {}, (), lines
+        for _ in range(1 + LINE_RECOVERY_LIMIT):
+            response = request(missing, accepted)
+            accepted.update(usable_translations(missing, response, spoken_language=language, source=source))
+            if isinstance(response, TranslationResponse):
+                glossary += response.glossary
+            missing = tuple(line for line in lines if line.id not in accepted)
+            if not missing:
+                return TranslationResponse(tuple(TranslatedLine(line.id, accepted[line.id]) for line in lines), glossary)
+            if not accepted:
+                break
+        error = TranslationError('format', f'누락·중복·빈 줄 {len(missing)}개를 채우지 못했습니다.')
+        error.cli_diagnostic = getattr(response, 'cli_diagnostic', None)
+        raise error
 
     def _context(self, db, transcript, targets, queue_id, source):
         if source == ONSCREEN:
@@ -842,7 +875,8 @@ class Translations:
                                    [(cli, pending.id, line.id) for line in result])
                     # 호출 도중 다른 출처가 먼저 확정한 표기가 있으면 그 대응을 유지한다.
                     glossary = self._glossaries.load(db, pending.video_id)
-                    self._glossaries.save(db, pending.video_id, glossary.updated(lines[:len(result)], result.glossary))
+                    self._glossaries.save(db, pending.video_id, glossary.updated(
+                        lines[:len(result)], result.lines, result.glossary))
                     done = not db.execute("SELECT 1 FROM translation_targets WHERE queue_id = ? AND text IS NULL",
                                           (pending.id,)).fetchone()
                     if done:

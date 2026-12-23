@@ -29,6 +29,10 @@ from test_translation import Transcriber, source, finish
 from test_translation_connection import HTTP, save
 
 
+JON_SPEECH = TranscriberResult('en', tuple(
+    TranscriptSegment(i, i + 1, f'Jon line {i}') for i in range(5)), model='test')
+
+
 class _ReversibleProtector:
     def protect(self, data):
         return bytes(reversed(data))
@@ -49,7 +53,7 @@ class Translator:
             if result is not None:
                 return result
         return TranslationResponse(tuple(TranslatedLine(line.id, '번역 ' + line.text) for line in lines),
-                                   (GlossaryEntry('Jon', '존'),))
+                                   (GlossaryEntry('Jon', 'Jon'),))
 
 
 @pytest.fixture
@@ -112,23 +116,24 @@ def test_automatic_translation_is_one_to_one_and_resumes_after_restart(screen):
 
 @pytest.mark.parametrize('first', [TRANSCRIPT, ONSCREEN])
 def test_glossary_is_shared_by_video_across_completion_and_sources_but_not_videos(screen, first):
-    core, media, adapter, _, _, _, _, reopen = screen
+    core, media, adapter, transcriber, _, _, _, reopen = screen
+    transcriber.result = JON_SPEECH
     a, b = core.videos()
     source(core, a.id)
     read_screen(core, media, a.id)
     core.promote_subtitle(a.id, kind=TRANSCRIPTION if first == TRANSCRIPT else ONSCREEN_SUBTITLE)
     assert core.process_next_translation().source == first
     adapter.action = lambda lines, kwargs: TranslationResponse(
-        tuple(TranslatedLine(l.id, '번역 ' + l.text) for l in lines), (GlossaryEntry('Jon', '욘'),))
+        tuple(TranslatedLine(l.id, '번역 욘 ' + l.text) for l in lines), (GlossaryEntry('Jon', '욘'),))
     finish(core)
     second_calls = [kw for _, _, kw in adapter.calls if kw.get('source', TRANSCRIPT) != first]
-    assert second_calls and all(kw['glossary'] == (GlossaryEntry('Jon', '존'),) for kw in second_calls)
+    assert second_calls and all(kw['glossary'] == (GlossaryEntry('Jon', 'Jon'),) for kw in second_calls)
     assert core.translation(a.id) is not None and core.translation(a.id, source=ONSCREEN) is not None
     original = core.translation(a.id)
     core = reopen()
     read_screen(core, media, a.id, captions=((1, 3, 'Jon returns'),))
     core.process_next_translation()
-    assert adapter.calls[-1][2]['glossary'] == (GlossaryEntry('Jon', '존'),)
+    assert adapter.calls[-1][2]['glossary'] == (GlossaryEntry('Jon', 'Jon'),)
     assert core.translation(a.id) == original
     read_screen(core, media, b.id)
     core.process_next_translation()
@@ -205,7 +210,8 @@ def test_large_onscreen_batches_share_nearest_context_across_every_target(screen
 
 @pytest.mark.parametrize('remaining', ['saved', 'progress', 'queue', 'none'])
 def test_regenerated_speech_shares_glossary_only_when_another_source_remains(screen, remaining):
-    core, media, adapter, *_ = screen
+    core, media, adapter, transcriber, *_ = screen
+    transcriber.result = JON_SPEECH
     video = core.videos()[0].id
     source(core, video)
     finish(core)
@@ -218,7 +224,7 @@ def test_regenerated_speech_shares_glossary_only_when_another_source_remains(scr
     source(core, video)  # 원어 세대 교체로 기존 말소리 번역 결과와 작업은 사라진다.
     core.promote_subtitle(video, kind=TRANSCRIPTION)
     assert core.process_next_translation().source == TRANSCRIPT
-    assert adapter.calls[-1][2]['glossary'] == (() if remaining == 'none' else (GlossaryEntry('Jon', '존'),))
+    assert adapter.calls[-1][2]['glossary'] == (() if remaining == 'none' else (GlossaryEntry('Jon', 'Jon'),))
 
 
 def test_removing_all_partial_sources_clears_glossary_on_next_job_after_restart(screen):
@@ -270,7 +276,7 @@ def test_fallback_keeps_progress_settings_notice_and_line_providers(screen, kind
     assert prompt.startswith(ONSCREEN_TRANSLATION.instructions)
     data = json.JSONDecoder().raw_decode(prompt.split('SUBTITLE_DATA_JSON:\n')[1])[0]
     assert [l['id'] for l in data['targets']] == [original[2].id]
-    assert data['glossary'] == [{'source': 'Jon', 'target': '존'}]
+    assert data['glossary'] == [{'source': 'Jon', 'target': 'Jon'}]
     assert 'spoken_language' not in data
     item = next(item for item in core.subtitle_queue_items() if item.queue_kind == ONSCREEN_SUBTITLE)
     assert item.error.startswith('화면 자막 3줄 · ')
@@ -345,7 +351,7 @@ def test_regeneration_during_inflight_response_discards_old_lines_and_glossary(s
     def delayed(lines, kwargs):
         entered.set()
         assert release.wait(10)
-        return TranslationResponse(tuple(TranslatedLine(l.id, '낡은 응답') for l in lines), (GlossaryEntry('stale', '낡음'),))
+        return TranslationResponse(tuple(TranslatedLine(l.id, '낡은 응답') for l in lines), (GlossaryEntry('Next', '낡은'),))
     adapter.action = delayed
     with ThreadPoolExecutor(max_workers=1) as pool:
         work = pool.submit(core.process_next_translation)
@@ -384,7 +390,7 @@ def test_changed_source_generation_discards_inflight_response_without_replacing_
     video = core.videos()[0].id
     regions = [(1, 'fff'), (2, 'aaa')]
     original = [TranslationSourceLines(onscreen_generation_token(regions), video, 'en',
-                tuple(TranscriptLine(str(i), i, i + 1, f'Line {i}') for i in range(3)))]
+                tuple(TranscriptLine(str(i), i, i + 1, f'Jon {i}') for i in range(3)))]
     test_source = 'injected-region-generations'
     core.register_translation_source(test_source, lambda video_id, *, connection=None: original[0], queue_kind=test_source)
     before = core.request_translation(video, source=test_source)
@@ -464,7 +470,7 @@ def test_batch_retries_shrink_and_cancelled_work_resumes_from_saved_lines(screen
     assert [len(call[0]) for call in adapter.calls] == [23, 11, 11, 11, 1]
 
 
-def test_context_ids_in_response_are_rejected(screen):
+def test_context_ids_in_response_are_ignored(screen):
     core, media, adapter, *_ = screen
     save(core, fallback=False)
     video = core.videos()[0].id
@@ -473,13 +479,16 @@ def test_context_ids_in_response_are_rejected(screen):
     core.promote_subtitle(video, kind=ONSCREEN_SUBTITLE)
     adapter.action = lambda lines, kwargs: TranslationResponse(
         tuple(TranslatedLine(l.id, '번역') for l in lines) + (TranslatedLine(transcript.lines[0].id, '참고 문맥'),))
-    assert core.process_next_translation().state == 'failed'
-    assert core.translation(video, source=ONSCREEN) is None
+    assert core.process_next_translation().state == 'completed'
+    assert len(adapter.calls) == 1
+    assert [line.text for line in core.translation(video, source=ONSCREEN).lines] == ['번역']
+    assert core.translation(video) is None
 
 
 @pytest.mark.parametrize('version', [7, 8])
 def test_upgrade_carries_pending_legacy_glossary_to_both_sources(screen, version):
-    core, media, adapter, _, _, _, _, reopen = screen
+    core, media, adapter, transcriber, _, _, _, reopen = screen
+    transcriber.result = JON_SPEECH
     video = core.videos()[0].id
     source(core, video)
     assert core.process_next_translation().completed_lines == 2
@@ -488,7 +497,7 @@ def test_upgrade_carries_pending_legacy_glossary_to_both_sources(screen, version
     read_screen(core, media, video)
     core.promote_subtitle(video, kind=ONSCREEN_SUBTITLE)
     assert core.process_next_translation().source == ONSCREEN
-    assert adapter.calls[-1][2]['glossary'] == (GlossaryEntry('Jon', '존'),)
+    assert adapter.calls[-1][2]['glossary'] == (GlossaryEntry('Jon', 'Jon'),)
     assert next(e for e in core.translation_queue() if e.source == TRANSCRIPT).completed_lines == 2
 
 
@@ -550,7 +559,7 @@ def test_upgrade_backup_restore_keeps_onscreen_results_protection_progress_and_v
             restored.translation(a.id, source=ONSCREEN), restored.translation_line_providers(a.id, source=ONSCREEN)) == expected
     if version >= 9:
         finish(restored)
-        assert adapter.calls[-1][2]['glossary'] == (GlossaryEntry('Jon', '존'),)
+        assert adapter.calls[-1][2]['glossary'] == (GlossaryEntry('Jon', 'Jon'),)
 
 
 # #283 영역 하나씩 고치기·지우기: 그 영역의 화면 번역 자막과 검수 기록만 따라간다.

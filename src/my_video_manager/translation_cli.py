@@ -1,5 +1,6 @@
 """구독 CLI 어댑터. 도구 실행을 요청하지 않고 자막 데이터만 한국어로 번역한다."""
 
+from dataclasses import replace
 import json
 import os
 from pathlib import Path
@@ -10,7 +11,7 @@ from uuid import uuid4
 from threading import Event
 import time
 
-from .translation import TranslatedLine, TranslationResponse, TranslationCancelled, TranslationError, validate_translation
+from .translation import TranslatedLine, TranslationResponse, TranslationCancelled, TranslationError, usable_translations
 from .translation_cli_diagnostic import CANDIDATE_LIMIT, capture_failure
 from .translation_cli_failure import classify_cli_failure
 from .translation_glossary import parse_glossary, prompt_glossary, GLOSSARY_LIMIT, GLOSSARY_TERM_LENGTH
@@ -96,13 +97,16 @@ def translation_schema(lines):
 
 
 def parse_translation_response(output, lines, *, spoken_language=None, source=TRANSCRIPT):
+    """쓸 수 있는 줄만 요청 순서로 돌려준다. 모자란 줄은 번역 실행기가 다시 요청한다."""
     try:
         data = json.loads(output)
         if (not isinstance(data, dict) or 'lines' not in data or set(data) - {'lines', 'glossary'}
                 or not isinstance(data['lines'], list)):
             raise ValueError("lines 배열이 필요합니다.")
         result = tuple(TranslatedLine(**line) for line in data["lines"])
-        return TranslationResponse(validate_translation(lines, result, spoken_language=spoken_language, source=source), parse_glossary(data.get('glossary')))
+        usable = usable_translations(lines, result, spoken_language=spoken_language, source=source)
+        return TranslationResponse(tuple(TranslatedLine(*item) for item in usable.items()),
+                                   parse_glossary(data.get('glossary')))
     except (ValueError, TypeError, KeyError) as error:
         raise TranslationError("format", str(error)) from error
 
@@ -230,6 +234,14 @@ class SubscriptionCLITranslator:
         directory.mkdir()
         stdout, stderr, code = "", "", None
         prompt = detail = ""
+
+        def diagnostic():
+            try:
+                return _failure_diagnostic(cli, model, code, stdout, stderr, prompt, detail, response)
+            except Exception:
+                # 공유 로그 생성을 실패해도 원래 결과와 대기열 판정은 보존한다.
+                return None
+
         try:
             schema = translation_schema(lines)
             response = directory / "response.json"
@@ -309,13 +321,12 @@ class SubscriptionCLITranslator:
                     output = json.dumps(envelope["structured_output"], ensure_ascii=False)
                 except (ValueError, TypeError, KeyError, AttributeError) as error:
                     raise TranslationError("format", f"claude 응답 형식: {error}") from error
-            return parse_translation_response(output, lines, spoken_language=spoken_language, source=source)
+            result = parse_translation_response(output, lines, spoken_language=spoken_language, source=source)
+            if len(result) < len(lines):
+                result = replace(result, cli_diagnostic=diagnostic())
+            return result
         except TranslationError as failure:
-            try:
-                failure.cli_diagnostic = _failure_diagnostic(cli, model, code, stdout, stderr, prompt, detail, response)
-            except Exception:
-                # 공유 로그 생성을 실패해도 원래 예외와 대기열 판정은 보존한다.
-                pass
+            failure.cli_diagnostic = diagnostic()
             raise
         finally:
             shutil.rmtree(directory)

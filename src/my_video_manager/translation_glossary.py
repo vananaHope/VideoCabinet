@@ -8,8 +8,9 @@ import re
 GLOSSARY_LIMIT = 200
 GLOSSARY_TERM_LENGTH = 60
 GLOSSARY_PROMPT_BYTES = 24 * 1024
-_WORD_EDGE = re.compile(
+_WORD_CHARACTER = (
     r'[^\W\u1100-\u11ff\u3040-\u30ff\u3130-\u318f\u3400-\u9fff\uac00-\ud7af\uf900-\ufaff\U00020000-\U000323af]')
+_WORD_EDGE = re.compile(_WORD_CHARACTER)
 
 
 @dataclass(frozen=True)
@@ -44,23 +45,44 @@ def prompt_glossary(entries):
     return list(reversed(selected))
 
 
+def _searchable(lines):
+    # 화면·외부 자막은 한 줄 안에서도 줄을 바꾼다. 용어가 그 자리에 걸쳐도 찾되 다른 자막 줄까지 잇지는 않는다.
+    return '\n'.join(' '.join(line.text.split()) for line in lines)
+
+
+def _appears(term, text):
+    term = ' '.join(term.split())
+    # CJK는 조사나 다른 글자에 붙어 쓰인다. 'Jon은'처럼 CJK와 맞닿은 자리도 CJK 외 단어의 경계로 본다.
+    left = f'(?<!{_WORD_CHARACTER})' if _WORD_EDGE.match(term[0]) else ''
+    right = f'(?!{_WORD_CHARACTER})' if _WORD_EDGE.match(term[-1]) else ''
+    return re.search(left + re.escape(term) + right, text) is not None
+
+
 @dataclass(frozen=True)
 class Glossary:
     # 오래 사용하지 않은 항목부터. 이 순서를 저장하면 재시작 후에도 정책을 유지할 수 있다.
     entries: tuple[GlossaryEntry, ...] = ()
 
-    def updated(self, lines, additions=()):
+    def merged(self, additions):
+        """이미 검증해 저장한 용어를 합친다. 먼저 정한 대응을 지키고 뒤에 나온 용어를 최근 사용으로 센다."""
         entries = {entry.source: entry for entry in self.entries}
         for entry in additions:
-            # 기존 대응을 바꾸지 않되 다시 보고된 용어는 최근 사용으로 센다.
-            original = entries.pop(entry.source, entry)
-            entries[entry.source] = original
-        text = '\n'.join(line.text for line in lines)
+            entries[entry.source] = entries.pop(entry.source, entry)
+        return Glossary(tuple(entries.values())[-GLOSSARY_LIMIT:])
+
+    def updated(self, lines, translations, additions=()):
+        """원문 줄과 번역 줄 양쪽에 실제로 나온 새 용어만 등록한다."""
+        original, translated = _searchable(lines), _searchable(translations)
+        entries = {entry.source: entry for entry in self.entries}
+        for entry in additions:
+            source, target = entry.source.strip(), entry.target.strip()
+            if source in entries:
+                # 기존 대응을 바꾸지 않되 다시 보고된 용어는 최근 사용으로 센다.
+                entries[source] = entries.pop(source)
+            elif source and target and _appears(source, original) and _appears(target, translated):
+                entries[source] = GlossaryEntry(source, target)
         for source in tuple(entries):
-            # CJK는 조사나 다른 글자에 붙어 쓰인다. CJK 외 단어 끝만 경계로 보호한다.
-            left = r'\b' if _WORD_EDGE.match(source[0]) else ''
-            right = r'\b' if _WORD_EDGE.match(source[-1]) else ''
-            if re.search(left + re.escape(source) + right, text):
+            if _appears(source, original):
                 entries[source] = entries.pop(source)
         return Glossary(tuple(entries.values())[-GLOSSARY_LIMIT:])
 
