@@ -30,7 +30,7 @@ class RecordingTranslator:
             if result is not None:
                 return result
         return TranslationResponse(tuple(TranslatedLine(l.id, '번역 ' + l.text) for l in lines),
-                                   (GlossaryEntry('Jon', '존'),))
+                                   (GlossaryEntry('Jon', 'Jon'),))
 
 
 @pytest.fixture
@@ -64,10 +64,10 @@ def test_context_glossary_hold_and_single_line_retranslation(quality):
     assert core.process_next_translation().state == 'held'
     clock[0] += timedelta(minutes=15)
     adapter.action = lambda lines, kwargs: TranslationResponse(
-        tuple(TranslatedLine(l.id, '새 번역') for l in lines), (GlossaryEntry('Jon', '욘'),))
+        tuple(TranslatedLine(l.id, '욘 새 번역') for l in lines), (GlossaryEntry('Jon', '욘'),))
     core.process_next_translation()
     core.process_next_translation()
-    assert adapter.calls[-1][1]['glossary'] == (GlossaryEntry('Jon', '존'),)
+    assert adapter.calls[-1][1]['glossary'] == (GlossaryEntry('Jon', 'Jon'),)
     context = adapter.calls[1][1]['context']
     assert [l.id for l in context] == [l.id for l in transcript.lines[2:12]]
     assert all(l.translation == '번역 ' + l.text for l in context)
@@ -90,7 +90,7 @@ def test_untranslated_context_never_uses_stale_translation(quality):
     assert all(l.translation is None for l in adapter.calls[0][1]['context'])
 
 
-def test_context_ids_rejected_and_malformed_glossary_items_ignored():
+def test_context_ids_and_malformed_glossary_items_ignored():
     lines = (TranscriptLine('target', 1, 2, 'Jon'),)
     response = {'lines': [{'id': 'target', 'text': '존'}], 'glossary': [
         {'source': 'Jon', 'target': '존'}, {'source': 5, 'target': '오'}, None,
@@ -99,14 +99,14 @@ def test_context_ids_rejected_and_malformed_glossary_items_ignored():
     assert result.glossary == (GlossaryEntry('Jon', '존'),)
     assert result[0].text == '존'
     response['lines'].append({'id': 'context', 'text': '맥락'})
-    with pytest.raises(TranslationError, match='형식'):
-        parse_translation_response(json.dumps(response), lines)
+    assert parse_translation_response(json.dumps(response), lines).lines == result.lines
     assert translation_schema(lines)['properties']['lines']['items']['properties']['id']['enum'] == ['target']
 
 
 def test_glossary_limit_preserves_first_translation_and_recently_used():
     entries = tuple(GlossaryEntry(f'name{i:03d}', f'이름{i}') for i in range(GLOSSARY_LIMIT))
-    glossary = Glossary(entries).updated((TranscriptLine('x', 0, 1, 'name000'),),
+    glossary = Glossary(entries).updated((TranscriptLine('x', 0, 1, 'name000 new'),),
+                                        (TranslatedLine('x', '이름0 새 이름 다른 이름'),),
                                         (GlossaryEntry('new', '새 이름'), GlossaryEntry('name001', '다른 이름')))
     assert len(glossary.entries) == GLOSSARY_LIMIT
     values = {e.source: e.target for e in glossary.entries}
@@ -257,7 +257,7 @@ def test_glossary_survives_restart_and_failed_retry(quality, kind):
     adapter.action = None
     assert core.process_next_translation().completed_lines == 24
     lines, kwargs = adapter.calls[-1]
-    assert kwargs['glossary'] == (GlossaryEntry('Jon', '존'),)
+    assert kwargs['glossary'] == (GlossaryEntry('Jon', 'Jon'),)
     assert lines[0].text == 'Jon line 12'
     assert all(l.translation is not None for l in kwargs['context'])
 
@@ -279,7 +279,7 @@ def test_video_glossary_lasts_only_while_results_or_jobs_remain(quality, finish)
     else:
         source(core, video)
     core.process_next_translation()
-    assert adapter.calls[-1][1]['glossary'] == ((GlossaryEntry('Jon', '존'),) if finish == 'complete' else ())
+    assert adapter.calls[-1][1]['glossary'] == ((GlossaryEntry('Jon', 'Jon'),) if finish == 'complete' else ())
 
 
 def test_request_replacement_keeps_committed_glossary_but_not_stale_result(quality):
@@ -291,7 +291,7 @@ def test_request_replacement_keeps_committed_glossary_but_not_stale_result(quali
 
     def edit_during_response(lines, kwargs):
         core.edit_transcript_line(video, transcript.lines[30].id, 'new')
-        return TranslationResponse(tuple(TranslatedLine(l.id, 'stale') for l in lines),
+        return TranslationResponse(tuple(TranslatedLine(l.id, '낡음') for l in lines),
                                    (GlossaryEntry('stale', '낡음'),))
 
     adapter.action = edit_during_response
@@ -299,7 +299,7 @@ def test_request_replacement_keeps_committed_glossary_but_not_stale_result(quali
     assert core.translation_queue()[0].completed_lines == 12
     adapter.action = None
     core.process_next_translation()
-    assert adapter.calls[-1][1]['glossary'] == (GlossaryEntry('Jon', '존'),)
+    assert adapter.calls[-1][1]['glossary'] == (GlossaryEntry('Jon', 'Jon'),)
 
 
 def test_progress_and_glossary_rollback_together(quality):
@@ -321,7 +321,7 @@ def test_progress_and_glossary_rollback_together(quality):
     core = create(50, batch_size=12)
     core.request_translation(video)
     assert core.process_next_translation().completed_lines == 24
-    assert adapter.calls[-1][1]['glossary'] == (GlossaryEntry('Jon', '존'),)
+    assert adapter.calls[-1][1]['glossary'] == (GlossaryEntry('Jon', 'Jon'),)
 
 
 def test_repeated_format_failures_shrink_and_recover_in_steps(quality):
@@ -410,7 +410,7 @@ def test_glossary_prompt_budget_order_and_untrusted_instruction_data():
 
 def test_glossary_recency_requires_case_sensitive_word_boundaries_and_escapes():
     entries = tuple(GlossaryEntry(s, s) for s in ('Al', 'Ed', 'Jo', 'A.B', 'Jon', 'reported'))
-    result = Glossary(entries).updated((TranscriptLine('x', 0, 1, 'Alright Edward Joke AxB jon Al A.B'),),
+    result = Glossary(entries).updated((TranscriptLine('x', 0, 1, 'Alright Edward Joke AxB jon Al A.B'),), (),
                                       (GlossaryEntry('reported', 'changed'),))
     assert [e.source for e in result.entries] == ['Ed', 'Jo', 'Jon', 'reported', 'Al', 'A.B']
     assert next(e.target for e in result.entries if e.source == 'reported') == 'reported'
@@ -475,10 +475,11 @@ def test_go_transport_format_errors_retry_three_times_without_shrinking(quality,
     ('小明', '今天小明来了', True), ('Dr.', 'Dr. Smith', True),
     ('Al', 'Alright', False), ('Al', 'Hello Al!', True),
     ('Dr.', 'OtherDr. Smith', False), ('Al', 'Pal Alright', False),
+    ('Al', '어제 Al은 왔다', True), ('Al', '어제 Alex는 왔다', False),
 ])
 def test_glossary_recency_respects_term_edges(term, text, used):
     entries = (GlossaryEntry(term, '이름'), GlossaryEntry('unused', '미사용'))
-    result = Glossary(entries).updated((TranscriptLine('x', 0, 1, text),))
+    result = Glossary(entries).updated((TranscriptLine('x', 0, 1, text),), ())
     assert result.entries[-1].source == (term if used else 'unused')
 
 

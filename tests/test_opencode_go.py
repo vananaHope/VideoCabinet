@@ -149,9 +149,6 @@ def test_usage_retry_time(headers, payload, expected):
 
 @pytest.mark.parametrize("payload", [
     [], {}, {"choices": []}, {"choices": [None]}, completion("not json " + KEY),
-    completion('{"lines":[]}'), completion('{"lines":[{"id":"one","text":"안녕"}]}'),
-    completion('{"lines":[{"id":"one","text":"안녕"},{"id":"one","text":"중복"}]}'),
-    completion('{"lines":[{"id":"one","text":""},{"id":"two","text":"세계"}]}'),
     completion(f'{{"lines":[{{"id": "one", "text":"안녕", "{KEY}":1}}]}}'),
     completion(finish="length"), completion(finish="tool_calls"),
 ])
@@ -162,6 +159,17 @@ def test_malformed_responses_are_safe(payload):
     assert raised.value.kind == "format"
     assert KEY not in "".join(traceback.format_exception(raised.value))
     assert raised.value.__context__ is None
+    assert len(http.calls) == 1
+
+
+@pytest.mark.parametrize("content,usable", [
+    ('{"lines":[]}', []), ('{"lines":[{"id":"one","text":"안녕"}]}', ["one"]),
+    ('{"lines":[{"id":"one","text":"안녕"},{"id":"one","text":"중복"}]}', []),
+    ('{"lines":[{"id":"one","text":""},{"id":"two","text":"세계"}]}', ["two"]),
+])
+def test_incomplete_responses_return_only_usable_lines(content, usable):
+    http = FakeHTTP(completion(content))
+    assert [line.id for line in adapter(http).translate(LINES, "en")] == usable
     assert len(http.calls) == 1
 
 

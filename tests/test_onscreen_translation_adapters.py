@@ -47,6 +47,6 @@ else:
 
 
 def test_onscreen_never_uses_korean_refinement_blank_fallback():
-    with pytest.raises(TranslationError):
-        parse_translation_response(json.dumps({'lines': [{'id': 'one', 'text': ''}, {'id': 'two', 'text': '존'}]}),
-                                   LINES, spoken_language='ko', source=ONSCREEN)
+    result = parse_translation_response(json.dumps({'lines': [{'id': 'one', 'text': ''}, {'id': 'two', 'text': '존'}]}),
+                                        LINES, spoken_language='ko', source=ONSCREEN)
+    assert [(line.id, line.text) for line in result] == [('two', '존')]
