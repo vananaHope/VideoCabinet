@@ -115,7 +115,10 @@ class WebSearchPage(WebPageController):
         self.bridge = SearchBridge(self)
         self.focus_requested = self.bridge.focusRequested
         host.register_page(self)
-        QTimer.singleShot(0, self, self.request_scenes)
+
+    def frontend_ready(self):
+        super().frontend_ready()
+        self.request_scenes()
 
     def payload(self):
         self.renew_token_if_the_sent_list_changes()
