@@ -122,10 +122,15 @@ class _Scope:
             return
         connection = self.connection
         if connection is not None:
-            try:
-                connection.interrupt()
-            except sqlite3.ProgrammingError:
-                pass
+            self._interrupt_unless_closed_meanwhile(connection)
+
+    @staticmethod
+    def _interrupt_unless_closed_meanwhile(connection: sqlite3.Connection) -> None:
+        try:
+            connection.interrupt()
+        except sqlite3.ProgrammingError as error:
+            if 'closed' not in str(error):
+                raise
 
     def close(self, wait: bool = True) -> None:
         if not self._lock.acquire(blocking=wait) and self._left_closing_to_the_transaction_owner():
