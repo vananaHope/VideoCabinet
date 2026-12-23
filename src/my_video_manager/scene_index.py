@@ -709,8 +709,8 @@ class SceneIndex:
         self._queue: deque[int] = deque()
         self._current: _Run | None = None
         self._worker: Thread | None = None
-        # 작업자가 줄을 맡고 있는지. 작업자는 줄이 빈 것을 본 그 잠금 안에서 내려놓으므로,
-        # 끝나 가는 작업자(이미지 모델 내리는 중)가 있어도 새 요청은 새 작업자를 띄운다.
+        # 작업자가 줄을 맡고 있는지. 이미지 모델을 내린 뒤 줄이 빈 것을 본 그 잠금 안에서 내려놓는다.
+        # 모델을 내리는 동안 온 요청은 그 작업자가 이어받고, 그 뒤 정리(prune) 중에 온 요청은 새 작업자를 띄운다.
         self._working = False
         self._status = SceneIndexStatus()
         self._failures: dict[int, SceneFailure] = {}
@@ -851,7 +851,10 @@ class SceneIndex:
                         self._status = SceneIndexStatus() if self._status.phase != 'error' else self._status
                         released = True
                         return
-                    if not idle:
+                    if idle:
+                        # 모델을 내리는 동안 방금 끝난 영상을 다시 요청하면 색인 중으로 보고 버리지 않게 한다.
+                        self._current = None
+                    else:
                         run = self._current = _Run(self._queue.popleft())
                         self._status = SceneIndexStatus('checking')
                 if idle:
@@ -892,7 +895,10 @@ class SceneIndex:
     def _release_images(self) -> None:
         release = getattr(self._encoder, 'release_images', None)
         if release:
-            release()
+            try:
+                release()
+            except Exception as error:  # noqa: BLE001 - 내리지 못해도 다음 요청은 받아야 한다.
+                logger.warning('장면 검색 이미지 모델을 내리지 못했습니다: %s', error)
 
     def _discard_damaged_model(self) -> bool:
         try:

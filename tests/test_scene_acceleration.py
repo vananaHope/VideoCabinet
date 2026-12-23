@@ -173,6 +173,36 @@ def test_finishing_worker_does_not_unload_the_model_a_new_request_opened(tmp_pat
     index.shutdown()
 
 
+@pytest.mark.parametrize('release_error', [None, RuntimeError('device removed')])
+def test_failed_video_requested_again_while_the_model_unloads_is_indexed(tmp_path, release_error):
+    releasing, release = Event(), Event()
+
+    class Encoder(FakeEncoder):
+        broken = True
+
+        def encode_images(self, pixels):
+            if self.broken:
+                raise SceneModelError('GPU로 색인하지 못했습니다.')
+            return super().encode_images(pixels)
+
+        def release_images(self):
+            releasing.set()
+            assert release.wait(10)
+            if release_error:
+                raise release_error
+
+    encoder = Encoder()
+    index = make_index(tmp_path, FakeMedia({'a.mp4': [1, 2]}), encoder=encoder, sources={1: ('a.mp4', 4.0)})
+    index.request([1])
+    assert releasing.wait(10) and index.status().failures
+    encoder.broken = False
+    index.request([1])
+    release.set()
+    assert finished(index) and index.store().progress('v1:1:a.mp4') == (4.0, True)
+    assert index.status().failures == ()
+    index.shutdown()
+
+
 def test_video_indexed_on_one_device_is_not_indexed_again_after_the_setting_changes(tmp_path):
     media = FakeMedia({'a.mp4': [1, 2, 3]})
     sources = {1: ('a.mp4', 6.0)}
