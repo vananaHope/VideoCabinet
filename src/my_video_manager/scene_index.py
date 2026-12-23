@@ -480,16 +480,26 @@ class SceneStore:
         with self._db() as db:
             return {row[0] for row in db.execute(f'SELECT fingerprint FROM scene_videos WHERE {self._HAS_SCENES}')}
 
+    def fingerprints(self) -> set[str]:
+        """저장된 모든 영상 지문. 장면이 아직 없는 영상도 들어간다."""
+        with self._db() as db:
+            return {row[0] for row in db.execute('SELECT fingerprint FROM scene_videos')}
+
+    def forget(self, fingerprints: Iterable[str]) -> int:
+        """이 지문들의 장면을 지운다. 지운 영상 수를 돌려준다."""
+        forgotten = []
+        with self._db() as db:
+            for fingerprint in fingerprints:
+                if db.execute('SELECT 1 FROM scene_videos WHERE fingerprint = ?', (fingerprint,)).fetchone():
+                    self._forget(db, fingerprint)
+                    forgotten.append(fingerprint)
+        for fingerprint in forgotten:
+            self._invalidate(fingerprint)
+        return len(forgotten)
+
     def prune(self, known: Iterable[str]) -> int:
         """known(라이브러리의 모든 영상 지문)에 없는 지문의 장면을 지운다. 지운 영상 수를 돌려준다."""
-        known = set(known)
-        with self._db() as db:
-            stale = [row[0] for row in db.execute('SELECT fingerprint FROM scene_videos') if row[0] not in known]
-            for fingerprint in stale:
-                self._forget(db, fingerprint)
-        for fingerprint in stale:
-            self._invalidate(fingerprint)
-        return len(stale)
+        return self.forget(self.fingerprints() - set(known))
 
     @property
     def cached_bytes(self) -> int:
@@ -609,7 +619,12 @@ class SceneIndex:
         self._search = Condition()
         self._wanted: str | None = None
         self._inflight: str | None = None
+        # 찾기를 요청한 쪽이 알던 라이브러리 변경 번호. 같은 검색어·같은 번호의 다시 찾기를 진행 중인 찾기에 합친다.
+        self._wanted_change: object = None
+        self._inflight_change: object = None
         self._search_state = SceneSearchState()
+        # 모델을 내려받았거나 손상을 확인해 model_ready를 따로 알린 횟수. 그 전에 읽은 값으로 덮지 않는다.
+        self._model_ready_publications = 0
         self._searcher: Thread | None = None
         self._score_lock = Lock()
         self._scored_query: str | None = None
@@ -657,11 +672,16 @@ class SceneIndex:
             return set()
         return self.store().indexed()
 
-    def prune(self, known: Iterable[str]) -> int:
-        """known(라이브러리의 모든 영상 지문)에 없는 지문의 장면을 지운다. 지운 영상 수를 돌려준다."""
-        if self._store is None and not self._store_path.exists():
+    def prune(self) -> int:
+        """known()에 없는 지문의 장면을 지운다. 지운 영상 수를 돌려준다.
+
+        지울 후보(지금 저장된 지문)를 먼저 정한 뒤 라이브러리를 읽는다. 그 사이 등록되어 색인된 영상은 후보가 아니라 남는다.
+        """
+        if self._known is None or (self._store is None and not self._store_path.exists()):
             return 0
-        pruned = self.store().prune(known)
+        store = self.store()
+        candidates = store.fingerprints()
+        pruned = store.forget(candidates - set(self._library_call(self._known)))
         if pruned:
             self._version += 1
         return pruned
@@ -744,20 +764,24 @@ class SceneIndex:
                 except Exception as error:  # noqa: BLE001 - 한 영상의 실패로 줄 전체를 멈추지 않는다.
                     if self._closed:
                         continue
-                    logger.warning('장면 색인 실패 (영상 %s): %s', run.video_id, error)
                     message = ' '.join(str(error).split())[:SCENE_FAILURE_MESSAGE_LENGTH] or type(error).__name__
                     if isinstance(error, SceneModelError) and error.load and self._discard_damaged_model():
                         message = '장면 검색 모델 파일이 손상되었습니다. 다시 색인을 요청하면 모델을 다시 받습니다.'
                     with self._lock:
-                        title = getattr(error, 'title', '') or run.title
-                        self._failures[run.video_id] = SceneFailure(run.video_id, title, message)
+                        # 멈춘 실행의 실패는 적지 않는다. 멈춘 뒤 다시 요청했으면 그 요청이 실패 기록을 이미 지웠다.
+                        stopped = run.cancellation.is_set()
+                        if not stopped:
+                            title = getattr(error, 'title', '') or run.title
+                            self._failures[run.video_id] = SceneFailure(run.video_id, title, message)
+                    if not stopped:
+                        logger.warning('장면 색인 실패 (영상 %s): %s', run.video_id, error)
         finally:
             if not released:
                 with self._lock:
                     self._current, self._working = None, False
-            elif self._known is not None and not self._closed:
+            elif not self._closed:
                 try:
-                    self.prune(self._library_call(self._known))
+                    self.prune()
                 except SceneStoreClosed:
                     pass
                 except Exception as error:
@@ -778,6 +802,7 @@ class SceneIndex:
 
     def _publish_model_ready(self, ready: bool) -> None:
         with self._search:
+            self._model_ready_publications += 1
             self._search_state = replace(self._search_state, model_ready=ready)
 
     def _ensure_model(self, run: _Run) -> bool:
@@ -979,6 +1004,8 @@ class SceneIndex:
                superseded: Callable[[], bool] = lambda: False) -> _Scored | None:
         import numpy as np
         with self._score_lock:
+            if superseded():
+                return None
             if self._scored_query != query:
                 text = self.encoder().encode_text(query).astype(np.float32)
                 self._scored_query, self._scored_text, self._scored = query, text, {}
@@ -1008,24 +1035,29 @@ class SceneIndex:
         with self._search:
             return self._search_state
 
-    def search(self, query: str, *, refresh: bool = False) -> None:
+    def search(self, query: str, *, refresh: bool = False, library_change: object = None) -> None:
         """query의 장면 결과와 장면 검색 상태(색인한 영상 수, 모델 준비 여부)를 뒤 작업자에서 새로 만들게 하고 바로 돌아온다.
 
         결과는 search_state()로 읽는다. 같은 검색어를 이미 찾는 중이거나, 그 결과가 지금 색인 버전의 것이면 아무것도 하지
         않으므로 주기적으로 불러도 된다. refresh면 그래도 다시 찾는다(실패를 다시 시도하거나 라이브러리가 바뀌었을 때).
+        library_change는 부르는 쪽이 아는 라이브러리 변경 번호다. 같은 검색어를 같은 번호로 이미 찾는 중이면 그 찾기가
+        읽는 라이브러리가 지금과 같으므로 refresh여도 다시 찾지 않는다. 번호를 주지 않았거나 다르면 다시 찾는다.
         """
         with self._search:
             if self._closed:
                 return
             state = self._search_state
-            if not refresh:
-                pending = self._wanted if self._wanted is not None else self._inflight
-                if pending is not None:
-                    if pending == query:
-                        return
-                elif state.query == query and state.version == self._version:
+            if self._wanted == query:
+                # 아직 시작하지 않은 찾기는 지금보다 뒤에 라이브러리를 읽는다.
+                self._wanted_change = library_change
+                return
+            if self._wanted is None and self._inflight == query:
+                if not refresh or (library_change is not None and library_change == self._inflight_change):
                     return
-            self._wanted = query
+            elif (not refresh and self._wanted is None and self._inflight is None
+                  and state.query == query and state.version == self._version):
+                return
+            self._wanted, self._wanted_change = query, library_change
             self._search_state = replace(state, searching=True)
             if self._searcher is None or not self._searcher.is_alive():
                 self._searcher = Thread(target=self._search_work, name='scene-search', daemon=True)
@@ -1043,8 +1075,9 @@ class SceneIndex:
                 if self._closed:
                     return
                 query, self._wanted = self._wanted, None
-                self._inflight = query
+                self._inflight, self._inflight_change = query, self._wanted_change
                 version = self._version
+                model_ready_publications = self._model_ready_publications
             try:
                 state = self._answer(query, version)
             except SceneStoreClosed:
@@ -1057,6 +1090,8 @@ class SceneIndex:
                 if self._closed:
                     return
                 if state is not None and self._wanted is None:
+                    if self._model_ready_publications != model_ready_publications:
+                        state = replace(state, model_ready=self._search_state.model_ready)
                     self._search_state = state
 
     def _answer(self, query: str, version: int) -> SceneSearchState | None:
@@ -1075,6 +1110,8 @@ class SceneIndex:
         found = SceneSearchState(query, indexed=len(candidates), model_ready=ready, version=version)
         if not query.strip() or not ready or not candidates:
             return found
+        if self._superseded():
+            return None
         try:
             if not self._query_ready:
                 with self._search:

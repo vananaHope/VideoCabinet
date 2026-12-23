@@ -415,6 +415,11 @@ class Library:
             if not db.execute("UPDATE videos SET excluded=? WHERE id=?", (excluded, video_id)).rowcount:
                 raise ValueError("영상을 찾을 수 없습니다.")
 
+    def fingerprints(self) -> set[str]:
+        """등록한 모든 영상의 지문(파일 없음·제외 포함). 한 번의 조회로 읽어, 읽는 사이 제외를 되돌린 영상도 빠지지 않는다."""
+        with self._connect() as db:
+            return {row[0] for row in db.execute("SELECT fingerprint FROM videos")}
+
     def videos(self, *, excluded: bool = False) -> tuple[Video, ...]:
         """제목 순 영상 목록. 지난 조회와 값이 같은 영상은 같은 Video 객체를 돌려준다."""
         with self._connect() as db:

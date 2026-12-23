@@ -316,14 +316,14 @@ class AppCore:
         return [SceneVideo(video.id, video.fingerprint, video.title, video.missing) for video in self.videos()]
 
     def _scene_fingerprints(self) -> set[str]:
-        return {video.fingerprint for video in (*self.videos(), *self.excluded_videos())}
+        return self._library.fingerprints()
 
     def prune_scene_index(self) -> int:
         """라이브러리에 없는 영상의 장면을 지운다. 파일 없음·제외 상태의 영상은 되돌릴 수 있으므로 지우지 않는다.
 
         색인 작업이 끝날 때마다 저절로 한다. 지운 영상 수를 돌려준다.
         """
-        return self._scenes.prune(self._scene_fingerprints())
+        return self._scenes.prune()
 
     @property
     def scene_model_ready(self) -> bool:
@@ -357,13 +357,14 @@ class AppCore:
         """검색어 모델(약 1.1GB)을 연다. 오래 걸리므로 화면 스레드가 아닌 곳에서 부른다."""
         self._scenes.prepare_query()
 
-    def request_scene_search(self, query: str, *, refresh: bool = False) -> None:
+    def request_scene_search(self, query: str, *, refresh: bool = False, library_change: object = None) -> None:
         """검색어와 닮은 장면과 장면 검색 상태를 뒤에서 새로 만들게 하고 바로 돌아온다. 화면은 이것만 쓴다.
 
         가장 새 검색어만 찾는다. 같은 검색어의 결과가 지금 색인 그대로면 아무것도 하지 않으므로 주기적으로 불러도 된다.
-        refresh면 그래도 다시 찾는다. 결과는 scene_search_state()로 읽는다.
+        refresh면 그래도 다시 찾는다. library_change는 부르는 쪽이 아는 라이브러리 변경 번호다. 같은 검색어를 같은 번호로
+        이미 찾는 중이면 refresh여도 그 찾기에 합친다. 결과는 scene_search_state()로 읽는다.
         """
-        self._scenes.search(query, refresh=refresh)
+        self._scenes.search(query, refresh=refresh, library_change=library_change)
 
     def scene_search_state(self) -> SceneSearch:
         """마지막으로 끝난 장면 찾기의 결과와 상태. DB·디스크를 건드리지 않는다. start는 장면 시각이다."""
