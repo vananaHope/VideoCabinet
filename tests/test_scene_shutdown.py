@@ -13,7 +13,8 @@ import pytest
 
 from my_video_manager.core import AppCore
 from my_video_manager.database import ThreadConnections, close_connections
-from my_video_manager.scene_index import SCENE_SHUTDOWN_WAIT_SECONDS, SceneIndex, SceneSource, SceneStore, SceneVideo
+from my_video_manager.scene_index import (SCENE_SHUTDOWN_WAIT_SECONDS, SceneIndex, SceneSource, SceneStore,
+                                          SceneStoreClosed, SceneVideo)
 from test_library import NOW, Media
 from test_scene_index import FakeEncoder, FakeMedia, wait_until
 
@@ -290,7 +291,7 @@ def test_shutdown_does_not_wait_for_a_write_another_connection_blocks_and_the_la
                        lambda video_id: SceneSource(Path('a.mp4'), 'v1:a', 4.0, 'a'), lambda: False,
                        encoder=FakeEncoder(), ready=lambda directory: True)
     assert index.store().progress('v1:a') == (0.0, False)
-    writing = SqlStarted(monkeypatch, database).event('INSERT')
+    writing = SqlStarted(monkeypatch, database).event('INSERT', 'BEGIN IMMEDIATE')
     other = sqlite3.connect(database, isolation_level=None, check_same_thread=False)
     other.execute('BEGIN IMMEDIATE')
     index.request([1])
@@ -457,6 +458,41 @@ def test_write_whose_lock_is_released_after_the_store_was_closed_directly_is_not
     kept = other.execute('SELECT count(*) FROM scene_vectors').fetchone()[0]
     other.close()
     assert kept == 0
+    os.replace(database, tmp_path / 'moved.sqlite')
+
+
+def test_statement_running_when_the_deadline_comes_is_cut_and_the_rest_of_the_write_does_not_run(tmp_path, monkeypatch):
+    database = tmp_path / 'scene_index.sqlite'
+    store = SceneStore(database)
+    assert store.progress('v1:b') == (0.0, False)
+    sql = SqlStarted(monkeypatch, database)
+    record, inserting, resume, errors = sql.started, Event(), Event(), []
+
+    def held_at_the_first_insert(statement):
+        record(statement)
+        if statement.startswith('INSERT') and not inserting.is_set():
+            inserting.set()
+            assert resume.wait(10)
+
+    sql.started = held_at_the_first_insert
+
+    def write():
+        try:
+            store.append('v1:b', [0.0, 2.0], np.eye(2, 4), sampled_until=4.0)
+        except Exception as error:  # noqa: BLE001 - 어떤 오류로 끝났는지를 아래에서 본다.
+            errors.append(error)
+
+    writer = Thread(target=write, daemon=True)
+    writer.start()
+    try:
+        assert inserting.wait(5)
+        ended = calls_end_within(SHORT_SHUTDOWN_BOUND_SECONDS, lambda: store.close(SHORT_SHUTDOWN_DEADLINE_SECONDS))
+    finally:
+        resume.set()
+    assert ended
+    writer.join(10)
+    assert [type(error) for error in errors] == [SceneStoreClosed]
+    assert not any(statement.startswith('INSERT INTO scene_videos') for statement in sql.statements)
     os.replace(database, tmp_path / 'moved.sqlite')
 
 

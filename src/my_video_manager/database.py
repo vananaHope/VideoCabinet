@@ -110,6 +110,19 @@ class _Scope:
         transaction_ended_meanwhile = self._lock.acquire(blocking=False)
         return not transaction_ended_meanwhile
 
+    def interrupt(self) -> None:
+        if self._lock.acquire(blocking=False):
+            # 트랜잭션 밖의 연결은 건드리지 않는다. 쉬는 연결에 건 interrupt는 다음 문장이 시작될 때까지 남아,
+            # 그 연결을 닫을 때의 WAL 체크포인트를 끊는다.
+            self._lock.release()
+            return
+        connection = self.connection
+        if connection is not None:
+            try:
+                connection.interrupt()
+            except sqlite3.ProgrammingError:
+                pass  # 그 사이 닫혔다.
+
     def close(self, wait: bool = True) -> None:
         if not self._lock.acquire(blocking=wait) and self._left_closing_to_the_transaction_owner():
             return
@@ -163,6 +176,17 @@ class ThreadConnections:
                 return  # 다른 연결이 쓰는 중이면 지금 방식으로 계속 쓰고 다음 시작 때 다시 바꾼다.
             if connection.execute("PRAGMA journal_mode").fetchone()[0] == "wal":
                 connection.execute("PRAGMA synchronous = NORMAL")
+
+    def interrupt(self) -> None:
+        """다른 스레드가 트랜잭션 중인 연결에서 지금 실행 중인 SQL 문장을 끊는다. 끊긴 문장은 OperationalError('interrupted')로 끝난다.
+
+        트랜잭션 밖의 연결과 그 사이 닫힌 연결에는 아무 일도 없다. 다른 연결의 잠금을 기다리는 문장은
+        기다림이 끝난 뒤에야 끊기고, 잠금을 기다리는 BEGIN과 COMMIT은 끊기지 않는다.
+        """
+        with self._lock:
+            scopes = tuple(self._scopes)
+        for scope in scopes:
+            scope.interrupt()
 
     def close(self, *, wait: bool = True) -> None:
         """모든 스레드의 연결을 닫아 DB 파일을 놓는다. 그 뒤에 부르면 새로 연다.

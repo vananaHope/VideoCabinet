@@ -11,11 +11,12 @@
 
 from collections import OrderedDict, deque
 from collections.abc import Callable, Iterable, Iterator
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, replace
 import hashlib
 import json
 import logging
+from math import inf
 from pathlib import Path
 import shutil
 import sqlite3
@@ -23,11 +24,13 @@ import stat
 import string
 from threading import Condition, Event, Lock, Thread
 import time
-from typing import NamedTuple, Protocol
+from typing import NamedTuple, Protocol, TypeVar
 
 from .cuda_runtime import PreparationError, RuntimeDownloadAdapter
 from .database import BUSY_TIMEOUT, ThreadConnections, busy_timeout, entry_guard
 from .runtime_assets import SCENE_MODEL_FILES, SCENE_MODEL_ID, DownloadAsset
+
+T = TypeVar('T')
 
 # 장면을 뽑는 간격(초). 이 간격마다 한 장을 색인하고, 그 장이 이 구간을 대표한다.
 SCENE_SAMPLE_SECONDS = 2.0
@@ -54,7 +57,6 @@ SCENE_PAUSE_POLL = 0.5
 SCENE_VECTOR_CACHE_LIMIT_BYTES = 256 * 1024 * 1024
 SCENE_SHUTDOWN_WAIT_SECONDS = 3.0
 SCENE_LOCK_WAIT_SLICE_SECONDS = 0.1
-SCENE_CLOSE_OVERRUN_SECONDS = 0.5
 SCENE_FAILURE_MESSAGE_LENGTH = 200
 
 SCENE_INDEX_FILE = 'scene_index.sqlite'
@@ -339,7 +341,7 @@ class SceneStoreClosed(RuntimeError):
         super().__init__('장면 저장소를 닫았습니다.')
 
 
-def _again_while_locked(attempt):
+def _again_while_locked(attempt, rest: Callable[[], None] = lambda: None):
     patience = time.monotonic() + BUSY_TIMEOUT
     while True:
         try:
@@ -347,41 +349,49 @@ def _again_while_locked(attempt):
         except sqlite3.OperationalError as error:
             if 'locked' not in str(error) or time.monotonic() >= patience:
                 raise
+        rest()
 
 
-class _CloseCutoff:
+class _CloseDeadline:
+    """저장소를 닫는 기한(time.monotonic()의 시각). 알려진 기한이 지나면 장면 DB의 어떤 단계도 새로 시작하지 않는다."""
+
     def __init__(self):
-        self._passed, self._applying = False, Lock()
+        self._at: float | None = None
+        self._moved = Condition()
+
+    def bring_forward_to(self, at: float) -> None:
+        with self._moved:
+            if self._at is None or at < self._at:
+                self._at = at
+            self._moved.notify_all()
+
+    def remaining(self) -> float:
+        return inf if self._at is None else self._at - time.monotonic()
 
     def refuse_after(self) -> None:
-        if self._passed:
+        if self.remaining() <= 0:
             raise SceneStoreClosed()
 
-    def _apply_unless_passed(self, step: Callable[[], None]) -> None:
+    def start_unless_passed(self, step: Callable[[], T]) -> T:
+        """step을 시작하기 직전마다 기한을 본다. step이 여는 트랜잭션은 SQLite 안에서 잠금을 기다리지 않는다.
+
+        다른 연결이 잠가 두었으면 조각과 기한까지 남은 시간 중 짧은 쪽만 쉬고 다시 한다.
+        """
         def attempt():
-            with self._applying:
-                self.refuse_after()
-                step()
-        _again_while_locked(attempt)
+            self.refuse_after()
+            with busy_timeout(0):
+                return step()
+        return _again_while_locked(attempt, self._rest_a_slice_or_until_it_passes)
+
+    def _rest_a_slice_or_until_it_passes(self) -> None:
+        with self._moved:
+            self._moved.wait(max(0.0, min(SCENE_LOCK_WAIT_SLICE_SECONDS, self.remaining())))
 
     def commit(self, db) -> None:
-        if not db.in_transaction:
+        if db.in_transaction:
+            self.start_unless_passed(db.commit)
+        else:
             self.refuse_after()
-            return
-        db.execute(f'PRAGMA busy_timeout = {int(SCENE_LOCK_WAIT_SLICE_SECONDS * 1000)}')
-        self._apply_unless_passed(db.commit)
-
-    def enable_wal(self, connections: ThreadConnections) -> None:
-        def step():
-            with busy_timeout(SCENE_LOCK_WAIT_SLICE_SECONDS):
-                connections.enable_wal()
-        self._apply_unless_passed(step)
-
-    def pass_after_waiting_for_a_step(self, seconds: float) -> None:
-        between_steps = self._applying.acquire(timeout=seconds)
-        self._passed = True
-        if between_steps or self._applying.acquire(timeout=SCENE_CLOSE_OVERRUN_SECONDS):
-            self._applying.release()
 
 
 class SceneStore:
@@ -398,7 +408,7 @@ class SceneStore:
         self._opening, self._opened = Lock(), False
         self._state = Condition()
         self._closed, self._active = False, 0
-        self._cutoff = _CloseCutoff()
+        self._deadline = _CloseDeadline()
         self._cache: OrderedDict[str, tuple] = OrderedDict()
         self._cache_limit, self._cached = cache_bytes, 0
         # 지문마다 바뀐 횟수. 읽는 사이 저장이 끝나 무효화됐으면 읽은 옛 값을 캐시에 넣지 않는다.
@@ -411,11 +421,10 @@ class SceneStore:
         with self._opening:
             if self._opened:
                 return
-            self._cutoff.refuse_after()
+            self._deadline.refuse_after()
             self._path.parent.mkdir(parents=True, exist_ok=True)
-            self._cutoff.enable_wal(self._connections)
-            with self._transaction() as db:
-                db.execute('BEGIN IMMEDIATE')
+            self._deadline.start_unless_passed(self._connections.enable_wal)
+            with self._transaction(write=True) as db:
                 db.execute('CREATE TABLE IF NOT EXISTS scene_videos (fingerprint TEXT PRIMARY KEY, model TEXT NOT NULL, '
                            'sampled_until REAL NOT NULL, done INTEGER NOT NULL)')
                 db.execute('CREATE TABLE IF NOT EXISTS scene_vectors (fingerprint TEXT NOT NULL, seconds REAL NOT NULL, '
@@ -432,43 +441,60 @@ class SceneStore:
                 raise SceneStoreClosed()
 
     @contextmanager
-    def _transaction(self):
-        with self._connections() as db:
+    def _transaction(self, *, write: bool):
+        with ExitStack() as transaction:
+            db = self._deadline.start_unless_passed(lambda: transaction.enter_context(self._connections()))
+            if write:
+                self._deadline.start_unless_passed(lambda: db.execute('BEGIN IMMEDIATE'))
             yield db
-            self._cutoff.commit(db)
+            self._deadline.commit(db)
 
     @contextmanager
-    def _db(self):
+    def _db(self, *, write: bool = False):
         with self._state:
             if self._closed:
                 raise SceneStoreClosed()
             self._active += 1
         try:
-            with entry_guard(self._cutoff.refuse_after):
+            with entry_guard(self._deadline.refuse_after):
                 self._open()
-                with self._transaction() as db:
+                with self._transaction(write=write) as db:
                     yield db
+        except sqlite3.OperationalError:
+            self._deadline.refuse_after()  # 기한에 끊긴 문장은 닫힌 저장소의 거절로 알린다.
+            raise
         finally:
             with self._state:
                 self._active -= 1
                 self._state.notify_all()
 
-    def close(self, timeout: float = SCENE_SHUTDOWN_WAIT_SECONDS) -> None:
-        """연결을 닫는다. 진행 중인 읽기·쓰기는 timeout초(기한)까지만 기다린다.
+    def close_by(self, deadline: float) -> None:
+        """닫는 기한을 미리 알린다. deadline은 time.monotonic()의 시각이다. close()가 아직 불리지 않았어도 그 시각부터 close()의 기한 계약이 적용된다."""
+        self._deadline.bring_forward_to(deadline)
 
-        기한이 지난 뒤에는 어떤 쓰기도 새로 커밋을 시작하지 않는다. 표 만들기와 다른 모델의 옛 벡터 지우기도
-        한 트랜잭션이라 같다. 기한에 이미 시작한 COMMIT이 다른 연결의 잠금을 기다리는 중이면
-        SCENE_LOCK_WAIT_SLICE_SECONDS 안에 끊기고, 다시 시도하기 전에 기한이 지난 것을 보고 롤백한다. close()는 그
-        COMMIT이 끊길 때까지 SCENE_CLOSE_OVERRUN_SECONDS 안에서 더 기다렸다 돌아온다. 잠금을 기다리지 않고 이미 저장 장치에 넘긴
-        COMMIT은 close() 뒤에 끝날 수 있고, 그 결과는 온전한 묶음 하나다.
+    def close(self, timeout: float = SCENE_SHUTDOWN_WAIT_SECONDS) -> None:
+        """연결을 닫는다. 진행 중인 읽기·쓰기는 기한까지만 기다린다. 기한은 지금부터 timeout초 뒤와 close_by()로 알린 시각 중 이른 쪽이다.
+
+        모든 커밋은 시작하기 직전에 기한과 대조하고, 기한이 지났으면 시작하지 않고 롤백한다. 표 만들기와 다른 모델의
+        옛 벡터 지우기도 한 트랜잭션이라 같다.
+        장면 DB의 연결은 SQLite 안에서 다른 연결의 잠금을 기다리지 않는다. 잠겨 있으면(연결 열기, 쓰기를 시작하는
+        BEGIN IMMEDIATE, 읽기, COMMIT) SCENE_LOCK_WAIT_SLICE_SECONDS와 기한까지 남은 시간 중 짧은 쪽만 쉬었다가 기한을
+        다시 보고 다시 시도한다. 그래서 잠금을 기다리던 COMMIT은 기한 뒤에 잠금이 풀려도 시작하지 않는다.
+        기한이 되면 실행 중인 문장을 끊는다. 기한 전에 시작해 이미 저장 장치에 넘긴 COMMIT만 close() 뒤에 끝날 수 있고,
+        그 결과는 온전한 묶음 하나다.
         기한까지 끝나지 않은 트랜잭션의 연결은 그 스레드가 트랜잭션을 끝낼 때 닫힌다.
         """
-        deadline = time.monotonic() + timeout
+        self._deadline.bring_forward_to(time.monotonic() + timeout)
         with self._state:
             self._closed = True
-            self._state.wait_for(lambda: not self._active, timeout)
-        self._cutoff.pass_after_waiting_for_a_step(max(0.0, deadline - time.monotonic()))
+            self._state.wait_for(lambda: not self._active, max(0.0, self._deadline.remaining()))
+        self._deadline.bring_forward_to(time.monotonic())
+        self._connections.interrupt()
         self._connections.close(wait=False)
+
+    def _select(self, sql: str, parameters: tuple = ()) -> list:
+        with self._db() as db:
+            return self._deadline.start_unless_passed(lambda: db.execute(sql, parameters).fetchall())
 
     @staticmethod
     def _forget(db, fingerprint: str) -> None:
@@ -479,16 +505,15 @@ class SceneStore:
 
     def progress(self, fingerprint: str) -> tuple[float, bool]:
         """(색인한 곳까지의 시각, 끝났는지). 처음이거나 장면이 하나도 없으면 (0, False)."""
-        with self._db() as db:
-            row = db.execute(f'SELECT sampled_until, done FROM scene_videos WHERE fingerprint = ? AND {self._HAS_SCENES}',
-                             (fingerprint,)).fetchone()
-        return (row[0], bool(row[1])) if row else (0.0, False)
+        rows = self._select(f'SELECT sampled_until, done FROM scene_videos WHERE fingerprint = ? AND {self._HAS_SCENES}',
+                            (fingerprint,))
+        return (rows[0][0], bool(rows[0][1])) if rows else (0.0, False)
 
     def append(self, fingerprint: str, times: Iterable[float], vectors, sampled_until: float) -> None:
         import numpy as np
         rows = [(fingerprint, float(seconds), np.asarray(vector, dtype=np.float16).tobytes())
                 for seconds, vector in zip(times, vectors)]
-        with self._db() as db:
+        with self._db(write=True) as db:
             db.executemany('INSERT OR REPLACE INTO scene_vectors (fingerprint, seconds, vector) VALUES (?, ?, ?)', rows)
             db.execute('INSERT INTO scene_videos (fingerprint, model, sampled_until, done) VALUES (?, ?, ?, 0) '
                        'ON CONFLICT(fingerprint) DO UPDATE SET sampled_until = excluded.sampled_until',
@@ -497,7 +522,7 @@ class SceneStore:
 
     def finish(self, fingerprint: str, sampled_until: float) -> bool:
         """끝까지 색인했다고 적는다. 장면이 하나도 없으면 적지 않고 False를 돌려준다."""
-        with self._db() as db:
+        with self._db(write=True) as db:
             if db.execute('SELECT 1 FROM scene_vectors WHERE fingerprint = ? LIMIT 1', (fingerprint,)).fetchone() is None:
                 return False
             db.execute('UPDATE scene_videos SET done = 1, sampled_until = ? WHERE fingerprint = ?',
@@ -507,18 +532,16 @@ class SceneStore:
 
     def indexed(self) -> set[str]:
         """장면이 하나라도 있는 영상 지문. 색인 도중인 영상도 들어간다."""
-        with self._db() as db:
-            return {row[0] for row in db.execute(f'SELECT fingerprint FROM scene_videos WHERE {self._HAS_SCENES}')}
+        return {row[0] for row in self._select(f'SELECT fingerprint FROM scene_videos WHERE {self._HAS_SCENES}')}
 
     def fingerprints(self) -> set[str]:
         """저장된 모든 영상 지문. 장면이 아직 없는 영상도 들어간다."""
-        with self._db() as db:
-            return {row[0] for row in db.execute('SELECT fingerprint FROM scene_videos')}
+        return {row[0] for row in self._select('SELECT fingerprint FROM scene_videos')}
 
     def forget(self, fingerprints: Iterable[str]) -> int:
         """이 지문들의 장면을 지운다. 지운 영상 수를 돌려준다."""
         forgotten = []
-        with self._db() as db:
+        with self._db(write=True) as db:
             for fingerprint in fingerprints:
                 if db.execute('SELECT 1 FROM scene_videos WHERE fingerprint = ?', (fingerprint,)).fetchone():
                     self._forget(db, fingerprint)
@@ -551,9 +574,8 @@ class SceneStore:
                 self._cache.move_to_end(fingerprint)
                 return cached
             change = self._changes.get(fingerprint, 0)
-        with self._db() as db:
-            rows = db.execute('SELECT seconds, vector FROM scene_vectors WHERE fingerprint = ? ORDER BY seconds',
-                              (fingerprint,)).fetchall()
+        rows = self._select('SELECT seconds, vector FROM scene_vectors WHERE fingerprint = ? ORDER BY seconds',
+                            (fingerprint,))
         if not rows:
             return None
         times = np.array([row[0] for row in rows], dtype=np.float64)
@@ -745,10 +767,12 @@ class SceneIndex:
     def shutdown(self, timeout: float = SCENE_SHUTDOWN_WAIT_SECONDS) -> None:
         """색인을 멈추고 저장소를 닫는다. 그 뒤의 요청은 무시한다.
 
-        멈출 수 없는 단계에 걸린 작업자는 timeout초까지만 기다린다. 늦게 깨어난 작업자는 저장소를 다시 열지 못하고
+        기한(지금부터 timeout초 뒤)을 먼저 저장소에 알린다(SceneStore.close_by). 멈출 수 없는 단계에 걸린 작업자는
+        기한까지만 기다린다. 늦게 깨어난 작업자는 저장소를 다시 열지 못하고
         source·check·known·library도 더 부르지 않는다. 그 콜백 안에 있던 작업자는 DB 연결을 새로 잡지 못한다.
         """
         deadline = time.monotonic() + timeout
+        self._store.close_by(deadline)
         with self._lock:
             self._closed = True
             worker = self._worker

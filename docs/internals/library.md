@@ -140,11 +140,15 @@ payload의 `resultsToken`은 내보내는 결과 목록(결과 키의 차례)이
 
 종료(`SceneIndex.shutdown`, 기한 `SCENE_SHUTDOWN_WAIT_SECONDS`)는 멈춤 신호를 듣지 않는 단계(파일 확인, 모델 로드, 추론,
 다른 연결이 잠근 DB)에 걸린 작업자를 기한까지만 기다린 뒤 저장소를 닫습니다. 작업자는 모두 daemon 스레드이고, 닫힌 저장소는
-다시 열리지 않아 늦게 깨어난 작업자의 읽기·쓰기는 `SceneStoreClosed`로 끝납니다. 기한이 지난 뒤에는 어떤 쓰기도 새로
-커밋을 시작하지 않습니다. 기한에 이미 다른 연결의 잠금을 기다리던 COMMIT은 `SCENE_LOCK_WAIT_SLICE_SECONDS` 안에 끊기고, 다시
-시도하기 전에 기한을 보고 롤백합니다. 잠금을 기다리지 않고 저장 장치에 이미 넘긴 COMMIT은 끝날 수 있으며 그 결과는 온전한
-묶음 하나입니다(`SceneStore.close`). 끝나지 않은 트랜잭션의 연결은 그 스레드가 트랜잭션을 끝낼 때 닫힙니다
-(`ThreadConnections.close(wait=False)`).
+다시 열리지 않아 늦게 깨어난 작업자의 읽기·쓰기는 `SceneStoreClosed`로 끝납니다.
+기한은 `shutdown`에 들어서자마자 정하는 단조 시계의 절대 시각이고, 작업자를 기다리기 전에 저장소에 알립니다
+(`SceneStore.close_by`). 모든 커밋은 시작하기 직전에 그 시각과 대조하므로, 작업자 기다리기나 경고 로그가 늦어져도 기한 뒤에는
+어떤 쓰기도 새로 커밋을 시작하지 않습니다. 장면 DB의 연결은 SQLite 안에서 다른 연결의 잠금을 기다리지 않습니다(busy timeout 0).
+잠겨 있으면(연결 열기, 쓰기를 시작하는 `BEGIN IMMEDIATE`, 읽기, COMMIT) `SCENE_LOCK_WAIT_SLICE_SECONDS`와 기한까지 남은 시간 중
+짧은 쪽만 쉬었다가 기한을 다시 보고 다시 시도합니다. 그래서 잠금을 기다리던 COMMIT은 기한 뒤에 잠금이 풀려도 시작하지 않고
+롤백합니다. 기한이 되면 트랜잭션 중인 연결의 실행 중인 문장을 끊습니다(`ThreadConnections.interrupt`). 기한 전에 시작해 저장
+장치에 이미 넘긴 COMMIT만 끝날 수 있으며 그 결과는 온전한 묶음 하나입니다(`SceneStore.close`). 끝나지 않은 트랜잭션의 연결은
+그 스레드가 트랜잭션을 끝낼 때 닫힙니다(`ThreadConnections.close(wait=False)`).
 라이브러리로 나가는 콜백(`source`·`check`·`known`·`library`)은 닫은 뒤에는 부르지 않습니다. 그 안에 있던 작업자도
 `database.entry_guard` 때문에 라이브러리 DB 연결을 새로 잡지 못하므로, `AppCore.close()` 뒤에 DB 파일이 다시 생기지 않습니다.
 이 콜백들은 라이브러리 DB의 잠금을 `SCENE_LOCK_WAIT_SLICE_SECONDS`씩만 기다리고(연결을 여는 PRAGMA 포함) 끊길 때마다 닫혔는지 본 뒤

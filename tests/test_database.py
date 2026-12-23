@@ -171,6 +171,42 @@ def test_close_also_closes_connections_other_threads_opened(connect):
         assert worker.submit(notes, connect).result(10) == []
 
 
+def test_interrupt_cuts_the_statement_another_thread_is_running(connect):
+    started = Event()
+
+    def count_forever():
+        with connect() as db:
+            db.set_trace_callback(lambda statement: started.set())
+            db.execute("WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM n) SELECT count(*) FROM n").fetchall()
+
+    with ThreadPoolExecutor(max_workers=1) as worker:
+        counting = worker.submit(count_forever)
+        assert started.wait(10)
+        connect.interrupt()
+        with pytest.raises(sqlite3.OperationalError, match="interrupted"):
+            counting.result(10)
+        assert worker.submit(notes, connect).result(10) == []
+
+
+def test_interrupt_leaves_connections_outside_a_transaction_alone(connect):
+    connect.close()  # 작업자만 WAL 연결을 갖게 한다.
+    wal = Path(str(connect.database) + "-wal")
+
+    def save():
+        connect.enable_wal()
+        with connect() as db:
+            db.execute("INSERT INTO notes VALUES ('saved')")
+
+    with ThreadPoolExecutor(max_workers=1) as worker:
+        worker.submit(save).result(10)
+        assert wal.exists()
+        connect.interrupt()
+        connect.close()
+        assert not wal.exists()  # 닫을 때의 체크포인트가 끊기지 않았다.
+        connect.interrupt()
+        assert worker.submit(notes, connect).result(10) == ["saved"]
+
+
 def test_connection_of_a_finished_thread_is_closed_without_waiting_for_gc(connect):
     connect.enable_wal()
     connect.close()  # 작업자만 WAL 연결을 갖게 한다.
