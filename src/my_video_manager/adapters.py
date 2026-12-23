@@ -169,6 +169,10 @@ class FFmpegMediaReader:
             if image:
                 yield seconds, image
 
+    def scene_frames(self, path: Path, *, start: float, interval: float, size: int,
+                     cancellation: Event) -> Iterator[tuple[float, bytes]]:
+        return scene_frames(self.ffmpeg, path, start=start, interval=interval, size=size, cancellation=cancellation)
+
     def region_frames(
         self, path: Path, region: RegionRect, *, fps: float, cancellation: Event,
         start: float | None = None, end: float | None = None,
@@ -258,6 +262,91 @@ class FFmpegMediaReader:
                 error_reader.join()
             process.stdout.close()
             process.stderr.close()
+
+
+def _scene_frames_command(ffmpeg: str, path: Path, start: float, interval: float, size: int) -> list[str]:
+    # 키프레임만 읽으면 장면이 몇 초씩 비므로 모두 디코딩하되, 화질에만 쓰이는 루프 필터는 건너뛰어 20%쯤 빠르게 한다.
+    # 입력 앞 -ss는 그 시각부터 정확히 읽는다. 크기는 모델 학습 방식대로 비율을 무시하고 정사각형으로 눌러 맞춘다.
+    seek = ["-ss", f"{start:.3f}"] if start > 0 else []
+    return [ffmpeg, "-v", "error", "-nostdin", "-threads", "2", "-skip_loop_filter", "all", *seek,
+            "-i", str(path), "-map", "0:V:0", "-an", "-sn", "-dn",
+            "-vf", f"fps=1/{interval:g},scale={size}:{size}:flags=bicubic",
+            "-f", "rawvideo", "-pix_fmt", "rgb24", "pipe:1"]
+
+
+def _first_scene_frame_command(ffmpeg: str, path: Path, size: int) -> list[str]:
+    return [ffmpeg, "-v", "error", "-nostdin", "-threads", "2", "-i", str(path), "-map", "0:V:0", "-an", "-sn", "-dn",
+            "-frames:v", "1", "-vf", f"scale={size}:{size}:flags=bicubic", "-f", "rawvideo", "-pix_fmt", "rgb24", "pipe:1"]
+
+
+def scene_frames(ffmpeg: str, path: Path, *, start: float, interval: float, size: int,
+                 cancellation: Event) -> Iterator[tuple[float, bytes]]:
+    """장면 검색 색인용: start초부터 interval초마다 size×size RGB 한 장씩 (시각, 화소)로 내보낸다.
+
+    낮은 우선순위·디코딩 스레드 2개로 돌리고 취소되면 ffmpeg를 바로 끝낸다. 실패하면 RuntimeError를 낸다.
+    처음부터 읽는데 한 장도 나오지 않으면(fps 필터는 간격의 반보다 짧은 영상에서 아무것도 내지 않는다) 첫 프레임을 0초 장면으로 낸다.
+    """
+    count = 0
+    for pixels in _scene_pixels(_scene_frames_command(ffmpeg, path, start, interval, size), size, cancellation):
+        yield start + count * interval, pixels
+        count += 1
+    if count == 0 and start <= 0 and not cancellation.is_set():
+        for pixels in _scene_pixels(_first_scene_frame_command(ffmpeg, path, size), size, cancellation):
+            yield 0.0, pixels
+            return
+
+
+def _scene_pixels(command: list[str], size: int, cancellation: Event) -> Iterator[bytes]:
+    flags = (subprocess.CREATE_NO_WINDOW | subprocess.BELOW_NORMAL_PRIORITY_CLASS) if sys.platform == "win32" else 0
+    try:
+        process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, creationflags=flags)
+    except OSError as error:
+        raise RuntimeError(f"장면을 읽을 수 없습니다: {error}") from error
+    finished = Event()
+    errors: deque[bytes] = deque(maxlen=16)
+
+    def watch_cancellation():
+        while not finished.wait(0.05):
+            if cancellation.is_set():
+                if process.poll() is None:
+                    process.kill()
+                return
+
+    def drain_errors():
+        while chunk := process.stderr.read(4096):
+            errors.append(chunk)
+
+    watcher = Thread(target=watch_cancellation, name="scene-frame-cancellation")
+    error_reader = Thread(target=drain_errors, name="scene-frame-stderr")
+    try:
+        watcher.start()
+        error_reader.start()
+        frame_size = size * size * 3
+        pixels = b""
+        while not cancellation.is_set():
+            pixels = process.stdout.read(frame_size)
+            if cancellation.is_set() or len(pixels) != frame_size:
+                break
+            yield pixels
+        code = process.wait()
+        error_reader.join()
+        if not cancellation.is_set():
+            if code:
+                detail = b"".join(errors).decode("utf-8", errors="replace").strip()
+                raise RuntimeError(detail or "장면을 읽을 수 없습니다.")
+            if pixels and len(pixels) != frame_size:
+                raise RuntimeError("장면 화소 데이터가 잘렸습니다.")
+    finally:
+        finished.set()
+        if process.poll() is None:
+            process.kill()
+        process.wait()
+        if watcher.ident is not None:
+            watcher.join()
+        if error_reader.ident is not None:
+            error_reader.join()
+        process.stdout.close()
+        process.stderr.close()
 
 
 @lru_cache(maxsize=1)

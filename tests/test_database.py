@@ -171,6 +171,51 @@ def test_close_also_closes_connections_other_threads_opened(connect):
         assert worker.submit(notes, connect).result(10) == []
 
 
+def test_interrupt_cuts_the_statement_another_thread_is_running(connect):
+    started, test_gave_up = Event(), Event()
+
+    def count_until_cut():
+        with connect() as db:
+            db.set_trace_callback(lambda statement: started.set())
+            db.set_progress_handler(test_gave_up.is_set, 1000)
+            try:
+                db.execute("WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM n) SELECT count(*) FROM n").fetchall()
+            finally:
+                db.set_progress_handler(None, 0)
+
+    with ThreadPoolExecutor(max_workers=1) as worker:
+        counting = worker.submit(count_until_cut)
+        try:
+            assert started.wait(10)
+            connect.interrupt()
+            with pytest.raises(sqlite3.OperationalError, match="interrupted"):
+                counting.result(10)
+        finally:
+            test_gave_up.set()
+        assert worker.submit(notes, connect).result(10) == []
+
+
+def test_interrupt_leaves_connections_outside_a_transaction_alone(tmp_path):
+    opened_only_by_the_worker = ThreadConnections(tmp_path / "idle.sqlite3")
+    wal = Path(str(opened_only_by_the_worker.database) + "-wal")
+
+    def save():
+        opened_only_by_the_worker.enable_wal()
+        with opened_only_by_the_worker() as db:
+            db.execute("CREATE TABLE notes (text TEXT)")
+            db.execute("INSERT INTO notes VALUES ('saved')")
+
+    with ThreadPoolExecutor(max_workers=1) as worker:
+        worker.submit(save).result(10)
+        assert wal.exists()
+        opened_only_by_the_worker.interrupt()
+        opened_only_by_the_worker.close()
+        assert not wal.exists(), "쉬는 연결에 건 interrupt가 닫을 때의 체크포인트를 끊었다"
+        opened_only_by_the_worker.interrupt()
+        assert worker.submit(notes, opened_only_by_the_worker).result(10) == ["saved"]
+    opened_only_by_the_worker.close()
+
+
 def test_connection_of_a_finished_thread_is_closed_without_waiting_for_gc(connect):
     connect.enable_wal()
     connect.close()  # 작업자만 WAL 연결을 갖게 한다.

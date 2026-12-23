@@ -1,4 +1,5 @@
 """라이브러리 DB 연결. 스레드마다 하나를 열어 두고 호출마다 다시 쓴다(ADR-0007)."""
+from collections.abc import Callable
 from contextlib import contextmanager
 from contextvars import ContextVar
 from pathlib import Path
@@ -8,6 +9,7 @@ from weakref import WeakSet
 
 BUSY_TIMEOUT = 30
 _busy_timeout = ContextVar("busy_timeout")
+_entry_guard = ContextVar("entry_guard")
 _registry_lock = Lock()
 _registry: "WeakSet[ThreadConnections]" = WeakSet()
 
@@ -20,6 +22,20 @@ def busy_timeout(seconds: float):
         yield
     finally:
         _busy_timeout.reset(token)
+
+
+@contextmanager
+def entry_guard(refuse: Callable[[], None]):
+    """이 구간에서 시작하는 트랜잭션은 연결을 잡기 직전에 refuse()를 부르고, refuse가 예외를 내면 연결을 열지 않는다.
+
+    refuse는 `close()`가 연결을 닫을 때와 같은 잠금 안에서 불린다. 그래서 refuse가 보는 닫힘 표시를 먼저 세우고
+    `close()`하면, 닫기 전에 시작한 트랜잭션은 끝난 뒤 닫히고 그 뒤로 이 구간은 연결을 다시 열지 못한다.
+    """
+    token = _entry_guard.set(refuse)
+    try:
+        yield
+    finally:
+        _entry_guard.reset(token)
 
 
 def close_connections(database: Path) -> None:
@@ -58,6 +74,9 @@ class _Scope:
         self._lock.acquire()
         try:
             if not self._depth:
+                refuse = _entry_guard.get(None)
+                if refuse is not None:
+                    refuse()
                 timeout = _busy_timeout.get(BUSY_TIMEOUT)
                 if self.connection is None:
                     self.connection = self._open(timeout)
@@ -80,16 +99,53 @@ class _Scope:
                         self.close()
         finally:
             self._lock.release()
+            self._close_if_another_thread_left_it_to_us()
 
-    def close(self) -> None:
-        with self._lock:
+    def _close_if_another_thread_left_it_to_us(self) -> None:
+        if self._close_on_exit:
+            self.close()
+
+    def _left_closing_to_the_transaction_owner(self) -> bool:
+        self._close_on_exit = True
+        transaction_ended_meanwhile = self._lock.acquire(blocking=False)
+        return not transaction_ended_meanwhile
+
+    def _outside_a_transaction(self) -> bool:
+        if not self._lock.acquire(blocking=False):
+            return False
+        self._lock.release()
+        return True
+
+    def interrupt(self) -> None:
+        if self._outside_a_transaction():
+            # 쉬는 연결에 건 interrupt는 다음 문장이 시작될 때까지 남아, 그 연결을 닫을 때의 WAL 체크포인트를 끊는다.
+            return
+        connection = self.connection
+        if connection is not None:
+            self._interrupt_unless_closed_meanwhile(connection)
+
+    @staticmethod
+    def _interrupt_unless_closed_meanwhile(connection: sqlite3.Connection) -> None:
+        try:
+            connection.interrupt()
+        except sqlite3.ProgrammingError as error:
+            if 'closed' not in str(error):
+                raise
+
+    def close(self, wait: bool = True) -> None:
+        if not self._lock.acquire(blocking=wait) and self._left_closing_to_the_transaction_owner():
+            return
+        try:
             if self._depth:
                 # 자기 트랜잭션에서 요청한 닫기는 커밋·롤백 이후로 미룬다.
                 self._close_on_exit = True
-            elif self.connection is not None:
+            else:
                 self._close_on_exit = False
-                self.connection.close()
-                self.connection = None
+                if self.connection is not None:
+                    self.connection.close()
+                    self.connection = None
+        finally:
+            self._lock.release()
 
     def __del__(self):
         self.close()
@@ -130,9 +186,23 @@ class ThreadConnections:
             if connection.execute("PRAGMA journal_mode").fetchone()[0] == "wal":
                 connection.execute("PRAGMA synchronous = NORMAL")
 
-    def close(self) -> None:
-        """모든 스레드의 연결을 닫아 DB 파일을 놓는다. 그 뒤에 부르면 새로 연다."""
+    def interrupt(self) -> None:
+        """다른 스레드가 트랜잭션 중인 연결에서 지금 실행 중인 SQL 문장을 끊는다. 끊긴 문장은 OperationalError('interrupted')로 끝난다.
+
+        트랜잭션 밖의 연결과 그 사이 닫힌 연결에는 아무 일도 없다. 다른 연결의 잠금을 기다리는 문장은
+        기다림이 끝난 뒤에야 끊기고, 잠금을 기다리는 BEGIN과 COMMIT은 끊기지 않는다.
+        """
         with self._lock:
             scopes = tuple(self._scopes)
         for scope in scopes:
-            scope.close()
+            scope.interrupt()
+
+    def close(self, *, wait: bool = True) -> None:
+        """모든 스레드의 연결을 닫아 DB 파일을 놓는다. 그 뒤에 부르면 새로 연다.
+
+        wait가 거짓이면 다른 스레드가 진행 중인 트랜잭션을 기다리지 않는다. 그 연결은 트랜잭션이 끝날 때 그 스레드가 닫는다.
+        """
+        with self._lock:
+            scopes = tuple(self._scopes)
+        for scope in scopes:
+            scope.close(wait)

@@ -1,0 +1,455 @@
+from functools import partial
+import json
+from pathlib import Path
+import shutil
+import sys
+from threading import Event
+
+import numpy as np
+import pytest
+
+from my_video_manager import scene_index
+from my_video_manager.cuda_runtime import PreparationError
+from my_video_manager.scene_index import (
+    SCENE_FRAME_SIZE, OnnxSceneEncoder, SceneIndex, SceneMatch, SceneSource, SceneVideo, model_ready, prepare_model,
+)
+from scene_models import image_model
+from test_scene_index import FakeAdapter, FakeEncoder, FakeMedia, assets_for, finished, make_index, wait_until
+
+
+def colored(count):
+    pixels = np.zeros((count, SCENE_FRAME_SIZE, SCENE_FRAME_SIZE, 3), dtype=np.uint8)
+    for index in range(count):
+        pixels[index] = (10 * index, 255 - 10 * index, 60)
+    return pixels
+
+
+def model_directory(tmp_path, **kwargs):
+    directory = tmp_path / 'model'
+    directory.mkdir()
+    (directory / 'visual.onnx').write_bytes(image_model(**kwargs))
+    return directory
+
+
+def test_fixed_batch_image_model_encodes_many_frames_one_at_a_time(tmp_path):
+    encoder = OnnxSceneEncoder(model_directory(tmp_path))
+    pixels = colored(16)
+    vectors = encoder.encode_images(pixels)
+    assert vectors.shape == (16, 3) and vectors.dtype == np.float32
+    assert np.allclose(np.linalg.norm(vectors, axis=1), 1.0)
+    for index in (0, 7, 15):
+        assert np.allclose(vectors[index], encoder.encode_images(pixels[index:index + 1])[0])
+    assert not np.allclose(vectors[0], vectors[15])
+
+
+def test_index_saves_every_scene_of_a_video_longer_than_one_batch_with_the_fixed_batch_model(tmp_path):
+    directory = model_directory(tmp_path)
+    media = FakeMedia({'a.mp4': list(range(20))})
+    index = SceneIndex(tmp_path, media, lambda video_id: SceneSource(Path('a.mp4'), 'v1:a', 40.0, 'a'), lambda: False,
+                       encoder=OnnxSceneEncoder(directory), ready=lambda directory: True)
+    index.request([1])
+    assert finished(index)
+    times, matrix = index.store().vectors('v1:a')
+    assert times.tolist() == [2.0 * i for i in range(20)] and matrix.shape == (20, 3)
+    assert index.store().progress('v1:a') == (40.0, True)
+    index.shutdown()
+
+
+def test_image_model_that_returns_another_number_of_rows_is_rejected(tmp_path):
+    encoder = OnnxSceneEncoder(model_directory(tmp_path, rows=2))
+    with pytest.raises(RuntimeError, match='출력'):
+        encoder.encode_images(colored(1))
+
+
+def test_index_does_not_save_vectors_that_do_not_match_the_frames(tmp_path):
+    class ExtraRow(FakeEncoder):
+        def encode_images(self, pixels):
+            return np.ones((len(pixels) + 1, 8), dtype=np.float32)
+
+    media = FakeMedia({'a.mp4': [1, 1, 1]})
+    index = make_index(tmp_path, media, encoder=ExtraRow(), sources={1: ('a.mp4', 6.0)})
+    index.request([1])
+    assert finished(index)
+    assert index.store().vectors('v1:1:a.mp4') is None and index.store().progress('v1:1:a.mp4') == (0.0, False)
+    index.shutdown()
+
+
+@pytest.mark.parametrize('content', ['[]', '"ready"', '3', 'null', '{"assets": 1}', '{'])
+def test_model_ready_is_false_for_a_ready_file_of_another_shape(tmp_path, content):
+    payloads = {'visual.onnx': b'v' * 30}
+    assets = assets_for(payloads)
+    (tmp_path / 'visual.onnx').write_bytes(payloads['visual.onnx'])
+    (tmp_path / 'ready.json').write_text(content, encoding='utf-8')
+    assert model_ready(tmp_path, assets) is False
+
+
+def test_model_ready_is_false_when_a_file_cannot_be_read(tmp_path, monkeypatch):
+    payloads = {'visual.onnx': b'v' * 30}
+    assets = assets_for(payloads)
+    prepare_model(tmp_path / 'model', Event(), lambda fraction: None, assets=assets, adapter=FakeAdapter(payloads))
+    assert model_ready(tmp_path / 'model', assets)
+    (tmp_path / 'model' / 'visual.onnx').unlink()
+    monkeypatch.setattr(Path, 'is_file', lambda self: True)
+    assert model_ready(tmp_path / 'model', assets) is False
+
+
+def real_model_index(tmp_path, media, payloads, adapter, fingerprint='v1:a', **kwargs):
+    assets = assets_for(payloads)
+    return SceneIndex(tmp_path, media, lambda video_id: SceneSource(Path('a.mp4'), fingerprint, 6.0, 'a'),
+                      lambda: False, prepare=partial(prepare_model, assets=assets, adapter=adapter),
+                      ready=partial(model_ready, assets=assets),
+                      damaged=partial(scene_index.discard_damaged_model, assets=assets), **kwargs)
+
+
+class CountingAdapter(FakeAdapter):
+    def __init__(self, payloads):
+        super().__init__(payloads)
+        self.downloads = []
+
+    def download(self, asset, target, cancellation, progress):
+        self.downloads.append(asset.name)
+        super().download(asset, target, cancellation, progress)
+
+
+def test_damaged_image_model_is_noticed_on_load_and_downloaded_again(tmp_path):
+    payloads = {'visual.onnx': image_model()}
+    adapter = CountingAdapter(payloads)
+    index = real_model_index(tmp_path, FakeMedia({'a.mp4': [1, 2, 3]}), payloads, adapter)
+    index.request([1])
+    assert finished(index) and index.store().progress('v1:a') == (6.0, True)
+    index.shutdown()
+
+    (index.model_directory / 'visual.onnx').write_bytes(b'x' * len(payloads['visual.onnx']))
+    again = real_model_index(tmp_path, FakeMedia({'a.mp4': [1, 2, 3]}), payloads, adapter, fingerprint='v1:b')
+    assert again.model_ready
+    again.request([1])
+    assert finished(again)
+    assert not again.model_ready and again.store().progress('v1:b') == (0.0, False)
+    assert adapter.downloads == ['visual.onnx']
+    again.request([1])
+    assert finished(again)
+    assert adapter.downloads == ['visual.onnx'] * 2 and again.store().progress('v1:b') == (6.0, True)
+    again.shutdown()
+
+
+def test_damaged_text_model_is_reported_and_marked_for_download(tmp_path):
+    payloads = {'visual.onnx': image_model(), 'textual.onnx': b'not a model', 'tokenizer.json': b'{}'}
+    adapter = CountingAdapter(payloads)
+    index = real_model_index(tmp_path, FakeMedia({}), payloads, adapter)
+    prepare_model(index.model_directory, Event(), lambda fraction: None, assets=assets_for(payloads), adapter=adapter)
+    (index.model_directory / 'textual.onnx').write_bytes(b'damaged....')
+    assert index.model_ready
+    with pytest.raises(RuntimeError):
+        index.prepare_query()
+    assert not index.model_ready and not index.query_ready
+    index.shutdown()
+
+
+def test_search_that_found_the_text_model_damaged_says_the_model_is_not_ready(tmp_path):
+    payloads = {'visual.onnx': image_model(), 'textual.onnx': b'not a model', 'tokenizer.json': b'{}'}
+    adapter = CountingAdapter(payloads)
+    index = real_model_index(tmp_path, FakeMedia({}), payloads, adapter, library=lambda: [SceneVideo(1, 'v1:a')])
+    prepare_model(index.model_directory, Event(), lambda fraction: None, assets=assets_for(payloads), adapter=adapter)
+    (index.model_directory / 'textual.onnx').write_bytes(b'damaged....')
+    index.store().append('v1:a', [0.0], np.eye(1, 4), sampled_until=2.0)
+    index.search('바다')
+    assert wait_until(lambda: index.search_state().query == '바다' and not index.search_state().searching)
+    state = index.search_state()
+    assert '손상' in state.error and not index.model_ready
+    assert state.model_ready is False
+    index.shutdown()
+
+
+@pytest.fixture
+def check_script(monkeypatch):
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1] / 'scripts'))
+    import check_scene_model
+    return check_scene_model
+
+
+class NoNetwork(FakeAdapter):
+    def __init__(self):
+        super().__init__({})
+
+    def download(self, asset, target, cancellation, progress):
+        raise PreparationError('network', asset.name)
+
+
+def someone_elses_partial_folder(parent):
+    neighbour = parent / 'test.partial' / 'unrelated.txt'
+    neighbour.parent.mkdir(parents=True)
+    neighbour.write_text('남의 파일', encoding='utf-8')
+    return neighbour
+
+
+@pytest.mark.skipif(shutil.which('ffmpeg') is None, reason='ffmpeg 없음')
+def test_check_script_that_cannot_download_leaves_the_neighbouring_partial_folder_alone(
+        tmp_path, monkeypatch, capsys, check_script):
+    neighbour = someone_elses_partial_folder(tmp_path / 'models')
+    monkeypatch.setattr(scene_index, 'RuntimeDownloadAdapter', NoNetwork)
+    monkeypatch.setattr(sys, 'argv', ['check_scene_model.py', '--model-directory', str(tmp_path / 'models' / 'test')])
+    assert check_script.main() == 1
+    assert neighbour.read_text(encoding='utf-8') == '남의 파일'
+    assert [path.name for path in (tmp_path / 'models').iterdir()] == ['test.partial']
+    result = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
+    assert not result['ok'] and any('인터넷' in problem for problem in result['problems'])
+
+
+def test_check_script_downloads_inside_a_folder_of_its_own_and_moves_only_the_finished_model(tmp_path, check_script):
+    payloads = {'visual.onnx': b'v' * 30, 'textual.onnx': b't' * 10}
+    assets = assets_for(payloads)
+    neighbour = someone_elses_partial_folder(tmp_path)
+    target = tmp_path / 'test'
+    target.mkdir()
+    check_script.download_model(target, Event(), lambda fraction: None,
+                                prepare=partial(prepare_model, assets=assets, adapter=FakeAdapter(payloads)))
+    assert model_ready(target, assets) and neighbour.read_text(encoding='utf-8') == '남의 파일'
+    assert sorted(path.name for path in tmp_path.iterdir()) == ['test', 'test.partial']
+
+
+def test_check_script_moves_the_model_into_an_empty_folder_that_was_already_there_and_the_ready_mark_last(
+        tmp_path, monkeypatch, check_script):
+    payloads = {'visual.onnx': b'v' * 30, 'textual.onnx': b't' * 10}
+    assets = assets_for(payloads)
+    target = tmp_path / 'test'
+    target.mkdir()
+    folder = target.stat().st_ino
+    arrived, rename = [], Path.rename
+
+    def recorded(self, destination):
+        if Path(destination).parent == target:
+            arrived.append(Path(destination).name)
+        return rename(self, destination)
+
+    monkeypatch.setattr(Path, 'rename', recorded)
+    check_script.download_model(target, Event(), lambda fraction: None,
+                                prepare=partial(prepare_model, assets=assets, adapter=FakeAdapter(payloads)))
+    assert model_ready(target, assets) and target.stat().st_ino == folder
+    assert sorted(arrived[:-1]) == ['textual.onnx', 'visual.onnx'] and arrived[-1] == 'ready.json'
+    assert [path.name for path in tmp_path.iterdir()] == ['test']
+
+
+def test_check_script_that_cannot_finish_moving_takes_back_only_the_files_it_moved(tmp_path, check_script):
+    payloads = {'visual.onnx': b'v' * 30, 'textual.onnx': b't' * 10}
+    assets = assets_for(payloads)
+    target = tmp_path / 'test'
+    target.mkdir()
+    folder = target.stat().st_ino
+
+    def prepare_while_someone_else_writes_into_the_folder(directory, cancellation, progress):
+        prepare_model(directory, cancellation, progress, assets=assets, adapter=FakeAdapter(payloads))
+        (target / 'visual.onnx').write_text('남의 파일', encoding='utf-8')
+
+    with pytest.raises(PreparationError) as raised:
+        check_script.download_model(target, Event(), lambda fraction: None,
+                                    prepare=prepare_while_someone_else_writes_into_the_folder)
+    assert raised.value.kind == 'storage' and target.stat().st_ino == folder
+    assert [path.name for path in target.iterdir()] == ['visual.onnx']
+    assert (target / 'visual.onnx').read_text(encoding='utf-8') == '남의 파일'
+    assert [path.name for path in tmp_path.iterdir()] == ['test']
+
+
+def test_check_script_that_cannot_take_back_one_moved_file_takes_back_the_rest_and_names_the_one_left(
+        tmp_path, monkeypatch, caplog, check_script):
+    payloads = {'visual.onnx': b'v' * 30, 'textual.onnx': b't' * 10, 'tokenizer.json': b'k' * 5}
+    assets = assets_for(payloads)
+    target = tmp_path / 'test'
+    target.mkdir()
+    unlink = Path.unlink
+
+    def held_open_by_someone_else(self, missing_ok=False):
+        if self == target / 'tokenizer.json':
+            raise PermissionError(13, '다른 프로세스가 쓰고 있습니다', str(self))
+        return unlink(self, missing_ok=missing_ok)
+
+    def prepare_while_someone_else_writes_into_the_folder(directory, cancellation, progress):
+        prepare_model(directory, cancellation, progress, assets=assets, adapter=FakeAdapter(payloads))
+        (target / 'visual.onnx').write_text('남의 파일', encoding='utf-8')
+
+    with monkeypatch.context() as held, pytest.raises(PreparationError) as raised:
+        held.setattr(Path, 'unlink', held_open_by_someone_else)
+        check_script.download_model(target, Event(), lambda fraction: None,
+                                    prepare=prepare_while_someone_else_writes_into_the_folder)
+    assert sorted(path.name for path in target.iterdir()) == ['tokenizer.json', 'visual.onnx'], \
+        '거두지 못한 파일 하나 때문에 거둘 수 있던 파일까지 남았다'
+    assert (target / 'visual.onnx').read_text(encoding='utf-8') == '남의 파일'
+    assert raised.value.kind == 'storage' and isinstance(raised.value.__cause__, FileExistsError)
+    assert str(target / 'tokenizer.json') in caplog.text and 'textual.onnx' not in caplog.text
+    assert [path.name for path in tmp_path.iterdir()] == ['test']
+
+
+def test_check_script_fails_a_query_whose_search_result_is_empty_or_starts_outside_the_expected_span(check_script):
+    query = check_script.Query('en', 'a solid red screen', 'colors.mp4', 0.0, 18.0)
+
+    def match(title, seconds):
+        return SceneMatch(1, seconds, 0.2, title)
+
+    assert check_script.search_problem(query, ())
+    assert check_script.search_problem(query, (match('colors.mp4', 20.0), match('colors.mp4', 4.0)))
+    assert check_script.search_problem(query, (match('pattern.mp4', 4.0),))
+    assert check_script.search_problem(query, (match('colors.mp4', 4.0), match('pattern.mp4', 30.0))) is None
+
+
+def test_intact_model_that_cannot_be_loaded_is_not_downloaded_again(tmp_path):
+    payloads = {'visual.onnx': b'never a model, but the published bytes'}
+    adapter = CountingAdapter(payloads)
+    index = real_model_index(tmp_path, FakeMedia({'a.mp4': [1]}), payloads, adapter)
+    index.request([1])
+    assert finished(index)
+    assert index.model_ready and adapter.downloads == ['visual.onnx']
+    assert index.store().progress('v1:a') == (0.0, False)
+    index.shutdown()
+
+
+def test_worker_that_fails_outside_a_video_does_not_block_later_requests(tmp_path):
+    attempts = []
+    ready = {'value': False}
+
+    def prepare(directory, cancellation, progress):
+        attempts.append(True)
+        if len(attempts) == 1:
+            raise OSError('boom')
+        ready['value'] = True
+
+    media = FakeMedia({'a.mp4': [1, 1]})
+    index = make_index(tmp_path, media, sources={1: ('a.mp4', 4.0)}, prepare=prepare,
+                       ready=lambda directory: ready['value'])
+    index.request([1])
+    assert finished(index)
+    status = index.status()
+    assert status.phase == 'error' and 'boom' in status.message and status.queued == 0
+    index.request([1])
+    assert finished(index) and index.store().progress('v1:1:a.mp4') == (4.0, True)
+    index.shutdown()
+
+
+def test_ready_check_that_fails_does_not_leave_the_worker_stuck(tmp_path):
+    calls = []
+
+    def ready(directory):
+        calls.append(True)
+        if len(calls) == 1:
+            raise PermissionError('denied')
+        return True
+
+    media = FakeMedia({'a.mp4': [1, 1]})
+    index = make_index(tmp_path, media, sources={1: ('a.mp4', 4.0)}, ready=ready)
+    index.request([1])
+    assert finished(index) and index.status().phase == 'error'
+    index.request([1])
+    assert finished(index) and index.store().progress('v1:1:a.mp4') == (4.0, True)
+    index.shutdown()
+
+
+def test_ready_json_lists_the_pinned_files(tmp_path):
+    payloads = {'visual.onnx': b'v' * 30}
+    assets = assets_for(payloads)
+    prepare_model(tmp_path / 'model', Event(), lambda fraction: None, assets=assets, adapter=FakeAdapter(payloads))
+    ready = json.loads((tmp_path / 'model' / 'ready.json').read_text(encoding='utf-8'))
+    assert ready == {'assets': [{'name': 'visual.onnx', 'sha256': assets[0].sha256, 'size': 30}]}
+
+
+def blocked_download(kind):
+    entered, release, calls, ready = Event(), Event(), [], {'value': False}
+
+    def prepare(directory, cancellation, progress):
+        calls.append(True)
+        if len(calls) == 1:
+            entered.set()
+            assert release.wait(5)
+            raise PreparationError(kind, 'late')
+        ready['value'] = True
+
+    return prepare, (lambda directory: ready['value']), entered, release, calls
+
+
+@pytest.mark.parametrize('kind', ['cancelled', 'network', 'hash_mismatch'])
+def test_request_made_right_after_stopping_the_download_is_kept(tmp_path, kind):
+    prepare, ready, entered, release, calls = blocked_download(kind)
+    media = FakeMedia({'a.mp4': [1, 1], 'b.mp4': [2, 2]})
+    index = make_index(tmp_path, media, sources={1: ('a.mp4', 4.0), 2: ('b.mp4', 4.0)}, prepare=prepare, ready=ready)
+    index.request([1, 2])
+    assert entered.wait(5)
+    index.stop()
+    index.request([2])
+    assert index.status().queued == 1 and index.status().running
+    release.set()
+    assert finished(index)
+    status = index.status()
+    assert (status.phase, status.message, len(calls)) == ('idle', '', 2)
+    assert index.store().progress('v1:2:b.mp4') == (4.0, True)
+    assert index.store().progress('v1:1:a.mp4') == (0.0, False)
+    index.shutdown()
+
+
+def test_stopped_download_without_a_new_request_ends_idle(tmp_path):
+    prepare, ready, entered, release, calls = blocked_download('cancelled')
+    media = FakeMedia({'a.mp4': [1, 1]})
+    index = make_index(tmp_path, media, sources={1: ('a.mp4', 4.0)}, prepare=prepare, ready=ready)
+    index.request([1])
+    assert entered.wait(5)
+    index.stop()
+    release.set()
+    assert finished(index)
+    assert index.status().phase == 'idle' and len(calls) == 1 and media.seen == []
+    index.shutdown()
+
+
+def test_failed_download_clears_only_the_requests_that_were_waiting_for_it(tmp_path):
+    prepare, ready, entered, release, calls = blocked_download('network')
+    media = FakeMedia({'a.mp4': [1, 1], 'b.mp4': [2, 2]})
+    index = make_index(tmp_path, media, sources={1: ('a.mp4', 4.0), 2: ('b.mp4', 4.0)}, prepare=prepare, ready=ready)
+    index.request([1, 2])
+    assert entered.wait(5)
+    release.set()
+    assert finished(index)
+    status = index.status()
+    assert status.phase == 'error' and '인터넷 연결' in status.message and status.queued == 0 and media.seen == []
+    index.request([2])
+    assert finished(index) and index.status().phase == 'idle'
+    assert index.store().progress('v1:2:b.mp4') == (4.0, True)
+    index.shutdown()
+
+
+class HalfDownload(FakeAdapter):
+    def __init__(self, payloads, error):
+        super().__init__(payloads)
+        self.error = error
+
+    def download(self, asset, target, cancellation, progress):
+        if asset.name == 'textual.onnx':
+            target.write_bytes(self.payloads[asset.name][:3])
+            raise self.error
+        super().download(asset, target, cancellation, progress)
+
+
+@pytest.mark.parametrize('error', [PreparationError('cancelled'), PreparationError('network', 'cut'),
+                                   PreparationError('disk_full', 'full'), OSError('disk gone')])
+def test_prepare_model_leaves_no_partial_files_after_a_failure_or_a_stop(tmp_path, error):
+    payloads = {'visual.onnx': b'v' * 30, 'textual.onnx': b't' * 10}
+    target = tmp_path / 'runtime' / 'scene-model'
+    with pytest.raises(PreparationError) as raised:
+        prepare_model(target, Event(), lambda fraction: None, assets=assets_for(payloads),
+                      adapter=HalfDownload(payloads, error))
+    assert raised.value.kind == (error.kind if isinstance(error, PreparationError) else 'storage')
+    assert list((tmp_path / 'runtime').iterdir()) == []
+
+
+def test_prepare_model_leaves_no_partial_files_when_the_hash_does_not_match(tmp_path):
+    payloads = {'visual.onnx': b'v' * 30, 'textual.onnx': b't' * 10}
+    target = tmp_path / 'runtime' / 'scene-model'
+    with pytest.raises(PreparationError):
+        prepare_model(target, Event(), lambda fraction: None, assets=assets_for(payloads),
+                      adapter=FakeAdapter(payloads, corrupt='textual.onnx'))
+    assert list((tmp_path / 'runtime').iterdir()) == []
+
+
+def test_prepare_model_replaces_leftovers_of_an_interrupted_download(tmp_path):
+    payloads = {'visual.onnx': b'v' * 30}
+    assets = assets_for(payloads)
+    target = tmp_path / 'runtime' / 'scene-model'
+    stage = target.with_name('scene-model.partial')
+    stage.mkdir(parents=True)
+    (stage / 'visual.onnx.part').write_bytes(b'old half')
+    prepare_model(target, Event(), lambda fraction: None, assets=assets, adapter=FakeAdapter(payloads))
+    assert model_ready(target, assets) and [path.name for path in (tmp_path / 'runtime').iterdir()] == ['scene-model']

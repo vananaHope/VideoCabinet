@@ -285,10 +285,10 @@ export interface VideoFoldersData {
   folders: Array<LibraryFolder>
 }
 
-export type Action = "play" | "tags" | "subtitles" | "review" | "series" | "rename" | "reconnect" | "exclude"
+export type Action = "play" | "tags" | "subtitles" | "review" | "scenes" | "series" | "rename" | "reconnect" | "exclude"
 export type LibraryFolderAction = "open" | "copy" | "rescan"
 export type LibraryFolderResumeKind = "resume" | "next"
-export const actions = [["play", "재생"], ["tags", "태그 편집"], ["subtitles", "자막 만들기 / 원어 지정"], ["review", "자막 검수 / SRT 내보내기"], ["series", "시리즈 편집"], ["rename", "제목 변경"], ["reconnect", "파일 다시 연결"], ["exclude", "제외"]] as const
+export const actions = [["play", "재생"], ["tags", "태그 편집"], ["subtitles", "자막 만들기 / 원어 지정"], ["review", "자막 검수 / SRT 내보내기"], ["scenes", "장면 색인 만들기"], ["series", "시리즈 편집"], ["rename", "제목 변경"], ["reconnect", "파일 다시 연결"], ["exclude", "제외"]] as const
 export const libraryFolderActions = [["open", "Windows 탐색기에서 열기"], ["copy", "위치 복사"], ["rescan", "이 폴더 다시 검사"]] as const
 export const scanLockedActions: readonly Action[] = ["rename", "reconnect", "exclude"]
 export const libraryChoices = {"viewing": [["", "모든 시청 상태"], ["unwatched", "안 봄"], ["abandoned", "보다 만"], ["finished", "다 봄"], ["favorite", "즐겨 보는 영상"]], "original": [["", "원어 자막 전체"], ["yes", "원어 자막 있음"], ["no", "원어 자막 없음"]], "translated": [["", "번역·다듬은 자막 전체"], ["yes", "번역·다듬은 자막 있음"], ["no", "번역·다듬은 자막 없음"]], "added_preset": [["", "추가일 전체"], ["today", "오늘"], ["7", "최근 7일"], ["30", "최근 30일"], ["custom", "직접 지정"]], "modified_preset": [["", "수정한 날짜 전체"], ["today", "오늘"], ["7", "최근 7일"], ["30", "최근 30일"], ["custom", "직접 지정"]], "viewed_preset": [["", "마지막 시청 전체"], ["today", "오늘"], ["7", "최근 7일"], ["30", "최근 30일"], ["custom", "직접 지정"]], "sort": [["title", "제목"], ["added", "추가일"], ["modified", "수정한 날짜"], ["viewed", "마지막 시청"], ["duration", "길이"], ["count", "시청 횟수"]], "card_size": [["small", "작게"], ["medium", "보통"], ["large", "크게"]]} as const
@@ -552,7 +552,10 @@ export interface SearchTextData {
 }
 
 export interface SearchResultData {
+  key: string
   videoId: number
+  group: string
+  score: number | null
   title: Array<SearchTextData>
   source: string
   language: string | null
@@ -562,23 +565,36 @@ export interface SearchResultData {
   missing: boolean
 }
 
+export interface SceneStatusData {
+  line: string
+  failure: string
+  running: boolean
+  indexed: number
+  preparing: boolean
+  truncated: boolean
+  limit: number
+}
+
 export interface SearchData {
   generation: number
   query: string
   results: Array<SearchResultData>
+  resultsToken: number
   selectedIndex: number
   state: string
   truncated: boolean
   error: string
   limit: number
+  scenes: SceneStatusData
 }
 
 export interface SearchBridge {
   ready: (reply: Reply) => void
   snapshot: (reply: Reply) => void
   find: (query: string, reply: Reply) => void
-  select: (index: number, reply: Reply) => void
-  play: (index: number, reply: Reply) => void
+  select: (index: number, token: number, key: string, reply: Reply) => void
+  play: (index: number, token: number, key: string, reply: Reply) => void
+  stopScenes: (reply: Reply) => void
   changed: Signal<string>
   focusRequested: Signal<string>
   error: Signal<string>
@@ -590,6 +606,7 @@ export function publicSearchBridge(raw: SearchBridge): SearchBridge {
     find: raw.find.bind(raw),
     select: raw.select.bind(raw),
     play: raw.play.bind(raw),
+    stopScenes: raw.stopScenes.bind(raw),
     changed: Object.freeze({ connect: raw.changed.connect.bind(raw.changed), disconnect: raw.changed.disconnect.bind(raw.changed) }),
     focusRequested: Object.freeze({ connect: raw.focusRequested.connect.bind(raw.focusRequested), disconnect: raw.focusRequested.disconnect.bind(raw.focusRequested) }),
     error: Object.freeze({ connect: raw.error.connect.bind(raw.error), disconnect: raw.error.disconnect.bind(raw.error) }),

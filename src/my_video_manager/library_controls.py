@@ -25,6 +25,11 @@ class LibraryControls(QObject):
             self.window.web_host.dialogs.run('video-exclude', video_id=video_id)
             self.window.refresh()
 
+    def index_scenes(self):
+        video_id = self.window.library_page.selected_video_id()
+        if video_id is not None:
+            self.window.web_host.dialogs.run('scene-index', video_id=video_id)
+
     def reconnect(self):
         video_id = self.window.library_page.selected_video_id()
         if video_id is not None:

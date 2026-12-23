@@ -94,6 +94,25 @@ def test_library_exclude_entry_uses_web_confirmation_and_preserves_file(window_f
     assert video.locations[0].path.exists()
 
 
+@pytest.mark.parametrize('accept', [False, True])
+def test_library_scene_index_entry_confirms_download_then_starts(window_factory, core, monkeypatch, accept):
+    window = window_factory()
+    video = core.videos()[0]
+    requested = []
+    monkeypatch.setattr(core, 'request_scene_index', lambda video_ids: requested.append(tuple(video_ids)))
+    window.library_page.bridge.select(video.id)
+    dialogs = window.web_host.dialogs
+    def check():
+        data = state(dialogs)
+        assert data['kind'] == 'scene-index' and not data['confirm_destructive']
+        # 모델을 아직 받지 않았으면 처음 한 번 내려받는다는 것과 크기를 먼저 알린다.
+        assert video.title in data['confirmation'] and '1.5 GB' in data['confirmation']
+        act(dialogs, 'confirm' if accept else 'cancel-confirm')
+    within(window.library_page.library_controls.index_scenes, dialogs, check)
+    assert requested == ([(video.id,)] if accept else [])
+    assert not dialogs.active
+
+
 def test_library_series_entry_selects_current_series(window_factory, core):
     window = window_factory()
     video = core.videos()[0]

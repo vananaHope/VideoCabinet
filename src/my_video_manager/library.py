@@ -1,5 +1,6 @@
 """내용 지문으로 영상을 식별하고 위치와 제외 상태를 보존한다."""
 
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from enum import Enum
@@ -145,6 +146,13 @@ def _signature(path: Path) -> tuple[int, int]:
     if not stat.S_ISREG(info.st_mode):
         raise FileNotFoundError(f"파일이 아닙니다: {path}")
     return info.st_size, info.st_mtime_ns
+
+
+def _identity(path: Path) -> tuple[int, int, int, int]:
+    info = path.stat()
+    if not stat.S_ISREG(info.st_mode):
+        raise FileNotFoundError(f"파일이 아닙니다: {path}")
+    return info.st_size, info.st_mtime_ns, info.st_dev, info.st_ino
 
 
 LIBRARY_DB_VERSION = 18
@@ -406,6 +414,11 @@ class Library:
             if not db.execute("UPDATE videos SET excluded=? WHERE id=?", (excluded, video_id)).rowcount:
                 raise ValueError("영상을 찾을 수 없습니다.")
 
+    def fingerprints(self) -> set[str]:
+        """등록한 모든 영상의 지문(파일 없음·제외 포함). 한 번의 조회로 읽어, 읽는 사이 제외를 되돌린 영상도 빠지지 않는다."""
+        with self._connect() as db:
+            return {row[0] for row in db.execute("SELECT fingerprint FROM videos")}
+
     def videos(self, *, excluded: bool = False) -> tuple[Video, ...]:
         """제목 순 영상 목록. 지난 조회와 값이 같은 영상은 같은 Video 객체를 돌려준다."""
         with self._connect() as db:
@@ -573,6 +586,49 @@ class Library:
                 return location
             self._forget_location(location.path)
         raise ValueError("파일 없음: 영상의 위치가 없습니다. 다시 검사하거나 파일을 다시 연결해 주세요.")
+
+    def verified_location(self, video_id: int) -> tuple[Path, Callable[[], None]]:
+        """내용이 지금도 이 영상의 지문과 같은 위치를 찾아 (경로, 다시 확인하는 함수)를 돌려준다.
+
+        영상이 없거나 제외됐거나, 파일이 없거나 내용이 바뀌었으면 ValueError를 낸다. 다시 확인하는 함수는 그 뒤로
+        영상이 제외됐거나 파일이 바뀌었으면 ValueError를 낸다. 크기·수정 시각·파일 식별자를 보고 내용 지문도 다시 읽어,
+        제자리에서 크기·수정 시각을 그대로 두고 내용만 바꾼 것도 잡는다.
+        둘 다 DB를 먼저 읽고 파일을 나중에 본다. 네트워크 드라이브에서 파일 확인이 오래 막혔다 돌아와도 그 뒤에 DB를 쓰지 않는다.
+        """
+        changed = "파일 내용이 바뀌었습니다. 라이브러리를 다시 검사한 뒤 색인하세요."
+        with self._connect() as db:
+            video = db.execute("SELECT fingerprint, excluded FROM videos WHERE id=?", (video_id,)).fetchone()
+            paths = [Path(row[0]) for row in db.execute(
+                "SELECT path FROM locations WHERE video_id=? ORDER BY path", (video_id,))]
+        if video is None:
+            raise ValueError("영상을 찾을 수 없습니다.")
+        if video[1]:
+            raise ValueError("제외된 영상입니다. 제외 목록에서 되돌려 주세요.")
+
+        def check_unchanged(path, identity):
+            with self._connect() as db:
+                current = db.execute("SELECT excluded FROM videos WHERE id=?", (video_id,)).fetchone()
+            if current is None or current[0]:
+                raise ValueError("색인하는 동안 제외된 영상입니다. 제외 목록에서 되돌린 뒤 다시 색인하세요.")
+            try:
+                same = _identity(path) == identity and _fingerprint(path) == video[0] and _identity(path) == identity
+            except OSError:
+                same = False
+            if not same:
+                raise ValueError("색인하는 동안 " + changed)
+
+        other_content = False
+        for path in paths:
+            try:
+                identity = _identity(path)
+                same = _fingerprint(path) == video[0] and _identity(path) == identity
+            except OSError:
+                continue
+            if same:
+                return path, lambda: check_unchanged(path, identity)
+            other_content = True
+        raise ValueError(changed if other_content else
+                         "파일 없음: 영상의 위치가 없습니다. 다시 검사하거나 파일을 다시 연결해 주세요.")
 
     def _scan_roots(self, folders):
         watched = [folder.path for folder in self.watched_folders()]

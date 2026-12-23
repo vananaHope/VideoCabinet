@@ -26,7 +26,7 @@ from .reel import HighlightReel, ReelEntry, ReelPlayback, ReelSettings
 from .segments import Segment, SegmentKind, SegmentSkip, Segments, SegmentState, SeriesSegmentImpact
 from .revisit import Revisits
 from .series import Series, SeriesStore, adjacent_video
-from .search import Search, SearchResponse
+from .search import SceneSearch, Search, SearchResponse, SearchResult
 from .tags import Tag, TagUsage, Tags
 from .viewing import (Viewing, ViewingRecord, ViewingRecorder, ViewingSettings, ViewingSnapshot, ViewingStatus,
                       ViewingStore, viewing_status)
@@ -50,6 +50,7 @@ from .external_subtitles import ExternalSubtitleFile, ExternalSubtitleFileSummar
 from .resolution import ResolutionBackfill, ResolutionResult
 from .library_views import build_index, default_options, normalize_options, upgrade_options
 from .thumbnails import ThumbnailBackfill
+from .scene_index import SceneEncoder, SceneIndex, SceneIndexStatus, SceneSource, SceneSourceError, SceneVideo
 from .seek_preview import PreviewFrame, SeekPreviews
 from .subtitle_delay import STEP as SUBTITLE_DELAY_STEP, SubtitleDelays
 from .random_continuous_play import RandomContinuousPlay, RandomPlayScope, ScopeLabel
@@ -195,6 +196,7 @@ class AppCore:
         update_installation=None,
         random_choice: Callable[[tuple[int, ...]], int] | None = None,
         ocr_engine: OcrEngine | None = None,
+        scene_encoder: SceneEncoder | None = None,
     ):
         self.database = (Path(database) if database is not None else default_data_directory() / "library.sqlite3").resolve()
         self.database.parent.mkdir(parents=True, exist_ok=True)
@@ -288,6 +290,11 @@ class AppCore:
             # 진행 막대 미리보기: 재생이 시작되면(영상 전환·모아보기·무작위 이어 재생 모두) 그 영상의 장면을 뒤에서 만든다.
             self._seek_previews = SeekPreviews(media, self._seek_preview_source, self.database.parent / 'previews')
             self.playback.subscribe(self._seek_previews)
+            # 장면 검색: 고른 영상만 뒤에서 색인하고, 재생하는 동안은 쉰다.
+            injected = dict(encoder=scene_encoder, ready=lambda directory: True) if scene_encoder is not None else {}
+            self._scenes = SceneIndex(self.database.parent, media, self._scene_source,
+                                      lambda: self.playback.session is not None,
+                                      known=self._scene_fingerprints, library=self._scene_library, **injected)
         except BaseException:
             self._connections.close()
             raise
@@ -295,6 +302,85 @@ class AppCore:
     def _seek_preview_source(self, video_id: int) -> tuple[Path, str, float]:
         video = self.video(video_id)
         return self.playback_location(video_id).path, video.fingerprint, video.duration
+
+    def _scene_source(self, video_id: int) -> SceneSource:
+        video = self.video(video_id)
+        try:
+            path, check = self._library.verified_location(video_id)
+        except ValueError as error:
+            raise SceneSourceError(str(error), title=video.title) from error
+        return SceneSource(path, video.fingerprint, video.duration, video.title, check)
+
+    def _scene_library(self) -> list[SceneVideo]:
+        return [SceneVideo(video.id, video.fingerprint, video.title, video.missing) for video in self.videos()]
+
+    def _scene_fingerprints(self) -> set[str]:
+        return self._library.fingerprints()
+
+    def prune_scene_index(self) -> int:
+        """라이브러리에 없는 영상의 장면을 지운다. 파일 없음·제외 상태의 영상은 되돌릴 수 있으므로 지우지 않는다.
+
+        색인 작업이 끝날 때마다 저절로 한다. 지운 영상 수를 돌려준다.
+        """
+        return self._scenes.prune()
+
+    @property
+    def scene_model_ready(self) -> bool:
+        """장면 검색 모델을 내려받아 두었는지. 아니면 첫 색인 때 먼저 내려받는다."""
+        return self._scenes.model_ready
+
+    def request_scene_index(self, video_ids: Iterable[int]) -> None:
+        """고른 영상의 장면 색인을 뒤에서 시작한다. 이미 끝난 영상은 건너뛰고, 멈췄던 영상은 이어서 한다."""
+        self._scenes.request(video_ids)
+
+    def stop_scene_index(self) -> None:
+        self._scenes.stop()
+
+    def scene_index_status(self) -> SceneIndexStatus:
+        return self._scenes.status()
+
+    @property
+    def scene_index_version(self) -> int:
+        """새 장면이 저장될 때마다 바뀐다. 검색 화면이 장면 결과를 다시 찾을지 정한다."""
+        return self._scenes.version
+
+    def scene_indexed_video_count(self) -> int:
+        indexed = self._scenes.indexed()
+        return sum(video.fingerprint in indexed for video in self.videos())
+
+    @property
+    def scene_search_ready(self) -> bool:
+        return self._scenes.query_ready
+
+    def prepare_scene_search(self) -> None:
+        """검색어 모델(약 1.1GB)을 연다. 오래 걸리므로 화면 스레드가 아닌 곳에서 부른다."""
+        self._scenes.prepare_query()
+
+    def request_scene_search(self, query: str, *, refresh: bool = False) -> None:
+        """검색어와 닮은 장면과 장면 검색 상태를 뒤에서 새로 만들게 하고 바로 돌아온다. 화면은 이것만 쓴다.
+
+        가장 새 검색어만 찾는다. 같은 검색어의 결과가 지금 색인과 모델 준비 상태 그대로면 아무것도 하지 않으므로 주기적으로
+        불러도 된다. refresh면 이 호출 뒤에 라이브러리(제목, 파일 없음, 제외)를 읽어 다시 찾는다.
+        결과는 scene_search_state()로 읽는다.
+        """
+        self._scenes.search(query, refresh=refresh)
+
+    def scene_search_state(self) -> SceneSearch:
+        """마지막으로 끝난 장면 찾기의 결과와 상태. DB·디스크를 건드리지 않는다. start는 장면 시각이다."""
+        state = self._scenes.search_state()
+        results = tuple(SearchResult(match.video_id, match.title, 'scene', '', start=match.seconds,
+                                     missing=match.missing, score=match.score) for match in state.matches)
+        return SceneSearch(state.query, results, state.truncated, state.searching, state.opening, state.error,
+                           state.indexed, state.model_ready)
+
+    def scene_search(self, query: str) -> tuple[SearchResult, ...]:
+        """검색어와 닮은 장면을 부른 스레드에서 찾는다(화면 밖 용도). 검색어 모델이 아직 열리지 않았으면 빈 결과다."""
+        if not self._scenes.query_ready:
+            return ()
+        videos = {video.id: video for video in self.videos()}
+        matches = self._scenes.find(query, ((video.id, video.fingerprint) for video in videos.values()))
+        return tuple(SearchResult(match.video_id, videos[match.video_id].title, 'scene', '', start=match.seconds,
+                                  missing=videos[match.video_id].missing, score=match.score) for match in matches)
 
     def seek_preview(self, video_id: int, seconds: float) -> PreviewFrame | None:
         """진행 막대 미리보기: 이 영상의 이 시각에 가장 가까운 준비된 장면. 아직 없거나 만들 수 없으면 None."""
@@ -1213,6 +1299,7 @@ class AppCore:
     def close(self) -> None:
         """열어 둔 DB 연결을 모두 닫는다. 백업 복원처럼 DB 파일을 바꿔야 할 때 먼저 부른다."""
         self._seek_previews.shutdown()
+        self._scenes.shutdown()
         self._connections.close()
 
     def set_key_bindings(self, bindings: Mapping[str, Command]) -> None:

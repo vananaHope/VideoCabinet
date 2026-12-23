@@ -11,7 +11,7 @@ from test_web_library_page import window_factory
 from test_library_return_ui import Player
 from test_reel import mark
 from my_video_manager.core import Command, CommandType
-from my_video_manager.search import SearchResponse, SearchResult
+from my_video_manager.search import SceneSearch, SearchResponse, SearchResult
 from my_video_manager.web_search_data import matched_parts
 from my_video_manager.search_matching import match_spans
 from qt_wait import wait_for
@@ -34,6 +34,17 @@ def state(value):
 
 def snapshot(page):
     return state(page.bridge.snapshot())
+
+
+def scenes_answered(page):
+    wait_for(lambda: not snapshot(page)['scenes']['preparing'])
+    return snapshot(page)
+
+
+def choose(page, action, index):
+    data = snapshot(page)
+    key = data['results'][index]['key'] if 0 <= index < len(data['results']) else ''
+    return json.loads(getattr(page.bridge, action)(index, data['resultsToken'], key))
 
 
 def test_reel_play_uses_web_filter_without_populating_hidden_qt_list(window_factory, core):
@@ -204,11 +215,11 @@ def test_search_scene_return_keeps_query_results_selection_and_playlist(window_f
     window.show_search()
     page = window.web_host.controllers['search']
     page.bridge.find('Python')
-    data = snapshot(page)
+    data = scenes_answered(page)
     index = next(i for i, r in enumerate(data['results']) if r['start'] == 12.125)
-    page.bridge.select(index)
+    choose(page, 'select', index)
     expected = snapshot(page)
-    assert json.loads(page.bridge.play(index)) == {'ok': True}
+    assert choose(page, 'play', index) == {'ok': True}
     QApplication.processEvents()
     assert core.playback.position == 12.125
     assert window.playback_list == tuple(dict.fromkeys(r['videoId'] for r in data['results']))
@@ -234,11 +245,11 @@ def test_external_search_scene_language_and_return(window_factory, core, suffix,
     window.show_search()
     page = window.web_host.controllers['search']
     page.bridge.find('외부장면')
-    expected = snapshot(page)
+    expected = scenes_answered(page)
     result, = expected['results']
     assert (result['source'], result['language'], result['languageLabel']) == ('외부 자막', language, label)
     assert [p['text'] for p in result['text'] if p['matched']] == ['외부 장면']
-    assert json.loads(page.bridge.play(0)) == {'ok': True}
+    assert choose(page, 'play', 0) == {'ok': True}
     QApplication.processEvents()
     assert core.playback.position == 12.125
     window.back_to_list()
@@ -276,9 +287,9 @@ def test_search_preparing_empty_no_results_limit_and_missing(window_factory, cor
     data = snapshot(page)
     assert len(data['results']) == 500 and data['truncated']
     assert data['limit'] == 500
-    assert 'error' in json.loads(page.bridge.play(0))
+    assert 'error' in choose(page, 'play', 0)
     assert core.playback.session is None
-    assert 'error' in json.loads(page.bridge.select(500))
+    assert 'error' in choose(page, 'select', 500)
 
 
 @pytest.mark.parametrize('text,query,match', [
@@ -350,3 +361,110 @@ def test_dismissed_reel_completion_reappears_after_next_web_play(window_factory,
     page.refresh_guidance = lambda: original() if page.status else None
     complete_from_web()
     wait_for(lambda: js(success) == 1)
+
+
+def answer_scene_searches_at_once(core, monkeypatch, scenes):
+    indexed, found = {'value': 1}, {'value': SceneSearch()}
+
+    def request(query, *, refresh=False):
+        found['value'] = SceneSearch(query, tuple(scenes) if query.strip() and indexed['value'] else (),
+                                     indexed=indexed['value'], model_ready=True)
+
+    monkeypatch.setattr(core, 'request_scene_search', request)
+    monkeypatch.setattr(core, 'scene_search_state', lambda: found['value'])
+    return indexed
+
+
+def scene_starts_and_indexed_count(page):
+    data = snapshot(page)
+    return [result['start'] for result in data['results'] if result['group'] == 'scene'], data['scenes']['indexed']
+
+
+@pytest.mark.parametrize('next_step', ['find', 'poll'])
+def test_scene_results_appear_right_after_the_first_index_on_a_new_find_or_on_the_poll(
+        window_factory, core, monkeypatch, next_step):
+    core.prepare_search()
+    video = core.videos()[0]
+    indexed = answer_scene_searches_at_once(
+        core, monkeypatch, [SearchResult(video.id, video.title, 'scene', '', 30.0, False, score=0.2)])
+    indexed['value'] = 0
+    window = window_factory()
+    window.show_search()
+    page = window.web_host.controllers['search']
+    page.bridge.find(video.title + ' ')
+    assert scene_starts_and_indexed_count(page) == ([], 0)
+
+    indexed['value'] = 1
+    if next_step == 'find':
+        page.bridge.find(video.title)
+    else:
+        page.poll_scenes()
+    assert scene_starts_and_indexed_count(page) == ([30.0], 1)
+
+
+def test_scene_results_follow_text_results_play_early_and_update_while_indexing(window_factory, core, monkeypatch):
+    from my_video_manager.scene_index import SCENE_RESULT_LIMIT, SceneIndexStatus
+
+    core.prepare_search()
+    video = core.videos()[0]
+    scenes = [SearchResult(video.id, video.title, 'scene', '', 30.0, False, score=0.2)]
+    indexed = answer_scene_searches_at_once(core, monkeypatch, scenes)
+    status = {'value': SceneIndexStatus('indexing', video.title, 0.5, 1)}
+    stopped = []
+    monkeypatch.setattr(core, 'scene_index_status', lambda: status['value'])
+    monkeypatch.setattr(core, 'stop_scene_index', lambda: stopped.append(True))
+    window = window_factory()
+    window.player_factory = Player
+    window.show_search()
+    page = window.web_host.controllers['search']
+    assert page.scene_timer.isActive()
+    page.bridge.find(video.title)
+    data = snapshot(page)
+    groups = [result['group'] for result in data['results']]
+    assert groups[0] == 'text' and groups[-1] == 'scene' and groups.count('scene') == 1
+    assert data['results'][-1]['source'] == '장면' and data['results'][-1]['start'] == 30.0
+    assert data['scenes']['running'] and '50%' in data['scenes']['line'] and '남은 영상 1개' in data['scenes']['line']
+
+    choose(page, 'select', 0)
+    scenes.append(SearchResult(video.id, video.title, 'scene', '', 90.0, False, score=0.1))
+    page.poll_scenes()
+    data = snapshot(page)
+    assert [r['start'] for r in data['results'] if r['group'] == 'scene'] == [30.0, 90.0]
+    assert data['selectedIndex'] == 0 and len(data['results']) == len(groups) + 1
+
+    assert json.loads(page.bridge.stopScenes()) == {'ok': True} and stopped == [True]
+    status['value'] = SceneIndexStatus()
+    page.poll_scenes()
+    assert snapshot(page)['scenes'] == {'line': '장면 색인한 영상 1개', 'failure': '', 'running': False, 'indexed': 1,
+                                        'preparing': False, 'truncated': False, 'limit': SCENE_RESULT_LIMIT}
+
+    changes = []
+    page.bridge.changed.connect(changes.append)
+    for fraction in (0.1, 0.2):
+        status['value'] = SceneIndexStatus('download', fraction=fraction)
+        page.poll_scenes()
+    status['value'] = SceneIndexStatus('error', message='모델을 받지 못했습니다.')
+    page.poll_scenes()
+    page.poll_scenes()
+    lines = [state(change)['scenes']['line'] for change in changes]
+    assert len(lines) == 3 and '10%' in lines[0] and '20%' in lines[1] and '모델을 받지 못했습니다.' in lines[2]
+
+    indexed['value'] = 0
+    page.activated()
+    page.bridge.find(video.title + ' ')
+    data = snapshot(page)
+    assert not [r for r in data['results'] if r['group'] == 'scene'] and data['scenes']['indexed'] == 0
+    indexed['value'] = 1
+    page.poll_scenes()
+    data = snapshot(page)
+    assert [r['start'] for r in data['results'] if r['group'] == 'scene'] == [30.0, 90.0]
+    assert data['scenes']['indexed'] == 1
+
+    # 장면은 2초마다 한 장이라 조금 앞에서 튼다.
+    assert choose(page, 'play', len(data['results']) - 2) == {'ok': True}
+    QApplication.processEvents()
+    assert core.playback.position == 28.0
+    window.back_to_list()
+    wait_for(lambda: not window.web_host.return_pending)
+    window.navigate_web_tab('library')
+    assert not page.scene_timer.isActive()

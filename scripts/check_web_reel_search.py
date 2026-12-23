@@ -11,6 +11,7 @@ import os
 from pathlib import Path
 import subprocess
 import tempfile
+from threading import Event
 import time
 from types import SimpleNamespace
 
@@ -34,6 +35,8 @@ register_thumbnail_scheme()
 from my_video_manager.adapters import executable
 from my_video_manager.core import AppCore, MediaInfo
 from my_video_manager.onscreen_subtitles import RegionImage, RegionRect
+from my_video_manager.scene_index import SCENE_RESULT_LIMIT
+from my_video_manager.search import SEARCH_LIMIT
 from my_video_manager.translation import TranslatedLine
 from my_video_manager.ui import MainWindow
 from my_video_manager.web_tabs import TABS
@@ -97,6 +100,49 @@ class Ocr:
 class Translator:
     def translate(self, lines, language, **kwargs):
         return tuple(TranslatedLine(line.id, '화면 번역 ' + line.text) for line in lines)
+
+
+SCENE_WORDS = {'바닷가': 5}
+
+
+class SceneMedia(Media):
+    def __init__(self):
+        self.kinds, self.broken, self.held = {}, set(), {}
+
+    def scene_frames(self, path, *, start, interval, size, cancellation):
+        if path.name in self.broken:
+            raise RuntimeError('ffmpeg failed: moov atom not found')
+        kinds = self.kinds[path.name]
+        for index in range(round(start / interval), len(kinds)):
+            while path.name in self.held and not self.held[path.name].wait(0.05):
+                if cancellation.is_set():
+                    return
+            if cancellation.is_set():
+                return
+            yield index * interval, bytes([kinds[index]]) * (size * size * 3)
+
+
+class SceneEncoder:
+    def __init__(self):
+        self.opening = None
+
+    def encode_images(self, pixels):
+        import numpy as np
+        vectors = np.zeros((len(pixels), 8), dtype=np.float32)
+        vectors[np.arange(len(pixels)), pixels[:, 0, 0, 0] % 8] = 1
+        return vectors
+
+    def encode_text(self, text):
+        import numpy as np
+        if self.opening is not None:
+            self.opening.wait()
+        vector = np.zeros(8, dtype=np.float32)
+        if text in SCENE_WORDS:
+            vector[SCENE_WORDS[text]] = 1
+        return vector
+
+    def release_images(self):
+        pass
 
 
 def wait_until(predicate, timeout=20):
@@ -215,6 +261,10 @@ def capture_page(core, label, tab, text='', preparing=False, failed=False, compl
         core.advance_reel_if_due()
         window.reel.sync()
         wait_until(lambda: read(window, "document.querySelector('main[aria-label=\"하이라이트 모아보기\"] [role=\"status\"]').textContent.includes('모아보기를 마쳤습니다')"))
+    shoot(window, core, label)
+
+
+def shoot(window, core, label):
     settle(500)
     picture = window.grab().toImage()
     assert picture.width() == 1100 and picture.height() == 720
@@ -268,6 +318,7 @@ def screenshots():
     capture_page(core, 'search-cap', 'search', '장면')
     capture_page(core, 'search-cap-pending', 'search', '장면 4', previous='장면')
     onscreen_screenshots()
+    scene_screenshots()
 
 
 def onscreen_screenshots():
@@ -300,6 +351,102 @@ def onscreen_screenshots():
                 (band, RegionRect(0.05, 0.02, 0.4, 0.12), RegionRect(0.55, 0.02, 0.4, 0.12)))
     assert core.search('caption').truncated
     capture_page(core, 'search-onscreen-cap', 'search', 'caption', sources=sources)
+
+
+SEARCH_TEXT = "document.querySelector('main[aria-label=\"검색\"]').innerText"
+SEARCH_BUSY = "document.getElementById('search-results').getAttribute('aria-busy')"
+SEARCH_OPTIONS = "document.querySelectorAll('#search-results [role=\"option\"]').length"
+SEARCH_LIST_HEIGHT = "document.getElementById('search-results').getBoundingClientRect().height"
+
+
+def scene_window(core, text):
+    window = make_window(core)
+    window.navigate_web_tab('search')
+    query(window, text)
+    return window, window.web_host.controllers['search']
+
+
+def scene_results_shown(window, page, text):
+    wait_until(lambda: page.query == text and page.scene.query == text and not page.scene.searching
+               and read(window, SEARCH_OPTIONS) == len(page.results) and read(window, SEARCH_BUSY) == 'false')
+    return [result.source == 'scene' for result in page.results]
+
+
+def scene_screenshots():
+    media, encoder = SceneMedia(), SceneEncoder()
+    core = AppCore(media=media, clock=lambda: datetime.now(timezone.utc), database=directory / 'scenes.sqlite3',
+                   scene_encoder=encoder)
+
+    def add(name, kinds):
+        path = directory / name
+        path.write_bytes(name.encode())
+        media.kinds[name] = kinds
+        core.add_file(path)
+        return next(video for video in core.videos() if video.locations[0].path.name == name)
+
+    def index(*videos):
+        core.request_scene_index([video.id for video in videos])
+        wait_until(lambda: not core.scene_index_status().running, timeout=60)
+
+    try:
+        waves = add('파도 소리.mp4', [1, 1, 5, 1])
+        index(waves)
+        core.prepare_search()
+
+        encoder.opening = Event()
+        window, page = scene_window(core, '바닷가')
+        wait_until(lambda: read(window, "document.querySelector('main[aria-label=\"검색\"] [data-slot=pending-status]').textContent === '장면 찾는 중…'"))
+        text = read(window, SEARCH_TEXT)
+        assert '검색 결과가 없습니다' not in text and '장면 검색 준비 중…' in text and read(window, SEARCH_BUSY) == 'true'
+        shoot(window, core, 'search-scene-waiting')
+        encoder.opening.set()
+        encoder.opening = None
+
+        window, page = scene_window(core, '산꼭대기')
+        scene_results_shown(window, page, '산꼭대기')
+        text = read(window, SEARCH_TEXT)
+        assert '검색 결과가 없습니다' in text and '장면 색인한 영상 1개' in text
+        shoot(window, core, 'search-scene-none')
+
+        core.rename_video(waves.id, '긴 영상 제목 ' + 'LongTitle' * 20)
+        mark(core, waves, 2, note='바닷가에서 본 장면과 긴 메모 ' + '공백없는아주긴메모' * 30)
+        window, page = scene_window(core, '바닷가')
+        scenes = scene_results_shown(window, page, '바닷가')
+        text = read(window, SEARCH_TEXT)
+        assert scenes.count(True) == 1 and scenes.count(False) >= 1 and '장면 · 색인한 영상에서 검색어와 닮은 장면' in text
+        shoot(window, core, 'search-scene-few')
+
+        broken, slow = add('깨진 영상 ' + 'BrokenTitle' * 12 + '.mp4', [5]), add('색인 중 영상.mp4', [5] * 31)
+        media.broken.add(broken.locations[0].path.name)
+        media.held[slow.locations[0].path.name] = Event()
+        core.request_scene_index([broken.id, slow.id])
+        wait_until(lambda: core.scene_index_status().failures and core.scene_index_status().phase == 'indexing')
+        window, page = scene_window(core, '바닷가')
+        scene_results_shown(window, page, '바닷가')
+        wait_until(lambda: '색인 멈추기' in read(window, SEARCH_TEXT))
+        text = read(window, SEARCH_TEXT)
+        assert '장면을 색인하지 못한 영상 1개' in text and "장면 색인 중: '색인 중 영상'" in text
+        assert read(window, SEARCH_LIST_HEIGHT) >= 128
+        shoot(window, core, 'search-scene-failure')
+        media.held.pop(slow.locations[0].path.name).set()
+        wait_until(lambda: not core.scene_index_status().running, timeout=60)
+
+        index(*(add(f'바다 영상 {name} ' + 'LongTitle' * 10 + '.mp4', [5] * 31) for name in '가나다라마바사아자차카타'))
+        for number in range(SEARCH_LIMIT + 1):
+            mark(core, waves, 10 + number / 100, note=f'바닷가 장면 {number:03d}')
+        window, page = scene_window(core, '바닷가')
+        scenes = scene_results_shown(window, page, '바닷가')
+        assert (scenes.count(False), scenes.count(True)) == (SEARCH_LIMIT, SCENE_RESULT_LIMIT)
+        js(window, "(list => { list.scrollTop = list.scrollHeight })(document.getElementById('search-results'))")
+        text = read(window, SEARCH_TEXT)
+        assert f'글자 결과는 최대 {SEARCH_LIMIT}개까지 표시합니다.' in text and f'장면은 가장 닮은 {SCENE_RESULT_LIMIT}개까지 표시합니다.' in text
+        assert '장면을 색인하지 못한 영상 1개' in text and read(window, SEARCH_LIST_HEIGHT) >= 128
+        shoot(window, core, 'search-scene-cap')
+    finally:
+        for held in (encoder.opening, *media.held.values()):
+            if held is not None:
+                held.set()
+        core.close()
 
 
 def verify():
