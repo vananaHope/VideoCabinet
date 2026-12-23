@@ -669,7 +669,7 @@ class SceneIndex:
         self._wanted: str | None = None
         self._inflight: str | None = None
         self._search_state = SceneSearchState()
-        self._answered_model_ready: bool | None = None
+        self._model_ready_when_answered: bool | None = None
         self._model_ready_announcements = 0
         self._searcher: Thread | None = None
         self._score_lock = Lock()
@@ -1086,9 +1086,10 @@ class SceneIndex:
             state = self._search_state
             queued_and_will_read_the_library_later = self._wanted == query
             running = self._wanted is None and self._inflight == query
+            answered_with_the_model_readiness_known_now = state.model_ready == self._model_ready_when_answered
             idle_with_the_current_answer = (self._wanted is None and self._inflight is None
                                             and state.query == query and state.version == self._version
-                                            and state.model_ready == self._answered_model_ready)
+                                            and answered_with_the_model_readiness_known_now)
             if queued_and_will_read_the_library_later or (not refresh and (running or idle_with_the_current_answer)):
                 return
             self._wanted = query
@@ -1124,7 +1125,7 @@ class SceneIndex:
                 if self._closed:
                     return
                 if state is not None and self._wanted is None:
-                    self._answered_model_ready = state.model_ready
+                    self._model_ready_when_answered = state.model_ready
                     self._search_state = self._keeping_model_ready_announced_since(announcements, state)
                 else:
                     self._search_state = replace(self._search_state, opening=False)
