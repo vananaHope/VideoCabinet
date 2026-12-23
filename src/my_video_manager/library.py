@@ -587,12 +587,12 @@ class Library:
             self._forget_location(location.path)
         raise ValueError("파일 없음: 영상의 위치가 없습니다. 다시 검사하거나 파일을 다시 연결해 주세요.")
 
-    def verified_location(self, video_id: int) -> tuple[Path, Callable[..., None]]:
+    def verified_location(self, video_id: int) -> tuple[Path, Callable[[], None]]:
         """내용이 지금도 이 영상의 지문과 같은 위치를 찾아 (경로, 다시 확인하는 함수)를 돌려준다.
 
         영상이 없거나 제외됐거나, 파일이 없거나 내용이 바뀌었으면 ValueError를 낸다. 다시 확인하는 함수는 그 뒤로
-        영상이 제외됐거나 파일이 바뀌었으면(크기·수정 시각·파일 식별자) ValueError를 낸다. content=True로 부르면
-        내용 지문도 다시 읽어, 제자리에서 크기·수정 시각을 그대로 두고 내용만 바꾼 것도 잡는다.
+        영상이 제외됐거나 파일이 바뀌었으면 ValueError를 낸다. 크기·수정 시각·파일 식별자를 보고 내용 지문도 다시 읽어,
+        제자리에서 크기·수정 시각을 그대로 두고 내용만 바꾼 것도 잡는다.
         둘 다 DB를 먼저 읽고 파일을 나중에 본다. 네트워크 드라이브에서 파일 확인이 오래 막혔다 돌아와도 그 뒤에 DB를 쓰지 않는다.
         """
         changed = "파일 내용이 바뀌었습니다. 라이브러리를 다시 검사한 뒤 색인하세요."
@@ -605,15 +605,13 @@ class Library:
         if video[1]:
             raise ValueError("제외된 영상입니다. 제외 목록에서 되돌려 주세요.")
 
-        def check_unchanged(path, identity, content):
+        def check_unchanged(path, identity):
             with self._connect() as db:
                 current = db.execute("SELECT excluded FROM videos WHERE id=?", (video_id,)).fetchone()
             if current is None or current[0]:
                 raise ValueError("색인하는 동안 제외된 영상입니다. 제외 목록에서 되돌린 뒤 다시 색인하세요.")
             try:
-                same = _identity(path) == identity
-                if same and content:
-                    same = _fingerprint(path) == video[0] and _identity(path) == identity
+                same = _identity(path) == identity and _fingerprint(path) == video[0] and _identity(path) == identity
             except OSError:
                 same = False
             if not same:
@@ -627,7 +625,7 @@ class Library:
             except OSError:
                 continue
             if same:
-                return path, lambda content=False: check_unchanged(path, identity, content)
+                return path, lambda: check_unchanged(path, identity)
             other_content = True
         raise ValueError(changed if other_content else
                          "파일 없음: 영상의 위치가 없습니다. 다시 검사하거나 파일을 다시 연결해 주세요.")

@@ -246,14 +246,14 @@ def test_scenes_read_while_the_file_was_being_replaced_are_dropped(tmp_path):
         core.request_scene_index([video.id])
         assert settled(core)
         core.prepare_scene_search()
-        assert core.scene_search('5') == () and core.scene_search('1') == ()
+        assert core.scene_search('5') == () and [r.start for r in core.scene_search('1')] == [0.0, 20.0]
         assert len(media.seen) == 20 and '바뀌' in core.scene_index_status().failures[0].message
         media.seen.clear()
         media.on_frame = None
         path.write_bytes(b'a.mkv')
         core.request_scene_index([video.id])
         assert settled(core)
-        assert media.seen[0] == ('a.mkv', 0.0) and [r.start for r in core.scene_search('5')] == [32.0]
+        assert media.seen[0] == ('a.mkv', 32.0) and [r.start for r in core.scene_search('5')] == [32.0]
     finally:
         core.close()
 
@@ -288,7 +288,7 @@ def test_file_replaced_by_another_of_the_same_size_and_time_while_being_read_lea
         core.close()
 
 
-def test_content_replaced_in_place_with_the_same_size_and_time_drops_every_scene_this_run_saved(tmp_path):
+def test_content_replaced_in_place_with_the_same_size_and_time_keeps_only_the_scenes_saved_before_it(tmp_path):
     media = SceneMedia()
     core = scene_core(tmp_path, media)
     try:
@@ -299,14 +299,14 @@ def test_content_replaced_in_place_with_the_same_size_and_time_drops_every_scene
         assert settled(core)
         failure, = core.scene_index_status().failures
         assert '바뀌' in failure.message and len(media.seen) == 20
-        assert core.scene_indexed_video_count() == 0
+        core.prepare_scene_search()
+        assert core.scene_search('5') == () and [r.start for r in core.scene_search('1')] == [0.0, 20.0]
         media.seen.clear()
         media.on_frame = None
         path.write_bytes(b'a.mkv')
         core.request_scene_index([video.id])
         assert settled(core)
-        assert media.seen[0] == ('a.mkv', 0.0) and core.scene_index_status().failures == ()
-        core.prepare_scene_search()
+        assert media.seen[0] == ('a.mkv', 32.0) and core.scene_index_status().failures == ()
         assert [r.start for r in core.scene_search('5')] == [32.0]
     finally:
         core.close()
@@ -417,13 +417,13 @@ def test_file_replaced_right_before_the_end_is_not_marked_done(tmp_path):
         media.scene_frames = replaced_at_the_end
         core.request_scene_index([video.id])
         assert settled(core)
-        assert '바뀌' in core.scene_index_status().failures[0].message and core.scene_indexed_video_count() == 0
+        assert '바뀌' in core.scene_index_status().failures[0].message and len(media.seen) == 16
         media.scene_frames = frames
         media.seen.clear()
         path.write_bytes(b'a.mkv')
         core.request_scene_index([video.id])
         assert settled(core)
-        assert core.scene_index_status().failures == () and len(media.seen) == 16
+        assert core.scene_index_status().failures == () and media.seen == []
         assert core.scene_indexed_video_count() == 1
     finally:
         core.close()

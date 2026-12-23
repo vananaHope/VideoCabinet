@@ -309,8 +309,7 @@ class AppCore:
             path, check = self._library.verified_location(video_id)
         except ValueError as error:
             raise SceneSourceError(str(error), title=video.title) from error
-        return SceneSource(path, video.fingerprint, video.duration, video.title, check,
-                           lambda: check(content=True))
+        return SceneSource(path, video.fingerprint, video.duration, video.title, check)
 
     def _scene_library(self) -> list[SceneVideo]:
         return [SceneVideo(video.id, video.fingerprint, video.title, video.missing) for video in self.videos()]
