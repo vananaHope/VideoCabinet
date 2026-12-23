@@ -204,3 +204,114 @@ def test_ready_json_lists_the_pinned_files(tmp_path):
     prepare_model(tmp_path / 'model', Event(), lambda fraction: None, assets=assets, adapter=FakeAdapter(payloads))
     ready = json.loads((tmp_path / 'model' / 'ready.json').read_text(encoding='utf-8'))
     assert ready == {'assets': [{'name': 'visual.onnx', 'sha256': assets[0].sha256, 'size': 30}]}
+
+
+def blocked_download(kind):
+    """첫 내려받기는 멈출 때까지 기다렸다가 kind 오류로 끝나고, 둘째는 바로 끝난다."""
+    entered, release, calls, ready = Event(), Event(), [], {'value': False}
+
+    def prepare(directory, cancellation, progress):
+        calls.append(True)
+        if len(calls) == 1:
+            entered.set()
+            assert release.wait(5)
+            raise PreparationError(kind, 'late')
+        ready['value'] = True
+
+    return prepare, (lambda directory: ready['value']), entered, release, calls
+
+
+@pytest.mark.parametrize('kind', ['cancelled', 'network', 'hash_mismatch'])
+def test_request_made_right_after_stopping_the_download_is_kept(tmp_path, kind):
+    # 취소 처리가 끝나기 전에 다시 요청한다. 취소와 거의 동시에 다른 오류로 끝나도 새 요청은 남는다.
+    prepare, ready, entered, release, calls = blocked_download(kind)
+    media = FakeMedia({'a.mp4': [1, 1], 'b.mp4': [2, 2]})
+    index = make_index(tmp_path, media, sources={1: ('a.mp4', 4.0), 2: ('b.mp4', 4.0)}, prepare=prepare, ready=ready)
+    index.request([1, 2])
+    assert entered.wait(5)
+    index.stop()
+    index.request([2])
+    assert index.status().queued == 1 and index.status().running
+    release.set()
+    assert finished(index)
+    status = index.status()
+    assert (status.phase, status.message, len(calls)) == ('idle', '', 2)
+    assert index.store().progress('v1:2:b.mp4') == (4.0, True)
+    assert index.store().progress('v1:1:a.mp4') == (0.0, False)  # 멈추기 전에 고른 영상은 색인하지 않는다.
+    index.shutdown()
+
+
+def test_stopped_download_without_a_new_request_ends_idle(tmp_path):
+    prepare, ready, entered, release, calls = blocked_download('cancelled')
+    media = FakeMedia({'a.mp4': [1, 1]})
+    index = make_index(tmp_path, media, sources={1: ('a.mp4', 4.0)}, prepare=prepare, ready=ready)
+    index.request([1])
+    assert entered.wait(5)
+    index.stop()
+    release.set()
+    assert finished(index)
+    assert index.status().phase == 'idle' and len(calls) == 1 and media.seen == []
+    index.shutdown()
+
+
+def test_failed_download_clears_only_the_requests_that_were_waiting_for_it(tmp_path):
+    # 멈추지 않은 내려받기가 실패하면 그 내려받기를 기다리던 줄은 비우고 오류를 보인다. 그 뒤의 요청은 다시 받는다.
+    prepare, ready, entered, release, calls = blocked_download('network')
+    media = FakeMedia({'a.mp4': [1, 1], 'b.mp4': [2, 2]})
+    index = make_index(tmp_path, media, sources={1: ('a.mp4', 4.0), 2: ('b.mp4', 4.0)}, prepare=prepare, ready=ready)
+    index.request([1, 2])
+    assert entered.wait(5)
+    release.set()
+    assert finished(index)
+    status = index.status()
+    assert status.phase == 'error' and '인터넷 연결' in status.message and status.queued == 0 and media.seen == []
+    index.request([2])
+    assert finished(index) and index.status().phase == 'idle'
+    assert index.store().progress('v1:2:b.mp4') == (4.0, True)
+    index.shutdown()
+
+
+class HalfDownload(FakeAdapter):
+    """파일을 반쯤 쓰고 실패한다."""
+
+    def __init__(self, payloads, error):
+        super().__init__(payloads)
+        self.error = error
+
+    def download(self, asset, target, cancellation, progress):
+        if asset.name == 'textual.onnx':
+            target.write_bytes(self.payloads[asset.name][:3])
+            raise self.error
+        super().download(asset, target, cancellation, progress)
+
+
+@pytest.mark.parametrize('error', [PreparationError('cancelled'), PreparationError('network', 'cut'),
+                                   PreparationError('disk_full', 'full'), OSError('disk gone')])
+def test_prepare_model_leaves_no_partial_files_after_a_failure_or_a_stop(tmp_path, error):
+    payloads = {'visual.onnx': b'v' * 30, 'textual.onnx': b't' * 10}
+    target = tmp_path / 'runtime' / 'scene-model'
+    with pytest.raises(PreparationError) as raised:
+        prepare_model(target, Event(), lambda fraction: None, assets=assets_for(payloads),
+                      adapter=HalfDownload(payloads, error))
+    assert raised.value.kind == (error.kind if isinstance(error, PreparationError) else 'storage')
+    assert list((tmp_path / 'runtime').iterdir()) == []
+
+
+def test_prepare_model_leaves_no_partial_files_when_the_hash_does_not_match(tmp_path):
+    payloads = {'visual.onnx': b'v' * 30, 'textual.onnx': b't' * 10}
+    target = tmp_path / 'runtime' / 'scene-model'
+    with pytest.raises(PreparationError):
+        prepare_model(target, Event(), lambda fraction: None, assets=assets_for(payloads),
+                      adapter=FakeAdapter(payloads, corrupt='textual.onnx'))
+    assert list((tmp_path / 'runtime').iterdir()) == []
+
+
+def test_prepare_model_replaces_leftovers_of_an_interrupted_download(tmp_path):
+    payloads = {'visual.onnx': b'v' * 30}
+    assets = assets_for(payloads)
+    target = tmp_path / 'runtime' / 'scene-model'
+    stage = target.with_name('scene-model.partial')
+    stage.mkdir(parents=True)
+    (stage / 'visual.onnx.part').write_bytes(b'old half')
+    prepare_model(target, Event(), lambda fraction: None, assets=assets, adapter=FakeAdapter(payloads))
+    assert model_ready(target, assets) and [path.name for path in (tmp_path / 'runtime').iterdir()] == ['scene-model']
