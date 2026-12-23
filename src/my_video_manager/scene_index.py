@@ -25,7 +25,7 @@ import time
 from typing import NamedTuple, Protocol
 
 from .cuda_runtime import PreparationError, RuntimeDownloadAdapter
-from .database import ThreadConnections
+from .database import ThreadConnections, entry_guard
 from .runtime_assets import SCENE_MODEL_FILES, SCENE_MODEL_ID, DownloadAsset
 
 # 장면을 뽑는 간격(초). 이 간격마다 한 장을 색인하고, 그 장이 이 구간을 대표한다.
@@ -334,29 +334,64 @@ class SceneStoreClosed(RuntimeError):
 class SceneStore:
     """장면 벡터 저장소. 영상 지문마다 어디까지 색인했는지와 장면 시각별 float16 벡터를 둔다.
 
+    DB 파일은 처음 읽거나 쓸 때 연다(만들기, WAL, 표, 다른 모델로 만든 옛 벡터 지우기).
     close() 뒤의 모든 호출은 연결을 다시 열지 않고 SceneStoreClosed로 끝난다.
     """
 
     def __init__(self, path: Path, model: str | None = None, *, cache_bytes: int = SCENE_VECTOR_CACHE_LIMIT_BYTES):
-        self.model = model = model or scene_model_key()
-        path.parent.mkdir(parents=True, exist_ok=True)
+        self.model = model or scene_model_key()
+        self._path = path
         self._connections = ThreadConnections(path)
-        self._connections.enable_wal()
+        self._opening, self._opened = Lock(), False
         self._state = Condition()
         self._closed, self._active = False, 0
+        # close()가 기다리다 그만둔 뒤. 남아 있던 트랜잭션은 커밋하지 못하고 연결을 새로 잡지도 못한다.
+        self._abandoned, self._committing = False, Lock()
         self._cache: OrderedDict[str, tuple] = OrderedDict()
         self._cache_limit, self._cached = cache_bytes, 0
         # 지문마다 바뀐 횟수. 읽는 사이 저장이 끝나 무효화됐으면 읽은 옛 값을 캐시에 넣지 않는다.
         self._changes: dict[str, int] = {}
         self._cache_lock = Lock()
-        with self._db() as db:
-            db.execute('CREATE TABLE IF NOT EXISTS scene_videos (fingerprint TEXT PRIMARY KEY, model TEXT NOT NULL, '
-                       'sampled_until REAL NOT NULL, done INTEGER NOT NULL)')
-            db.execute('CREATE TABLE IF NOT EXISTS scene_vectors (fingerprint TEXT NOT NULL, seconds REAL NOT NULL, '
-                       'vector BLOB NOT NULL, PRIMARY KEY (fingerprint, seconds)) WITHOUT ROWID')
-            stale = [row[0] for row in db.execute('SELECT fingerprint FROM scene_videos WHERE model != ?', (model,))]
-            for fingerprint in stale:
-                self._forget(db, fingerprint)
+
+    def _open(self) -> None:
+        if self._opened:
+            return
+        with self._opening:
+            if self._opened:
+                return
+            self._refuse_abandoned()
+            self._path.parent.mkdir(parents=True, exist_ok=True)
+            with self._connections():
+                # 다른 연결이 DB를 잠그고 있으면 연결을 여는 여기서 기다린다. 그 사이 버려졌으면 아래 진입이 거절된다.
+                pass
+            self._connections.enable_wal()
+            with self._transaction() as db:
+                db.execute('CREATE TABLE IF NOT EXISTS scene_videos (fingerprint TEXT PRIMARY KEY, model TEXT NOT NULL, '
+                           'sampled_until REAL NOT NULL, done INTEGER NOT NULL)')
+                db.execute('CREATE TABLE IF NOT EXISTS scene_vectors (fingerprint TEXT NOT NULL, seconds REAL NOT NULL, '
+                           'vector BLOB NOT NULL, PRIMARY KEY (fingerprint, seconds)) WITHOUT ROWID')
+                stale = [row[0] for row in db.execute('SELECT fingerprint FROM scene_videos WHERE model != ?',
+                                                      (self.model,))]
+                for fingerprint in stale:
+                    self._forget(db, fingerprint)
+            self._opened = True
+
+    def _refuse_closed(self) -> None:
+        with self._state:
+            if self._closed:
+                raise SceneStoreClosed()
+
+    def _refuse_abandoned(self) -> None:
+        if self._abandoned:
+            raise SceneStoreClosed()
+
+    @contextmanager
+    def _transaction(self):
+        with self._connections() as db:
+            yield db
+            with self._committing:
+                self._refuse_abandoned()
+                db.commit()
 
     @contextmanager
     def _db(self):
@@ -365,19 +400,30 @@ class SceneStore:
                 raise SceneStoreClosed()
             self._active += 1
         try:
-            with self._connections() as db:
-                yield db
+            with entry_guard(self._refuse_abandoned):
+                self._open()
+                with self._transaction() as db:
+                    yield db
         finally:
             with self._state:
                 self._active -= 1
                 self._state.notify_all()
 
     def close(self, timeout: float = SCENE_SHUTDOWN_WAIT_SECONDS) -> None:
-        """연결을 닫는다. 진행 중인 트랜잭션은 timeout초까지 기다리고, 그래도 남으면 그 트랜잭션이 끝날 때 닫힌다."""
+        """연결을 닫는다. 진행 중인 트랜잭션은 timeout초까지만 기다린다.
+
+        그때까지 끝나지 않은 트랜잭션은 더 기다리지 않는다. 그 트랜잭션의 쓰기는 커밋되지 않고,
+        연결은 그 스레드가 트랜잭션을 끝낼 때 닫힌다.
+        """
+        deadline = time.monotonic() + timeout
         with self._state:
             self._closed = True
             self._state.wait_for(lambda: not self._active, timeout)
-        self._connections.close()
+        committing = self._committing.acquire(timeout=max(0.0, deadline - time.monotonic()))
+        self._abandoned = True
+        if committing:
+            self._committing.release()
+        self._connections.close(wait=False)
 
     @staticmethod
     def _forget(db, fingerprint: str) -> None:
@@ -443,6 +489,7 @@ class SceneStore:
     def vectors(self, fingerprint: str):
         """(시각 배열, (N, D) float16 행렬). 장면이 없으면 None. 상한 안에서 바뀌기 전까지 메모리에 둔다."""
         import numpy as np
+        self._refuse_closed()
         with self._cache_lock:
             cached = self._cache.get(fingerprint)
             if cached is not None:
@@ -576,6 +623,19 @@ class SceneIndex:
                 self._store = SceneStore(self._store_path)
             return self._store
 
+    def _refuse_closed(self) -> None:
+        if self._closed:
+            raise SceneStoreClosed()
+
+    def _library_call(self, call, *args):
+        """라이브러리로 나가는 콜백(source·check·known·library)을 부른다.
+
+        닫은 뒤에는 부르지 않는다. 부르는 사이 닫히면 그 콜백은 SceneStoreClosed로 끝나고 DB 연결을 새로 잡지 못한다.
+        """
+        with entry_guard(self._refuse_closed):
+            self._refuse_closed()
+            return call(*args)
+
     def indexed(self) -> set[str]:
         """장면이 있는 영상 지문. 저장소를 아직 만든 적이 없으면 빈 집합이다."""
         if self._store is None and not self._store_path.exists():
@@ -628,7 +688,7 @@ class SceneIndex:
         """색인을 멈추고 저장소를 닫는다. 그 뒤의 요청은 무시한다.
 
         멈출 수 없는 단계에 걸린 작업자는 timeout초까지만 기다린다. 늦게 깨어난 작업자는 저장소를 다시 열지 못하고
-        source·check·known도 더 부르지 않는다.
+        source·check·known·library도 더 부르지 않는다. 그 콜백 안에 있던 작업자는 DB 연결을 새로 잡지 못한다.
         """
         deadline = time.monotonic() + timeout
         with self._lock:
@@ -682,7 +742,9 @@ class SceneIndex:
                     self._current, self._working = None, False
             elif self._known is not None and not self._closed:
                 try:
-                    self.prune(self._known())
+                    self.prune(self._library_call(self._known))
+                except SceneStoreClosed:
+                    pass
                 except Exception as error:
                     logger.warning('장면 색인 정리 실패: %s', error)
             release = getattr(self._encoder, 'release_images', None)
@@ -742,7 +804,7 @@ class SceneIndex:
     def _index(self, run: _Run) -> None:
         if run.cancellation.is_set():
             return
-        source = self._source(run.video_id)
+        source = self._library_call(self._source, run.video_id)
         run.title = source.title
         store = self.store()
         start, done = store.progress(source.fingerprint)
@@ -758,7 +820,7 @@ class SceneIndex:
                 source_needs_recheck = True
                 continue
             if source_needs_recheck:
-                source = self._source(run.video_id)
+                source = self._library_call(self._source, run.video_id)
                 start, done = store.progress(source.fingerprint)
                 if done:
                     return
@@ -773,7 +835,7 @@ class SceneIndex:
             if interrupted is False:
                 if run.cancellation.is_set():
                     return
-                source.check()
+                self._library_call(source.check)
                 if not store.finish(source.fingerprint, max(start, source.duration)):
                     raise SceneSourceError('장면을 한 장도 읽지 못했습니다. 영상을 재생할 수 있는지 확인하세요.')
                 self._version += 1
@@ -816,7 +878,7 @@ class SceneIndex:
             nonlocal sampled
             if not times or run.cancellation.is_set():
                 return
-            source.check()
+            self._library_call(source.check)
             sampled = times[-1] + SCENE_SAMPLE_SECONDS
             store.append(source.fingerprint, times, np.stack(vectors), sampled)
             self._version += 1
@@ -971,7 +1033,7 @@ class SceneIndex:
         ready = None
         try:
             ready = bool(self.model_ready)
-            videos = list(self._library()) if self._library is not None else []
+            videos = list(self._library_call(self._library)) if self._library is not None else []
             known = self.indexed()
             candidates = [video for video in videos if video.fingerprint in known]
         except SceneStoreClosed:

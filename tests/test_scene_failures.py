@@ -120,6 +120,7 @@ def test_video_left_done_without_scenes_by_an_earlier_build_is_indexed_again(tmp
     media = FakeMedia({'short.mp4': [4]})
     index = make_index(tmp_path, media, sources={1: ('short.mp4', 0.6)})
     model = index.store().model
+    assert index.store().progress('v1:1:short.mp4') == (0.0, False)
     index.shutdown()
     with sqlite3.connect(tmp_path / 'scene_index.sqlite') as db:
         db.execute('INSERT INTO scene_videos (fingerprint, model, sampled_until, done) VALUES (?, ?, 0.0, 1)',
