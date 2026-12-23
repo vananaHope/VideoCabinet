@@ -6,7 +6,7 @@ from pathlib import Path
 import sqlite3
 import subprocess
 import sys
-from threading import Event, Thread, current_thread, main_thread
+from threading import Event, Thread, current_thread, enumerate as threads, main_thread
 import time
 
 import numpy as np
@@ -78,6 +78,11 @@ class SqlStarted:
 
 def shutdown_keeps_the_deadline(index):
     return calls_end_within(SHORT_SHUTDOWN_BOUND_SECONDS, lambda: index.shutdown(SHORT_SHUTDOWN_DEADLINE_SECONDS))
+
+
+def only_earlier_scene_workers_left(earlier):
+    return wait_until(lambda: not any(thread.name.startswith('scene-') and thread not in earlier for thread in threads()),
+                      seconds=10)
 
 
 class SceneWorkersStartedInThisTest:
