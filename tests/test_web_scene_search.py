@@ -399,7 +399,7 @@ def test_opening_the_search_page_reads_the_library_for_scenes_once(window_factor
     core.videos = counted
     try:
         window = window_factory()
-        assert reading.wait(5)
+        wait_for(reading.is_set)
         window.show_search()
         go.set()
         wait_for(lambda: core.scene_search_state().indexed == 1 and not core.scene_search_state().searching)

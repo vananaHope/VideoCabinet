@@ -148,6 +148,8 @@ export default function SearchPage() {
           event.preventDefault()
           if (pending) { focusAfterSearch.current = true; find(query) }
           else if (results.length) document.getElementById("search-results")?.focus()
+          // 글자 결과는 이미 왔고 장면을 찾는 중이다. 다시 찾지 않고, 장면 결과가 오면 목록으로 옮긴다.
+          else if (scenesPending) focusAfterSearch.current = true
         }
       }} />
     <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1"><p className="text-label text-muted-foreground">띄어쓰기와 대소문자를 구분하지 않습니다.</p><KeyHints label="검색 결과 키" items={searchHints} /></div>

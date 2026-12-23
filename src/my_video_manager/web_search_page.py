@@ -104,7 +104,7 @@ class WebSearchPage(WebPageController):
         self.timer.timeout.connect(self.refresh)
         self.scene, self.scene_status = SceneSearch(), SceneIndexStatus()
         self.scene_request_error, self.scene_read_error = '', ''
-        self.sent_scenes = None
+        self.sent_scenes, self.sent_scene_results = None, None
         self.scene_timer = QTimer(self)
         self.scene_timer.setInterval(1000)
         self.scene_timer.timeout.connect(self.poll_scenes)
@@ -115,17 +115,29 @@ class WebSearchPage(WebPageController):
         self.bridge = SearchBridge(self)
         self.focus_requested = self.bridge.focusRequested
         host.register_page(self)
-        self.request_scenes()
+        # 창을 만드는 동안 라이브러리 탭의 첫 갱신이 변경 번호를 올린다. 그 뒤에 요청해야 곧이어 이 탭에 들어올 때의
+        # 다시 찾기와 번호가 같아 한 번으로 합쳐진다.
+        QTimer.singleShot(0, self, self.request_scenes)
 
     def payload(self):
+        self.settle_token()
         return dict(query=self.query, results=[result_data(r, self.query) for r in self.results],
                     resultsToken=self.results_token, selectedIndex=self.selected_index, state=self.state,
                     truncated=self.truncated, error=self.error, limit=SEARCH_LIMIT,
                     scenes=self.scene_payload())
 
+    def settle_token(self):
+        """내보낼 목록의 결과 키 차례가 지난번에 내보낸 목록과 다를 때만 토큰을 올린다.
+
+        다시 찾는 동안 잠깐 비운 목록처럼 내보내지 않은 중간 목록은 세지 않는다. 제목·파일 없음만 바뀐 목록은 토큰이 그대로다.
+        """
+        keys = tuple(result_key(result) for result in self.results)
+        if keys != self.result_keys:
+            self.result_keys, self.results_token = keys, self.results_token + 1
+
     def send(self):
         data = self.payload()
-        self.sent_scenes = data['scenes']
+        self.sent_scenes, self.sent_scene_results = data['scenes'], list(self.scene_results)
         self.publish(self.bridge.changed, data)
 
     def listing(self):
@@ -142,8 +154,6 @@ class WebSearchPage(WebPageController):
     def compose(self, kept=None):
         self.results = self.text_results + self.scene_results
         keys = tuple(result_key(result) for result in self.results)
-        if keys != self.result_keys:
-            self.result_keys, self.results_token = keys, self.results_token + 1
         wanted = None if kept is None else result_key(kept)
         if not (0 <= self.selected_index < len(keys) and keys[self.selected_index] == wanted):
             self.selected_index = next((i for i, key in enumerate(keys) if key == wanted), 0 if keys else -1)
@@ -153,7 +163,7 @@ class WebSearchPage(WebPageController):
 
     def request_scenes(self, *, refresh=False):
         try:
-            self.core.request_scene_search(self.query, refresh=refresh)
+            self.core.request_scene_search(self.query, refresh=refresh, library_change=self.host.change)
             self.scene_request_error = ''
         except Exception as error:
             self.scene_request_error = f'장면 상태를 읽지 못했습니다: {error}'
@@ -171,19 +181,15 @@ class WebSearchPage(WebPageController):
         if not self.listing() or self.scene.query != self.query:
             return
         scenes = list(self.scene.results)
-        if [result_key(result) for result in scenes] != [result_key(result) for result in self.scene_results]:
+        if scenes != self.scene_results:
             kept = self.selected()
             self.scene_results = scenes
             self.compose(kept)
             self.state = 'results' if self.results else 'no-results'
-        else:
-            self.scene_results = scenes
-            self.results = self.text_results + self.scene_results
 
     def sync_scenes(self):
-        token = self.results_token
         self.take_scenes()
-        if token != self.results_token or self.scene_payload() != self.sent_scenes:
+        if self.scene_results != self.sent_scene_results or self.scene_payload() != self.sent_scenes:
             self.send()
         self.follow_scenes()
 

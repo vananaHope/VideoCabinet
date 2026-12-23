@@ -375,7 +375,7 @@ def test_scene_results_follow_text_results_play_early_and_update_while_indexing(
     status = {'value': SceneIndexStatus('indexing', video.title, 0.5, 1)}
     stopped = []
 
-    def request(query, *, refresh=False):
+    def request(query, *, refresh=False, library_change=None):
         found['value'] = SceneSearch(query, tuple(scenes) if query.strip() and indexed['value'] else (),
                                      indexed=indexed['value'], model_ready=True)
 
