@@ -361,7 +361,8 @@ class AppCore:
 
         가장 새 검색어만 찾는다. 같은 검색어의 결과가 지금 색인 그대로면 아무것도 하지 않으므로 주기적으로 불러도 된다.
         refresh면 그래도 다시 찾는다. library_change는 부르는 쪽이 아는 라이브러리 변경 번호다. 같은 검색어를 같은 번호로
-        이미 찾는 중이면 refresh여도 그 찾기에 합친다. 결과는 scene_search_state()로 읽는다.
+        이미 찾는 중이거나 그 번호로 찾은 답이 실패 없이 나와 있으면 refresh여도 다시 찾지 않는다.
+        결과는 scene_search_state()로 읽는다.
         """
         self._scenes.search(query, refresh=refresh, library_change=library_change)
 

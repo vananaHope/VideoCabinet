@@ -650,6 +650,7 @@ class SceneIndex:
         self._inflight: str | None = None
         self._wanted_library_change: object = None
         self._inflight_library_change: object = None
+        self._answered_library_change: object = None
         self._search_state = SceneSearchState()
         self._model_ready_announcements = 0
         self._searcher: Thread | None = None
@@ -996,10 +997,16 @@ class SceneIndex:
 
     def prepare_query(self) -> None:
         """검색어 모델을 미리 연다(처음 몇 초 걸림). 모델을 받지 않았으면 RuntimeError를 낸다."""
+        self._open_query_model_unless(lambda: False)
+
+    def _open_query_model_unless(self, superseded: Callable[[], bool]) -> bool:
+        """열려 있으면 True. 모델 파일을 확인한 뒤 superseded()면 열지 않고 False."""
         if self._query_ready:
-            return
+            return True
         if not self.model_ready:
             raise RuntimeError("장면 검색 모델이 없습니다. 영상 메뉴의 '장면 색인 만들기'로 다시 받으세요.")
+        if superseded():
+            return False
         try:
             self.encoder().encode_text('')
         except SceneModelError as error:
@@ -1008,6 +1015,7 @@ class SceneIndex:
                                       load=True) from error
             raise
         self._query_ready = True
+        return True
 
     def find(self, query: str, videos: Iterable[tuple[int, str]]) -> tuple[SceneMatch, ...]:
         """videos: (영상 ID, 지문). 모델이 없거나 색인된 영상이 없거나 검색어가 비면 빈 결과다. 부른 스레드에서 찾는다."""
@@ -1059,8 +1067,9 @@ class SceneIndex:
 
         결과는 search_state()로 읽는다. 같은 검색어를 이미 찾는 중이거나, 그 결과가 지금 색인 버전의 것이면 아무것도 하지
         않으므로 주기적으로 불러도 된다. refresh면 그래도 다시 찾는다(실패를 다시 시도하거나 라이브러리가 바뀌었을 때).
-        library_change는 부르는 쪽이 아는 라이브러리 변경 번호다. 같은 검색어를 같은 번호로 이미 찾는 중이면 그 찾기가
-        읽는 라이브러리가 지금과 같으므로 refresh여도 다시 찾지 않는다. 번호를 주지 않았거나 다르면 다시 찾는다.
+        library_change는 부르는 쪽이 아는 라이브러리 변경 번호다. 라이브러리가 바뀔 때마다 달라져야 한다.
+        같은 검색어를 같은 번호로 이미 찾는 중이거나 그 번호로 찾은 답이 실패 없이 나와 있으면, 읽을 라이브러리가
+        그때와 같으므로 refresh여도 다시 찾지 않는다. 번호를 주지 않았거나 다르거나 지난 답이 실패였으면 다시 찾는다.
         """
         with self._search:
             if self._closed:
@@ -1072,10 +1081,14 @@ class SceneIndex:
                                            and library_change == self._inflight_library_change)
             idle_with_the_current_answer = (self._wanted is None and self._inflight is None
                                             and state.query == query and state.version == self._version)
+            answered_on_the_same_library = (idle_with_the_current_answer and not state.error
+                                            and library_change is not None
+                                            and library_change == self._answered_library_change)
             if queued_and_will_read_the_library_later:
                 self._wanted_library_change = library_change
                 return
-            if running_on_the_same_library or (not refresh and (running or idle_with_the_current_answer)):
+            if (running_on_the_same_library or answered_on_the_same_library
+                    or (not refresh and (running or idle_with_the_current_answer))):
                 return
             self._wanted, self._wanted_library_change = query, library_change
             self._search_state = replace(state, searching=True)
@@ -1111,6 +1124,9 @@ class SceneIndex:
                     return
                 if state is not None and self._wanted is None:
                     self._search_state = self._keeping_model_ready_announced_since(announcements, state)
+                    self._answered_library_change = self._inflight_library_change
+                else:
+                    self._search_state = replace(self._search_state, opening=False)
 
     def _answer(self, query: str, version: int) -> SceneSearchState | None:
         ready = None
@@ -1133,9 +1149,11 @@ class SceneIndex:
         try:
             if not self._query_ready:
                 with self._search:
-                    if not self._superseded():
-                        self._search_state = replace(self._search_state, opening=True)
-                self.prepare_query()
+                    if self._superseded():
+                        return None
+                    self._search_state = replace(self._search_state, opening=True)
+                if not self._open_query_model_unless(self._superseded):
+                    return None
         except Exception as error:
             logger.warning('장면 검색어 모델 준비 실패: %s', error)
             return replace(found, error=f'장면 검색을 준비하지 못했습니다: {error}')
