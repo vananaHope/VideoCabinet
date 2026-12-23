@@ -172,19 +172,26 @@ def test_close_also_closes_connections_other_threads_opened(connect):
 
 
 def test_interrupt_cuts_the_statement_another_thread_is_running(connect):
-    started = Event()
+    started, test_gave_up = Event(), Event()
 
-    def count_forever():
+    def count_until_cut():
         with connect() as db:
             db.set_trace_callback(lambda statement: started.set())
-            db.execute("WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM n) SELECT count(*) FROM n").fetchall()
+            db.set_progress_handler(test_gave_up.is_set, 1000)
+            try:
+                db.execute("WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM n) SELECT count(*) FROM n").fetchall()
+            finally:
+                db.set_progress_handler(None, 0)
 
     with ThreadPoolExecutor(max_workers=1) as worker:
-        counting = worker.submit(count_forever)
-        assert started.wait(10)
-        connect.interrupt()
-        with pytest.raises(sqlite3.OperationalError, match="interrupted"):
-            counting.result(10)
+        counting = worker.submit(count_until_cut)
+        try:
+            assert started.wait(10)
+            connect.interrupt()
+            with pytest.raises(sqlite3.OperationalError, match="interrupted"):
+                counting.result(10)
+        finally:
+            test_gave_up.set()
         assert worker.submit(notes, connect).result(10) == []
 
 
