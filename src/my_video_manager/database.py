@@ -110,10 +110,15 @@ class _Scope:
         transaction_ended_meanwhile = self._lock.acquire(blocking=False)
         return not transaction_ended_meanwhile
 
+    def _outside_a_transaction(self) -> bool:
+        if not self._lock.acquire(blocking=False):
+            return False
+        self._lock.release()
+        return True
+
     def interrupt(self) -> None:
-        if self._lock.acquire(blocking=False):
+        if self._outside_a_transaction():
             # 쉬는 연결에 건 interrupt는 다음 문장이 시작될 때까지 남아, 그 연결을 닫을 때의 WAL 체크포인트를 끊는다.
-            self._lock.release()
             return
         connection = self.connection
         if connection is not None:
