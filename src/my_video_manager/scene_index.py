@@ -336,6 +336,28 @@ class SceneStoreClosed(RuntimeError):
         super().__init__('장면 저장소를 닫았습니다.')
 
 
+class _CloseCutoff:
+    """SceneStore.close()가 트랜잭션을 더 기다리지 않기로 한 때. 그 뒤로는 커밋과 새 연결을 거절한다."""
+
+    def __init__(self):
+        self._passed, self._committing = False, Lock()
+
+    def refuse_after(self) -> None:
+        if self._passed:
+            raise SceneStoreClosed()
+
+    def commit(self, db) -> None:
+        with self._committing:
+            self.refuse_after()
+            db.commit()
+
+    def pass_after_waiting_for_a_commit(self, seconds: float) -> None:
+        waited = self._committing.acquire(timeout=seconds)
+        self._passed = True
+        if waited:
+            self._committing.release()
+
+
 class SceneStore:
     """장면 벡터 저장소. 영상 지문마다 어디까지 색인했는지와 장면 시각별 float16 벡터를 둔다.
 
@@ -350,7 +372,7 @@ class SceneStore:
         self._opening, self._opened = Lock(), False
         self._state = Condition()
         self._closed, self._active = False, 0
-        self._abandoned, self._committing = False, Lock()
+        self._cutoff = _CloseCutoff()
         self._cache: OrderedDict[str, tuple] = OrderedDict()
         self._cache_limit, self._cached = cache_bytes, 0
         # 지문마다 바뀐 횟수. 읽는 사이 저장이 끝나 무효화됐으면 읽은 옛 값을 캐시에 넣지 않는다.
@@ -363,7 +385,7 @@ class SceneStore:
         with self._opening:
             if self._opened:
                 return
-            self._refuse_abandoned()
+            self._cutoff.refuse_after()
             self._path.parent.mkdir(parents=True, exist_ok=True)
             with self._connections():
                 pass
@@ -384,17 +406,11 @@ class SceneStore:
             if self._closed:
                 raise SceneStoreClosed()
 
-    def _refuse_abandoned(self) -> None:
-        if self._abandoned:
-            raise SceneStoreClosed()
-
     @contextmanager
     def _transaction(self):
         with self._connections() as db:
             yield db
-            with self._committing:
-                self._refuse_abandoned()
-                db.commit()
+            self._cutoff.commit(db)
 
     @contextmanager
     def _db(self):
@@ -403,7 +419,7 @@ class SceneStore:
                 raise SceneStoreClosed()
             self._active += 1
         try:
-            with entry_guard(self._refuse_abandoned):
+            with entry_guard(self._cutoff.refuse_after):
                 self._open()
                 with self._transaction() as db:
                     yield db
@@ -422,10 +438,7 @@ class SceneStore:
         with self._state:
             self._closed = True
             self._state.wait_for(lambda: not self._active, timeout)
-        committing = self._committing.acquire(timeout=max(0.0, deadline - time.monotonic()))
-        self._abandoned = True
-        if committing:
-            self._committing.release()
+        self._cutoff.pass_after_waiting_for_a_commit(max(0.0, deadline - time.monotonic()))
         self._connections.close(wait=False)
 
     @staticmethod
