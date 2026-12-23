@@ -370,6 +370,10 @@ class _CloseDeadline:
         if self.remaining() <= 0:
             raise SceneStoreClosed()
 
+    def closed_if_it_cut_the_statement(self, error: sqlite3.OperationalError) -> None:
+        if 'interrupted' in str(error):
+            self.refuse_after()
+
     def retry_while_locked_until_it_passes(self, step: Callable[[], T]) -> T:
         return _again_while_locked(lambda: self._start_without_waiting_inside_sqlite(step),
                                    self._rest_a_slice_or_until_it_passes)
@@ -456,8 +460,8 @@ class SceneStore:
                 self._open()
                 with self._transaction(write=write) as db:
                     yield db
-        except sqlite3.OperationalError:
-            self._deadline.refuse_after()
+        except sqlite3.OperationalError as error:
+            self._deadline.closed_if_it_cut_the_statement(error)
             raise
         finally:
             with self._state:
