@@ -1,3 +1,4 @@
+from concurrent.futures import ThreadPoolExecutor
 import json
 import logging
 import os
@@ -466,7 +467,7 @@ def test_statement_running_when_the_deadline_comes_is_cut_and_the_rest_of_the_wr
     store = SceneStore(database)
     assert store.progress('v1:b') == (0.0, False)
     sql = SqlStarted(monkeypatch, database)
-    record, inserting, resume, errors = sql.started, Event(), Event(), []
+    record, inserting, resume = sql.started, Event(), Event()
 
     def held_at_the_first_insert(statement):
         record(statement)
@@ -476,22 +477,16 @@ def test_statement_running_when_the_deadline_comes_is_cut_and_the_rest_of_the_wr
 
     sql.started = held_at_the_first_insert
 
-    def write():
+    with ThreadPoolExecutor(max_workers=1) as writer:
+        writing = writer.submit(store.append, 'v1:b', [0.0, 2.0], np.eye(2, 4), sampled_until=4.0)
         try:
-            store.append('v1:b', [0.0, 2.0], np.eye(2, 4), sampled_until=4.0)
-        except Exception as error:  # noqa: BLE001 - 어떤 오류로 끝났는지를 아래에서 본다.
-            errors.append(error)
-
-    writer = Thread(target=write, daemon=True)
-    writer.start()
-    try:
-        assert inserting.wait(5)
-        ended = calls_end_within(SHORT_SHUTDOWN_BOUND_SECONDS, lambda: store.close(SHORT_SHUTDOWN_DEADLINE_SECONDS))
-    finally:
-        resume.set()
-    assert ended
-    writer.join(10)
-    assert [type(error) for error in errors] == [SceneStoreClosed]
+            assert inserting.wait(5)
+            ended = calls_end_within(SHORT_SHUTDOWN_BOUND_SECONDS, lambda: store.close(SHORT_SHUTDOWN_DEADLINE_SECONDS))
+        finally:
+            resume.set()
+        assert ended
+        with pytest.raises(SceneStoreClosed):
+            writing.result(10)
     assert not any(statement.startswith('INSERT INTO scene_videos') for statement in sql.statements)
     os.replace(database, tmp_path / 'moved.sqlite')
 
