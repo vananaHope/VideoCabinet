@@ -1,0 +1,206 @@
+"""장면 검색 모델: 고정 배치 ONNX 그래프의 실제 추론, 준비 표시 읽기, 손상된 모델 다시 받기, 내려받기 취소."""
+from functools import partial
+import json
+from pathlib import Path
+from threading import Event
+
+import numpy as np
+import pytest
+
+from my_video_manager import scene_index
+from my_video_manager.cuda_runtime import PreparationError
+from my_video_manager.scene_index import (
+    SCENE_FRAME_SIZE, OnnxSceneEncoder, SceneIndex, SceneSource, model_ready, prepare_model,
+)
+from scene_models import image_model
+from test_scene_index import FakeAdapter, FakeEncoder, FakeMedia, assets_for, finished, make_index
+
+
+def colored(count):
+    """장마다 색이 다른 (count, 224, 224, 3) uint8 장면."""
+    pixels = np.zeros((count, SCENE_FRAME_SIZE, SCENE_FRAME_SIZE, 3), dtype=np.uint8)
+    for index in range(count):
+        pixels[index] = (10 * index, 255 - 10 * index, 60)
+    return pixels
+
+
+def model_directory(tmp_path, **kwargs):
+    directory = tmp_path / 'model'
+    directory.mkdir()
+    (directory / 'visual.onnx').write_bytes(image_model(**kwargs))
+    return directory
+
+
+def test_fixed_batch_image_model_encodes_many_frames_one_at_a_time(tmp_path):
+    encoder = OnnxSceneEncoder(model_directory(tmp_path))
+    pixels = colored(16)
+    vectors = encoder.encode_images(pixels)
+    assert vectors.shape == (16, 3) and vectors.dtype == np.float32
+    assert np.allclose(np.linalg.norm(vectors, axis=1), 1.0)
+    for index in (0, 7, 15):  # 묶어 넣어도 한 장씩 넣은 것과 같다.
+        assert np.allclose(vectors[index], encoder.encode_images(pixels[index:index + 1])[0])
+    assert not np.allclose(vectors[0], vectors[15])
+
+
+def test_index_saves_every_scene_of_a_video_longer_than_one_batch_with_the_fixed_batch_model(tmp_path):
+    directory = model_directory(tmp_path)
+    media = FakeMedia({'a.mp4': list(range(20))})
+    index = SceneIndex(tmp_path, media, lambda video_id: SceneSource(Path('a.mp4'), 'v1:a', 40.0, 'a'), lambda: False,
+                       encoder=OnnxSceneEncoder(directory), ready=lambda directory: True)
+    index.request([1])
+    assert finished(index)
+    times, matrix = index.store().vectors('v1:a')
+    assert times.tolist() == [2.0 * i for i in range(20)] and matrix.shape == (20, 3)
+    assert index.store().progress('v1:a') == (40.0, True)
+    index.shutdown()
+
+
+def test_image_model_that_returns_another_number_of_rows_is_rejected(tmp_path):
+    encoder = OnnxSceneEncoder(model_directory(tmp_path, rows=2))
+    with pytest.raises(RuntimeError, match='출력'):
+        encoder.encode_images(colored(1))
+
+
+def test_index_does_not_save_vectors_that_do_not_match_the_frames(tmp_path):
+    class ExtraRow(FakeEncoder):
+        def encode_images(self, pixels):
+            return np.ones((len(pixels) + 1, 8), dtype=np.float32)
+
+    media = FakeMedia({'a.mp4': [1, 1, 1]})
+    index = make_index(tmp_path, media, encoder=ExtraRow(), sources={1: ('a.mp4', 6.0)})
+    index.request([1])
+    assert finished(index)
+    assert index.store().vectors('v1:1:a.mp4') is None and index.store().progress('v1:1:a.mp4') == (0.0, False)
+    index.shutdown()
+
+
+@pytest.mark.parametrize('content', ['[]', '"ready"', '3', 'null', '{"assets": 1}', '{'])
+def test_model_ready_is_false_for_a_ready_file_of_another_shape(tmp_path, content):
+    payloads = {'visual.onnx': b'v' * 30}
+    assets = assets_for(payloads)
+    (tmp_path / 'visual.onnx').write_bytes(payloads['visual.onnx'])
+    (tmp_path / 'ready.json').write_text(content, encoding='utf-8')
+    assert model_ready(tmp_path, assets) is False
+
+
+def test_model_ready_is_false_when_a_file_cannot_be_read(tmp_path, monkeypatch):
+    payloads = {'visual.onnx': b'v' * 30}
+    assets = assets_for(payloads)
+    prepare_model(tmp_path / 'model', Event(), lambda fraction: None, assets=assets, adapter=FakeAdapter(payloads))
+    assert model_ready(tmp_path / 'model', assets)
+    (tmp_path / 'model' / 'visual.onnx').unlink()
+    # 있는지 본 뒤 크기를 읽기 전에 파일이 사라진 순간을 만든다.
+    monkeypatch.setattr(Path, 'is_file', lambda self: True)
+    assert model_ready(tmp_path / 'model', assets) is False
+
+
+def real_model_index(tmp_path, media, payloads, adapter, fingerprint='v1:a'):
+    assets = assets_for(payloads)
+    return SceneIndex(tmp_path, media, lambda video_id: SceneSource(Path('a.mp4'), fingerprint, 6.0, 'a'),
+                      lambda: False, prepare=partial(prepare_model, assets=assets, adapter=adapter),
+                      ready=partial(model_ready, assets=assets),
+                      damaged=partial(scene_index.discard_damaged_model, assets=assets))
+
+
+class CountingAdapter(FakeAdapter):
+    def __init__(self, payloads):
+        super().__init__(payloads)
+        self.downloads = []
+
+    def download(self, asset, target, cancellation, progress):
+        self.downloads.append(asset.name)
+        super().download(asset, target, cancellation, progress)
+
+
+def test_damaged_image_model_is_noticed_on_load_and_downloaded_again(tmp_path):
+    payloads = {'visual.onnx': image_model()}
+    adapter = CountingAdapter(payloads)
+    index = real_model_index(tmp_path, FakeMedia({'a.mp4': [1, 2, 3]}), payloads, adapter)
+    index.request([1])
+    assert finished(index) and index.store().progress('v1:a') == (6.0, True)
+    index.shutdown()
+
+    # 받은 뒤 디스크에서 깨진 모델: 크기는 같아 준비 표시만으로는 알 수 없다.
+    (index.model_directory / 'visual.onnx').write_bytes(b'x' * len(payloads['visual.onnx']))
+    again = real_model_index(tmp_path, FakeMedia({'a.mp4': [1, 2, 3]}), payloads, adapter, fingerprint='v1:b')
+    assert again.model_ready
+    again.request([1])
+    assert finished(again)
+    assert not again.model_ready and again.store().progress('v1:b') == (0.0, False)
+    assert adapter.downloads == ['visual.onnx']
+    again.request([1])  # 다시 요청하면 모델을 다시 받아 색인한다.
+    assert finished(again)
+    assert adapter.downloads == ['visual.onnx'] * 2 and again.store().progress('v1:b') == (6.0, True)
+    again.shutdown()
+
+
+def test_damaged_text_model_is_reported_and_marked_for_download(tmp_path):
+    payloads = {'visual.onnx': image_model(), 'textual.onnx': b'not a model', 'tokenizer.json': b'{}'}
+    adapter = CountingAdapter(payloads)
+    index = real_model_index(tmp_path, FakeMedia({}), payloads, adapter)
+    prepare_model(index.model_directory, Event(), lambda fraction: None, assets=assets_for(payloads), adapter=adapter)
+    (index.model_directory / 'textual.onnx').write_bytes(b'damaged....')
+    assert index.model_ready
+    with pytest.raises(RuntimeError):
+        index.prepare_query()
+    assert not index.model_ready and not index.query_ready
+    index.shutdown()
+
+
+def test_intact_model_that_cannot_be_loaded_is_not_downloaded_again(tmp_path):
+    payloads = {'visual.onnx': b'never a model, but the published bytes'}
+    adapter = CountingAdapter(payloads)
+    index = real_model_index(tmp_path, FakeMedia({'a.mp4': [1]}), payloads, adapter)
+    index.request([1])
+    assert finished(index)
+    assert index.model_ready and adapter.downloads == ['visual.onnx']
+    assert index.store().progress('v1:a') == (0.0, False)
+    index.shutdown()
+
+
+def test_worker_that_fails_outside_a_video_does_not_block_later_requests(tmp_path):
+    attempts = []
+    ready = {'value': False}
+
+    def prepare(directory, cancellation, progress):
+        attempts.append(True)
+        if len(attempts) == 1:
+            raise OSError('boom')
+        ready['value'] = True
+
+    media = FakeMedia({'a.mp4': [1, 1]})
+    index = make_index(tmp_path, media, sources={1: ('a.mp4', 4.0)}, prepare=prepare,
+                       ready=lambda directory: ready['value'])
+    index.request([1])
+    assert finished(index)
+    status = index.status()
+    assert status.phase == 'error' and 'boom' in status.message and status.queued == 0
+    index.request([1])
+    assert finished(index) and index.store().progress('v1:1:a.mp4') == (4.0, True)
+    index.shutdown()
+
+
+def test_ready_check_that_fails_does_not_leave_the_worker_stuck(tmp_path):
+    calls = []
+
+    def ready(directory):
+        calls.append(True)
+        if len(calls) == 1:
+            raise PermissionError('denied')
+        return True
+
+    media = FakeMedia({'a.mp4': [1, 1]})
+    index = make_index(tmp_path, media, sources={1: ('a.mp4', 4.0)}, ready=ready)
+    index.request([1])
+    assert finished(index) and index.status().phase == 'error'
+    index.request([1])
+    assert finished(index) and index.store().progress('v1:1:a.mp4') == (4.0, True)
+    index.shutdown()
+
+
+def test_ready_json_lists_the_pinned_files(tmp_path):
+    payloads = {'visual.onnx': b'v' * 30}
+    assets = assets_for(payloads)
+    prepare_model(tmp_path / 'model', Event(), lambda fraction: None, assets=assets, adapter=FakeAdapter(payloads))
+    ready = json.loads((tmp_path / 'model' / 'ready.json').read_text(encoding='utf-8'))
+    assert ready == {'assets': [{'name': 'visual.onnx', 'sha256': assets[0].sha256, 'size': 30}]}
