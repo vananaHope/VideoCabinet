@@ -4,7 +4,7 @@ import subprocess
 import sys
 import time
 from pathlib import Path
-from threading import main_thread
+from threading import Event, current_thread, main_thread
 
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 
@@ -306,6 +306,107 @@ def test_scene_only_match_waits_for_scenes_instead_of_saying_no_results_and_then
     press(window, Qt.Key.Key_Return)
     wait_for(lambda: '검색 결과가 없습니다' in js(window, PAGE_TEXT) and js(window, BUSY) == 'false')
     assert js(window, FOCUSED) == 'search-query'
+
+
+@pytest.mark.parametrize('key', [Qt.Key.Key_Return, Qt.Key.Key_Down])
+def test_enter_or_down_pressed_while_scenes_are_still_being_searched_moves_focus_when_they_arrive(
+        open_window, core, media, encoder, tmp_path, key):
+    sea = add(core, media, tmp_path, '바다.mkv', [1, 1, 5, 1])
+    index(core, sea)
+    window = open_window(None)
+    encoder.hold('5')
+    type_query(window, '5')
+    wait_for(lambda: encoder.entered['5'].is_set())
+    wait_for(lambda: js(window, PENDING) == '장면 찾는 중…')
+    requests = read(window, 'window.__searchLog.sent.length')
+    press(window, key)
+    assert js(window, FOCUSED) == 'search-query' and js(window, OPTIONS) == 0
+
+    encoder.release['5'].set()
+    wait_for(lambda: js(window, OPTIONS) == 1 and js(window, BUSY) == 'false')
+    wait_for(lambda: js(window, FOCUSED) == 'search-results')
+    assert read(window, 'window.__searchLog.sent.length') == requests
+
+
+def plain_title(result):
+    return ''.join(part['text'] for part in result['title'])
+
+
+def test_title_and_missing_file_of_a_listed_scene_that_changed_are_sent_again_under_the_same_token(
+        window_factory, core, media, encoder, tmp_path):
+    sea = add(core, media, tmp_path, '바다.mkv', [1, 1, 5, 1])
+    index(core, sea)
+    core.prepare_search()
+    core.add_watched_folder(tmp_path / 'videos')
+    window = window_factory()
+    window.show_search()
+    page = search_page(window)
+    changes = published(page)
+    page.bridge.find('5')
+    wait_for(lambda: scene_rows(changes[-1]) == [(sea.id, 4.0)])
+    token, key = changes[-1]['resultsToken'], changes[-1]['results'][0]['key']
+    assert plain_title(changes[-1]['results'][0]) == '바다' and not changes[-1]['results'][0]['missing']
+
+    core.rename_video(sea.id, '파도')
+    page.activated()
+    wait_for(lambda: plain_title(changes[-1]['results'][0]) == '파도')
+    assert (changes[-1]['resultsToken'], changes[-1]['results'][0]['key']) == (token, key)
+
+    sea.locations[0].path.unlink()
+    core.scan()
+    assert core.video(sea.id).missing
+    page.activated()
+    wait_for(lambda: changes[-1]['results'][0]['missing'])
+    assert (changes[-1]['resultsToken'], scene_rows(changes[-1])) == (token, [(sea.id, 4.0)])
+    assert json.loads(page.bridge.select(0, token, key)) == {'ok': True}
+
+
+def test_finding_the_same_query_again_with_the_same_results_keeps_the_token(window_factory, core, media, encoder, tmp_path):
+    sea = add(core, media, tmp_path, '바다.mkv', [1, 1, 5, 1])
+    index(core, sea)
+    core.prepare_search()
+    window = window_factory()
+    window.show_search()
+    page = search_page(window)
+    changes = published(page)
+    page.bridge.find('5')
+    wait_for(lambda: scene_rows(changes[-1]) == [(sea.id, 4.0)])
+    old = snapshot(page)
+
+    page.bridge.find('5')
+    wait_for(lambda: not core.scene_search_state().searching)
+    page.poll_scenes()
+    again = snapshot(page)
+    assert (again['results'], again['resultsToken']) == (old['results'], old['resultsToken'])
+    assert all(change['resultsToken'] == old['resultsToken'] for change in changes if scene_rows(change))
+    assert json.loads(page.bridge.select(0, old['resultsToken'], old['results'][0]['key'])) == {'ok': True}
+
+
+def test_opening_the_search_page_reads_the_library_for_scenes_once(window_factory, core, media, encoder, tmp_path):
+    sea = add(core, media, tmp_path, '바다.mkv', [1, 1, 5, 1])
+    index(core, sea)
+    core.prepare_search()
+    reads, reading, go = [], Event(), Event()
+    videos = core.videos
+
+    def counted():
+        if current_thread().name == 'scene-search':
+            reads.append(current_thread())
+            reading.set()
+            assert go.wait(10)
+        return videos()
+
+    core.videos = counted
+    try:
+        window = window_factory()
+        assert reading.wait(5)
+        window.show_search()
+        go.set()
+        wait_for(lambda: core.scene_search_state().indexed == 1 and not core.scene_search_state().searching)
+        assert len(reads) == 1
+    finally:
+        go.set()
+        core.videos = videos
 
 
 def test_text_and_scene_limits_are_announced_separately_with_the_numbers_of_the_core(
