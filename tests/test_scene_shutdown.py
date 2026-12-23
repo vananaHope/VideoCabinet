@@ -404,6 +404,23 @@ class WhileWarning(logging.Handler):
             self.act()
 
 
+class DeadlineAnnouncedTo:
+    def __init__(self, store, monkeypatch):
+        self.monotonic_time, close_by = None, store.close_by
+
+        def announced_and_kept(deadline):
+            self.monotonic_time = deadline
+            close_by(deadline)
+
+        monkeypatch.setattr(store, 'close_by', announced_and_kept)
+
+    def wait_until_it_has_passed(self):
+        assert self.monotonic_time is not None, '저장소에 닫는 기한을 알리지 않았다'
+        never_set = Event()
+        while (left := self.monotonic_time - time.monotonic()) > 0:
+            never_set.wait(left)
+
+
 def locked_by_another_connection(database, waiting_in):
     other = sqlite3.connect(database, isolation_level=None, check_same_thread=False)
     if waiting_in == 'COMMIT':
@@ -438,12 +455,14 @@ def test_write_whose_lock_is_released_while_the_shutdown_warning_is_logged_is_no
     sql = SqlStarted(monkeypatch, database)
     waiting = sql.event('COMMIT') if waiting_in == 'COMMIT' else sql.event('INSERT', 'BEGIN IMMEDIATE')
     writer = one_scene_written_from_another_thread(store)
+    deadline = DeadlineAnnouncedTo(store, monkeypatch)
 
-    def release_the_lock_and_let_the_writer_end():
+    def release_the_lock_once_the_deadline_has_passed_and_let_the_writer_end():
+        deadline.wait_until_it_has_passed()
         other.rollback()
         writer.join(SLOW_MACHINE_SLACK_SECONDS)
 
-    warning = WhileWarning(release_the_lock_and_let_the_writer_end)
+    warning = WhileWarning(release_the_lock_once_the_deadline_has_passed_and_let_the_writer_end)
     logger = logging.getLogger('my_video_manager.scene_index')
     index.request([1])
     try:
