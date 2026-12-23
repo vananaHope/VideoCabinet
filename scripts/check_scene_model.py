@@ -5,14 +5,13 @@
 모델 폴더에 받아 둔 모델이 있으면 그대로 쓰고, 폴더가 없거나 비어 있으면 내려받아 해시를 확인한다.
 받아 둔 모델이 아닌 다른 것이 든 폴더는 쓰지 않고 실패한다. 모델 폴더는 지우지 않는다. 원래 있던 빈 폴더도 그대로 쓴다.
 내려받을 때는 모델 폴더 옆에 이 스크립트가 새로 만든 폴더 안에서 받고, 다 받아 확인한 파일만 모델 폴더 안으로 옮긴다.
-완료 표시(ready.json)는 마지막에 옮긴다. 옮기다 실패하면 이번에 옮긴 파일만 거둔다.
+완료 표시(ready.json)는 마지막에 옮긴다. 옮기다 실패하면 이번에 옮긴 파일만 하나씩 거두고, 거두지 못한 것은 경로를 경고로 알린다.
 이 스크립트가 만들지 않은 폴더와 파일은 지우지 않는다.
 영상과 장면 DB는 임시 폴더에 만들고 끝나면 지운다. 결과는 표준 출력에 JSON 한 줄로 내고, 통과하면 0으로 끝난다.
 통과 여부는 공개 검색 결과(search_state().matches)의 1위가 기대한 구간인지로 정한다.
 SCENE_MIN_SCORE는 바꾸지 않는다. 저장한 벡터로 직접 잰 가장 높은 점수가 그 값 위인지 아래인지만 적는다.
 """
 import argparse
-import contextlib
 import json
 import logging
 import shutil
@@ -100,11 +99,22 @@ def download_model(model_directory, cancellation, progress, *, prepare=prepare_m
             (own / 'model' / name).rename(target)
             moved.append(target)
     except BaseException as error:
-        with contextlib.suppress(OSError):
-            for target in reversed(moved):
+        left = []
+        for target in reversed(moved):
+            try:
                 target.unlink(missing_ok=True)
-            if created:
+            except OSError:
+                left.append(target)
+        if created:
+            try:
                 model_directory.rmdir()
+            except FileNotFoundError:
+                pass
+            except OSError:
+                left.append(model_directory)
+        if left:
+            logging.getLogger(__name__).warning('모델을 옮기다 실패했는데 거두지 못하고 남은 것이 있습니다: %s',
+                                                ', '.join(map(str, left)))
         if isinstance(error, OSError):
             raise PreparationError('storage', error) from error
         raise
