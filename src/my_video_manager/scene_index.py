@@ -336,14 +336,30 @@ class OnnxSceneEncoder:
         for image in pixels:
             # mean·std 0.5: [0, 255] → [-1, 1], HWC → CHW.
             batch = (image.astype(np.float32) / 127.5 - 1.0).transpose(2, 0, 1)[np.newaxis]
-            output = np.asarray(session.run(None, {name: np.ascontiguousarray(batch)})[0])
+            try:
+                output = np.asarray(session.run(None, {name: np.ascontiguousarray(batch)})[0])
+            except Exception as error:
+                raise self._image_failure(session, str(error)) from error
             if (output.ndim != 2 or output.shape[0] != 1 or output.shape[1] == 0
                     or (isinstance(declared, int) and output.shape[1] != declared)):
                 raise SceneModelError(f'장면 검색 모델의 출력이 한 장에 벡터 하나가 아닙니다: {output.shape}')
+            if not np.isfinite(output).all():
+                # 저장하면 그 영상은 끝난 것으로 남아 다시 색인하지 못하고, 모든 검색어의 결과에 끼어든다.
+                raise self._image_failure(session, '장면 벡터에 숫자가 아닌 값이 있습니다.')
             vectors.append(output[0])
         if not vectors:
             return np.zeros((0, declared if isinstance(declared, int) else 0), dtype=np.float32)
         return _normalized(np.stack(vectors))
+
+    def _image_failure(self, session, detail: str) -> SceneModelError:
+        """추론이 실패한 세션을 내려 다음 영상은 새로 열게 하고, GPU에서 실패했으면 CPU로 색인하는 방법을 알린다."""
+        with self._visual_lock:
+            if self._visual is session:
+                self._visual = None
+        if SCENE_GPU_PROVIDER in session.get_providers():
+            return SceneModelError("GPU로 색인하지 못했습니다. 설정의 장면 색인에서 'CPU만 사용'을 고른 뒤 다시 시도하세요. "
+                                   f'({detail})')
+        return SceneModelError(f'장면 검색 모델이 장면을 처리하지 못했습니다: {detail}')
 
     def encode_text(self, text: str):
         import numpy as np
@@ -825,17 +841,25 @@ class SceneIndex:
             self._status = replace(self._status, **changes)
 
     def _work(self) -> None:
-        released = False
+        released = images_released = False
         try:
             while True:
                 with self._lock:
-                    if not self._queue or self._closed:
+                    idle = not self._queue or self._closed
+                    if idle and images_released:
                         self._current, self._working = None, False
                         self._status = SceneIndexStatus() if self._status.phase != 'error' else self._status
                         released = True
                         return
-                    run = self._current = _Run(self._queue.popleft())
-                    self._status = SceneIndexStatus('checking')
+                    if not idle:
+                        run = self._current = _Run(self._queue.popleft())
+                        self._status = SceneIndexStatus('checking')
+                if idle:
+                    # 다음 작업자가 시작할 수 있기 전에 내린다. 뒤에 내리면 그 작업자가 연 이미지 모델을 내려 버린다.
+                    self._release_images()
+                    images_released = True
+                    continue
+                images_released = False
                 try:
                     if self._ensure_model(run):
                         self._index(run)
@@ -854,6 +878,7 @@ class SceneIndex:
                         logger.warning('장면 색인 실패 (영상 %s): %s', run.video_id, error)
         finally:
             if not released:
+                self._release_images()
                 with self._lock:
                     self._current, self._working = None, False
             elif not self._closed:
@@ -863,9 +888,11 @@ class SceneIndex:
                     pass
                 except Exception as error:
                     logger.warning('장면 색인 정리 실패: %s', error)
-            release = getattr(self._encoder, 'release_images', None)
-            if release:
-                release()
+
+    def _release_images(self) -> None:
+        release = getattr(self._encoder, 'release_images', None)
+        if release:
+            release()
 
     def _discard_damaged_model(self) -> bool:
         try:
@@ -942,6 +969,8 @@ class SceneIndex:
                 source_needs_recheck = True
                 continue
             if source_needs_recheck:
+                # 설정이 바뀌었으면 모델을 새로 여느라 몇 초 걸린다. 그동안 재생 때문에 쉰다고 보이지 않게 한다.
+                self._set(phase='checking')
                 source = self._read_library_unless_closed(self._source, run.video_id)
                 start, done = store.progress(source.fingerprint)
                 if done:

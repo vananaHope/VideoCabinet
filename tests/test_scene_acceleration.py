@@ -120,6 +120,59 @@ def test_change_applies_when_indexing_resumes_after_playback(tmp_path):
     index.shutdown()
 
 
+def test_progress_is_not_shown_as_paused_while_the_model_reopens_after_playback(tmp_path):
+    playing, phases = Event(), []
+
+    class Encoder(FakeEncoder):
+        def prepare_images(self, acceleration):
+            phases.append(index.status().phase)
+            return super().prepare_images(acceleration)
+
+    media, encoder = FakeMedia({'a.mp4': [1] * 4}), Encoder()
+    index = make_index(tmp_path, media, encoder=encoder, playing=playing.is_set, sources={1: ('a.mp4', 8.0)})
+    media.on_frame = lambda name, seconds: playing.set() if seconds == 2.0 and len(phases) == 1 else None
+    index.request([1])
+    assert wait_until(lambda: index.status().phase == 'waiting')
+    playing.clear()
+    assert finished(index) and phases == ['checking', 'checking']
+    index.shutdown()
+
+
+def test_finishing_worker_does_not_unload_the_model_a_new_request_opened(tmp_path):
+    """앞 작업자가 라이브러리에 없는 장면을 지우는 동안 들어온 요청은 새 작업자가 맡는다. 그 작업자의 모델을 내리면 안 된다."""
+    events, pruning, prune = [], Event(), Event()
+
+    class Encoder(FakeEncoder):
+        def prepare_images(self, acceleration):
+            events.append('open')
+            return super().prepare_images(acceleration)
+
+        def encode_images(self, pixels):
+            events.append('encode')
+            return super().encode_images(pixels)
+
+        def release_images(self):
+            events.append('release')
+
+    def known():
+        if not pruning.is_set():
+            pruning.set()
+            assert prune.wait(10)
+        return ['v1:1:a.mp4', 'v1:2:b.mp4']
+
+    media = FakeMedia({'a.mp4': [1], 'b.mp4': [2, 3]})
+    media.on_frame = lambda name, seconds: (prune.set(), first.join(10)) if name == 'b.mp4' and seconds == 2.0 else None
+    index = make_index(tmp_path, media, encoder=Encoder(), known=known, sources={1: ('a.mp4', 2.0), 2: ('b.mp4', 4.0)})
+    index.request([1])
+    assert pruning.wait(10)
+    first = index._worker
+    index.request([2])
+    assert wait_until(lambda: index.store().progress('v1:2:b.mp4')[1]) and finished(index)
+    assert wait_until(lambda: events.count('release') == 2)
+    assert events == ['open', 'encode', 'release', 'open', 'encode', 'encode', 'release']
+    index.shutdown()
+
+
 def test_video_indexed_on_one_device_is_not_indexed_again_after_the_setting_changes(tmp_path):
     media = FakeMedia({'a.mp4': [1, 2, 3]})
     sources = {1: ('a.mp4', 6.0)}
@@ -208,6 +261,29 @@ def test_auto_opens_the_image_model_on_the_cpu_when_the_gpu_cannot_be_used(tmp_p
     runtime.opened, runtime.available = [], ['CPUExecutionProvider']
     assert OnnxSceneEncoder(encoder.directory).prepare_images('auto') == 'cpu'
     assert runtime.opened == [('visual.onnx', CPU)]
+
+
+@pytest.mark.parametrize('broken', ['error', 'nan'])
+def test_failed_gpu_inference_points_to_the_cpu_setting_and_reopens_the_model_next_time(tmp_path, runtime, monkeypatch, broken):
+    def run(*args):
+        if broken == 'error':
+            raise RuntimeError('GPU device removed')
+        return [np.full((1, 3), np.nan, dtype=np.float32)]
+
+    encoder = OnnxSceneEncoder(model_directory(tmp_path))
+    encoder.prepare_images('auto')
+    monkeypatch.setattr(encoder._visual, 'run', run, raising=False)
+    with pytest.raises(SceneModelError, match='CPU만 사용') as failure:
+        encoder.encode_images(colored(1))
+    assert not failure.value.load, '모델 파일 손상으로 알고 다시 내려받으면 안 된다'
+    assert encoder.encode_images(colored(1)).shape == (1, 3)
+    assert runtime.opened == [('visual.onnx', GPU), ('visual.onnx', GPU)]
+
+    encoder.prepare_images('cpu')
+    monkeypatch.setattr(encoder._visual, 'run', run, raising=False)
+    with pytest.raises(SceneModelError) as failure:
+        encoder.encode_images(colored(1))
+    assert 'GPU로' not in str(failure.value)
 
 
 def test_damaged_image_model_is_still_reported_as_a_load_error_with_a_gpu(tmp_path, runtime):

@@ -95,7 +95,7 @@ WebEngine이 참조하는 Qml·Quick 기반 DLL과 소프트웨어 렌더러는 
 설치 진입점은 이 자식 출력의 인코딩을 UTF-8로 지정해 한국어 JSON을 전달합니다.
 
 새 `src/` 하위 프로세스 호출은 Windows에서 `CREATE_NO_WINDOW`를 사용해야 하며 정적 회귀 테스트로 검사합니다.
-FFmpeg 원본 `LICENSE`·`README.txt`도 함께 추출합니다. 번들은 불필요한 Qt 모듈과 950,000,000 bytes 상한을 검사합니다.
+FFmpeg 원본 `LICENSE`·`README.txt`도 함께 추출합니다. 번들은 불필요한 Qt 모듈과 980,000,000 bytes 상한을 검사합니다.
 
 ### 설치 파일에 담기는 라이선스
 

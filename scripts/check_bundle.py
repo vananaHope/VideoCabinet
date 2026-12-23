@@ -12,7 +12,8 @@ from bundle_qt import QT_BINARIES
 from my_video_manager.web_tokens import web_tokens
 
 
-MAX_BUNDLE_BYTES = 950_000_000  # MB (decimal), not MiB
+# DirectML 런타임으로 바꾸며 922.8 MB가 953.5 MB로 늘어, 전과 비슷한 여유(약 27 MB)를 두고 올렸다(ADR-0011).
+MAX_BUNDLE_BYTES = 980_000_000  # MB (decimal), not MiB
 # 창·실행 파일·설치 프로그램·설치된 앱 목록이 쓰는 다중 크기 ICO. 저장소의 커밋 산출물과 같아야 한다(scripts/app_icon.py).
 APP_ICON = 'my_video_manager/app.ico'
 SOURCE_APP_ICON = Path(__file__).resolve().parents[1] / 'src' / APP_ICON
