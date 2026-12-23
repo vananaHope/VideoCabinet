@@ -99,14 +99,20 @@ class _Scope:
                         self.close()
         finally:
             self._lock.release()
-            if self._close_on_exit:
-                self.close()
+            self._close_if_another_thread_left_it_to_us()
+
+    def _close_if_another_thread_left_it_to_us(self) -> None:
+        if self._close_on_exit:
+            self.close()
+
+    def _leave_closing_to_the_transaction_owner(self) -> bool:
+        """트랜잭션 중인 스레드가 끝내며 닫게 맡긴다. 그새 트랜잭션이 끝나 잠금을 얻었으면 맡기지 못한 것이다(False)."""
+        self._close_on_exit = True
+        return not self._lock.acquire(blocking=False)
 
     def close(self, wait: bool = True) -> None:
-        if not self._lock.acquire(blocking=wait):
-            self._close_on_exit = True
-            if not self._lock.acquire(blocking=False):
-                return
+        if not self._lock.acquire(blocking=wait) and self._leave_closing_to_the_transaction_owner():
+            return
         try:
             if self._depth:
                 # 자기 트랜잭션에서 요청한 닫기는 커밋·롤백 이후로 미룬다.
