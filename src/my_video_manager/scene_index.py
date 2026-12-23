@@ -55,7 +55,7 @@ SCENE_VECTOR_CACHE_LIMIT_BYTES = 256 * 1024 * 1024
 SCENE_SHUTDOWN_WAIT_SECONDS = 3.0
 # 다른 연결의 DB 잠금을 한 번에 기다리는 시간. 지나면 닫혔는지 보고, 닫히지 않았으면 다시 기다린다.
 SCENE_LOCK_WAIT_SECONDS = 0.1
-# 닫기 기한에 이미 잠금을 기다리던 COMMIT이 끊길 때까지 닫기가 더 기다리는 상한.
+# 닫기 기한에 이미 잠금을 기다리던 COMMIT(또는 WAL 전환)이 끊길 때까지 닫기가 더 기다리는 상한.
 SCENE_LATE_COMMIT_WAIT_SECONDS = 0.5
 SCENE_FAILURE_MESSAGE_LENGTH = 200
 

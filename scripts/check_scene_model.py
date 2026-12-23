@@ -105,10 +105,10 @@ def download_model(model_directory, cancellation, progress, *, prepare=prepare_m
             (own / 'model' / name).rename(target)
             moved.append(target)
     except BaseException as error:
-        for target in reversed(moved):
-            target.unlink(missing_ok=True)
-        if created:
-            with contextlib.suppress(OSError):
+        with contextlib.suppress(OSError):
+            for target in reversed(moved):
+                target.unlink(missing_ok=True)
+            if created:
                 model_directory.rmdir()
         if isinstance(error, OSError):
             raise PreparationError('storage', error) from error
