@@ -26,7 +26,7 @@ from .reel import HighlightReel, ReelEntry, ReelPlayback, ReelSettings
 from .segments import Segment, SegmentKind, SegmentSkip, Segments, SegmentState, SeriesSegmentImpact
 from .revisit import Revisits
 from .series import Series, SeriesStore, adjacent_video
-from .search import Search, SearchResponse, SearchResult
+from .search import SceneSearch, Search, SearchResponse, SearchResult
 from .tags import Tag, TagUsage, Tags
 from .viewing import (Viewing, ViewingRecord, ViewingRecorder, ViewingSettings, ViewingSnapshot, ViewingStatus,
                       ViewingStore, viewing_status)
@@ -50,7 +50,7 @@ from .external_subtitles import ExternalSubtitleFile, ExternalSubtitleFileSummar
 from .resolution import ResolutionBackfill, ResolutionResult
 from .library_views import build_index, default_options, normalize_options, upgrade_options
 from .thumbnails import ThumbnailBackfill
-from .scene_index import SceneEncoder, SceneIndex, SceneIndexStatus, SceneSource, SceneSourceError
+from .scene_index import SceneEncoder, SceneIndex, SceneIndexStatus, SceneSource, SceneSourceError, SceneVideo
 from .seek_preview import PreviewFrame, SeekPreviews
 from .subtitle_delay import STEP as SUBTITLE_DELAY_STEP, SubtitleDelays
 from .random_continuous_play import RandomContinuousPlay, RandomPlayScope, ScopeLabel
@@ -295,7 +295,7 @@ class AppCore:
             injected = dict(encoder=scene_encoder, ready=lambda directory: True) if scene_encoder is not None else {}
             self._scenes = SceneIndex(self.database.parent, media, self._scene_source,
                                       lambda: self.playback.session is not None,
-                                      known=self._scene_fingerprints, **injected)
+                                      known=self._scene_fingerprints, library=self._scene_library, **injected)
         except BaseException:
             self._connections.close()
             raise
@@ -311,6 +311,9 @@ class AppCore:
         except ValueError as error:
             raise SceneSourceError(str(error), title=video.title) from error
         return SceneSource(path, video.fingerprint, video.duration, video.title, check)
+
+    def _scene_library(self) -> list[SceneVideo]:
+        return [SceneVideo(video.id, video.fingerprint, video.title, video.missing) for video in self.videos()]
 
     def _scene_fingerprints(self) -> set[str]:
         return {video.fingerprint for video in (*self.videos(), *self.excluded_videos())}
@@ -354,8 +357,24 @@ class AppCore:
         """검색어 모델(약 1.1GB)을 연다. 오래 걸리므로 화면 스레드가 아닌 곳에서 부른다."""
         self._scenes.prepare_query()
 
+    def request_scene_search(self, query: str, *, refresh: bool = False) -> None:
+        """검색어와 닮은 장면과 장면 검색 상태를 뒤에서 새로 만들게 하고 바로 돌아온다. 화면은 이것만 쓴다.
+
+        가장 새 검색어만 찾는다. 같은 검색어의 결과가 지금 색인 그대로면 아무것도 하지 않으므로 주기적으로 불러도 된다.
+        refresh면 그래도 다시 찾는다. 결과는 scene_search_state()로 읽는다.
+        """
+        self._scenes.search(query, refresh=refresh)
+
+    def scene_search_state(self) -> SceneSearch:
+        """마지막으로 끝난 장면 찾기의 결과와 상태. DB·디스크를 건드리지 않는다. start는 장면 시각이다."""
+        state = self._scenes.search_state()
+        results = tuple(SearchResult(match.video_id, match.title, 'scene', '', start=match.seconds,
+                                     missing=match.missing, score=match.score) for match in state.matches)
+        return SceneSearch(state.query, results, state.truncated, state.searching, state.opening, state.error,
+                           state.indexed, state.model_ready)
+
     def scene_search(self, query: str) -> tuple[SearchResult, ...]:
-        """검색어와 닮은 장면. 검색어 모델이 아직 열리지 않았으면 빈 결과다. start는 장면 시각이다."""
+        """검색어와 닮은 장면을 부른 스레드에서 찾는다(화면 밖 용도). 검색어 모델이 아직 열리지 않았으면 빈 결과다."""
         if not self._scenes.query_ready:
             return ()
         videos = {video.id: video for video in self.videos()}

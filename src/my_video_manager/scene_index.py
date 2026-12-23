@@ -1,6 +1,7 @@
 """장면 검색: 고른 영상의 장면을 이미지 임베딩으로 색인하고, 말로 쓴 검색어와 닮은 장면을 찾는다.
 
-바깥에서는 색인 요청(`request`)·멈추기(`stop`)·상태(`status`)·검색어 준비(`prepare_query`)·찾기(`find`)만 쓴다.
+바깥에서는 색인 요청(`request`)·멈추기(`stop`)·상태(`status`)와 뒤에서 찾기(`search`)·그 결과(`search_state`)를 쓴다.
+`prepare_query`·`find`는 부른 스레드에서 바로 찾는 길이다(화면 스레드에서는 쓰지 않는다).
 모델 내려받기, 재생 중 쉬기, 끊긴 곳부터 이어 색인하기, 벡터 저장은 이 모듈 안에 숨긴다.
 
 모델은 SigLIP 2 ViT-B/16(OpenCLIP)을 Immich가 ONNX로 내보낸 것이다. 고정값은 runtime_assets.py에 있다.
@@ -8,7 +9,7 @@
 다시 만들 수 있는 색인이라 백업에는 들어가지 않는다.
 """
 
-from collections import deque
+from collections import OrderedDict, deque
 from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
@@ -51,6 +52,9 @@ SCENE_PAD_TOKEN = '<pad>'
 # 재생 중에는 색인을 쉬고, 이 간격으로 재생이 끝났는지 본다.
 SCENE_PAUSE_POLL = 0.5
 
+# 메모리에 두는 장면 벡터의 상한(바이트). 넘으면 가장 오래 안 읽은 영상부터 내리고 다음에 찾을 때 디스크에서 다시 읽는다.
+# 상한이 없으면 1,000시간을 색인했을 때 float16 벡터만 약 2.76GB를 쥔다.
+SCENE_CACHE_BYTES = 256 * 1024 * 1024
 # 종료할 때 작업자와 진행 중인 저장을 기다리는 기한(초). 멈출 수 없는 단계(네트워크 드라이브의 파일 확인, 모델 로드,
 # 추론)에 걸린 작업자는 이 기한이 지나면 그대로 두고 저장소를 닫는다.
 SCENE_SHUTDOWN_SECONDS = 3.0
@@ -101,10 +105,36 @@ class SceneFailure:
 
 
 @dataclass(frozen=True)
+class SceneVideo:
+    """장면을 찾을 라이브러리 영상."""
+    video_id: int
+    fingerprint: str
+    title: str = ''
+    missing: bool = False
+
+
+@dataclass(frozen=True)
 class SceneMatch:
     video_id: int
     seconds: float
     score: float
+    title: str = ''
+    missing: bool = False
+
+
+@dataclass(frozen=True)
+class SceneSearchState:
+    """뒤에서 찾은 장면 결과와 장면 검색 상태. 읽는 쪽은 DB·디스크를 건드리지 않는다."""
+    query: str = ''  # matches가 답하는 검색어. 더 새 검색어를 찾는 동안에도 이전 결과가 남는다.
+    matches: tuple[SceneMatch, ...] = ()
+    truncated: bool = False  # 닮은 장면이 SCENE_RESULT_LIMIT보다 많아 잘랐는지
+    searching: bool = False  # 더 새 요청을 처리하는 중
+    opening: bool = False  # 그중 검색어 모델을 처음 여는 중(몇 초)
+    error: str = ''
+    indexed: int = 0  # 장면이 있는 라이브러리 영상 수
+    model_ready: bool | None = None  # 모델을 받아 두었는지. 아직 확인하지 않았으면 None
+    version: int = -1  # 이 결과를 낸 때의 색인 버전
+    scanned: int = 0  # 이번에 벡터를 다시 읽어 점수를 매긴 영상 수. 나머지는 지난 점수를 그대로 썼다.
 
 
 @dataclass(frozen=True)
@@ -316,7 +346,7 @@ class SceneStore:
     close() 뒤의 모든 호출은 연결을 다시 열지 않고 SceneStoreClosed로 끝난다.
     """
 
-    def __init__(self, path: Path, model: str | None = None):
+    def __init__(self, path: Path, model: str | None = None, *, cache_bytes: int = SCENE_CACHE_BYTES):
         self.model = model = model or scene_model_key()
         path.parent.mkdir(parents=True, exist_ok=True)
         self._connections = ThreadConnections(path)
@@ -324,7 +354,9 @@ class SceneStore:
         # 닫았는지와 진행 중인 트랜잭션 수. 닫을 때 진행 중인 것이 끝나기를 기다린다.
         self._state = Condition()
         self._closed, self._active = False, 0
-        self._cache: dict[str, tuple] = {}
+        # 가장 오래 안 읽은 영상이 맨 앞이다.
+        self._cache: OrderedDict[str, tuple] = OrderedDict()
+        self._cache_limit, self._cached = cache_bytes, 0
         # 지문마다 바뀐 횟수. 읽는 사이 저장이 끝나 무효화됐으면 읽은 옛 값을 캐시에 넣지 않는다.
         self._changes: dict[str, int] = {}
         self._cache_lock = Lock()
@@ -410,29 +442,48 @@ class SceneStore:
             self._invalidate(fingerprint)
         return len(stale)
 
+    @property
+    def cached_bytes(self) -> int:
+        """지금 메모리에 둔 장면 벡터의 크기. cache_bytes를 넘지 않는다."""
+        return self._cached
+
+    def change(self, fingerprint: str) -> int:
+        """이 영상의 장면이 바뀔 때마다 오르는 수. 같으면 지난번에 읽은 벡터와 같다."""
+        with self._cache_lock:
+            return self._changes.get(fingerprint, 0)
+
     def vectors(self, fingerprint: str):
-        """(시각 배열, (N, D) float16 행렬). 장면이 없으면 None. 바뀌기 전까지 메모리에 둔다."""
+        """(시각 배열, (N, D) float16 행렬). 장면이 없으면 None. 상한 안에서 바뀌기 전까지 메모리에 둔다."""
         import numpy as np
         with self._cache_lock:
-            if fingerprint in self._cache:
-                return self._cache[fingerprint]
+            cached = self._cache.get(fingerprint)
+            if cached is not None:
+                self._cache.move_to_end(fingerprint)
+                return cached
             change = self._changes.get(fingerprint, 0)
         with self._db() as db:
             rows = db.execute('SELECT seconds, vector FROM scene_vectors WHERE fingerprint = ? ORDER BY seconds',
                               (fingerprint,)).fetchall()
-        value = None
-        if rows:
-            times = np.array([row[0] for row in rows], dtype=np.float64)
-            matrix = np.frombuffer(b''.join(row[1] for row in rows), dtype=np.float16).reshape(len(rows), -1)
-            value = (times, matrix)
+        if not rows:
+            return None
+        times = np.array([row[0] for row in rows], dtype=np.float64)
+        matrix = np.frombuffer(b''.join(row[1] for row in rows), dtype=np.float16).reshape(len(rows), -1)
+        value, size = (times, matrix), times.nbytes + matrix.nbytes
         with self._cache_lock:
-            if self._changes.get(fingerprint, 0) == change:
+            if (self._changes.get(fingerprint, 0) == change and size <= self._cache_limit
+                    and fingerprint not in self._cache):
                 self._cache[fingerprint] = value
+                self._cached += size
+                while self._cached > self._cache_limit:
+                    _, (old_times, old_matrix) = self._cache.popitem(last=False)
+                    self._cached -= old_times.nbytes + old_matrix.nbytes
         return value
 
     def _invalidate(self, fingerprint: str) -> None:
         with self._cache_lock:
-            self._cache.pop(fingerprint, None)
+            cached = self._cache.pop(fingerprint, None)
+            if cached is not None:
+                self._cached -= cached[0].nbytes + cached[1].nbytes
             self._changes[fingerprint] = self._changes.get(fingerprint, 0) + 1
 
 
@@ -465,6 +516,7 @@ class SceneIndex:
     파일이 없거나 바뀌었거나 제외된 영상이면 예외를 낸다. 시작할 때와 쉬었다 이을 때마다 부른다.
     playing()이 참인 동안은 색인을 쉬었다가 재생이 끝나면 끊긴 곳부터 잇는다.
     known()은 라이브러리의 모든 영상 지문(파일 없음·제외 포함)이다. 색인 작업이 끝나면 거기 없는 지문의 장면을 지운다.
+    library()는 장면을 찾을 영상 목록이다. search()가 뒤 작업자에서 부른다.
     """
 
     def __init__(self, data_directory: Path, media: SceneFrames, source: Callable[[int], SceneSource],
@@ -472,7 +524,8 @@ class SceneIndex:
                  prepare: Callable[[Path, Event, Callable[[float], None]], None] = prepare_model,
                  ready: Callable[[Path], bool] = model_ready,
                  damaged: Callable[[Path], bool] = discard_damaged_model,
-                 known: Callable[[], Iterable[str]] | None = None):
+                 known: Callable[[], Iterable[str]] | None = None,
+                 library: Callable[[], Iterable[SceneVideo]] | None = None):
         self.model_directory = data_directory / SCENE_MODEL_DIRECTORY
         self._store_path = data_directory / SCENE_INDEX_FILE
         self._store: SceneStore | None = None
@@ -491,6 +544,18 @@ class SceneIndex:
         self._version = 0  # 새 장면이 저장될 때마다 오른다. 화면이 결과를 다시 찾을지 정한다.
         self._query_ready = False
         self._closed = False
+        # 뒤에서 찾기: 기다리는 검색어는 가장 새것 하나뿐이다. 처리 중인 검색어보다 새 요청이 오면 그 결과는 버린다.
+        self._library = library
+        self._search = Condition()
+        self._wanted: str | None = None
+        self._inflight: str | None = None
+        self._search_state = SceneSearchState()
+        self._searcher: Thread | None = None
+        # 지금 검색어의 벡터와 영상별 (장면이 바뀐 횟수, 고른 장면). 장면이 그대로인 영상은 다시 읽지 않는다.
+        self._score_lock = Lock()
+        self._scored_query: str | None = None
+        self._scored_text = None
+        self._scored: dict[str, tuple[int, list[tuple[float, float]]]] = {}
 
     # --- 상태 ---
 
@@ -572,11 +637,16 @@ class SceneIndex:
         with self._lock:
             self._closed = True
             worker, store = self._worker, self._store
+        with self._search:
+            searcher, self._wanted = self._searcher, None
+            self._search_state = replace(self._search_state, searching=False, opening=False)
+            self._search.notify_all()
         self.stop()
-        if worker is not None:
-            worker.join(max(0.0, deadline - time.monotonic()))
-            if worker.is_alive():
-                logger.warning('장면 색인 작업자가 %.0f초 안에 끝나지 않아 그대로 두고 닫습니다.', timeout)
+        for thread in (worker, searcher):
+            if thread is not None:
+                thread.join(max(0.0, deadline - time.monotonic()))
+                if thread.is_alive():
+                    logger.warning('장면 작업자(%s)가 %.0f초 안에 끝나지 않아 그대로 두고 닫습니다.', thread.name, timeout)
         if store is not None:
             store.close(max(0.0, deadline - time.monotonic()))
 
@@ -797,24 +867,136 @@ class SceneIndex:
         self._query_ready = True
 
     def find(self, query: str, videos: Iterable[tuple[int, str]]) -> tuple[SceneMatch, ...]:
-        """videos: (영상 ID, 지문). 모델이 없거나 색인된 영상이 없거나 검색어가 비면 빈 결과다."""
-        import numpy as np
+        """videos: (영상 ID, 지문). 모델이 없거나 색인된 영상이 없거나 검색어가 비면 빈 결과다. 부른 스레드에서 찾는다."""
         if not query.strip() or not self.model_ready:
             return ()
-        candidates = [(video_id, fingerprint) for video_id, fingerprint in videos]
         indexed = self.indexed()
-        candidates = [(video_id, fingerprint) for video_id, fingerprint in candidates if fingerprint in indexed]
+        candidates = [SceneVideo(video_id, fingerprint) for video_id, fingerprint in videos if fingerprint in indexed]
         if not candidates:
             return ()
-        text = self.encoder().encode_text(query).astype(np.float32)
-        store = self.store()
-        matches = []
-        for video_id, fingerprint in candidates:
-            stored = store.vectors(fingerprint)
-            if stored is None:
-                continue
-            times, matrix = stored
-            scores = matrix.astype(np.float32) @ text
-            matches += [SceneMatch(video_id, seconds, score) for seconds, score in best_scenes(times, scores)]
-        matches.sort(key=lambda match: -match.score)
-        return tuple(matches[:SCENE_RESULT_LIMIT])
+        return self._score(query, candidates)[0]
+
+    def _score(self, query: str, candidates: list[SceneVideo], superseded: Callable[[], bool] = lambda: False):
+        """(닮은 순 장면, 상한을 넘어 잘랐는지, 벡터를 다시 읽은 영상 수). 도중에 superseded()가 참이 되면 None."""
+        import numpy as np
+        with self._score_lock:
+            if self._scored_query != query:
+                text = self.encoder().encode_text(query).astype(np.float32)
+                self._scored_query, self._scored_text, self._scored = query, text, {}
+            text, store = self._scored_text, self.store()
+            matches: list[SceneMatch] = []
+            scored: dict[str, tuple[int, list[tuple[float, float]]]] = {}
+            scanned = 0
+            for video in candidates:
+                if superseded():
+                    self._scored.update(scored)
+                    return None
+                change = store.change(video.fingerprint)
+                picked = self._scored.get(video.fingerprint)
+                if picked is None or picked[0] != change:
+                    stored = store.vectors(video.fingerprint)
+                    # float32로 바꾼 행렬은 영상 하나만큼만 잠깐 쓴다.
+                    picks = best_scenes(stored[0], stored[1].astype(np.float32) @ text) if stored is not None else []
+                    picked = (change, picks)
+                    scanned += 1
+                scored[video.fingerprint] = picked
+                matches += [SceneMatch(video.video_id, seconds, score, video.title, video.missing)
+                            for seconds, score in picked[1]]
+            self._scored = scored
+            matches.sort(key=lambda match: -match.score)
+            return tuple(matches[:SCENE_RESULT_LIMIT]), len(matches) > SCENE_RESULT_LIMIT, scanned
+
+    # --- 뒤에서 찾기 ---
+
+    def search_state(self) -> SceneSearchState:
+        with self._search:
+            return self._search_state
+
+    def search(self, query: str, *, refresh: bool = False) -> None:
+        """query의 장면 결과와 장면 검색 상태(색인한 영상 수, 모델 준비 여부)를 뒤 작업자에서 새로 만들게 하고 바로 돌아온다.
+
+        결과는 search_state()로 읽는다. 같은 검색어를 이미 찾는 중이거나, 그 결과가 지금 색인 버전의 것이면 아무것도 하지
+        않으므로 주기적으로 불러도 된다. refresh면 그래도 다시 찾는다(실패를 다시 시도하거나 라이브러리가 바뀌었을 때).
+        """
+        with self._search:
+            if self._closed:
+                return
+            state = self._search_state
+            if not refresh:
+                pending = self._wanted if self._wanted is not None else self._inflight
+                if pending is not None:
+                    if pending == query:
+                        return
+                elif state.query == query and state.version == self._version:
+                    return
+            self._wanted = query
+            self._search_state = replace(state, searching=True)
+            if self._searcher is None or not self._searcher.is_alive():
+                self._searcher = Thread(target=self._search_work, name='scene-search', daemon=True)
+                self._searcher.start()
+            self._search.notify_all()
+
+    def _superseded(self) -> bool:
+        return self._wanted is not None or self._closed
+
+    def _search_work(self) -> None:
+        while True:
+            with self._search:
+                while self._wanted is None and not self._closed:
+                    self._search.wait()
+                if self._closed:
+                    return
+                query, self._wanted = self._wanted, None
+                self._inflight = query
+                version = self._version
+            try:
+                state = self._answer(query, version)
+            except SceneStoreClosed:
+                state = None
+            except Exception as error:  # noqa: BLE001 - 장면 검색만 못 할 뿐이다.
+                logger.warning('장면 찾기 실패: %s', error)
+                state = SceneSearchState(query, error=f'장면을 찾지 못했습니다: {error}', version=version)
+            with self._search:
+                self._inflight = None
+                if self._closed:
+                    return
+                if state is not None and self._wanted is None:
+                    self._search_state = state
+
+    def _answer(self, query: str, version: int) -> SceneSearchState | None:
+        """query의 결과. 더 새 요청이 와서 그만뒀으면 None."""
+        ready = None
+        try:
+            ready = bool(self.model_ready)
+            videos = list(self._library()) if self._library is not None else []
+            known = self.indexed()
+            candidates = [video for video in videos if video.fingerprint in known]
+        except SceneStoreClosed:
+            raise
+        except Exception as error:  # noqa: BLE001
+            logger.warning('장면 색인 읽기 실패: %s', error)
+            return SceneSearchState(query, error=f'장면 색인을 읽지 못했습니다: {error}', model_ready=ready,
+                                    version=version)
+        found = SceneSearchState(query, indexed=len(candidates), model_ready=ready, version=version)
+        if not query.strip() or not ready or not candidates:
+            return found
+        try:
+            if not self._query_ready:
+                with self._search:
+                    if not self._superseded():
+                        self._search_state = replace(self._search_state, opening=True)
+                self.prepare_query()
+        except Exception as error:  # noqa: BLE001
+            logger.warning('장면 검색어 모델 준비 실패: %s', error)
+            return replace(found, error=f'장면 검색을 준비하지 못했습니다: {error}')
+        try:
+            scored = self._score(query, candidates, self._superseded)
+        except SceneStoreClosed:
+            raise
+        except Exception as error:  # noqa: BLE001
+            logger.warning('장면 찾기 실패: %s', error)
+            return replace(found, error=f'장면을 찾지 못했습니다: {error}')
+        if scored is None:
+            return None
+        matches, truncated, scanned = scored
+        return replace(found, matches=matches, truncated=truncated, scanned=scanned)

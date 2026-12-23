@@ -53,6 +53,19 @@ class SearchResponse:
     truncated: bool = False
 
 
+@dataclass(frozen=True)
+class SceneSearch:
+    """뒤에서 찾은 장면 결과와 장면 검색 상태. 화면 스레드가 DB·디스크를 건드리지 않고 읽는다."""
+    query: str = ''  # results가 답하는 검색어. 더 새 검색어를 찾는 동안에도 이전 결과가 남는다.
+    results: tuple[SearchResult, ...] = ()
+    truncated: bool = False  # 닮은 장면이 상한보다 많아 잘랐는지
+    searching: bool = False  # 더 새 요청을 처리하는 중
+    opening: bool = False  # 그중 검색어 모델을 처음 여는 중
+    error: str = ''
+    indexed: int = 0  # 장면을 색인한 영상 수
+    model_ready: bool | None = None  # 장면 검색 모델을 받아 두었는지. 아직 확인하지 않았으면 None
+
+
 def search_key(text: str) -> str:
     """띄어쓰기·대소문자·Unicode 표현 차이를 무시한 리터럴 부분 검색."""
     return "".join(unicodedata.normalize("NFKC", text).casefold().split())
