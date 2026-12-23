@@ -339,8 +339,14 @@ class SceneStoreClosed(RuntimeError):
         super().__init__('장면 저장소를 닫았습니다.')
 
 
-def _waited_for_a_lock(error: sqlite3.OperationalError) -> bool:
-    return 'locked' in str(error)
+def _again_while_locked(attempt):
+    patience = time.monotonic() + BUSY_TIMEOUT
+    while True:
+        try:
+            return attempt()
+        except sqlite3.OperationalError as error:
+            if 'locked' not in str(error) or time.monotonic() >= patience:
+                raise
 
 
 class _CloseCutoff:
@@ -352,15 +358,11 @@ class _CloseCutoff:
             raise SceneStoreClosed()
 
     def _apply_unless_passed(self, step: Callable[[], None]) -> None:
-        patience = time.monotonic() + BUSY_TIMEOUT
-        while True:
+        def attempt():
             with self._applying:
                 self.refuse_after()
-                try:
-                    return step()
-                except sqlite3.OperationalError as error:
-                    if not _waited_for_a_lock(error) or time.monotonic() >= patience:
-                        raise
+                step()
+        _again_while_locked(attempt)
 
     def commit(self, db) -> None:
         if not db.in_transaction:
@@ -680,16 +682,12 @@ class SceneIndex:
         if self._closed:
             raise SceneStoreClosed()
 
-    def _call_library_unless_closed(self, call, *args):
-        patience = time.monotonic() + BUSY_TIMEOUT
-        while True:
-            try:
-                with entry_guard(self._refuse_closed), busy_timeout(SCENE_LOCK_WAIT_SECONDS):
-                    self._refuse_closed()
-                    return call(*args)
-            except sqlite3.OperationalError as error:
-                if not _waited_for_a_lock(error) or time.monotonic() >= patience:
-                    raise
+    def _read_library_unless_closed(self, read, *args):
+        def attempt():
+            with entry_guard(self._refuse_closed), busy_timeout(SCENE_LOCK_WAIT_SECONDS):
+                self._refuse_closed()
+                return read(*args)
+        return _again_while_locked(attempt)
 
     def indexed(self) -> set[str]:
         """장면이 있는 영상 지문. 저장소를 아직 만든 적이 없으면 빈 집합이다."""
@@ -706,7 +704,7 @@ class SceneIndex:
             return 0
         store = self.store()
         candidates = store.fingerprints()
-        pruned = store.forget(candidates - set(self._call_library_unless_closed(self._known)))
+        pruned = store.forget(candidates - set(self._read_library_unless_closed(self._known)))
         if pruned:
             self._version += 1
         return pruned
@@ -872,7 +870,7 @@ class SceneIndex:
     def _index(self, run: _Run) -> None:
         if run.cancellation.is_set():
             return
-        source = self._call_library_unless_closed(self._source, run.video_id)
+        source = self._read_library_unless_closed(self._source, run.video_id)
         run.title = source.title
         store = self.store()
         start, done = store.progress(source.fingerprint)
@@ -888,7 +886,7 @@ class SceneIndex:
                 source_needs_recheck = True
                 continue
             if source_needs_recheck:
-                source = self._call_library_unless_closed(self._source, run.video_id)
+                source = self._read_library_unless_closed(self._source, run.video_id)
                 start, done = store.progress(source.fingerprint)
                 if done:
                     return
@@ -902,7 +900,7 @@ class SceneIndex:
             if interrupted is False:
                 if run.cancellation.is_set():
                     return
-                self._call_library_unless_closed(source.check)
+                self._read_library_unless_closed(source.check)
                 if not store.finish(source.fingerprint, max(start, source.duration)):
                     raise SceneSourceError('장면을 한 장도 읽지 못했습니다. 영상을 재생할 수 있는지 확인하세요.')
                 self._version += 1
@@ -947,7 +945,7 @@ class SceneIndex:
             nonlocal sampled
             if not times or run.cancellation.is_set():
                 return
-            self._call_library_unless_closed(source.check)
+            self._read_library_unless_closed(source.check)
             sampled = times[-1] + SCENE_SAMPLE_SECONDS
             store.append(source.fingerprint, times, np.stack(vectors), sampled)
             self._version += 1
@@ -1125,7 +1123,7 @@ class SceneIndex:
         ready = None
         try:
             ready = bool(self.model_ready)
-            videos = list(self._call_library_unless_closed(self._library)) if self._library is not None else []
+            videos = list(self._read_library_unless_closed(self._library)) if self._library is not None else []
             known = self.indexed()
             candidates = [video for video in videos if video.fingerprint in known]
         except SceneStoreClosed:
