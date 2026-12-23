@@ -694,10 +694,18 @@ class SceneIndex:
 
     def _discard_damaged_model(self) -> bool:
         try:
-            return self._damaged(self.model_directory)
+            damaged = self._damaged(self.model_directory)
         except Exception as error:  # noqa: BLE001
             logger.warning('장면 검색 모델 확인 실패: %s', error)
             return False
+        if damaged:
+            self._model_known(False)
+        return damaged
+
+    def _model_known(self, ready: bool) -> None:
+        """모델을 받았는지가 바뀐 것을 장면 검색 상태에도 적는다. 화면은 파일을 보지 않고 그 상태만 읽는다."""
+        with self._search:
+            self._search_state = replace(self._search_state, model_ready=ready)
 
     def _ensure_model(self, run: _Run) -> bool:
         try:
@@ -705,6 +713,7 @@ class SceneIndex:
                 return True
             self._set(phase='download', title='', fraction=0.0, message='')
             self._prepare(self.model_directory, run.cancellation, lambda fraction: self._set(fraction=fraction))
+            self._model_known(True)
             return True
         except Exception as error:  # noqa: BLE001 - 모델이 없으면 줄의 어느 영상도 색인할 수 없다.
             kind = error.kind if isinstance(error, PreparationError) else ''

@@ -210,7 +210,9 @@ def test_vector_cache_is_bounded_and_evicts_the_least_recently_used(tmp_path):
 
 
 def test_shutdown_does_not_wait_forever_for_a_search_stuck_in_the_text_model(tmp_path):
-    encoder = RecordingEncoder()
+    from test_scene_shutdown import workers_ended
+
+    encoder, earlier = RecordingEncoder(), set(threads())
     index, media, library_threads = indexed_library(tmp_path, [[1, 5]], encoder=encoder)
     encoder.hold('5')
     index.search('5')
@@ -225,7 +227,7 @@ def test_shutdown_does_not_wait_forever_for_a_search_stuck_in_the_text_model(tmp
         calls = len(library_threads), len(encoder.texts)
     finally:
         encoder.release['5'].set()
-    assert wait_until(lambda: not any(thread.name.startswith('scene-') for thread in threads()), seconds=10)
+    assert workers_ended(earlier)
     assert not database.exists() and calls == (len(library_threads), len(encoder.texts))
     assert index.search_state().query == ''  # 닫은 뒤에 온 결과는 내놓지 않는다.
     index.search('1')

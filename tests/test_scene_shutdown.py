@@ -35,8 +35,13 @@ def shutdown_within_bound(index):
     return not closing.is_alive(), time.monotonic() - started
 
 
-def workers_ended():
-    return wait_until(lambda: not any(thread.name.startswith('scene-') for thread in threads()), seconds=10)
+def workers_ended(earlier):
+    """earlier(테스트를 시작할 때 이미 있던 스레드) 말고는 장면 작업자가 남지 않았는지.
+
+    같은 프로세스에서 먼저 돈 테스트가 닫지 않은 코어의 작업자는 이 테스트의 것이 아니다.
+    """
+    return wait_until(lambda: not any(thread.name.startswith('scene-') and thread not in earlier for thread in threads()),
+                      seconds=10)
 
 
 def stuck_index(tmp_path, stage, hang):
@@ -76,7 +81,7 @@ def stuck_index(tmp_path, stage, hang):
 
 @pytest.mark.parametrize('stage', ['source', 'ready', 'prepare', 'frames', 'encode'])
 def test_shutdown_ends_within_the_deadline_while_the_worker_is_stuck_and_the_late_worker_touches_nothing(tmp_path, stage):
-    hang = Hang()
+    hang, earlier = Hang(), set(threads())
     index, calls = stuck_index(tmp_path, stage, hang)
     index.request([1])
     try:
@@ -90,7 +95,7 @@ def test_shutdown_ends_within_the_deadline_while_the_worker_is_stuck_and_the_lat
         before = list(calls)
     finally:
         hang.release.set()
-    assert workers_ended()
+    assert workers_ended(earlier)
     # 늦게 깨어난 작업자는 저장소를 다시 열지 않고, 라이브러리 쪽(source·check·known)도 더 부르지 않는다.
     assert not database.exists() and calls == before
     if moved.exists():

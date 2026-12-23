@@ -552,6 +552,7 @@ export interface SearchTextData {
 }
 
 export interface SearchResultData {
+  key: string
   videoId: number
   group: string
   score: number | null
@@ -570,12 +571,15 @@ export interface SceneStatusData {
   running: boolean
   indexed: number
   preparing: boolean
+  truncated: boolean
+  limit: number
 }
 
 export interface SearchData {
   generation: number
   query: string
   results: Array<SearchResultData>
+  resultsToken: number
   selectedIndex: number
   state: string
   truncated: boolean
@@ -588,8 +592,8 @@ export interface SearchBridge {
   ready: (reply: Reply) => void
   snapshot: (reply: Reply) => void
   find: (query: string, reply: Reply) => void
-  select: (index: number, reply: Reply) => void
-  play: (index: number, reply: Reply) => void
+  select: (index: number, token: number, key: string, reply: Reply) => void
+  play: (index: number, token: number, key: string, reply: Reply) => void
   stopScenes: (reply: Reply) => void
   changed: Signal<string>
   focusRequested: Signal<string>

@@ -3,6 +3,7 @@ from typing import TypedDict
 
 from .web_contract_types import GenerationData
 
+from .scene_index import SCENE_RESULT_LIMIT
 from .search import SOURCE_LABELS
 from .search_matching import match_spans
 from .web_external_subtitle_data import language_label
@@ -14,6 +15,7 @@ class SearchTextData(TypedDict):
 
 
 class SearchResultData(TypedDict):
+    key: str  # 영상·출처·시각. 선택·재생 요청이 그 자리의 결과가 맞는지 확인하는 데 쓴다.
     videoId: int
     group: str  # 'text' 또는 'scene'
     score: float | None
@@ -31,12 +33,15 @@ class SceneStatusData(TypedDict):
     failure: str
     running: bool
     indexed: int
-    preparing: bool
+    preparing: bool  # 지금 검색어의 장면을 아직 찾는 중(검색어 모델을 여는 중 포함)
+    truncated: bool  # 닮은 장면이 limit보다 많아 잘랐다
+    limit: int
 
 
 class SearchData(GenerationData):
     query: str
     results: list[SearchResultData]
+    resultsToken: int  # 결과 목록이 바뀔 때만 바뀐다. 선택·재생 요청에 함께 보낸다.
     selectedIndex: int
     state: str
     truncated: bool
@@ -55,8 +60,12 @@ def matched_parts(text, query) -> list[SearchTextData]:
     return parts
 
 
+def result_key(result) -> str:
+    return f'{result.video_id}:{result.source}:{result.start}'
+
+
 def result_data(result, query) -> SearchResultData:
-    return dict(videoId=result.video_id, group='scene' if result.source == 'scene' else 'text',
+    return dict(key=result_key(result), videoId=result.video_id, group='scene' if result.source == 'scene' else 'text',
                 score=result.score, title=matched_parts(result.title, query),
                 source=SOURCE_LABELS[result.source], text=matched_parts(result.text, query),
                 language=result.language,
@@ -64,8 +73,11 @@ def result_data(result, query) -> SearchResultData:
                 start=result.start, missing=result.missing)
 
 
-def scene_status_data(status, indexed: int, *, preparing: bool, error: str) -> SceneStatusData:
-    """검색 화면 아래의 장면 색인 한 줄. 진행 중이면 멈추기 단추를 함께 보인다."""
+def scene_status_data(status, scene, *, preparing: bool, error: str) -> SceneStatusData:
+    """검색 화면 아래의 장면 색인 한 줄. 진행 중이면 멈추기 단추를 함께 보인다.
+
+    status는 색인 진행(SceneIndexStatus), scene은 뒤에서 끝난 장면 찾기의 상태(SceneSearch)다.
+    """
     remaining = f' · 남은 영상 {status.queued}개' if status.queued else ''
     if status.phase == 'checking':
         line = f'장면 색인을 시작하는 중…{remaining}'
@@ -79,12 +91,13 @@ def scene_status_data(status, indexed: int, *, preparing: bool, error: str) -> S
         line = status.message
     elif error:
         line = error
-    elif preparing:
+    elif preparing and scene.opening:
+        # 그냥 찾는 중인 것은 화면이 preparing으로 기다림 표시를 한다. 오래 걸리는 까닭이 있을 때만 여기에 적는다.
         line = '장면 검색 준비 중… 처음 한 번 몇 초 걸립니다.'
     else:
-        line = f'장면 색인한 영상 {indexed}개' if indexed else ''
-    return dict(line=line, failure=scene_failure_line(status.failures), running=status.running, indexed=indexed,
-                preparing=preparing)
+        line = f'장면 색인한 영상 {scene.indexed}개' if scene.indexed else ''
+    return dict(line=line, failure=scene_failure_line(status.failures), running=status.running, indexed=scene.indexed,
+                preparing=preparing, truncated=scene.truncated, limit=SCENE_RESULT_LIMIT)
 
 
 def scene_failure_line(failures) -> str:

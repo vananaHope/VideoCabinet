@@ -22,8 +22,8 @@ from test_library_return_ui import Player
 from test_scene_index import DIMENSION, wait_until
 from test_scene_search import RecordingEncoder, SceneMedia
 from test_web_library_page import window_factory
-from test_web_search_pending import (BUSY, OPTIONS, PAGE_TEXT, click, frames_since, hold, js, open_window, page_of,
-                                     press, read, release, type_query)
+from test_web_search_pending import (BUSY, OPTIONS, PAGE_TEXT, PENDING, click, frames_since, hold, js, open_window,
+                                     page_of, press, read, release, type_query)
 from my_video_manager.core import AppCore
 from my_video_manager.scene_index import SCENE_INDEX_FILE, SCENE_RESULT_LIMIT, SceneIndexStatus
 from my_video_manager.search import SEARCH_LIMIT, SceneSearch, SearchResponse, SearchResult
@@ -114,11 +114,14 @@ def test_find_answers_at_once_and_scene_results_are_pushed_from_the_worker(windo
 
     assert json.loads(page.bridge.find('5')) == {'ok': True}
     # 검색어 모델에 걸려 있어도 글자 결과는 바로 온다. 장면은 기다리는 중이라고 알린다.
-    assert encoder.entered['5'].wait(5)
     data = snapshot(page)
     assert [result['group'] for result in data['results']] == ['text'] * texts and data['state'] == 'results'
-    assert data['scenes']['preparing'] and data['scenes']['line'] == '장면 검색 준비 중… 처음 한 번 몇 초 걸립니다.'
-    assert changes and changes[-1]['scenes']['preparing'] and not scene_rows(changes[-1])
+    assert data['scenes']['preparing'] and changes[-1] == data
+    # 검색어 모델을 처음 여는 동안에는 오래 걸리는 까닭을 장면 줄에 적는다.
+    assert encoder.entered['5'].wait(5)
+    wait_for(lambda: changes[-1]['scenes']['line'] == '장면 검색 준비 중… 처음 한 번 몇 초 걸립니다.')
+    assert changes[-1]['scenes']['preparing'] and changes[-1]['results'] == data['results']
+    assert changes[-1]['resultsToken'] == data['resultsToken']
 
     encoder.release['5'].set()
     wait_for(lambda: scene_rows(changes[-1]))
@@ -147,9 +150,9 @@ def test_late_scene_answer_of_an_older_query_is_not_shown_under_the_new_query(wi
     page.bridge.find('5')
     assert encoder.entered['5'].wait(5)
     data = snapshot(page)
-    # 앞 검색어의 장면을 새 검색어 아래에 두지 않는다. 검색어 모델은 이미 열려 있다.
+    # 앞 검색어의 장면을 새 검색어 아래에 두지 않는다. 검색어 모델은 이미 열려 있어 준비 안내는 없다.
     assert (data['query'], scene_rows(data), data['scenes']['preparing']) == ('5', [], True)
-    assert data['scenes']['line'] == '장면 찾는 중…'
+    assert data['scenes']['line'] == '장면 색인한 영상 2개'
 
     page.bridge.find('3')
     encoder.release['5'].set()
@@ -297,10 +300,10 @@ def test_scene_only_match_waits_for_scenes_instead_of_saying_no_results_and_then
     type_query(window, '5')
     press(window, Qt.Key.Key_Return)  # 디바운스 전 Enter: 곧바로 찾고, 결과가 오면 목록으로 간다.
     assert encoder.entered['5'].wait(5)
-    wait_for(lambda: '장면을 찾고 있습니다' in js(window, PAGE_TEXT))
-    # 글자로는 찾지 못했지만 장면을 아직 찾는 중이다. "없음"이라 하지 않고 바쁨을 알린다.
+    wait_for(lambda: js(window, PENDING) == '장면 찾는 중…')
+    # 글자로는 찾지 못했지만 장면을 아직 찾는 중이다. "없음"이라 하지 않고 기다림 표시만 두며 바쁨을 알린다.
     text = js(window, PAGE_TEXT)
-    assert '검색 결과가 없습니다' not in text and '검색 결과 0개' not in text and '장면 찾는 중…' in text
+    assert '검색 결과가 없습니다' not in text and '검색 결과 0개' not in text
     assert js(window, BUSY) == 'true' and js(window, OPTIONS) == 0 and js(window, FOCUSED) == 'search-query'
 
     encoder.release['5'].set()

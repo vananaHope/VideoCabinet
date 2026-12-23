@@ -179,7 +179,10 @@ class DialogModel:
             def index_scenes():
                 self.core.request_scene_index((video.id,))
                 self.owner.pop(accepted=True)
-            download = ('' if self.core.scene_model_ready else
+            # 모델을 받았는지는 뒤 작업자가 읽어 둔 값을 쓴다. 화면 스레드에서 모델 파일을 확인하지 않는다.
+            ready = self.core.scene_search_state().model_ready
+            download = ('' if ready else
+                        f"{'아직 받지 않았다면 ' if ready is None else ''}"
                         f'처음 한 번 장면 검색 모델({scene_model_download_label()})을 내려받습니다.\n')
             self.confirm(f"'{video.title}'의 장면을 색인할까요?\n{download}"
                          '색인은 뒤에서 하며 재생하는 동안은 쉽니다. 진행 상황은 검색 화면 아래에 보입니다.',

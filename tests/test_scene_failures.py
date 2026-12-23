@@ -183,15 +183,17 @@ def test_short_video_is_indexed_with_its_first_frame_by_real_ffmpeg(tmp_path):
 
 
 def test_scene_status_line_shows_failed_videos():
+    from my_video_manager.search import SceneSearch
     from my_video_manager.web_search_data import scene_status_data
 
     status = SceneIndexStatus(failures=(scene_index.SceneFailure(1, '첫 영상', '파일을 읽을 수 없습니다.'),
                                         scene_index.SceneFailure(2, '둘째 영상', 'ffmpeg failed')))
-    data = scene_status_data(status, 3, preparing=False, error='')
+    found = SceneSearch(indexed=3)
+    data = scene_status_data(status, found, preparing=False, error='')
     assert data['line'] == '장면 색인한 영상 3개' and not data['running']
     assert '2개' in data['failure'] and "'둘째 영상'" in data['failure'] and 'ffmpeg failed' in data['failure']
-    assert scene_status_data(SceneIndexStatus(), 3, preparing=False, error='')['failure'] == ''
-    running = scene_status_data(SceneIndexStatus('indexing', 'x', 0.5, failures=status.failures[:1]), 0,
+    assert scene_status_data(SceneIndexStatus(), found, preparing=False, error='')['failure'] == ''
+    running = scene_status_data(SceneIndexStatus('indexing', 'x', 0.5, failures=status.failures[:1]), SceneSearch(),
                                 preparing=False, error='')
     assert running['running'] and '50%' in running['line'] and "'첫 영상'" in running['failure']
 
