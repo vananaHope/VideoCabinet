@@ -142,8 +142,9 @@ export interface VideoData {
 
 export interface LibraryViewOptions {
   query: string
-  mode: string
+  folders_open: boolean
   folder: string
+  include_subfolders: boolean
   tags: Array<number>
   viewing: string
   original: string
@@ -163,7 +164,8 @@ export interface LibraryViewOptions {
   sort: string
   descending: boolean
   card_size: string
-  collapsed_folders: Array<string>
+  toggled_folders: Array<string>
+  folder_panel_width: number
 }
 
 export interface LibraryFolder {
@@ -173,6 +175,25 @@ export interface LibraryFolder {
   path: string
   count: number
   depth: number
+  kind: string
+}
+
+export interface LibraryFolderCard {
+  id: string
+  name: string
+  path: string
+  count: number
+  folders: number
+  added: string
+}
+
+export interface LibraryFolderResume {
+  folder: string
+  kind: LibraryFolderResumeKind
+  video: number
+  title: string
+  resume_point: number | null
+  stopped_percent: number | null
 }
 
 export interface LibraryChipRange {
@@ -237,7 +258,10 @@ export interface LibraryData {
   videoCount: number
   tags: Array<TagUsageData>
   visibleIds: Array<number>
+  folderCards: Array<LibraryFolderCard>
+  folderResumes: Array<LibraryFolderResume>
   selectedId: number | null
+  selectedFolder: string | null
   preserveSelection: boolean
   scanning: boolean
   options: LibraryViewOptions
@@ -254,14 +278,25 @@ export interface LibraryVideosData {
 export interface LibraryEntryData {
   options: LibraryViewOptions
   chips: Array<LibraryChip>
+  trail: Array<LibraryFolder>
+}
+
+export interface VideoFoldersData {
+  folders: Array<LibraryFolder>
 }
 
 export type Action = "play" | "tags" | "subtitles" | "review" | "scenes" | "series" | "rename" | "reconnect" | "exclude"
+export type LibraryFolderAction = "open" | "copy" | "rescan"
+export type LibraryFolderResumeKind = "resume" | "next"
 export const actions = [["play", "재생"], ["tags", "태그 편집"], ["subtitles", "자막 만들기 / 원어 지정"], ["review", "자막 검수 / SRT 내보내기"], ["scenes", "장면 색인 만들기"], ["series", "시리즈 편집"], ["rename", "제목 변경"], ["reconnect", "파일 다시 연결"], ["exclude", "제외"]] as const
+export const libraryFolderActions = [["open", "Windows 탐색기에서 열기"], ["copy", "위치 복사"], ["rescan", "이 폴더 다시 검사"]] as const
 export const scanLockedActions: readonly Action[] = ["rename", "reconnect", "exclude"]
-export const libraryChoices = {"mode": [["all", "영상 전체"], ["folders", "폴더별"]], "viewing": [["", "모든 시청 상태"], ["unwatched", "안 봄"], ["abandoned", "보다 만"], ["finished", "다 봄"], ["favorite", "즐겨 보는 영상"]], "original": [["", "원어 자막 전체"], ["yes", "원어 자막 있음"], ["no", "원어 자막 없음"]], "translated": [["", "번역·다듬은 자막 전체"], ["yes", "번역·다듬은 자막 있음"], ["no", "번역·다듬은 자막 없음"]], "added_preset": [["", "추가일 전체"], ["today", "오늘"], ["7", "최근 7일"], ["30", "최근 30일"], ["custom", "직접 지정"]], "modified_preset": [["", "수정한 날짜 전체"], ["today", "오늘"], ["7", "최근 7일"], ["30", "최근 30일"], ["custom", "직접 지정"]], "viewed_preset": [["", "마지막 시청 전체"], ["today", "오늘"], ["7", "최근 7일"], ["30", "최근 30일"], ["custom", "직접 지정"]], "sort": [["title", "제목"], ["added", "추가일"], ["modified", "수정한 날짜"], ["viewed", "마지막 시청"], ["duration", "길이"], ["count", "시청 횟수"]], "card_size": [["small", "작게"], ["medium", "보통"], ["large", "크게"]]} as const
+export const libraryChoices = {"viewing": [["", "모든 시청 상태"], ["unwatched", "안 봄"], ["abandoned", "보다 만"], ["finished", "다 봄"], ["favorite", "즐겨 보는 영상"]], "original": [["", "원어 자막 전체"], ["yes", "원어 자막 있음"], ["no", "원어 자막 없음"]], "translated": [["", "번역·다듬은 자막 전체"], ["yes", "번역·다듬은 자막 있음"], ["no", "번역·다듬은 자막 없음"]], "added_preset": [["", "추가일 전체"], ["today", "오늘"], ["7", "최근 7일"], ["30", "최근 30일"], ["custom", "직접 지정"]], "modified_preset": [["", "수정한 날짜 전체"], ["today", "오늘"], ["7", "최근 7일"], ["30", "최근 30일"], ["custom", "직접 지정"]], "viewed_preset": [["", "마지막 시청 전체"], ["today", "오늘"], ["7", "최근 7일"], ["30", "최근 30일"], ["custom", "직접 지정"]], "sort": [["title", "제목"], ["added", "추가일"], ["modified", "수정한 날짜"], ["viewed", "마지막 시청"], ["duration", "길이"], ["count", "시청 횟수"]], "card_size": [["small", "작게"], ["medium", "보통"], ["large", "크게"]]} as const
 export const libraryFilterDefaults = {"query": "", "tags": [], "viewing": "", "original": "", "translated": "", "external": false, "highlights": false, "missing": false, "added_preset": "", "added_from": "", "added_to": "", "modified_preset": "", "modified_from": "", "modified_to": "", "viewed_preset": "", "viewed_from": "", "viewed_to": ""} as const
-export const libraryViewDefaults: LibraryViewOptions = {"query": "", "mode": "all", "folder": "", "tags": [], "viewing": "", "original": "", "translated": "", "external": false, "highlights": false, "missing": false, "added_preset": "", "added_from": "", "added_to": "", "modified_preset": "", "modified_from": "", "modified_to": "", "viewed_preset": "", "viewed_from": "", "viewed_to": "", "sort": "title", "descending": false, "card_size": "medium", "collapsed_folders": []}
+export const libraryViewDefaults: LibraryViewOptions = {"query": "", "folders_open": false, "folder": "", "include_subfolders": false, "tags": [], "viewing": "", "original": "", "translated": "", "external": false, "highlights": false, "missing": false, "added_preset": "", "added_from": "", "added_to": "", "modified_preset": "", "modified_from": "", "modified_to": "", "viewed_preset": "", "viewed_from": "", "viewed_to": "", "sort": "title", "descending": false, "card_size": "medium", "toggled_folders": [], "folder_panel_width": 12.0}
+export const folderPanelWidth = {"default": 12.0, "min": 10.0, "max": 40.0} as const
+export const folderGroups = {"direct": "직접 추가", "missing": "파일 없음"} as const
+export const folderResumeKinds = {"resume": "이어보기", "next": "다음 화"} as const
 export interface LibraryBridge {
   ready: (reply: Reply) => void
   snapshot: (reply: Reply) => void
@@ -269,9 +304,13 @@ export interface LibraryBridge {
   filter: (query: string, tag: number, reply: Reply) => void
   view: (options: string, reply: Reply) => void
   select: (id: number, reply: Reply) => void
+  selectFolder: (folder: string, reply: Reply) => void
   clearSelection: (reply: Reply) => void
   details: (id: number, reply: Reply) => void
   action: (name: Action, id: number, reply: Reply) => void
+  folderAction: (name: LibraryFolderAction, folder: string, reply: Reply) => void
+  resumeFolder: (folder: string, video: number, kind: LibraryFolderResumeKind, reply: Reply) => void
+  videoFolders: (id: number, reply: Reply) => void
   highlights: (videoId: number, reply: Reply) => void
   playHighlight: (videoId: number, highlightId: number, reply: Reply) => void
   editHighlight: (videoId: number, highlightId: number, reply: Reply) => void
@@ -294,9 +333,13 @@ export function publicLibraryBridge(raw: LibraryBridge): LibraryBridge {
     filter: raw.filter.bind(raw),
     view: raw.view.bind(raw),
     select: raw.select.bind(raw),
+    selectFolder: raw.selectFolder.bind(raw),
     clearSelection: raw.clearSelection.bind(raw),
     details: raw.details.bind(raw),
     action: raw.action.bind(raw),
+    folderAction: raw.folderAction.bind(raw),
+    resumeFolder: raw.resumeFolder.bind(raw),
+    videoFolders: raw.videoFolders.bind(raw),
     highlights: raw.highlights.bind(raw),
     playHighlight: raw.playHighlight.bind(raw),
     editHighlight: raw.editHighlight.bind(raw),

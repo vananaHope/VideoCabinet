@@ -745,6 +745,18 @@ def test_release_ps1_uses_single_source_of_truth_from_release_metadata(release_t
     assert "'uv.lock'" in script
 
 
+def test_every_setup_uv_step_pins_the_same_exact_uv_version():
+    pinned = [(f'{name} ({scope})', (step.get('with') or {}).get('version'))
+              for name, doc in _all_gha_docs().items() for scope, step in _iter_steps(doc)
+              if str(step.get('uses', '')).startswith('astral-sh/setup-uv@')]
+    assert pinned, 'astral-sh/setup-uv 스텝을 찾지 못함'
+    for where, version in pinned:
+        assert isinstance(version, str) and re.fullmatch(r'\d+\.\d+\.\d+', version), (
+            f'{where}: setup-uv에 정확한 X.Y.Z version 필수 (현재 {version!r})'
+        )
+    assert len({version for _, version in pinned}) == 1, f'setup-uv 버전 불일치: {pinned}'
+
+
 def test_uv_lock_pins_bundle_contract_versions_and_matches_pyproject():
     pyproject = tomllib.loads((ROOT / 'pyproject.toml').read_text(encoding='utf-8'))
     lock = tomllib.loads((ROOT / 'uv.lock').read_text(encoding='utf-8'))

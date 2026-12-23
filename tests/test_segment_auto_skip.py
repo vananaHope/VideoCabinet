@@ -4,6 +4,7 @@
 import pytest
 
 from legacy_schema import replace_with_frozen
+from my_video_manager.core import Command, CommandType
 from my_video_manager.library import LIBRARY_DB_VERSION
 from my_video_manager.segments import SegmentKind
 from test_backup import apply
@@ -151,3 +152,20 @@ def test_auto_skip_setting_survives_backup_restore_and_migration(auto, tmp_path)
     upgraded = open_core()
     assert upgraded.create_backup(core.database.parent / "now.zip").metadata.db_version == LIBRARY_DB_VERSION
     assert not upgraded.segment_auto_skip(first)
+
+
+def test_range_repeat_holds_auto_skip_until_the_segment_is_left_after_it(auto):
+    # 오프닝 안 장면을 구간으로 반복하는 동안 넘기면 반복 구간 밖으로 나가 반복이 꺼지므로 넘기지 않는다.
+    core, _, (first, _, _), _ = auto
+    core.switch_to(first, start=0)
+    for position in (40, 100):
+        core.playback.report(position, seeked=True)
+        core.execute_highlight_command(Command(CommandType.RANGE_HIGHLIGHT))
+    core.playback.report(45, seeked=True)
+    assert core.toggle_highlight_repeat().target is None
+    assert report(core, 50, 61, 70) is None
+    assert core.highlight_repeat is not None
+    core.toggle_highlight_repeat()
+    assert report(core, 80, 90) is None  # 반복을 끈 자리에서 바로 넘기지 않는다.
+    report(core, 50, seeked=True)
+    assert report(core, 61).kind == OPENING  # 나갔다가 재생으로 다시 들어서면 넘긴다.

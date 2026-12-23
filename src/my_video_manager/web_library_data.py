@@ -9,7 +9,7 @@ from .web_external_subtitle_data import subtitle_file_data
 from .translation_kind import translation_task
 from .core import CommandType
 from .key_display import display_keys
-from .library_views import LibraryViewOptions, LibraryFolder, LibraryChip, matches_title_tags
+from .library_views import LibraryViewOptions, LibraryFolder, LibraryFolderCard, LibraryFolderResume, LibraryChip, matches_title_tags
 
 
 class TagData(TypedDict):
@@ -105,7 +105,12 @@ class LibraryData(GenerationData):
     videoCount: int
     tags: list[TagUsageData]
     visibleIds: list[int]
+    # 격자에서 영상 앞에 놓이는 폴더 카드. 영상 목록과 같은 응답에 담아, 새 폴더의 카드와 옛 폴더의 영상이 섞여 보이지 않게 한다.
+    folderCards: list[LibraryFolderCard]
+    folderResumes: list[LibraryFolderResume]
+    # 고른 것은 영상 하나이거나 폴더 카드 하나다. 폴더 카드를 골랐으면 selectedId는 없고 selectedFolder가 그 폴더 ID다.
     selectedId: int | None
+    selectedFolder: str | None
     preserveSelection: bool
     scanning: bool
     options: LibraryViewOptions
@@ -121,9 +126,17 @@ class LibraryVideosData(GenerationData):
 
 
 class LibraryEntryData(TypedDict):
-    """웹이 처음 그리기 전에 받는 라이브러리 보기 조건(#267). 자리 표시를 저장된 카드 크기·칩·폴더 패널로 그린다."""
+    """웹이 처음 그리기 전에 받는 라이브러리 보기 조건(#267). 자리 표시를 저장된 카드 크기·칩·폴더 패널·폴더 위치 줄로 그린다."""
     options: LibraryViewOptions
     chips: list[LibraryChip]
+    # 고른 폴더까지의 길(폴더 위치 줄). 첫 데이터 전이라 영상 수는 채우지 않는다.
+    trail: list[LibraryFolder]
+
+
+class VideoFoldersData(TypedDict):
+    """videoFolders 슬롯의 응답. "폴더에서 보기"가 갈 수 있는 곳으로, 그 영상이 바로 든 폴더를 폴더 패널 순서로 담는다.
+    위치가 여럿이면 여럿이다. 감시 폴더 밖의 위치는 직접 추가, 위치가 없으면 파일 없음 묶음이다."""
+    folders: list[LibraryFolder]
 
 
 def snapshot_data(snapshot, subtitled_ids=frozenset()) -> list[VideoData]:

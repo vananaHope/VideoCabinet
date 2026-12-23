@@ -10,7 +10,7 @@ from threading import Event
 import pytest
 
 from my_video_manager.core import AppCore, MediaInfo
-from my_video_manager.database import ThreadConnections, close_connections
+from my_video_manager.database import ThreadConnections, busy_timeout, close_connections
 from legacy_schema import frozen_database
 
 
@@ -121,6 +121,21 @@ def test_shortened_lock_wait_does_not_leak_into_the_next_call(connect):
         db.execute("PRAGMA busy_timeout = 50")
     with connect() as db:
         assert db.execute("PRAGMA busy_timeout").fetchone()[0] == 30000
+
+
+def test_busy_timeout_is_local_to_new_transactions_and_resets_on_error(connect):
+    def timeout():
+        with connect() as db:
+            return db.execute("PRAGMA busy_timeout").fetchone()[0]
+
+    with connect(), busy_timeout(0.2):
+        assert timeout() == 30000
+    with pytest.raises(RuntimeError), busy_timeout(0.2):
+        assert timeout() == 200
+        with ThreadPoolExecutor(1) as pool:
+            assert pool.submit(timeout).result(10) == 30000
+        raise RuntimeError
+    assert timeout() == 30000
 
 
 def test_close_leaves_a_single_database_file_and_later_calls_reopen(connect, opened):

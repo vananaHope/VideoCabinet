@@ -74,7 +74,7 @@ def app(tmp_path, monkeypatch, qapp, key):
         current = AppCore(database=core.database, media=Media(), clock=core._clock,
                           update_installation=core.update_installation) if restart else core
         window = MainWindow(current, player_factory=Player, update_check_options=dict(
-            startup_delay_ms=600_000, check=lambda: None,
+            startup_delay_ms=600_000, check=lambda cancellation=None: None,
             install=dict(http=state.http, prepare=dict(launcher=state.launcher, relaunch=RELAUNCH), quit_app=quit_app,
                          closing_notice_ms=0)))
         state.windows.append(window)

@@ -4,10 +4,13 @@ import threading
 
 from PySide6.QtCore import QObject, Qt, QTimer, Signal
 
+from .update_check import CheckCancellation
 from .update_install_controls import UpdateInstall
 
 log = logging.getLogger(__name__)
 NOTICE_CHANGED = '업데이트 안내가 바뀌었습니다. 다시 확인해 주세요.'
+# 종료가 취소한 확인 작업자를 기다리는 상한. 소켓 응답을 기다리는 중이면 취소를 바로 알아채지 못한다.
+SHUTDOWN_WAIT_SECONDS = 1.0
 
 
 class _Signals(QObject):
@@ -18,7 +21,10 @@ class UpdateControls(QObject):
     """시작 확인과 "지금 확인"을 작업자 하나로 직렬화한다.
 
     check_for_update는 최악 약 2분 걸리는 동기 호출이라 데몬 스레드에서 돌리고 결과는 queued signal로 받는다.
-    완전 종료는 진행 중인 확인을 기다리지 않는다. 프로세스와 함께 끝나며 저장 전이었다면 이전 기록이 남는다.
+    완전 종료와 백업 복원 재시작은 진행 중인 확인을 취소한다(shutdown). 취소한 확인은 요청을 더 보내지 않고
+    결과를 저장하지 않아 이전 기록이 남으며, 화면에도 알리지 않는다. 취소가 돌아온 뒤에는 작업자가 DB를
+    건드리지 않으므로 종료는 작업자를 SHUTDOWN_WAIT_SECONDS까지만 기다리고(wait_for_check) DB를 닫는다.
+    응답 없는 소켓에 묶인 작업자는 데몬 스레드라 프로세스와 함께 끝난다.
 
     새 버전 알림의 선택(업데이트·나중에·건너뛰기)도 받는다. "나중에"는 이번 실행에서 그 확인 결과만 숨기므로
     다음 확인(지금 확인·다음 시작)에서 같은 버전이 나오면 다시 알린다.
@@ -36,6 +42,8 @@ class UpdateControls(QObject):
         self._worker = None
         self.closed = False
         self._check = check or self.core.check_for_update
+        # 종료가 진행 중인 확인에 보내는 취소 신호. 종료 뒤에는 새 확인을 시작하지 않으므로 앱 수명에 하나면 된다.
+        self._cancellation = CheckCancellation()
         # "나중에"로 숨긴 확인 결과의 시각. 새 확인 결과는 시각이 달라 다시 알린다.
         self._postponed = None
         # install: UpdateInstall의 시험용 어댑터(http, prepare, quit_app).
@@ -70,16 +78,21 @@ class UpdateControls(QObject):
         """확인을 시작했으면 True. 이미 확인 중이면 그 결과를 기다린다."""
         if self.checking or self.closed:
             return False
-        signals, check = self._signals, self._check
+        signals, check, cancellation = self._signals, self._check, self._cancellation
 
         def run():
             error = ''
             try:
-                check()
+                check(cancellation=cancellation)
             except Exception as exc:
+                if cancellation.is_set():
+                    return
                 # 확인 실패는 결과로 저장된다. 여기로 오는 것은 설정 DB 쓰기 같은 저장 실패다.
                 log.warning("업데이트 확인 결과를 저장하지 못했습니다: %s", exc)
                 error = f'업데이트 확인 결과를 저장하지 못했습니다: {exc}'
+            if cancellation.is_set():
+                # 종료가 취소했다. 늦게 끝난 확인은 지워지는 중일 수 있는 Qt 객체에 알리지 않는다.
+                return
             try:
                 signals.finished.emit(error)
             except RuntimeError:
@@ -137,9 +150,17 @@ class UpdateControls(QObject):
     def shutdown(self):
         self.closed = True
         self._startup.stop()
+        # 진행 중인 확인을 취소한다. 저장이 이미 시작됐으면 그 저장이 끝난 뒤 돌아온다.
+        self._cancellation.cancel()
         # 받는 중이면 취소만 알리고 기다리지 않는다. 남은 파일은 다음 시작 때 지운다.
         self.install.shutdown()
 
     def wait_for_check(self):
+        """종료가 DB를 닫기 전에 부른다. 확인을 취소하고 작업자를 SHUTDOWN_WAIT_SECONDS까지만 기다린다.
+
+        취소가 돌아온 뒤에는 작업자가 DB를 건드리지 않으므로, 작업자가 아직 살아 있어도 DB를 닫아도 된다.
+        """
+        self.closed = True
+        self._cancellation.cancel()
         if self._worker is not None:
-            self._worker.join()
+            self._worker.join(SHUTDOWN_WAIT_SECONDS)

@@ -16,6 +16,7 @@ from .database import ThreadConnections
 from .settings import Settings
 from .audio import AudioTrack, AudioTrackChoice, AudioTrackMemory, PlaybackAudio, match_audio_track
 from .highlights import Highlight, Highlights
+from .highlight_repeat import HighlightLoop, HighlightRepeat
 from .key_bindings import KeyBinding, KeyBindings
 from .recommendation import (
     RECOMMENDATION_PERIODS, RecommendationRow, RecommendationStore, select_recommendations)
@@ -27,7 +28,8 @@ from .revisit import Revisits
 from .series import Series, SeriesStore, adjacent_video
 from .search import Search, SearchResponse, SearchResult
 from .tags import Tag, TagUsage, Tags
-from .viewing import Viewing, ViewingRecord, ViewingRecorder, ViewingSettings, ViewingStatus, ViewingStore, viewing_status
+from .viewing import (Viewing, ViewingRecord, ViewingRecorder, ViewingSettings, ViewingSnapshot, ViewingStatus,
+                      ViewingStore, viewing_status)
 from .subtitles import Subtitles, Transcriber, Transcript, SubtitleQueueEntry, transcript_srt
 from .translation import (Translator, Translations, Translation, TranslationQueueEntry, SubtitleSelection,
                           translation_skip_reason)
@@ -46,7 +48,7 @@ from .statistics import StatisticsReader, VideoViewingStatistics, ViewingStatist
 from .statistics import StatisticsDashboard
 from .external_subtitles import ExternalSubtitleFile, ExternalSubtitleFileSummary
 from .resolution import ResolutionBackfill, ResolutionResult
-from .library_views import build_index, default_options, normalize_options
+from .library_views import build_index, default_options, normalize_options, upgrade_options
 from .thumbnails import ThumbnailBackfill
 from .scene_index import SceneIndex, SceneIndexStatus, SceneSource
 from .seek_preview import PreviewFrame, SeekPreviews
@@ -89,6 +91,8 @@ class CommandType(str, Enum):
     TOGGLE_LINE_REPEAT = "toggle_line_repeat"
     # 자막 시간 맞추기. 양은 초이고 mpv sub-delay와 같은 뜻이다(양수면 자막이 늦게). 값은 영상마다 기억한다.
     CHANGE_SUBTITLE_DELAY = "change_subtitle_delay"
+    # 재생 메뉴의 '구간 반복'과 같은 명령. 지금(없으면 가장 가까운) 구간 하이라이트를 끝날 때마다 처음부터 다시 본다.
+    TOGGLE_HIGHLIGHT_REPEAT = "toggle_highlight_repeat"
     # 이 영상의 자막 시간을 원래대로(0초) 돌린다. 기본 키는 없고 키 배치와 자막 메뉴에서 쓴다.
     RESET_SUBTITLE_DELAY = "reset_subtitle_delay"
 
@@ -126,6 +130,7 @@ DEFAULT_KEY_BINDINGS = {
     "Ctrl+Left": Command(CommandType.PREVIOUS_LINE),
     "Ctrl+Right": Command(CommandType.NEXT_LINE),
     "Ctrl+Down": Command(CommandType.TOGGLE_LINE_REPEAT),
+    "Ctrl+Up": Command(CommandType.TOGGLE_HIGHLIGHT_REPEAT),
     "Z": Command(CommandType.CHANGE_SUBTITLE_DELAY, -SUBTITLE_DELAY_STEP),
     "X": Command(CommandType.CHANGE_SUBTITLE_DELAY, SUBTITLE_DELAY_STEP),
     "Ctrl+Shift+H": Command(CommandType.EMERGENCY_HIDE),
@@ -154,7 +159,12 @@ class LibrarySnapshot:
     tags: dict[int, tuple[Tag, ...]]
     series: tuple[Series, ...]
     video_statistics: dict[int, VideoViewingStatistics] = field(default_factory=dict)
-    viewing_records: tuple[ViewingRecord, ...] = ()
+    # 영상별로 묶은 시청 기록. 추천이 이 위에서 계산하며, 전체 기록 목록은 물을 때만 만든다(#496).
+    viewings: ViewingSnapshot = field(default_factory=lambda: ViewingSnapshot.of(()))
+
+    @property
+    def viewing_records(self) -> tuple[ViewingRecord, ...]:
+        return self.viewings.records()
 
 
 # 무작위 재생의 직전 선택만 감싸는 잠금. 검사(scan)가 쥐는 AppCore._lock과 공유하지 않는다.
@@ -271,6 +281,8 @@ class AppCore:
             self._line_navigation = LineNavigation(self._transcript_spans, self._onscreen_spans,
                                                    lambda video_id: self.video(video_id).duration)
             self.playback.subscribe(self._line_navigation)
+            self._highlight_loop = HighlightLoop()
+            self.playback.subscribe(self._highlight_loop)
             self._search = Search(self._connect)
             self._resolution = ResolutionBackfill(self._connect, media)
             self._thumbnail_backfill = ThumbnailBackfill(self._connect, media, self._thumbnails, self.settings)
@@ -348,9 +360,12 @@ class AppCore:
         from .update_check import UpdateChecker
         return UpdateChecker(self.settings, clock=self._clock, http=http, installation=self.installed_update_info)
 
-    def check_for_update(self, *, http=None):
-        """Blocking update check for a worker; optional http adapter supports offline tests."""
-        return self._update_checker(http).check()
+    def check_for_update(self, *, http=None, cancellation=None):
+        """Blocking update check for a worker; optional http adapter supports offline tests.
+
+        cancellation (update_check.CheckCancellation): once cancelled, the check stops and saves nothing.
+        """
+        return self._update_checker(http).check(cancellation=cancellation)
 
     def should_check_for_update(self) -> bool:
         """Startup decision only; does not start a thread or access the network."""
@@ -444,7 +459,7 @@ class AppCore:
 
     def library_view_options(self):
         try:
-            return normalize_options(self.settings.get('library.view', {}))
+            return normalize_options(upgrade_options(self.settings.get('library.view', {})))
         except (ValueError, TypeError):
             return default_options()
 
@@ -459,6 +474,18 @@ class AppCore:
 
     def library_view_ids(self, options, *, index=None):
         return (index if index is not None else self.library_view_index()).select(options, self._clock())
+
+    def library_view(self, options, *, index=None):
+        """격자에 보일 영상 ID와 그 앞에 놓일 폴더 카드."""
+        return (index if index is not None else self.library_view_index()).view(options, self._clock())
+
+    def library_folder_scope(self, options, *, index=None):
+        """고른 폴더와 그 하위 폴더의 영상 가운데 조건에 맞는 것(지금 정렬 순서). 무작위 재생 "이 폴더에서"의 범위다."""
+        return (index if index is not None else self.library_view_index()).folder_scope(options, self._clock())
+
+    def library_folder_resumes(self, options, *, index=None):
+        """위치로 만든 폴더마다 바로 이어 보거나 다음으로 볼 영상. 대상이 있는 폴더만 폴더 패널 순서로 담는다."""
+        return (index if index is not None else self.library_view_index()).folder_resumes(options, self._clock())
 
     def prepare_subtitle_support(self, *, cancellation=None, progress=None, preparation=None):
         """작업자 스레드용 자막 준비 API. progress 콜백은 예외를 던지지 않아야 한다."""
@@ -499,6 +526,11 @@ class AppCore:
         result = request_backup_restore(self.database, archive)
         self.set_backup_restore_startup_result(result)
         return result
+
+    def has_pending_backup_restore(self) -> bool:
+        """창을 닫는 경로에서는 ZIP을 풀어 검증하지 않고 예약 여부만 본다."""
+        from .backup import pending_backup_restore_path
+        return pending_backup_restore_path(self.database).exists()
 
     def pending_backup_restore(self):
         from .backup import inspect_backup, pending_backup_restore_path
@@ -739,7 +771,12 @@ class AppCore:
     def auto_skip_due(self) -> SegmentSkip | None:
         """위치 보고 뒤에 부른다. 자동으로 넘길 구간이면 넘어갈 자리(action="auto")를 돌려주고 건너뛴 구간을 남긴다.
         탐색은 화면이 한다. 자동 건너뛰기가 꺼졌거나, 탐색으로 들어온 구간이거나, 이번 재생에서 이미 넘기거나 되돌린 구간이면
-        None이다. 재생 시작 위치가 오프닝 안이면 오프닝 끝으로 넘긴다. 긴급 탈출로 보류된 동안 화면은 부르지 않는다."""
+        None이다. 재생 시작 위치가 오프닝 안이면 오프닝 끝으로 넘긴다. 긴급 탈출로 보류된 동안 화면은 부르지 않는다.
+        구간 반복 중에도 None이다."""
+        if self._highlight_loop.repeat is not None:
+            # 구간 반복 중에는 넘기지 않는다. 넘기면 반복 구간 밖으로 나가 반복이 꺼진다(예: 오프닝을 구간으로 반복).
+            self._segments.hold_auto_skip()
+            return None
         skip = self._segments.auto_due()
         if skip is not None:
             self._viewing_recorder.skipped(self.playback.position, skip.end)
@@ -800,7 +837,10 @@ class AppCore:
         if self.reel_playback is not None:
             return LineMove(None, "모아보기에서는 대사 이동을 쓸 수 없습니다")
         if command.kind == CommandType.TOGGLE_LINE_REPEAT:
-            return self._line_navigation.toggle_repeat()
+            move = self._line_navigation.toggle_repeat()
+            if self._line_navigation.repeat is not None:
+                self._highlight_loop.stop()  # 두 반복은 함께 켜지지 않는다.
+            return move
         return self._line_navigation.move(forward=command.kind == CommandType.NEXT_LINE)
 
     def line_repeat_due(self, *, eof: bool = False) -> LineMove | None:
@@ -813,6 +853,30 @@ class AppCore:
     def line_repeat(self) -> LineRepeat | None:
         """켜진 대사 반복(대상 대사 번호·전체 대사 수). 꺼졌으면 None이다. 재생 세션이 끝나면 꺼진다."""
         return self._line_navigation.repeat
+
+    def toggle_highlight_repeat(self) -> LineMove:
+        """구간 반복 켜기/끄기. 탐색할 시각(지금 위치가 대상 구간 밖이면 구간 시작, 아니면 None)과 재생 상태 표시 문구를
+        돌려준다. 탐색은 화면이 한다. 대상은 지금 위치가 든 구간 하이라이트, 없으면 가장 가까운 구간 하이라이트다. 켜면 대사 반복은
+        꺼진다. 모아보기에서는 아무것도 하지 않는다(모아보기 반복이 그 일을 한다)."""
+        session = self.playback.session
+        if session is None:
+            raise ValueError("재생 중인 영상이 없습니다.")
+        if self.reel_playback is not None:
+            return LineMove(None, "모아보기에서는 모아보기 반복을 씁니다")
+        move = self._highlight_loop.toggle(self._highlights.list(session.video_id))
+        if self._highlight_loop.repeat is not None:
+            self._line_navigation.stop_repeat()  # 두 반복은 함께 켜지지 않는다.
+        return move
+
+    def highlight_repeat_due(self, *, eof: bool = False) -> LineMove | None:
+        """대사 반복 확인(line_repeat_due)과 같은 자리에서 부른다. 반복 중 구간 끝이나 영상 끝(eof)에 닿았으면 구간 시작을,
+        탐색으로 구간을 벗어나 반복이 꺼졌으면 target 없이 꺼짐 문구를 돌려준다."""
+        return self._highlight_loop.due(eof=eof)
+
+    @property
+    def highlight_repeat(self) -> HighlightRepeat | None:
+        """켜진 구간 반복(대상 하이라이트·번호·구간). 꺼졌으면 None이다. 재생 세션이 끝나면 꺼진다."""
+        return self._highlight_loop.repeat
 
     def playback_has_lines(self) -> bool:
         """지금 재생 중인 영상에 대사 줄(받아쓰기 자막 줄, 없으면 화면 자막 줄)이 있는지."""
@@ -843,7 +907,7 @@ class AppCore:
                        for s in self._series.list())
         viewing_summary = self._viewings.summary()
         return LibrarySnapshot(videos, viewing_summary.statuses, self.video_tags_map(), series,
-                               viewing_summary.statistics, viewing_summary.records)
+                               viewing_summary.statistics, viewing_summary.viewings)
 
     def library_details(self, video_id: int) -> LibraryDetails:
         """선택한 영상 하나의 상세 요약. 파일 없음·제외 여부와 무관하게 기록을 읽는다."""
@@ -869,7 +933,7 @@ class AppCore:
         return select_recommendations(
             snapshot.videos, snapshot.statuses, snapshot.tags, snapshot.series,
             self._recommendations.dismissed_ids(), self._recommendations.revisit_times(), now=self._clock(),
-            viewing_records=snapshot.viewing_records, viewing_settings=self._viewings.settings,
+            viewings=snapshot.viewings, viewing_settings=self._viewings.settings,
             unwatched_days=self._recommendations.days("unwatched"), revisit_days=self._recommendations.days("revisit"),
             continue_watching_days=self._recommendations.days("continue_watching"),
             new_arrivals_days=self._recommendations.days("new_arrivals"),

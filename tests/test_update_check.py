@@ -11,7 +11,7 @@ from my_video_manager.app_version import RELEASES_URL, current_version
 from my_video_manager.core import AppCore
 from my_video_manager import update_check, update_manifest
 from my_video_manager.update_check import (
-    AUTO_CHECK_KEY, LAST_CHECK_KEY, LATEST_RELEASE_URL, InstalledUpdateInfo,
+    AUTO_CHECK_KEY, LAST_CHECK_KEY, LATEST_RELEASE_URL, CheckCancellation, InstalledUpdateInfo,
 )
 from my_video_manager.update_http import UpdateCheckError, UrllibUpdateHttp
 
@@ -49,7 +49,7 @@ class FakeHttp:
         self.data = json.dumps(self.document).encode()
         self.signature = self.key.sign(self.data)
 
-    def get(self, url, *, max_bytes):
+    def get(self, url, *, max_bytes, cancellation=None):
         self.calls.append((url, max_bytes))
         if self.failure is not None and len(self.calls) == self.fail_at:
             raise self.failure
@@ -384,7 +384,7 @@ def test_pending_network_does_not_lock_ordinary_app_operations(core, http):
     from threading import Event
     entered, release = Event(), Event()
     class WaitingHttp:
-        def get(self, url, *, max_bytes):
+        def get(self, url, *, max_bytes, cancellation=None):
             entered.set()
             assert release.wait(10)
             return http.get(url, max_bytes=max_bytes)
@@ -397,6 +397,135 @@ def test_pending_network_does_not_lock_ordinary_app_operations(core, http):
         finally:
             release.set()
         assert future.result(timeout=10).kind == 'patch'
+
+
+class CancellingHttp:
+    """Signed release whose response number cancel_at arrives after the app has asked to quit."""
+
+    def __init__(self, http, cancellation, cancel_at):
+        self.http, self.cancellation, self.cancel_at = http, cancellation, cancel_at
+        self.passed = []
+
+    def get(self, url, *, max_bytes, cancellation=None):
+        self.passed.append(cancellation)
+        data = self.http.get(url, max_bytes=max_bytes)
+        if len(self.http.calls) == self.cancel_at:
+            self.cancellation.cancel()
+        return data
+
+
+@pytest.mark.parametrize('cancel_at', [1, 2, 3])
+def test_cancelled_check_sends_no_more_requests_and_saves_nothing(core, http, cancel_at):
+    cancellation = CheckCancellation()
+    transport = CancellingHttp(http, cancellation, cancel_at)
+    result = core.check_for_update(http=transport, cancellation=cancellation)
+    # The late response is dropped: no follow-up request, and not even a verified result is saved.
+    assert len(http.calls) == cancel_at
+    assert (result.kind, result.failure_reason, result.latest_version) == ('failed', 'cancelled', None)
+    assert core.last_update_check() is None
+    assert core.should_check_for_update()
+    # The transport receives the same signal, so it can stop between reads.
+    assert transport.passed == [cancellation] * cancel_at
+
+
+def test_cancelled_check_keeps_previous_record(core, clock, http):
+    previous = check(core, http)
+    clock.now += timedelta(days=2)
+    http.calls.clear()
+    cancellation = CheckCancellation()
+    cancellation.cancel()
+    result = core.check_for_update(http=http, cancellation=cancellation)
+    assert result.failure_reason == 'cancelled' and http.calls == []
+    assert core.last_update_check() == previous
+    assert reopen(core, clock).last_update_check() == previous
+
+
+def test_uncancelled_signal_does_not_change_the_check(core, http):
+    result = core.check_for_update(http=http, cancellation=CheckCancellation())
+    assert result.kind == 'patch' and core.last_update_check() == result
+
+
+def test_database_can_close_after_cancel_while_the_response_is_still_pending(core, clock, http):
+    """Quit cancels, closes the DB, and only then the stalled response arrives: the DB stays closed."""
+    from concurrent.futures import ThreadPoolExecutor
+    from pathlib import Path
+    from threading import Event
+    entered, release = Event(), Event()
+    cancellation = CheckCancellation()
+
+    class StalledHttp:
+        def get(self, url, *, max_bytes, cancellation=None):
+            entered.set()
+            assert release.wait(10)
+            return http.get(url, max_bytes=max_bytes)
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        future = pool.submit(core.check_for_update, http=StalledHttp(), cancellation=cancellation)
+        try:
+            assert entered.wait(10)
+            cancellation.cancel()
+            core.close()
+        finally:
+            release.set()
+        assert future.result(timeout=10).failure_reason == 'cancelled'
+    assert len(http.calls) == 1
+    # A late save would reopen the database on the worker thread and leave its WAL files behind.
+    assert not [suffix for suffix in ('-wal', '-shm') if Path(str(core.database) + suffix).exists()]
+    assert reopen(core, clock).last_update_check() is None
+
+
+def test_cancel_waits_for_a_save_that_already_began_and_blocks_later_saves():
+    from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutureTimeout
+    from threading import Event
+    cancellation = CheckCancellation()
+    saving, finish = Event(), Event()
+    written = []
+
+    def write():
+        saving.set()
+        assert finish.wait(10)
+        written.append('first')
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        save = pool.submit(cancellation.save, write)
+        assert saving.wait(10)
+        cancel = pool.submit(cancellation.cancel)
+        # cancel() must not return while the settings write is in flight, or the DB could close under it.
+        with pytest.raises(FutureTimeout):
+            cancel.result(timeout=0.2)
+        assert not cancellation.is_set()
+        finish.set()
+        assert save.result(timeout=10) is True
+        cancel.result(timeout=10)
+    assert cancellation.is_set() and written == ['first']
+    assert cancellation.save(lambda: written.append('late')) is False
+    assert written == ['first']
+
+
+def test_cancel_does_not_wait_for_default_busy_timeout(core, http):
+    import sqlite3
+    from concurrent.futures import ThreadPoolExecutor
+    from contextlib import closing
+    from threading import Event
+
+    saving = Event()
+
+    class ObservedCancellation(CheckCancellation):
+        def save(self, write):
+            def started():
+                saving.set()
+                write()
+            return super().save(started)
+
+    cancellation = ObservedCancellation()
+    with ThreadPoolExecutor(2) as pool, closing(sqlite3.connect(core.database)) as writer:
+        writer.execute('BEGIN IMMEDIATE')
+        check = pool.submit(core.check_for_update, http=http, cancellation=cancellation)
+        assert saving.wait(10)
+        pool.submit(cancellation.cancel).result(timeout=1)
+        with pytest.raises(sqlite3.OperationalError, match='locked'):
+            check.result(timeout=1)
+    assert core.settings.get(LAST_CHECK_KEY) is None
 
 
 class FakeOpener:
@@ -455,6 +584,26 @@ def test_http_redirect_rejects_unsafe_destination(target):
         UrllibUpdateHttp(opener=opener).get(LATEST_RELEASE_URL, max_bytes=100)
     assert len(opener.calls) == 1
     assert redirected.closed
+
+
+def test_http_get_stops_at_cancellation_before_request_and_between_reads():
+    cancellation = CheckCancellation()
+
+    class Stream(BytesIO):
+        def read1(self, size=-1):
+            data = super().read1(1)
+            cancellation.cancel()
+            return data
+
+    body = response.addinfourl(Stream(b'abc'), {}, LATEST_RELEASE_URL, 200)
+    opener = FakeOpener(body)
+    with pytest.raises(UpdateCheckError, match='^cancelled$'):
+        UrllibUpdateHttp(opener=opener).get(LATEST_RELEASE_URL, max_bytes=3, cancellation=cancellation)
+    assert body.closed and len(opener.calls) == 1
+    # Already cancelled: no request is sent at all.
+    with pytest.raises(UpdateCheckError, match='^cancelled$'):
+        UrllibUpdateHttp(opener=opener).get(LATEST_RELEASE_URL, max_bytes=3, cancellation=cancellation)
+    assert len(opener.calls) == 1
 
 
 def test_http_redirect_budget():

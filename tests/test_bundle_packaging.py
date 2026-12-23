@@ -21,6 +21,36 @@ def packaging(monkeypatch):
     return importlib.import_module('bundle_ffmpeg'), importlib.import_module('check_bundle')
 
 
+def test_app_qt_imports_are_required_and_survive_bundle_pruning(packaging):
+    root = Path(__file__).resolve().parents[1]
+    modules = set()
+    for path in [root / 'installer/entry.py', *(root / 'src/my_video_manager').rglob('*.py')]:
+        for node in ast.walk(ast.parse(path.read_bytes())):
+            if isinstance(node, ast.Import):
+                names = [alias.name for alias in node.names]
+            elif isinstance(node, ast.ImportFrom) and not node.level:
+                names = ([f'PySide6.{alias.name}' for alias in node.names]
+                         if node.module == 'PySide6' else [node.module])
+            else:
+                continue
+            modules.update(name.split('.')[1] for name in names if name.startswith('PySide6.'))
+
+    spec = ast.parse((root / 'installer/my-video-manager.spec').read_bytes())
+    analysis, = [node for node in ast.walk(spec) if isinstance(node, ast.Call)
+                 and isinstance(node.func, ast.Name) and node.func.id == 'Analysis']
+    excludes, = [ast.literal_eval(kw.value) for kw in analysis.keywords if kw.arg == 'excludes']
+    stripped, = [ast.literal_eval(node.value) for node in spec.body if isinstance(node, ast.Assign)
+                 and any(isinstance(t, ast.Name) and t.id == 'unused_qt' for t in node.targets)]
+    assert 'QtSvg' in modules
+    assert not set(excludes) & {'PySide6', *(f'PySide6.{name}' for name in modules)}
+    required = {f'{name}.pyd' for name in modules} | {f'Qt6{name[2:]}.dll' for name in modules}
+    checker = packaging[1]
+    assert {f'PySide6/{name}' for name in required} <= set(checker.QT_BINARIES)
+    binaries = {Path(path).name for path in checker.QT_BINARIES}
+    assert not binaries.intersection(stripped)
+    assert not any(name.lower().startswith(checker.UNUSED_QT_PREFIXES) for name in binaries)
+
+
 @pytest.fixture
 def ffmpeg(packaging, monkeypatch):
     module, _ = packaging
@@ -129,6 +159,7 @@ def bundle(packaging, tmp_path, monkeypatch):
         'my-video-manager.exe', 'my_video_manager/web/index.html', 'my_video_manager/web_tokens.json',
         'my_video_manager/app.ico', 'my_video_manager/tray.ico', 'my_video_manager/build-version.txt', 'mpv/libmpv-2.dll',
         'PySide6/QtWebEngineProcess.exe', 'PySide6/plugins/platforms/qwindows.dll', 'PySide6/opengl32sw.dll',
+        *checker.QT_BINARIES,
         *('PySide6/resources/' + name for name in ['icudtl.dat', 'qtwebengine_resources.pak',
           'qtwebengine_resources_100p.pak', 'qtwebengine_resources_200p.pak', 'v8_context_snapshot.bin']),
         'PySide6/translations/qtwebengine_locales/ko.pak', 'PySide6/translations/qtwebengine_locales/en-US.pak',
@@ -149,8 +180,16 @@ def bundle(packaging, tmp_path, monkeypatch):
     (tmp_path / 'ffmpeg/source.json').write_text(json.dumps({
         'version': ffmpeg.VERSION, 'url': ffmpeg.URL, 'sha256': ffmpeg.SHA256,
         'files': {name: ffmpeg.digest(tmp_path / 'ffmpeg' / name) for name in ffmpeg.EXECUTABLES}}))
-    monkeypatch.setattr(checker.subprocess, 'run', lambda args, **kw: subprocess.CompletedProcess(args, 0,
-        f'{Path(args[0]).stem} version {ffmpeg.VERSION}-essentials_build-www.gyan.dev Copyright\n', ''))
+
+    def run(args, **kwargs):
+        if Path(args[0]).name == 'my-video-manager.exe':
+            assert args[1:] == ['--check-bundle-imports']
+            assert kwargs['timeout'] > 0
+            return subprocess.CompletedProcess(args, 0, 'bundle-imports-ok\n', '')
+        return subprocess.CompletedProcess(args, 0,
+            f'{Path(args[0]).stem} version {ffmpeg.VERSION}-essentials_build-www.gyan.dev Copyright\n', '')
+
+    monkeypatch.setattr(checker.subprocess, 'run', run)
     monkeypatch.setattr(checker, 'pyav_versions', lambda directory: ((62, 28, 101), '8.1.1'))
     (tmp_path / 'THIRD-PARTY-NOTICES.txt').write_text('PyAV 17.1.0 bundled FFmpeg 8.1.1')
     return checker, tmp_path
@@ -162,7 +201,39 @@ def test_bundle_logs_pinned_ffmpeg_version(bundle, capsys):
     assert 'ffmpeg version 9.0.2-essentials_build' in capsys.readouterr().out
 
 
+@pytest.mark.parametrize('code, output', [(1, 'bundle-imports-ok'), (0, '')])
+def test_bundle_requires_successful_frozen_imports(bundle, monkeypatch, code, output):
+    checker, directory = bundle
+    run = checker.subprocess.run
+
+    def broken_app(args, **kwargs):
+        if Path(args[0]) == directory / 'my-video-manager.exe':
+            return subprocess.CompletedProcess(args, code, output, 'ModuleNotFoundError')
+        return run(args, **kwargs)
+
+    monkeypatch.setattr(checker.subprocess, 'run', broken_app)
+    with pytest.raises(RuntimeError, match='ModuleNotFoundError'):
+        checker.check_bundle(directory)
+
+
+def test_playback_and_tray_icons_work_without_qtsvg_binding():
+    code = """
+import sys
+sys.modules['PySide6.QtSvg'] = None
+from PySide6.QtWidgets import QApplication
+from my_video_manager import playback_icons, ui
+app = QApplication([])
+for icon in (playback_icons.icon('play'), playback_icons.menu_icon('power')):
+    image = icon.pixmap(playback_icons.icon_size()).toImage()
+    assert not image.isNull()
+    assert any(image.pixelColor(x, y).alpha() for x in range(image.width()) for y in range(image.height()))
+"""
+    subprocess.run([sys.executable, '-c', code], check=True, timeout=CHILD_READY_TIMEOUT)
+
+
 @pytest.mark.parametrize('name', ['THIRD-PARTY-NOTICES.txt', 'ffmpeg/LICENSE.txt',
+    'PySide6/QtSvg.pyd', 'PySide6/Qt6Svg.dll', 'PySide6/plugins/imageformats/qsvg.dll',
+    'PySide6/plugins/iconengines/qsvgicon.dll', 'PySide6/QtWebEngineWidgets.pyd',
     'ffmpeg/README.txt', 'licenses/LGPL-3.0.txt',
     'licenses/GPL-3.0.txt', 'licenses/python/ctranslate2/LICENSE',
     'licenses/python/faster-whisper/metadata/LICENSE', 'licenses/python/tokenizers/LICENSE',

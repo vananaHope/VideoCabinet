@@ -1,9 +1,12 @@
 """앱 수명과 설정 화면에 연결한 업데이트 확인의 공개 동작."""
 from datetime import datetime, timedelta, timezone
 import json
+import os
 from pathlib import Path
 import re
 import sqlite3
+import subprocess
+import sys
 import threading
 import time
 
@@ -18,6 +21,7 @@ from my_video_manager.update_http import UpdateCheckError
 from my_video_manager.web_update_data import FAILURE_MESSAGES, failure_message
 from my_video_manager.ui import MainWindow
 from qt_wait import wait_for
+from wait_helpers import CHILD_READY_TIMEOUT
 from test_library_return_ui import Player
 from test_startup_scan import Media, settle
 
@@ -35,13 +39,17 @@ class GatedCheck:
         self.threads = []
         self.failure = None
         self.http = None
+        self.returned = threading.Event()
 
-    def __call__(self):
+    def __call__(self, cancellation=None):
         self.threads.append(threading.get_ident())
-        assert self.gate.wait(20), '업데이트 확인 대기가 풀리지 않았습니다.'
-        if self.failure is not None:
-            raise self.failure
-        return self.core.check_for_update(http=self.http)
+        try:
+            assert self.gate.wait(20), '업데이트 확인 대기가 풀리지 않았습니다.'
+            if self.failure is not None:
+                raise self.failure
+            return self.core.check_for_update(http=self.http, cancellation=cancellation)
+        finally:
+            self.returned.set()
 
 
 class Downloads:
@@ -170,7 +178,11 @@ def test_manual_check_does_not_overlap_running_check(app):
     assert len(check.threads) == 2
 
 
-def test_quit_does_not_wait_for_pending_check(app):
+def wal_files(database):
+    return [suffix for suffix in ('-wal', '-shm') if Path(str(database) + suffix).exists()]
+
+
+def test_quit_cancels_pending_check_and_late_result_touches_nothing(app):
     core, check, create = app
     window = create(show=False)
     check.gate.clear()
@@ -178,15 +190,127 @@ def test_quit_does_not_wait_for_pending_check(app):
     wait_for(lambda: len(check.threads) == 1)
     started = time.monotonic()
     window.tray.quit()
-    assert time.monotonic() - started < 2
-    assert window.updates.closed and window.updates.checking
-    # 종료 뒤 늦게 끝난 확인은 화면 상태를 바꾸지 않고, 시작 확인도 다시 하지 않는다.
+    # 실제 종료는 aboutToQuit에서 이 대기를 거친 뒤 DB를 닫는다. 응답 없는 확인(20초 대기)을 끝까지 기다리지 않는다.
+    window.wait_for_database_workers()
+    assert time.monotonic() - started < 10
+    assert window.updates.closed and window.updates.checking and not check.returned.is_set()
+    core.close()
+    assert wal_files(core.database) == []
+    # DB를 닫은 뒤에야 확인이 끝난다. 취소된 확인은 결과를 저장하지 않아 닫은 DB를 다시 열지 않는다.
     check.gate.set()
+    assert check.returned.wait(20)
+    assert wal_files(core.database) == []
+    # 늦게 끝난 확인은 화면 상태를 바꾸지 않고, 시작 확인도 다시 하지 않는다.
     settle(200)
     assert window.updates.checking
     assert not window.updates.start()
     window.updates.check_on_startup()
     assert len(check.threads) == 1
+    reopened = reopen(core)
+    try:
+        assert reopened.last_update_check() is None
+    finally:
+        reopened.close()
+
+
+@pytest.mark.parametrize('action', ['quit', 'restart'])
+def test_real_quit_signal_does_not_wait_for_stalled_update_check(tmp_path, action):
+    """실제 QApplication 이벤트 루프의 aboutToQuit을 거쳐, 응답 없는 업데이트 확인 중의 완전 종료와 복원 재시작을 본다."""
+    script = tmp_path / 'quit_update_check.py'
+    script.write_text('''
+import json
+import threading
+import time
+from datetime import datetime, timezone
+from pathlib import Path
+from PySide6.QtCore import QTimer
+from PySide6.QtWidgets import QApplication
+from my_video_manager import update_check, update_manifest
+from my_video_manager.core import AppCore
+from my_video_manager.update_check import InstalledUpdateInfo
+from my_video_manager.web_thumbnail import register_thumbnail_scheme
+from my_video_manager.ui import MainWindow
+
+entered, release = threading.Event(), threading.Event()
+calls, workers = [], []
+
+
+class Stalled:
+    """응답 없는 네트워크. 소켓 대기처럼 취소 신호로도 깨어나지 않다가, 종료가 끝난 뒤에야 응답한다."""
+
+    def get(self, url, *, max_bytes, cancellation=None):
+        calls.append(url)
+        workers.append(threading.current_thread())
+        entered.set()
+        release.wait(STALL_SECONDS)
+        return json.dumps({'tag_name': 'v9.9.9', 'draft': False, 'prerelease': False}).encode()
+
+
+update_check.UrllibUpdateHttp = Stalled
+update_manifest.UPDATE_PUBLIC_KEY = bytes(32)
+register_thumbnail_scheme()
+database = Path(__file__).with_suffix('.sqlite3')
+
+
+def open_core():
+    return AppCore(media=None, clock=lambda: datetime.now(timezone.utc), database=database,
+                   update_installation=lambda: InstalledUpdateInfo('1.0.0', None))
+
+
+def wal_files():
+    return [suffix for suffix in ('-wal', '-shm') if Path(str(database) + suffix).exists()]
+
+
+core = open_core()
+app = QApplication([])
+app.setQuitOnLastWindowClosed(False)
+window = MainWindow(core, update_check_options=dict(startup_delay_ms=600_000))
+window.show()
+assert window.updates.start()
+quit_at = []
+
+
+def quit_when_stalled():
+    if entered.is_set() and not quit_at:
+        quit_at.append(time.monotonic())
+        getattr(window.tray, ACTION)()
+
+
+timer = QTimer()
+timer.timeout.connect(quit_when_stalled)
+timer.start(20)
+QTimer.singleShot(CHILD_QUIT_MS, app.quit)
+app.exec()
+result = dict(elapsed=time.monotonic() - quit_at[0],
+              pending=workers[0].is_alive() and not release.is_set(),
+              restart=bool(app.property('backupRestartRequested')))
+# __main__과 같은 순서로 이벤트 루프가 끝난 뒤 DB를 닫는다. 다시 시작할 프로세스는 이때부터 DB를 혼자 쓴다.
+core.close()
+result['closed'] = wal_files()
+# 그 뒤에야 멈췄던 응답이 도착한다.
+release.set()
+workers[0].join(30)
+result.update(alive=workers[0].is_alive(), calls=len(calls), late=wal_files())
+reopened = open_core()
+result['saved'] = reopened.last_update_check() is not None
+reopened.close()
+print('RESULT ' + json.dumps(result), flush=True)
+import shiboken6
+shiboken6.delete(app)
+'''.replace('ACTION', repr(action)).replace('STALL_SECONDS', '45')
+        .replace('CHILD_QUIT_MS', str(int(CHILD_READY_TIMEOUT * 900))), encoding='utf-8')
+    result = subprocess.run([sys.executable, str(script)], capture_output=True, text=True,
+                            cwd=Path(__file__).resolve().parents[1],
+                            env={**os.environ, 'QT_QPA_PLATFORM': 'offscreen',
+                                 'QTWEBENGINE_CHROMIUM_FLAGS': '--disable-gpu'}, timeout=CHILD_READY_TIMEOUT)
+    assert result.returncode == 0, result.stderr
+    assert 'Traceback' not in result.stderr
+    lines = [line for line in result.stdout.splitlines() if line.startswith('RESULT ')]
+    assert lines, result.stdout + result.stderr
+    # 이벤트 루프가 끝날 때 응답은 아직 오지 않았고(45초 정체), 종료는 그 응답이 아니라 짧은 상한만 기다렸다.
+    # 늦은 응답 뒤에는 요청을 더 보내지 않고, 닫은 DB를 다시 열거나 결과를 저장하지 않는다.
+    assert json.loads(lines[-1].removeprefix('RESULT ')) == dict(elapsed=pytest.approx(0, abs=20), pending=True, restart=action == 'restart',
+                                         closed=[], alive=False, calls=1, late=[], saved=False)
 
 
 def test_settings_write_failure_is_reported_and_next_check_allowed(app):

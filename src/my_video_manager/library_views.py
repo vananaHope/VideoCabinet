@@ -1,13 +1,21 @@
 """라이브러리 보기 정책. 목록 갱신 때 만든 인덱스를 조건 변경마다 재사용한다."""
+from .reel import natural_title_key
+from .series import next_episode
 from .translation_source import TRANSCRIPT
 
-from dataclasses import dataclass
-from datetime import date, timedelta
-from typing import TypedDict
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from datetime import date, datetime, timedelta
+from itertools import islice
+from pathlib import PurePath
+from typing import NewType, TypedDict
 
+
+# 폴더 패널 폭(rem). 화면은 이 범위 안에서 격자에 카드 한 열이 남는 폭까지만 넓힌다.
+# 기본 폭은 기본 창(1100px)에서 작은 카드가 3열로 남는 가장 넓은 폭이다. 13rem이면 2열로 준다.
+FOLDER_PANEL_WIDTH = {'default': 12.0, 'min': 10.0, 'max': 40.0}
 
 CHOICES = {
-    'mode': (('all', '영상 전체'), ('folders', '폴더별')),
     'viewing': (('', '모든 시청 상태'), ('unwatched', '안 봄'), ('abandoned', '보다 만'),
                 ('finished', '다 봄'), ('favorite', '즐겨 보는 영상')),
     'original': (('', '원어 자막 전체'), ('yes', '원어 자막 있음'), ('no', '원어 자막 없음')),
@@ -22,8 +30,12 @@ CHOICES = {
 
 class LibraryViewOptions(TypedDict):
     query: str
-    mode: str
+    # 폴더 패널이 열려 있는지. 여닫기는 자리만 바꾸고 고른 폴더(folder)는 그대로 적용된다.
+    folders_open: bool
+    # 고른 폴더. 비어 있으면 영상 전체다.
     folder: str
+    # 고른 폴더의 하위 폴더에 든 영상까지 한데 보일지. 꺼져 있으면 하위 폴더는 폴더 카드로, 영상은 그 폴더에 바로 든 것만 보인다.
+    include_subfolders: bool
     tags: list[int]
     viewing: str
     original: str
@@ -43,18 +55,39 @@ class LibraryViewOptions(TypedDict):
     sort: str
     descending: bool
     card_size: str
-    collapsed_folders: list[str]
+    # 기본 펼침(감시 폴더는 펼침, 그 아래 폴더는 접힘)과 반대로 둔 폴더. 새로 생긴 폴더는 기본 펼침을 따른다.
+    toggled_folders: list[str]
+    folder_panel_width: float
 
 
 def default_options() -> LibraryViewOptions:
-    return dict(query='', mode='all', folder='', tags=[], viewing='', original='', translated='',
+    return dict(query='', folders_open=False, folder='', include_subfolders=False, tags=[], viewing='', original='', translated='',
                 external=False, highlights=False, missing=False, added_preset='', added_from='', added_to='',
                 modified_preset='', modified_from='', modified_to='',
-                viewed_preset='', viewed_from='', viewed_to='', sort='title', descending=False, card_size='medium', collapsed_folders=[])
+                viewed_preset='', viewed_from='', viewed_to='', sort='title', descending=False, card_size='medium',
+                toggled_folders=[], folder_panel_width=FOLDER_PANEL_WIDTH['default'])
 
 
 FILTER_DEFAULTS = {key: value for key, value in default_options().items()
-                   if key not in ('mode', 'folder', 'sort', 'descending', 'card_size', 'collapsed_folders')}
+                   if key not in ('folders_open', 'folder', 'include_subfolders', 'sort', 'descending', 'card_size', 'toggled_folders', 'folder_panel_width')}
+
+
+def upgrade_options(value):
+    """v1.2.0까지의 보기 조건(mode·collapsed_folders)을 지금 모양으로 바꿔 읽는다.
+
+    옛 보기 조건은 패널을 닫으면(mode='all') 고른 폴더를 적용하지 않았다. 지금은 닫아도 적용하므로, 닫혀 있던 값은
+    고른 폴더를 비워 업데이트 뒤에도 같은 영상이 보이게 한다. 접힌 폴더 목록은 버려 새 기본 펼침으로 시작한다.
+    저장된 값을 한 번 옮기지 않고 읽을 때마다 바꾼다. 보기 조건은 백업에 함께 담겨, 옛 백업을 복원하면 옛 모양이 다시 들어온다.
+    """
+    if not isinstance(value, dict) or not value.keys() & {'mode', 'collapsed_folders'}:
+        return value
+    value = dict(value)
+    opened = value.pop('mode', 'all') == 'folders'
+    value.pop('collapsed_folders', None)
+    value.setdefault('folders_open', opened)
+    if not opened:
+        value['folder'] = ''
+    return value
 
 
 def normalize_options(value) -> LibraryViewOptions:
@@ -68,10 +101,15 @@ def normalize_options(value) -> LibraryViewOptions:
             if not isinstance(item, list) or any(type(t) is not int or t <= 0 for t in item):
                 raise ValueError('태그 목록이 올바르지 않습니다.')
             item = sorted(set(item))
-        elif key == 'collapsed_folders':
+        elif key == 'toggled_folders':
             if not isinstance(item, list) or any(not isinstance(t, str) for t in item):
-                raise ValueError('접힌 폴더 목록이 올바르지 않습니다.')
+                raise ValueError('폴더 펼침 목록이 올바르지 않습니다.')
             item = sorted(set(item))
+        elif key == 'folder_panel_width':
+            # JSON은 13.0을 13으로 보낸다. 정수도 받되 참·거짓과 유한하지 않은 값은 받지 않는다.
+            if type(item) not in (int, float) or item != item or item in (float('inf'), float('-inf')):
+                raise ValueError('폴더 패널 폭이 올바르지 않습니다.')
+            item = min(FOLDER_PANEL_WIDTH['max'], max(FOLDER_PANEL_WIDTH['min'], float(item)))
         elif type(item) is not type(result[key]):
             raise ValueError('라이브러리 조건의 형식이 올바르지 않습니다.')
         if key in CHOICES and item not in dict(CHOICES[key]):
@@ -90,6 +128,35 @@ def matches_title_tags(title, video_tags, query, required_tags):
     return query in title and required_tags <= video_tags
 
 
+class LibraryFolderCard(TypedDict):
+    """격자에 영상 카드와 나란히 놓이는 하위 폴더 하나. id·name·path는 폴더 패널의 그 폴더와 같다."""
+    id: str
+    name: str
+    path: str
+    # 하위 폴더까지 합친 영상 가운데 지금 필터에 맞는 수. 필터가 없으면 폴더 패널의 수와 같다.
+    count: int
+    # 바로 아래 폴더 가운데 지금 필터에 맞는 영상이 (하위 어디에든) 든 폴더 수. 들어가면 보일 폴더 카드 수와 같고, 필터가 없으면 바로 아래 폴더 전부다.
+    folders: int
+    # 하위 폴더까지 합친 영상 가운데 가장 최근에 추가한 날(로컬 날짜, YYYY-MM-DD).
+    added: str
+
+
+LibraryFolderResumeKind = NewType('LibraryFolderResumeKind', str)
+
+
+class LibraryFolderResume(TypedDict):
+    """폴더에서 바로 재생할 영상 하나. 그 폴더와 하위 폴더의 영상 가운데 지금 필터에 맞는 것에서 고른다."""
+    folder: str
+    kind: LibraryFolderResumeKind
+    video: int
+    title: str
+    resume_point: float | None
+    stopped_percent: float | None
+
+
+FOLDER_RESUME_KINDS = {'resume': '이어보기', 'next': '다음 화'}
+
+
 class LibraryFolder(TypedDict):
     id: str
     parent: str
@@ -97,6 +164,25 @@ class LibraryFolder(TypedDict):
     path: str
     count: int
     depth: int
+    # folder: 등록된 위치로 만든 폴더. direct·missing: 위치로 만든 폴더가 아닌 묶음(직접 추가·파일 없음)으로, 트리 맨 아래에 따로 놓인다.
+    kind: str
+
+
+# 위치로 만든 폴더가 아닌 묶음. 폴더 ID이자 kind이고, 값은 화면에 보이는 이름이다.
+FOLDER_GROUPS = {'direct': '직접 추가', 'missing': '파일 없음'}
+
+
+def nearest_folder(folder_id, known):
+    """사라진 폴더 대신 고를 폴더. 같은 감시 폴더 안에서 남아 있는 가장 가까운 상위 폴더이고, 없으면 영상 전체('')다."""
+    root, separator, path = folder_id.partition('|')
+    if not separator:
+        return ''
+    root, path = PurePath(root), PurePath(path)
+    while path != root and root in path.parents:
+        path = path.parent
+        if f'{root}|{path}' in known:
+            return f'{root}|{path}'
+    return ''
 
 
 class LibraryChipRange(TypedDict):
@@ -179,12 +265,59 @@ class LibraryViewIndex:
     highlights: set[int]
     titles: dict[int, str]
     tags: dict[int, set[int]]
+    # 폴더마다 그 폴더에 바로 든 영상(위치의 바로 위 폴더). members는 하위 폴더까지 합친 묶음이다.
+    # 위치로 만든 폴더가 아닌 묶음(직접 추가·파일 없음)은 든 영상 전부가 바로 든 영상이다.
+    direct: dict[str, set[int]] = field(default_factory=dict)
+    natural_order: dict[str, list[int]] = field(default_factory=dict, init=False, repr=False, compare=False)
+
+    def shows_folder_cards(self, options) -> bool:
+        """고른 폴더의 하위 폴더를 폴더 카드로 보이는 보기인가. 영상 전체와 직접 추가·파일 없음에는 폴더 카드가 없고,
+        "하위 폴더 포함"을 켰거나 검색어가 있으면 폴더 카드 대신 하위 폴더의 영상까지 보인다."""
+        folder = options['folder']
+        return bool(folder) and folder not in FOLDER_GROUPS and not options['include_subfolders'] and not options['query'].strip()
+
+    def holding_folders(self, video_id) -> list[LibraryFolder]:
+        """그 영상이 바로 든 폴더. 폴더 패널과 같은 순서다. 위치가 여럿이면 여럿이고, 감시 폴더 밖의 위치는 직접 추가, 위치가 없으면 파일 없음이다.
+
+        감시 폴더가 겹쳐(바깥 폴더와 그 안의 폴더를 둘 다 감시) 같은 위치가 트리에 두 번 있으면 가장 안쪽 감시 폴더의 것 하나만 준다."""
+        holding = [node for node in self.folders if video_id in self.direct.get(node['id'], ())]
+        nearest = {}
+        for node in holding:
+            if node['path'] not in nearest or node['depth'] < nearest[node['path']]['depth']:
+                nearest[node['path']] = node
+        return [node for node in holding if nearest[node['path']] is node]
 
     def select(self, options, now) -> list[int]:
+        """보기 조건에 맞아 격자에 보이는 영상."""
+        return self.view(options, now)[0]
+
+    def view(self, options, now) -> tuple[list[int], list[LibraryFolderCard]]:
+        """격자에 보일 영상과 그 앞에 놓일 폴더 카드. 폴더 카드는 폴더 패널과 같은 순서다.
+
+        폴더 카드를 보이는 보기에서는 영상이 그 폴더에 바로 든 것만이고, 필터에 맞는 영상이 하위 어디에든 있는 폴더만 카드로 나온다."""
         options = normalize_options(options)
+        ids = self.folder_scope(options, now)
+        if not self.shows_folder_cards(options):
+            return ids, []
+        folder, matching = options['folder'], set(ids)
+        children = {}
+        for node in self.folders:
+            children.setdefault(node['parent'], []).append(node)
+        registered = {video.id: video.registered_at for video in self.snapshot.videos}
+        cards = []
+        for node in children.get(folder, ()):
+            found = self.members[node['id']] & matching
+            if found:
+                added = local_date(max(registered[vid] for vid in self.members[node['id']]))
+                inside = sum(1 for child in children.get(node['id'], ()) if self.members[child['id']] & matching)
+                cards.append(dict(id=node['id'], name=node['name'], path=node['path'], count=len(found),
+                                  folders=inside, added=added.isoformat() if added else ''))
+        direct = self.direct.get(folder, set())
+        return [vid for vid in ids if vid in direct], cards
+
+    def _filter(self, options, now) -> tuple[Callable[[object], bool], dict[int, datetime | None]]:
         query = options['query'].strip().casefold()
         required_tags = set(options['tags'])
-        members = self.members.get(options['folder'], set()) if options['mode'] == 'folders' and options['folder'] else None
         ranges = {}
         today = now.astimezone().date()
         for prefix in ('added', 'modified', 'viewed'):
@@ -199,8 +332,6 @@ class LibraryViewIndex:
         def matches(video):
             vid = video.id
             status = self.snapshot.statuses[vid]  # #96 공용 _ViewingState 계산 결과
-            if members is not None and vid not in members:
-                return False
             if not matches_title_tags(self.titles[vid], self.tags.get(vid, set()), query, required_tags):
                 return False
             state = options['viewing']
@@ -221,6 +352,16 @@ class LibraryViewIndex:
                     return False
             return True
 
+        return matches, modified
+
+    def folder_scope(self, options, now) -> list[int]:
+        """고른 폴더와 그 하위 폴더의 영상 가운데 조건에 맞는 것을 지금 정렬로 줄 세운 목록(영상 전체면 모든 영상에서).
+        "하위 폴더 포함"과 상관없다. 무작위 재생의 "이 폴더에서"가 이 목록에서 고른다."""
+        options = normalize_options(options)
+        # 고른 폴더는 폴더 패널이 닫혀 있어도 적용한다.
+        members = self.members.get(options['folder'], set()) if options['folder'] else None
+        matches, modified = self._filter(options, now)
+
         def sort_key(video):
             if options['sort'] == 'title':
                 return self.titles[video.id]
@@ -237,13 +378,132 @@ class LibraryViewIndex:
             stats = self.snapshot.video_statistics.get(video.id)
             return stats.viewing_count if stats else 0
 
-        videos = sorted((v for v in self.snapshot.videos if matches(v)), key=lambda v: v.id)
+        videos = sorted((v for v in self.snapshot.videos if (members is None or v.id in members) and matches(v)), key=lambda v: v.id)
         videos.sort(key=sort_key, reverse=options['descending'])
         if options['sort'] == 'viewed':
             videos.sort(key=lambda v: self.snapshot.statuses[v.id].last_viewed_at is None)
         elif options['sort'] == 'modified':
             videos.sort(key=lambda v: modified[v.id] is None)
         return [v.id for v in videos]
+
+    def natural_titles(self, folder_id) -> list[int]:
+        """그 폴더에 바로 든 영상을 제목의 자연 정렬(숫자를 수로 읽어 2화가 10화보다 앞)로 늘어놓은 것."""
+        if folder_id not in self.natural_order:
+            self.natural_order[folder_id] = sorted(self.direct.get(folder_id, ()), key=lambda video_id: (natural_title_key(self.titles[video_id]), video_id))
+        return self.natural_order[folder_id]
+
+    def folder_resumes(self, options, now) -> list[LibraryFolderResume]:
+        """위치로 만든 폴더마다 바로 이어 보거나 다음으로 볼 영상. 대상이 있는 폴더만 폴더 패널 순서로 담는다.
+
+        범위는 그 폴더와 하위 폴더의 영상 가운데 조건에 맞는 것이다. 고른 폴더와 "하위 폴더 포함"은 상관없다.
+        그 안에서 틀어보기를 뺀 시청이 가장 최근인 영상이 보다 만 영상이면 그 영상을 이어 보고, 다 본 영상이면 아직 다 안 본 다음 영상을 찾는다.
+        시청은 스냅숏의 시청 상태만 본다."""
+        matches, _ = self._filter(normalize_options(options), now)
+        statuses = self.snapshot.statuses
+        videos = {video.id: video for video in self.snapshot.videos}
+        fits = {}
+
+        def fitting(video_id):
+            if video_id not in fits:
+                fits[video_id] = matches(videos[video_id])
+            return fits[video_id]
+
+        positions = {node['id']: position for position, node in enumerate(self.folders)}
+        holders = {}
+        for node in self.folders:
+            if node['kind'] == 'folder':
+                for video_id in self.direct.get(node['id'], ()):
+                    holders.setdefault(video_id, []).append(node)
+
+        def with_ancestors(node):
+            yield node
+            while node['parent']:
+                node = self.folders[positions[node['parent']]]
+                yield node
+
+        latest = {}
+        most_recent_first = sorted((video_id for video_id in holders if statuses[video_id].last_counted_at is not None),
+                                   key=lambda video_id: (statuses[video_id].last_counted_at, video_id), reverse=True)
+        for video_id in most_recent_first:
+            if fitting(video_id):
+                for holder in holders[video_id]:
+                    for node in with_ancestors(holder):
+                        latest.setdefault(node['id'], video_id)
+        series = {video_id: group for group in self.snapshot.series for video_id in group.video_ids}
+
+        def later_in(folder, video_id):
+            first = positions[folder['id']]
+            holder = min(positions[node['id']] for node in holders[video_id] if positions[node['id']] >= first)
+            titles = self.natural_titles(self.folders[holder]['id'])
+            yield from titles[titles.index(video_id) + 1:]
+            for node in islice(self.folders, holder + 1, None):
+                if node['depth'] <= folder['depth']:
+                    return
+                yield from self.natural_titles(node['id'])
+
+        def following(folder, finished_id):
+            def unfinished(video_id):
+                return video_id in self.members[folder['id']] and not statuses[video_id].finished and fitting(video_id)
+
+            episode = next_episode(series[finished_id].video_ids, statuses) if finished_id in series else None
+            if episode is not None and unfinished(episode):
+                return episode
+            return next(filter(unfinished, later_in(folder, finished_id)), None)
+
+        resumes = []
+        for folder in self.folders:
+            video_id = latest.get(folder['id'])
+            if video_id is None:
+                continue
+            status = statuses[video_id]
+            if status.resume_point is not None:
+                kind = 'resume'
+            elif status.finished and (video_id := following(folder, video_id)) is not None:
+                kind = 'next'
+            else:
+                continue
+            resumes.append(dict(folder=folder['id'], kind=kind, video=video_id, title=videos[video_id].title,
+                                resume_point=status.resume_point, stopped_percent=status.stopped_percent))
+        return resumes
+
+
+def name_watched_folders(roots):
+    """감시 폴더 이름에 드라이브를 붙인다('영상 (D:)'). 그래도 같은 이름이 있으면 그 폴더들은 위치 전체를 이름으로 쓴다."""
+    for node in roots:
+        path = PurePath(node['path'])
+        drive = path.drive.rstrip('\\/')
+        if path.name and drive:
+            node['name'] = f'{path.name} ({drive})'
+    names = {}
+    for node in roots:
+        names.setdefault(node['name'].casefold(), []).append(node)
+    for same in names.values():
+        if len(same) > 1:
+            for node in same:
+                node['name'] = node['path']
+
+
+def folder_trail(folder_id, watched_folders) -> list[LibraryFolder]:
+    """맨 위 폴더부터 그 폴더까지의 길을 폴더 ID와 감시 폴더 목록만으로 낸다. 인덱스를 만들기 전인 첫 화면에서 쓴다.
+    디스크와 DB의 영상을 읽지 않으므로 영상 수는 0이고, 그 폴더에 지금도 영상이 있는지는 보지 않는다.
+    영상 전체('')이거나 감시 폴더가 아니게 된 위치면 비어 있다."""
+    if folder_id in FOLDER_GROUPS:
+        label = FOLDER_GROUPS[folder_id]
+        return [dict(id=folder_id, parent='', name=label, path=label, count=0, depth=0, kind=folder_id)]
+    root, separator, target = folder_id.partition('|')
+    roots = [dict(name=folder.path.name or str(folder.path), path=str(folder.path)) for folder in watched_folders]
+    names = {node['path']: node for node in roots}
+    if not separator or root not in names or not PurePath(target).is_relative_to(root):
+        return []
+    name_watched_folders(roots)
+    trail, parent, path = [], '', PurePath(root)
+    for depth, part in enumerate(('', *PurePath(target).relative_to(root).parts)):
+        if depth:
+            path /= part
+        key = f'{root}|{path}'
+        trail.append(dict(id=key, parent=parent, name=path.name if depth else names[root]['name'], path=str(path), count=0, depth=depth, kind='folder'))
+        parent = key
+    return trail
 
 
 def build_index(snapshot, watched_folders, connect):
@@ -258,7 +518,7 @@ def build_index(snapshot, watched_folders, connect):
             EXISTS(SELECT 1 FROM highlights h WHERE h.video_id=v.id)
             FROM videos v WHERE v.excluded=0''', (TRANSCRIPT,)).fetchall()
     presence = [{r[0] for r in rows if r[column]} for column in range(1, 5)]
-    nodes, members = {}, {}
+    nodes, members, direct_members = {}, {}, {}
     roots = [f.path for f in watched_folders]
     for video in snapshot.videos:
         direct = False
@@ -273,23 +533,27 @@ def build_index(snapshot, watched_folders, connect):
                     if depth:
                         path /= parts[depth - 1]
                     key = f'{root}|{path}'
-                    nodes[key] = dict(id=key, parent=parent, name=path.name or str(path), path=str(path), count=0, depth=depth)
+                    nodes[key] = dict(id=key, parent=parent, name=path.name or str(path), path=str(path), count=0, depth=depth, kind='folder')
                     members.setdefault(key, set()).add(video.id)
                     parent = key
-        for key, label, include in (('direct', '직접 추가', direct), ('missing', '파일 없음', video.missing)):
+                direct_members.setdefault(parent, set()).add(video.id)
+        for key, include in (('direct', direct), ('missing', video.missing)):
             if include:
-                nodes[key] = dict(id=key, parent='', name=label, path=label, count=0, depth=0)
+                nodes[key] = dict(id=key, parent='', name=FOLDER_GROUPS[key], path=FOLDER_GROUPS[key], count=0, depth=0, kind=key)
                 members.setdefault(key, set()).add(video.id)
+                direct_members.setdefault(key, set()).add(video.id)
+    name_watched_folders([node for node in nodes.values() if node['kind'] == 'folder' and not node['parent']])
     children = {}
     for node in nodes.values():
         node['count'] = len(members[node['id']])
         children.setdefault(node['parent'], []).append(node)
     folders = []
     def visit(parent):
-        for node in sorted(children.get(parent, []), key=lambda n: (n['name'].casefold(), n['id'])):
+        # 직접 추가·파일 없음은 감시 폴더 사이에 섞지 않고 맨 아래에 둔다.
+        for node in sorted(children.get(parent, []), key=lambda n: (n['kind'] != 'folder', natural_title_key(n['name'].casefold()), n['id'])):
             folders.append(node)
             visit(node['id'])
     visit('')
     return LibraryViewIndex(snapshot, folders, members, *presence,
                             {v.id: v.title.casefold() for v in snapshot.videos},
-                            {vid: {t.id for t in tags} for vid, tags in snapshot.tags.items()})
+                            {vid: {t.id for t in tags} for vid, tags in snapshot.tags.items()}, direct_members)

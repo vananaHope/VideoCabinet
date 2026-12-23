@@ -95,6 +95,7 @@ RECORDER = """(() => {
         controls: Object.fromEntries(['#library-grid', '#library-folder-panel', 'aside[aria-label="선택 영상 상세"]', '[aria-label="적용한 검색 조건"]']
           .map(selector => [selector, box(document.querySelector(selector))])),
         chips: [...document.querySelectorAll('[aria-label="적용한 검색 조건"] button[title]')].map(button => button.title),
+        trail: [...document.querySelectorAll('nav[aria-label="폴더 위치"] li')].map(item => item.innerText.trim()),
       })
     }
     if (!window.__stopFrames) requestAnimationFrame(sample)
@@ -169,7 +170,7 @@ def selects(window, video_id):
     return js(window, SELECTED) == f'video-{video_id}' and window.library_page.selected_video_id() == video_id
 
 
-@pytest.mark.parametrize('options', [dict(card_size='small', query='clip'), dict(card_size='small', query='clip', mode='folders')],
+@pytest.mark.parametrize('options', [dict(card_size='small', query='clip'), dict(card_size='small', query='clip', folders_open=True, folder_panel_width=15)],
                          ids=['small-chip', 'folder-panel'])
 def test_placeholders_use_saved_card_size_chips_and_folder_panel(open_window, options):
     # 저장된 카드 크기 '작게'·검색어 칩·폴더 패널. 기본 보기 조건으로 자리 표시를 그리면 데이터가 올 때 열 수가 바뀌고
@@ -185,7 +186,7 @@ def test_placeholders_use_saved_card_size_chips_and_folder_panel(open_window, op
     frames = json.loads(js(window, 'JSON.stringify(window.__frames)'))
     loading, final = [frame for frame in frames if frame['busy']], frames[-1]
     assert loading and final['chips'] == ['제목: clip']
-    if options.get('mode') == 'folders':
+    if options.get('folders_open'):
         assert final['controls']['#library-folder-panel'], final
     else:
         # 기본 카드 크기(보통)는 이 폭에서 3열이다(#381). 작은 카드는 그보다 많다.
@@ -195,6 +196,26 @@ def test_placeholders_use_saved_card_size_chips_and_folder_panel(open_window, op
         # 자리 표시의 첫 프레임부터 열 수·첫 줄 칸·격자·폴더 패널·상세 패널·칩 줄의 경계와 칩이 데이터 뒤와 같다.
         assert frame['columns'] == final['columns'] and frame['cells'] == final['cells'], frame
         assert frame['controls'] == final['controls'] and frame['chips'] == final['chips'], frame
+
+
+def test_location_bar_shows_saved_folder_before_first_data(open_window, library, tmp_path):
+    # 고른 폴더는 재실행해도 남는다. 폴더 위치 줄은 첫 데이터 전부터 그 폴더까지의 길을 보여, 데이터가 올 때 글자가 바뀌지 않는다.
+    folder = tmp_path / '감시' / '애니'
+    folder.mkdir(parents=True)
+    (folder / 'clip in folder.mkv').write_bytes(b'clip in folder')
+    library.add_file(folder / 'clip in folder.mkv')
+    library.add_watched_folder(tmp_path / '감시')
+    nodes = {node['path']: node for node in library.library_view_index().folders}
+    window = open_window(hold_snapshot=True, folder=nodes[str(folder)]['id'])
+    wait_for(lambda: js(window, 'window.__frames.some(frame => frame.busy)'))
+    js(window, 'window.__releaseLibrary()')
+    ready(window)
+    wait_for(lambda: js(window, 'window.__frames.at(-1).busy === false && window.__frames.at(-1).cells.length > 0'))
+    js(window, 'window.__stopFrames = true')
+    frames = json.loads(js(window, 'JSON.stringify(window.__frames)'))
+    assert any(frame['busy'] for frame in frames)
+    assert frames[-1]['trail'] == ['영상 전체', nodes[str(tmp_path / '감시')]['name'], '애니']
+    assert all(frame['trail'] == frames[-1]['trail'] for frame in frames), [frame['trail'] for frame in frames]
 
 
 def test_scroll_select_and_search_before_remaining_cards_arrive(open_window, library):

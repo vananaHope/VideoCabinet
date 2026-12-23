@@ -65,6 +65,7 @@ def test_reel_repeat_has_korean_label_and_rebinding_survives_restart(tmp_path):
     (CommandType.PREVIOUS_LINE, "Ctrl+Left", "이전 대사"),
     (CommandType.NEXT_LINE, "Ctrl+Right", "다음 대사"),
     (CommandType.TOGGLE_LINE_REPEAT, "Ctrl+Down", "대사 반복 켜기 / 끄기"),
+    (CommandType.TOGGLE_HIGHLIGHT_REPEAT, "Ctrl+Up", "구간 반복 켜기 / 끄기"),
 ])
 def test_line_commands_have_labels_and_ctrl_arrow_defaults_that_can_be_rebound(tmp_path, kind, key, label):
     core = open_core(tmp_path)

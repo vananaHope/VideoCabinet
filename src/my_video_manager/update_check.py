@@ -3,11 +3,13 @@ from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime, timedelta, timezone
 import json
 import re
+from threading import Lock
 import unicodedata
 from typing import Callable, Literal, Protocol
 
 from . import update_manifest
 from .app_version import RELEASE_REPOSITORY, RELEASES_URL, current_version
+from .database import busy_timeout
 from .runtime_fingerprint import installed_runtime_fingerprint
 from .settings import Settings
 from .update_http import UpdateCheckError, UrllibUpdateHttp
@@ -19,6 +21,8 @@ AUTO_CHECK_INTERVAL = timedelta(days=1)
 TRANSIENT_FAILURE_CHECK_INTERVAL = timedelta(hours=3)
 AUTO_CHECK_KEY = 'updates.check_on_startup'
 LAST_CHECK_KEY = 'updates.last_check'
+# cancel()도 저장 잠금을 기다린다. 종료 시 작업자 대기 상한(1초)보다 짧게 쓴다.
+RESULT_SAVE_TIMEOUT_SECONDS = 0.2
 SKIPPED_VERSION_KEY = 'updates.skipped_version'
 METADATA_LIMIT = 1024 * 1024
 MANIFEST_LIMIT = 64 * 1024
@@ -31,7 +35,35 @@ UpdateKind = Literal['none', 'patch', 'full', 'failed']
 
 
 class UpdateHttp(Protocol):
-    def get(self, url: str, *, max_bytes: int) -> bytes: ...
+    def get(self, url: str, *, max_bytes: int, cancellation=None) -> bytes: ...
+
+
+class CheckCancellation:
+    """Tells a running check that the app is quitting.
+
+    Once cancel() has returned, the check starts no request and never touches
+    the settings DB again, so the caller may close the DB without joining the
+    worker. cancel() waits only for a result save that has already begun.
+    """
+
+    def __init__(self):
+        self._lock = Lock()
+        self._cancelled = False
+
+    def is_set(self) -> bool:
+        return self._cancelled
+
+    def cancel(self) -> None:
+        with self._lock:
+            self._cancelled = True
+
+    def save(self, write: Callable[[], None]) -> bool:
+        """Run write() unless cancelled; False means nothing was written."""
+        with self._lock:
+            if self._cancelled:
+                return False
+            write()
+            return True
 
 
 @dataclass(frozen=True)
@@ -260,14 +292,22 @@ class UpdateChecker:
         # A clock correction must not suppress checks indefinitely.
         return elapsed < timedelta(0) or elapsed >= interval
 
-    def check(self) -> UpdateCheckResult:
+    def check(self, *, cancellation: CheckCancellation | None = None) -> UpdateCheckResult:
         """Synchronous I/O; the UI owns worker scheduling and duplicate exclusion.
 
         Manual checks always run. Only should_check_on_startup applies retry
         intervals, including failed attempts, to avoid restart/retry storms.
+        A cancelled check sends no further request and saves nothing: the
+        previous record stays, and the returned 'cancelled' failure is not history.
         """
         checked_at = _utc(self._clock())
         current = None
+
+        def get(url: str, max_bytes: int) -> bytes:
+            if cancellation is not None and cancellation.is_set():
+                raise UpdateCheckError('cancelled')
+            return http.get(url, max_bytes=max_bytes, cancellation=cancellation)
+
         try:
             try:
                 installed = self._installation()
@@ -282,7 +322,7 @@ class UpdateChecker:
             if not isinstance(key, bytes) or len(key) != 32:
                 raise ManifestError('invalid_public_key')
             http = self._http if self._http is not None else UrllibUpdateHttp()
-            release_data = http.get(LATEST_RELEASE_URL, max_bytes=METADATA_LIMIT)
+            release_data = get(LATEST_RELEASE_URL, METADATA_LIMIT)
             try:
                 release = json.loads(release_data)
                 tag = release['tag_name']
@@ -295,8 +335,8 @@ class UpdateChecker:
             # Pin both requests to ONE release; latest/download could move
             # between the document request and the signature request.
             base = f'{RELEASES_URL}/download/{tag}'
-            data = http.get(f'{base}/{FILENAME}', max_bytes=MANIFEST_LIMIT)
-            signature = http.get(f'{base}/{FILENAME}.sig', max_bytes=64)
+            data = get(f'{base}/{FILENAME}', MANIFEST_LIMIT)
+            signature = get(f'{base}/{FILENAME}.sig', 64)
             manifest = verify_manifest(data, signature)
             if manifest.version != tag[1:]:
                 raise UpdateCheckError('release_version_mismatch')
@@ -321,6 +361,14 @@ class UpdateChecker:
             result = UpdateCheckResult(checked_at, 'failed', current, failure_reason='check_failed')
         record = asdict(result)
         del record['stale']
-        self._settings.set(LAST_CHECK_KEY, {**record, 'checked_at': checked_at.isoformat()})
+
+        def save():
+            with busy_timeout(RESULT_SAVE_TIMEOUT_SECONDS):
+                self._settings.set(LAST_CHECK_KEY, {**record, 'checked_at': checked_at.isoformat()})
+
+        if cancellation is None:
+            save()
+        elif not cancellation.save(save):
+            result = UpdateCheckResult(checked_at, 'failed', current, failure_reason='cancelled')
         # Same rule as last_result: without a readable installed version it is stale.
         return replace(result, stale=current is None)

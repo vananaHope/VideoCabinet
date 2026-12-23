@@ -131,7 +131,10 @@ def main() -> None:
 
         meter.run("태그 붙이고 목록 갱신", tag_and_refresh, repeat=5)
         meter.run("시청 끝내고 목록 갱신", watch_and_refresh, repeat=5)
+        # 추천과 통계는 켠 뒤 처음 한 번만 시청 기록 전체를 훑으므로 처음과 그 뒤를 따로 잰다(#496).
+        meter.run("추천 줄(켠 뒤 처음)", core.recommendations)
         meter.run("추천 줄", core.recommendations, repeat=3)
+        meter.run("통계 화면(30일, 켠 뒤 처음)", lambda: core.statistics_dashboard(30))
         meter.run("통계 화면(30일)", lambda: core.statistics_dashboard(30), repeat=3)
         meter.run("영상 하나 읽기", lambda: core.video(video_ids[0]), repeat=50)
         meter.run("상세 패널", lambda: core.library_details(video_ids[0]), repeat=50)

@@ -77,13 +77,13 @@ started = []
 failures = []
 
 
-def gated_check():
+def gated_check(cancellation=None):
     started.append(threading.get_ident())
     # 네트워크 대기를 흉내 낸다. 공개 키를 비워 두었으므로 요청 없이 공개 키 미설정 실패로 끝난다.
     gate.wait(30)
     if failures:
         raise failures[0]
-    return core.check_for_update()
+    return core.check_for_update(cancellation=cancellation)
 
 
 SIGNING_KEY = Ed25519PrivateKey.generate()

@@ -37,13 +37,22 @@ def skip_web_shell_off_windows(monkeypatch):
     이벤트 필터로 들어오면서 PySide6가 세그폴트한다. 실제 확인은 Windows에서 한다.
     """
     if sys.platform == 'win32':
+        yield
         return
     from my_video_manager import web_shell
+    skipped = []
 
     def skip(*args, **kwargs):
+        skipped.append(True)
         pytest.skip('Windows가 아닌 offscreen 환경에서는 웹 셸이 PySide6 세그폴트를 일으킨다')
 
     monkeypatch.setattr(web_shell.WebShellHost, '__init__', skip)
+    yield
+    if skipped:
+        # 만들다 만 MainWindow는 순환 참조로 남아 나중에 아무 때나 치워진다. 병렬 실행에서는 그때가 다른 스레드이거나
+        # 다른 테스트의 이벤트 처리 중일 수 있어 작업자가 죽는다. 건너뛴 그 자리(메인 스레드)에서 바로 치운다.
+        import gc
+        gc.collect()
 
 
 class _ReversibleDPAPI:
@@ -147,7 +156,7 @@ def offline_update_check(monkeypatch):
     from my_video_manager import update_check
 
     class Offline:
-        def get(self, url, *, max_bytes):
+        def get(self, url, *, max_bytes, cancellation=None):
             raise OSError('tests must not access the network')
 
     monkeypatch.setattr(update_check, 'UrllibUpdateHttp', Offline)

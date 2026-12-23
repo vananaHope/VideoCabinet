@@ -2,9 +2,10 @@
 
 from PySide6.QtCore import QObject, QTimer
 import json
+from pathlib import Path
 
 from .web_library_data import details_data, highlights_data, tag_candidates_data
-from .web_library_contract import MENU_ACTIONS, SCAN_LOCKED_ACTIONS, LIBRARY
+from .web_library_contract import FOLDER_ACTIONS, MENU_ACTIONS, SCAN_LOCKED_ACTIONS, LIBRARY
 from .web_json import encode
 from .random_play import NO_CANDIDATE_MESSAGE
 
@@ -68,13 +69,25 @@ class LibraryBridge(QObject):
         self.page.selected_id = video_id
         return encode({'selectedId': video_id})
 
+    @LIBRARY.slot('selectFolder')
+    def selectFolder(self, folder_id):
+        # 폴더 카드를 고른다. 영상 선택과 같은 까닭(#266)으로 지금 결과의 카드인지가 아니라 라이브러리에 있는 폴더인지로 받는다.
+        if self.page.index is None or folder_id not in self.page.index.members:
+            return encode({'error': '현재 라이브러리에 없는 폴더입니다.'})
+        self.page.select_folder(folder_id)
+        return encode({'selectedFolder': folder_id})
+
     @LIBRARY.slot('clearSelection')
     def clearSelection(self):
-        # 기다리는 동안 이전 결과에서 고른 영상이 0개가 된 마지막 결과에 없으면 웹은 선택을 비운다. 코어도 따라 비운다.
+        # 기다리는 동안 이전 결과에서 고른 카드가 0개가 된 마지막 결과에 없으면 웹은 선택을 비운다. 코어도 따라 비운다.
         # 늦게 도착해도 그사이 결과에 든 선택은 지우지 않는다(#266).
-        if self.page.selected_id not in self.page.visible_ids:
-            self.page.selected_id = None
-        return encode({'selectedId': self.page.selected_id})
+        page = self.page
+        if page.selected_folder is not None:
+            if not any(card['id'] == page.selected_folder for card in page.folder_cards):
+                page.selected_id = page.selected_folder = None
+        elif page.selected_id not in page.visible_ids:
+            page.selected_id = None
+        return encode({'selectedId': page.selected_id, 'selectedFolder': page.selected_folder})
 
     @LIBRARY.slot('details')
     def details(self, video_id):
@@ -97,10 +110,60 @@ class LibraryBridge(QObject):
         QTimer.singleShot(0, lambda: self.perform(action, video_id))
         return encode({'ok': True})
 
+    @LIBRARY.slot('videoFolders')
+    def videoFolders(self, video_id):
+        # "폴더에서 보기"가 갈 곳. 고르는 것은 웹이 한다(하나면 바로 가고 여럿이면 묻는다).
+        index = self.page.index
+        if index is None or video_id not in self.page.video_ids:
+            return encode({'error': '현재 라이브러리에 없는 영상입니다.'})
+        return encode({'folders': index.holding_folders(video_id)})
+
+    @LIBRARY.slot('folderAction')
+    def folderAction(self, action, folder_id):
+        page = self.page
+        # 위치로 만든 폴더만 받는다. 직접 추가·파일 없음은 열 곳도 다시 검사할 곳도 없다.
+        folder = next((node for node in page.index.folders if node['id'] == folder_id and node['kind'] == 'folder'), None) if page.index else None
+        if action not in FOLDER_ACTIONS or folder is None:
+            return encode({'error': '지원하지 않는 작업 또는 폴더입니다.'})
+        try:
+            if action == 'rescan' and self.busy:
+                raise ValueError('진행 중인 작업이 끝난 뒤 다시 시도하세요.')
+            {'open': page.open_folder, 'copy': page.copy_folder_location, 'rescan': page.rescan_folder}[action](Path(folder['path']))
+        except (ValueError, OSError) as error:
+            return encode({'error': str(error)})
+        return encode({'ok': True})
+
+    @LIBRARY.slot('resumeFolder')
+    def resumeFolder(self, folder_id, shown_video_id, shown_kind):
+        try:
+            self.page.reject_stale_folder_resume(folder_id, shown_video_id, shown_kind)
+        except ValueError as error:
+            return encode({'error': str(error)})
+        if self.busy:
+            return encode({'error': '진행 중인 작업이 끝난 뒤 다시 시도하세요.'})
+        self.busy = True
+        QTimer.singleShot(0, lambda: self.perform_folder_resume(folder_id, shown_video_id, shown_kind))
+        return encode({'selectedFolder': self.page.select_folder_card(folder_id)})
+
+    def perform_folder_resume(self, folder_id, shown_video_id, shown_kind):
+        page = self.page
+        try:
+            page.resume_folder(folder_id, shown_video_id, shown_kind)
+        except (ValueError, OSError, RuntimeError) as error:
+            self.libraryError.emit(str(error))
+        finally:
+            self.busy = False
+            if page.is_active():
+                page.focus_content()
+
     @LIBRARY.slot('randomPlay')
     def randomPlay(self):
         # 범위는 페이지의 현재 결과다. 조건이 없으면 현재 결과가 곧 영상 전체다.
-        return self.random_play(lambda: {'video_ids': self.page.visible_video_ids()})
+        # 폴더 카드를 보이는 폴더 안에서는 "이 폴더"(하위 폴더의 영상까지)다. 화면에 폴더 카드만 있어도 고를 영상이 있다.
+        def scope():
+            video_ids, name = self.page.random_play_list()
+            return {'video_ids': video_ids, 'source_name': name}
+        return self.random_play(scope)
 
     @LIBRARY.slot('randomPlayAll')
     def randomPlayAll(self):
@@ -135,6 +198,7 @@ class LibraryBridge(QObject):
         try:
             from .random_continuous_play import RandomPlayScope
             selected_scope = scope()
+            source_name = selected_scope.pop('source_name', '현재 결과')
             video_id = self.page.core.pick_random_video(**selected_scope)
             if 'tag_ids' in selected_scope:
                 random_scope = RandomPlayScope("tags", tag_ids=tuple(selected_scope['tag_ids']))
@@ -148,7 +212,7 @@ class LibraryBridge(QObject):
             return encode({'videoId': None, 'message': NO_CANDIDATE_MESSAGE})
         self.busy = True
         self.page.selected_id = video_id
-        QTimer.singleShot(0, lambda: self.perform(action, video_id, random_scope=random_scope))
+        QTimer.singleShot(0, lambda: self.perform(action, video_id, random_scope=random_scope, source_name=source_name))
         return encode({'videoId': video_id})
 
     @LIBRARY.slot('highlights')
@@ -206,7 +270,7 @@ class LibraryBridge(QObject):
             if not edit and page.is_active():
                 page.focus_content()
 
-    def perform(self, action, video_id, *, random_scope=None):
+    def perform(self, action, video_id, *, random_scope=None, source_name='현재 결과'):
         page = self.page
         try:
             page.selected_id = video_id
@@ -214,7 +278,7 @@ class LibraryBridge(QObject):
                 if random_scope is None:
                     page.window.play(video_id)
                 else:
-                    page.window.play(video_id, random_scope=random_scope)
+                    page.window.play(video_id, random_scope=random_scope, source_name=source_name)
             elif action == 'play_all':
                 page.window.play_random_video(video_id)
             else:

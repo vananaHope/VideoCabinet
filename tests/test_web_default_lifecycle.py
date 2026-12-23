@@ -4,6 +4,7 @@ from wait_helpers import CHILD_READY_TIMEOUT
 
 import subprocess
 import sys
+import time
 
 from PySide6.QtCore import QEvent
 from PySide6.QtTest import QTest
@@ -23,10 +24,16 @@ def test_second_default_process_activates_existing_web_window(window_factory, co
     instance.activated.connect(lambda: activated.append(True))
     window.hide()
     try:
-        result = subprocess.run([sys.executable, '-m', 'my_video_manager', '--data-dir', str(core.database.parent)],
-                                env={**os.environ, 'QT_QPA_PLATFORM': 'offscreen'}, capture_output=True,
-                                text=True, timeout=CHILD_READY_TIMEOUT)
-        assert result.returncode == 0, result.stderr
+        process = subprocess.Popen([sys.executable, '-m', 'my_video_manager', '--data-dir', str(core.database.parent)],
+                                   env={**os.environ, 'QT_QPA_PLATFORM': 'offscreen'}, stdout=subprocess.DEVNULL,
+                                   stderr=subprocess.PIPE, text=True, encoding='utf-8', errors='replace')
+        # 실행 중인 앱은 이벤트 루프에서 두 번째 실행에 응답한다. 응답을 받아야 두 번째 실행이 끝난다.
+        deadline = time.monotonic() + CHILD_READY_TIMEOUT
+        while process.poll() is None and time.monotonic() < deadline:
+            QTest.qWait(20)
+        if process.poll() is None:
+            process.kill()
+        assert process.wait() == 0, process.stderr.read()
         for _ in range(100):
             if activated:
                 break

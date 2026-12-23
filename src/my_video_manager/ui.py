@@ -315,9 +315,11 @@ class MainWindow(QMainWindow):
         self.playback_list = video_ids
         self.playback_list_name = name
 
-    def play(self, video_id, *, random_scope=None):
-        self.set_playback_list(random_scope.video_ids if random_scope is not None and random_scope.kind == "list"
-                               else self.library_page.visible_video_ids(), "현재 결과")
+    def play(self, video_id, *, random_scope=None, source_name="현재 결과"):
+        # source_name은 목록 범위로 시작한 무작위 재생의 목록 이름이다(라이브러리의 "현재 결과", 폴더 안의 "이 폴더").
+        ranged = random_scope is not None and random_scope.kind == "list"
+        self.set_playback_list(random_scope.video_ids if ranged else self.library_page.visible_video_ids(),
+                               source_name if ranged else "현재 결과")
         self.play_video(video_id, random_scope=random_scope, new_playback=True)
 
     def random_play(self):
@@ -552,7 +554,7 @@ class MainWindow(QMainWindow):
                 if (show_status := getattr(player, "show_status", None)) is not None:
                     show_status(skip.status, 1.5)
             eof = player.take_eof()
-            # 대사 반복. 반복 구간 끝이나 영상 끝(EOF)에 닿았으면 영상 끝 흐름(모아보기·무작위 이어 재생)보다 먼저
+            # 대사 반복·구간 반복. 반복 구간 끝이나 영상 끝(EOF)에 닿았으면 영상 끝 흐름(모아보기·무작위 이어 재생)보다 먼저
             # 구간 시작으로 돌아간다. 긴급 탈출로 보류된 동안에는 미루고 재생을 재개하지 않는다.
             if (hold is None and not self._stopping_player and self.core.playback.session is session
                     and self._repeat_line(player, eof=eof)):
@@ -583,19 +585,22 @@ class MainWindow(QMainWindow):
         return None
 
     def _repeat_line(self, player, *, eof):
-        """대사 반복이 돌아갈 때면 구간 시작으로 탐색하고 True를 돌려준다. 반복이 꺼졌다는 안내만 있으면 표시만 한다.
+        """대사 반복·구간 반복이 돌아갈 때면 구간 시작으로 탐색하고 True를 돌려준다. 반복이 꺼졌다는 안내만 있으면 표시만 한다.
 
+        두 반복은 함께 켜지지 않지만, 한쪽이 꺼진 안내와 다른 쪽의 돌아가기가 같은 보고에 겹칠 수 있어 둘 다 묻는다.
         EOF에서는 엔진(keep-open)이 마지막 장면에서 멈추므로 탐색과 함께 재생을 이어 간다.
         """
-        move = self.core.line_repeat_due(eof=eof)
-        if move is None:
-            return False
-        if move.status and (show_status := getattr(player, "show_status", None)) is not None:
-            show_status(move.status, 1.5)
-        if move.target is None:
+        target = None
+        for move in (self.core.line_repeat_due(eof=eof), self.core.highlight_repeat_due(eof=eof)):
+            if move is None:
+                continue
+            if move.status and (show_status := getattr(player, "show_status", None)) is not None:
+                show_status(move.status, 1.5)
+            target = move.target if move.target is not None else target
+        if target is None:
             return False
         self.user_seeking()
-        player.seek_to(move.target, resume=eof)
+        player.seek_to(target, resume=eof)
         return True
 
     def _show_random_notice(self):
@@ -649,6 +654,7 @@ class MainWindow(QMainWindow):
         self.progress.update()
         self.playback_page.highlights_panel.show_highlights(
             self.progress.highlights, self.progress.position, video_id=self.core.playback.session.video_id)
+        self.playback_page.update_highlight_repeat_button()  # 구간을 만들거나 지우면 구간 반복을 누를 수 있는지가 바뀐다.
 
     def show_highlights(self):
         if self.core.playback.session is not None:
