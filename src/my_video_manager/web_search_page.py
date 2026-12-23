@@ -96,7 +96,7 @@ class WebSearchPage(WebPageController):
         self.query, self.selected_index = '', -1
         self.state, self.error, self.truncated, self.dirty = 'empty', '', False, True
         self.text_results, self.scene_results = [], []
-        self.results, self.result_keys, self.results_token = [], (), 0
+        self.results, self.sent_result_keys, self.results_token = [], (), 0
         self.preparation = SearchPreparation(self.core, self)
         self.timer = QTimer(self)
         self.timer.setSingleShot(True)
@@ -118,16 +118,16 @@ class WebSearchPage(WebPageController):
         QTimer.singleShot(0, self, self.request_scenes)
 
     def payload(self):
-        self.settle_token()
+        self.renew_token_if_the_sent_list_changes()
         return dict(query=self.query, results=[result_data(r, self.query) for r in self.results],
                     resultsToken=self.results_token, selectedIndex=self.selected_index, state=self.state,
                     truncated=self.truncated, error=self.error, limit=SEARCH_LIMIT,
                     scenes=self.scene_payload())
 
-    def settle_token(self):
+    def renew_token_if_the_sent_list_changes(self):
         keys = tuple(result_key(result) for result in self.results)
-        if keys != self.result_keys:
-            self.result_keys, self.results_token = keys, self.results_token + 1
+        if keys != self.sent_result_keys:
+            self.sent_result_keys, self.results_token = keys, self.results_token + 1
 
     def send(self):
         data = self.payload()
