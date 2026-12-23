@@ -1,0 +1,74 @@
+# 임시(#541): DirectML 번들 확인용. PR을 만들기 전에 지운다.
+name: tmp-541-bundle
+on:
+  push:
+    branches: [claude/project-thread-rsytpa]
+permissions:
+  contents: read
+concurrency:
+  group: tmp-541
+  cancel-in-progress: true
+jobs:
+  bundle:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    env:
+      PYTHONUTF8: '1'
+      PYTHONIOENCODING: utf-8
+    steps:
+      - uses: actions/checkout@v4
+      - id: setup
+        uses: ./.github/actions/setup-windows-build
+      - name: 설치된 ONNX Runtime과 실행기
+        shell: pwsh
+        run: |
+          uv pip list --python .venv/Scripts/python.exe | Select-String onnx
+          @'
+          import onnxruntime as ort, traceback
+          print('version', ort.__version__, ort.get_available_providers())
+          from faster_whisper.utils import get_assets_path
+          import os
+          model = os.path.join(get_assets_path(), 'silero_vad_v6.onnx')
+          for options in ({}, {'performance_preference': 'high_performance'}, {'performance_preference': 'nonsense'}, {'device_id': '0'}):
+              so = ort.SessionOptions(); so.enable_mem_pattern = False
+              try:
+                  s = ort.InferenceSession(model, so, providers=[('DmlExecutionProvider', options), 'CPUExecutionProvider'], enable_fallback=0)
+                  print('OPEN', options, s.get_providers(), s.get_provider_options())
+              except Exception as error:
+                  print('FAIL', options, type(error).__name__, str(error)[:400])
+          '@ | Set-Content -Encoding utf8 dml_probe.py
+          .venv/Scripts/python.exe dml_probe.py
+          Get-CimInstance Win32_VideoController | Select-Object Name, DriverVersion
+      - name: 가속·설정·번들 테스트
+        shell: pwsh
+        run: |
+          Push-Location frontend; npm ci; npm run build; Pop-Location
+          .venv/Scripts/python.exe -m pytest -q -rs tests/test_scene_acceleration.py tests/test_scene_index.py tests/test_scene_search.py tests/test_web_settings_scenes.py tests/test_web_scene_search.py tests/test_setup_script.py tests/test_bundle_packaging.py tests/test_release_workflow.py
+      - name: 번들과 설치 파일
+        if: always()
+        shell: pwsh
+        run: |
+          ./scripts/build.ps1 -InnoCompiler '${{ steps.setup.outputs.inno_compiler }}'
+          if ($LASTEXITCODE -ne 0) { throw "build $LASTEXITCODE" }
+          Get-ChildItem dist/my-video-manager -Recurse -Include onnxruntime*.dll,DirectML*.dll,cublas*,cudnn* | Select-Object FullName, Length
+          Get-ChildItem dist/my-video-manager/_internal/licenses -Recurse -Include DirectML*,ThirdPartyNotices.txt | Select-Object FullName
+          (Get-ChildItem dist/my-video-manager -Recurse -File | Measure-Object Length -Sum).Sum
+          Get-ChildItem dist/installer | Select-Object Name, Length
+  model:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    env:
+      PYTHONUTF8: '1'
+      PYTHONIOENCODING: utf-8
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup-windows-build
+      - name: 실제 모델로 색인과 검색 (CPU 폴백)
+        shell: pwsh
+        run: |
+          choco install ffmpeg -y --no-progress | Out-Null
+          .venv/Scripts/python.exe scripts/check_scene_model.py --model-directory "$env:RUNNER_TEMP/scene-model"
+          echo "exit $LASTEXITCODE"
+          .venv/Scripts/python.exe scripts/check_scene_model.py --model-directory "$env:RUNNER_TEMP/scene-model" --compare-gpu
+          echo "GPU 비교(실패 예상) exit $LASTEXITCODE"
+          exit 0
