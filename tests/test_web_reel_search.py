@@ -366,7 +366,7 @@ def test_dismissed_reel_completion_reappears_after_next_web_play(window_factory,
 def answer_scene_searches_at_once(core, monkeypatch, scenes):
     indexed, found = {'value': 1}, {'value': SceneSearch()}
 
-    def request(query, *, refresh=False, library_change=None):
+    def request(query, *, refresh=False):
         found['value'] = SceneSearch(query, tuple(scenes) if query.strip() and indexed['value'] else (),
                                      indexed=indexed['value'], model_ready=True)
 

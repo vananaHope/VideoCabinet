@@ -196,34 +196,28 @@ def test_query_replaced_while_the_model_files_are_checked_before_opening_does_no
     assert [text for text in encoder.texts if text != '5'] == ([] if replaced_by == 'shutdown' else [''])
 
 
-def test_refresh_for_the_same_query_and_library_state_does_not_read_the_library_again(tmp_path):
+def test_refresh_reads_the_library_after_the_request_and_joins_only_a_search_that_has_not_started(tmp_path):
     encoder, gate = RecordingEncoder(), LibraryGate()
     index, media, library_threads = indexed_library(tmp_path, [[1, 5]], encoder=encoder, library_read=gate)
     gate.hold()
-    index.search('5', library_change=7)
+    index.search('5')
     assert gate.entered.wait(5)
-    index.search('5', refresh=True, library_change=7)
-    index.search('5', refresh=True, library_change=7)
+    index.search('5')
+    assert gate.reads == 1
+    index.search('5', refresh=True)
+    index.search('5', refresh=True)
     gate.release.set()
-    assert searched(index, '5') and gate.reads == 1
-
-    index.search('5', refresh=True, library_change=7)
-    assert not index.search_state().searching and gate.reads == 1
-
-    gate.hold()
-    index.search('5', refresh=True, library_change=8)
-    assert gate.entered.wait(5) and gate.reads == 2
-    index.search('5', refresh=True, library_change=9)
-    gate.release.set()
-    assert wait_until(lambda: gate.reads == 3) and searched(index, '5')
+    assert wait_until(lambda: gate.reads == 2) and searched(index, '5')
     assert [m.seconds for m in index.search_state().matches] == [2.0] and encoder.texts.count('5') == 1
 
+    index.search('5')
+    assert not index.search_state().searching and gate.reads == 2
     index.search('5', refresh=True)
-    assert wait_until(lambda: gate.reads == 4) and searched(index, '5')
+    assert wait_until(lambda: gate.reads == 3) and searched(index, '5')
     index.shutdown()
 
 
-def test_refresh_for_the_same_library_state_tries_again_after_a_failure(tmp_path):
+def test_refresh_tries_again_after_a_failure(tmp_path):
     failing = [True]
 
     def library_read():
@@ -231,10 +225,10 @@ def test_refresh_for_the_same_library_state_tries_again_after_a_failure(tmp_path
             raise RuntimeError('library is busy')
 
     index, media, library_threads = indexed_library(tmp_path, [[1, 5]], library_read=library_read)
-    index.search('5', library_change=7)
+    index.search('5')
     assert searched(index, '5') and 'library is busy' in index.search_state().error
     failing[0] = False
-    index.search('5', refresh=True, library_change=7)
+    index.search('5', refresh=True)
     assert wait_until(lambda: not index.search_state().searching and not index.search_state().error)
     assert [m.seconds for m in index.search_state().matches] == [2.0]
     index.shutdown()

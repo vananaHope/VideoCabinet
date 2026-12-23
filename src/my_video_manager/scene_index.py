@@ -671,10 +671,9 @@ class SceneIndex:
         self._search = Condition()
         self._wanted: str | None = None
         self._inflight: str | None = None
-        self._wanted_library_change: object = None
-        self._inflight_library_change: object = None
-        self._answered_library_change: object = None
         self._search_state = SceneSearchState()
+        # 지금 답을 만들 때 모델이 준비돼 있었는지. 그 뒤에 알려진 준비 상태(_search_state.model_ready)와 다르면 옛 답이다.
+        self._answered_model_ready: bool | None = None
         self._model_ready_announcements = 0
         self._searcher: Thread | None = None
         self._score_lock = Lock()
@@ -1077,14 +1076,13 @@ class SceneIndex:
         with self._search:
             return self._search_state
 
-    def search(self, query: str, *, refresh: bool = False, library_change: object = None) -> None:
+    def search(self, query: str, *, refresh: bool = False) -> None:
         """query의 장면 결과와 장면 검색 상태(색인한 영상 수, 모델 준비 여부)를 뒤 작업자에서 새로 만들게 하고 바로 돌아온다.
 
-        결과는 search_state()로 읽는다. 같은 검색어를 이미 찾는 중이거나, 그 결과가 지금 색인 버전의 것이면 아무것도 하지
-        않으므로 주기적으로 불러도 된다. refresh면 그래도 다시 찾는다(실패를 다시 시도하거나 라이브러리가 바뀌었을 때).
-        library_change는 부르는 쪽이 아는 라이브러리 변경 번호다. 라이브러리가 바뀔 때마다 달라져야 한다.
-        같은 검색어를 같은 번호로 이미 찾는 중이거나 그 번호로 찾은 답이 실패 없이 나와 있으면, 읽을 라이브러리가
-        그때와 같으므로 refresh여도 다시 찾지 않는다. 번호를 주지 않았거나 다르거나 지난 답이 실패였으면 다시 찾는다.
+        결과는 search_state()로 읽는다. 같은 검색어를 이미 찾는 중이거나, 그 결과가 지금 색인 버전과 지금 알려진 모델 준비
+        상태로 만든 것이면 아무것도 하지 않으므로 주기적으로 불러도 된다.
+        refresh면 이 호출 뒤에 라이브러리를 읽어 다시 찾는다. 끝난 답이 있어도, 같은 검색어를 찾는 중이어도 그렇다(찾는
+        중인 것은 라이브러리를 이미 읽었을 수 있다). 아직 시작하지 않은 같은 검색어의 찾기에만 합친다.
         """
         with self._search:
             if self._closed:
@@ -1092,20 +1090,12 @@ class SceneIndex:
             state = self._search_state
             queued_and_will_read_the_library_later = self._wanted == query
             running = self._wanted is None and self._inflight == query
-            running_on_the_same_library = (running and library_change is not None
-                                           and library_change == self._inflight_library_change)
             idle_with_the_current_answer = (self._wanted is None and self._inflight is None
-                                            and state.query == query and state.version == self._version)
-            answered_on_the_same_library = (idle_with_the_current_answer and not state.error
-                                            and library_change is not None
-                                            and library_change == self._answered_library_change)
-            if queued_and_will_read_the_library_later:
-                self._wanted_library_change = library_change
+                                            and state.query == query and state.version == self._version
+                                            and state.model_ready == self._answered_model_ready)
+            if queued_and_will_read_the_library_later or (not refresh and (running or idle_with_the_current_answer)):
                 return
-            if (running_on_the_same_library or answered_on_the_same_library
-                    or (not refresh and (running or idle_with_the_current_answer))):
-                return
-            self._wanted, self._wanted_library_change = query, library_change
+            self._wanted = query
             self._search_state = replace(state, searching=True)
             if self._searcher is None or not self._searcher.is_alive():
                 self._searcher = Thread(target=self._search_work, name='scene-search', daemon=True)
@@ -1123,7 +1113,7 @@ class SceneIndex:
                 if self._closed:
                     return
                 query, self._wanted = self._wanted, None
-                self._inflight, self._inflight_library_change = query, self._wanted_library_change
+                self._inflight = query
                 version = self._version
                 announcements = self._model_ready_announcements
             try:
@@ -1138,8 +1128,8 @@ class SceneIndex:
                 if self._closed:
                     return
                 if state is not None and self._wanted is None:
+                    self._answered_model_ready = state.model_ready
                     self._search_state = self._keeping_model_ready_announced_since(announcements, state)
-                    self._answered_library_change = self._inflight_library_change
                 else:
                     self._search_state = replace(self._search_state, opening=False)
 
@@ -1171,7 +1161,8 @@ class SceneIndex:
                     return None
         except Exception as error:
             logger.warning('장면 검색어 모델 준비 실패: %s', error)
-            return replace(found, error=f'장면 검색을 준비하지 못했습니다: {error}')
+            # 여는 데 실패해 모델을 버렸으면 이 답이 본 준비 상태는 '없음'이다.
+            return replace(found, error=f'장면 검색을 준비하지 못했습니다: {error}', model_ready=bool(self.model_ready))
         try:
             scored = self._score(query, candidates, self._superseded)
         except SceneStoreClosed:

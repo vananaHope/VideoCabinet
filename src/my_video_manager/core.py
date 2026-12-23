@@ -356,15 +356,14 @@ class AppCore:
         """검색어 모델(약 1.1GB)을 연다. 오래 걸리므로 화면 스레드가 아닌 곳에서 부른다."""
         self._scenes.prepare_query()
 
-    def request_scene_search(self, query: str, *, refresh: bool = False, library_change: object = None) -> None:
+    def request_scene_search(self, query: str, *, refresh: bool = False) -> None:
         """검색어와 닮은 장면과 장면 검색 상태를 뒤에서 새로 만들게 하고 바로 돌아온다. 화면은 이것만 쓴다.
 
-        가장 새 검색어만 찾는다. 같은 검색어의 결과가 지금 색인 그대로면 아무것도 하지 않으므로 주기적으로 불러도 된다.
-        refresh면 그래도 다시 찾는다. library_change는 부르는 쪽이 아는 라이브러리 변경 번호다. 같은 검색어를 같은 번호로
-        이미 찾는 중이거나 그 번호로 찾은 답이 실패 없이 나와 있으면 refresh여도 다시 찾지 않는다.
+        가장 새 검색어만 찾는다. 같은 검색어의 결과가 지금 색인과 모델 준비 상태 그대로면 아무것도 하지 않으므로 주기적으로
+        불러도 된다. refresh면 이 호출 뒤에 라이브러리(제목, 파일 없음, 제외)를 읽어 다시 찾는다.
         결과는 scene_search_state()로 읽는다.
         """
-        self._scenes.search(query, refresh=refresh, library_change=library_change)
+        self._scenes.search(query, refresh=refresh)
 
     def scene_search_state(self) -> SceneSearch:
         """마지막으로 끝난 장면 찾기의 결과와 상태. DB·디스크를 건드리지 않는다. start는 장면 시각이다."""
