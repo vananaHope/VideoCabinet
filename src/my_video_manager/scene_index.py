@@ -18,6 +18,7 @@ import json
 import logging
 from pathlib import Path
 import shutil
+import sqlite3
 import stat
 import string
 from threading import Condition, Event, Lock, Thread
@@ -25,7 +26,7 @@ import time
 from typing import NamedTuple, Protocol
 
 from .cuda_runtime import PreparationError, RuntimeDownloadAdapter
-from .database import ThreadConnections, entry_guard
+from .database import BUSY_TIMEOUT, ThreadConnections, busy_timeout, entry_guard
 from .runtime_assets import SCENE_MODEL_FILES, SCENE_MODEL_ID, DownloadAsset
 
 # 장면을 뽑는 간격(초). 이 간격마다 한 장을 색인하고, 그 장이 이 구간을 대표한다.
@@ -52,6 +53,10 @@ SCENE_PAUSE_POLL = 0.5
 
 SCENE_VECTOR_CACHE_LIMIT_BYTES = 256 * 1024 * 1024
 SCENE_SHUTDOWN_WAIT_SECONDS = 3.0
+# 다른 연결의 DB 잠금을 한 번에 기다리는 시간. 지나면 닫혔는지 보고, 닫히지 않았으면 다시 기다린다.
+SCENE_LOCK_WAIT_SECONDS = 0.1
+# 닫기 기한에 이미 잠금을 기다리던 COMMIT이 끊길 때까지 닫기가 더 기다리는 상한.
+SCENE_LATE_COMMIT_WAIT_SECONDS = 0.5
 SCENE_FAILURE_MESSAGE_LENGTH = 200
 
 SCENE_INDEX_FILE = 'scene_index.sqlite'
@@ -336,24 +341,42 @@ class SceneStoreClosed(RuntimeError):
         super().__init__('장면 저장소를 닫았습니다.')
 
 
+def _waited_for_a_lock(error: sqlite3.OperationalError) -> bool:
+    return 'locked' in str(error)
+
+
 class _CloseCutoff:
     def __init__(self):
-        self._passed, self._committing = False, Lock()
+        self._passed, self._applying = False, Lock()
 
     def refuse_after(self) -> None:
         if self._passed:
             raise SceneStoreClosed()
 
-    def commit(self, db) -> None:
-        with self._committing:
-            self.refuse_after()
-            db.commit()
+    def apply_unless_passed(self, step: Callable[[], None]) -> None:
+        """step은 다른 연결의 잠금을 SCENE_LOCK_WAIT_SECONDS까지만 기다리는 일이어야 한다. 잠금에 끊기면 기한을 다시 보고 되풀이한다."""
+        patience = time.monotonic() + BUSY_TIMEOUT
+        while True:
+            with self._applying:
+                self.refuse_after()
+                try:
+                    return step()
+                except sqlite3.OperationalError as error:
+                    if not _waited_for_a_lock(error) or time.monotonic() >= patience:
+                        raise
 
-    def pass_after_waiting_for_a_commit(self, seconds: float) -> None:
-        waited = self._committing.acquire(timeout=seconds)
+    def commit(self, db) -> None:
+        if not db.in_transaction:
+            self.refuse_after()
+            return
+        db.execute(f'PRAGMA busy_timeout = {int(SCENE_LOCK_WAIT_SECONDS * 1000)}')
+        self.apply_unless_passed(db.commit)
+
+    def pass_after_waiting_for_a_step(self, seconds: float) -> None:
+        between_steps = self._applying.acquire(timeout=seconds)
         self._passed = True
-        if waited:
-            self._committing.release()
+        if between_steps or self._applying.acquire(timeout=SCENE_LATE_COMMIT_WAIT_SECONDS):
+            self._applying.release()
 
 
 class SceneStore:
@@ -385,9 +408,9 @@ class SceneStore:
                 return
             self._cutoff.refuse_after()
             self._path.parent.mkdir(parents=True, exist_ok=True)
-            self._wait_for_whoever_locks_the_database()
-            self._connections.enable_wal()
+            self._cutoff.apply_unless_passed(self._enable_wal_waiting_briefly_for_locks)
             with self._transaction() as db:
+                db.execute('BEGIN IMMEDIATE')
                 db.execute('CREATE TABLE IF NOT EXISTS scene_videos (fingerprint TEXT PRIMARY KEY, model TEXT NOT NULL, '
                            'sampled_until REAL NOT NULL, done INTEGER NOT NULL)')
                 db.execute('CREATE TABLE IF NOT EXISTS scene_vectors (fingerprint TEXT NOT NULL, seconds REAL NOT NULL, '
@@ -398,9 +421,9 @@ class SceneStore:
                     self._forget(db, fingerprint)
             self._opened = True
 
-    def _wait_for_whoever_locks_the_database(self) -> None:
-        with self._connections():
-            pass
+    def _enable_wal_waiting_briefly_for_locks(self) -> None:
+        with busy_timeout(SCENE_LOCK_WAIT_SECONDS):
+            self._connections.enable_wal()
 
     def _refuse_closed(self) -> None:
         with self._state:
@@ -430,16 +453,20 @@ class SceneStore:
                 self._state.notify_all()
 
     def close(self, timeout: float = SCENE_SHUTDOWN_WAIT_SECONDS) -> None:
-        """연결을 닫는다. 진행 중인 트랜잭션은 timeout초까지만 기다린다.
+        """연결을 닫는다. 진행 중인 읽기·쓰기는 timeout초(기한)까지만 기다린다.
 
-        그때까지 끝나지 않은 트랜잭션은 더 기다리지 않는다. 그 트랜잭션의 쓰기는 커밋되지 않고,
-        연결은 그 스레드가 트랜잭션을 끝낼 때 닫힌다.
+        기한이 지난 뒤에는 어떤 쓰기도 새로 커밋을 시작하지 않는다. 표 만들기와 다른 모델의 옛 벡터 지우기도
+        한 트랜잭션이라 같다. 기한에 이미 시작한 COMMIT이 다른 연결의 잠금을 기다리는 중이면 SCENE_LOCK_WAIT_SECONDS
+        안에 끊기고, 다시 시도하기 전에 기한이 지난 것을 보고 롤백한다. close()는 그 COMMIT이 끊길 때까지
+        SCENE_LATE_COMMIT_WAIT_SECONDS 안에서 더 기다렸다 돌아온다. 잠금을 기다리지 않고 이미 저장 장치에 넘긴
+        COMMIT은 close() 뒤에 끝날 수 있고, 그 결과는 온전한 묶음 하나다.
+        기한까지 끝나지 않은 트랜잭션의 연결은 그 스레드가 트랜잭션을 끝낼 때 닫힌다.
         """
         deadline = time.monotonic() + timeout
         with self._state:
             self._closed = True
             self._state.wait_for(lambda: not self._active, timeout)
-        self._cutoff.pass_after_waiting_for_a_commit(max(0.0, deadline - time.monotonic()))
+        self._cutoff.pass_after_waiting_for_a_step(max(0.0, deadline - time.monotonic()))
         self._connections.close(wait=False)
 
     @staticmethod
@@ -601,7 +628,7 @@ class SceneIndex:
                  library: Callable[[], Iterable[SceneVideo]] | None = None):
         self.model_directory = data_directory / SCENE_MODEL_DIRECTORY
         self._store_path = data_directory / SCENE_INDEX_FILE
-        self._store: SceneStore | None = None
+        self._store = SceneStore(self._store_path)
         self._media, self._source, self._playing = media, source, playing
         self._encoder = encoder
         self._prepare, self._ready, self._damaged, self._known = prepare, ready, damaged, known
@@ -646,25 +673,32 @@ class SceneIndex:
             return replace(self._status, queued=len(self._queue), failures=tuple(self._failures.values()))
 
     def store(self) -> SceneStore:
-        with self._lock:
-            if self._closed:
-                raise SceneStoreClosed()
-            if self._store is None:
-                self._store = SceneStore(self._store_path)
-            return self._store
+        self._refuse_closed()
+        return self._store
 
     def _refuse_closed(self) -> None:
         if self._closed:
             raise SceneStoreClosed()
 
     def _call_library_unless_closed(self, call, *args):
-        with entry_guard(self._refuse_closed):
-            self._refuse_closed()
-            return call(*args)
+        """call은 라이브러리 DB를 읽기만 하는 콜백이다. 그 DB의 잠금을 기다리다 끊기면 닫혔는지 보고 처음부터 다시 부른다.
+
+        잠금을 한 번에 SCENE_LOCK_WAIT_SECONDS만 기다리므로 이 스레드가 라이브러리 DB 연결을 붙잡는 시간이 짧다.
+        그래서 장면 작업자가 잠긴 DB를 읽는 중에도 AppCore.close()의 연결 닫기가 그 연결을 오래 기다리지 않는다.
+        """
+        patience = time.monotonic() + BUSY_TIMEOUT
+        while True:
+            try:
+                with entry_guard(self._refuse_closed), busy_timeout(SCENE_LOCK_WAIT_SECONDS):
+                    self._refuse_closed()
+                    return call(*args)
+            except sqlite3.OperationalError as error:
+                if not _waited_for_a_lock(error) or time.monotonic() >= patience:
+                    raise
 
     def indexed(self) -> set[str]:
         """장면이 있는 영상 지문. 저장소를 아직 만든 적이 없으면 빈 집합이다."""
-        if self._store is None and not self._store_path.exists():
+        if not self._store_path.exists():
             return set()
         return self.store().indexed()
 
@@ -673,7 +707,7 @@ class SceneIndex:
 
         지울 후보(지금 저장된 지문)를 먼저 정한 뒤 라이브러리를 읽는다. 그 사이 등록되어 색인된 영상은 후보가 아니라 남는다.
         """
-        if self._known is None or (self._store is None and not self._store_path.exists()):
+        if self._known is None or not self._store_path.exists():
             return 0
         store = self.store()
         candidates = store.fingerprints()
@@ -724,7 +758,7 @@ class SceneIndex:
         deadline = time.monotonic() + timeout
         with self._lock:
             self._closed = True
-            worker, store = self._worker, self._store
+            worker = self._worker
         with self._search:
             searcher, self._wanted = self._searcher, None
             self._search_state = replace(self._search_state, searching=False, opening=False)
@@ -735,8 +769,7 @@ class SceneIndex:
                 thread.join(max(0.0, deadline - time.monotonic()))
                 if thread.is_alive():
                     logger.warning('장면 작업자(%s)가 %.0f초 안에 끝나지 않아 그대로 두고 닫습니다.', thread.name, timeout)
-        if store is not None:
-            store.close(max(0.0, deadline - time.monotonic()))
+        self._store.close(max(0.0, deadline - time.monotonic()))
 
     def _set(self, **changes) -> None:
         with self._lock:
