@@ -1158,7 +1158,9 @@ class SceneIndex:
                     return None
         except Exception as error:
             logger.warning('장면 검색어 모델 준비 실패: %s', error)
-            return replace(found, error=f'장면 검색을 준비하지 못했습니다: {error}', model_ready=bool(self.model_ready))
+            ready_unless_the_failed_open_discarded_the_model = bool(self.model_ready)
+            return replace(found, error=f'장면 검색을 준비하지 못했습니다: {error}',
+                           model_ready=ready_unless_the_failed_open_discarded_the_model)
         try:
             scored = self._score(query, candidates, self._superseded)
         except SceneStoreClosed:
