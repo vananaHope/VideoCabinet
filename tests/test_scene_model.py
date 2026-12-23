@@ -249,6 +249,35 @@ def test_check_script_that_cannot_finish_moving_takes_back_only_the_files_it_mov
     assert [path.name for path in tmp_path.iterdir()] == ['test']
 
 
+def test_check_script_that_cannot_take_back_one_moved_file_takes_back_the_rest_and_names_the_one_left(
+        tmp_path, monkeypatch, caplog, check_script):
+    payloads = {'visual.onnx': b'v' * 30, 'textual.onnx': b't' * 10, 'tokenizer.json': b'k' * 5}
+    assets = assets_for(payloads)
+    target = tmp_path / 'test'
+    target.mkdir()
+    unlink = Path.unlink
+
+    def held_open_by_someone_else(self, missing_ok=False):
+        if self == target / 'tokenizer.json':
+            raise PermissionError(13, '다른 프로세스가 쓰고 있습니다', str(self))
+        return unlink(self, missing_ok=missing_ok)
+
+    def prepare_while_someone_else_writes_into_the_folder(directory, cancellation, progress):
+        prepare_model(directory, cancellation, progress, assets=assets, adapter=FakeAdapter(payloads))
+        (target / 'visual.onnx').write_text('남의 파일', encoding='utf-8')
+
+    with monkeypatch.context() as held, pytest.raises(PreparationError) as raised:
+        held.setattr(Path, 'unlink', held_open_by_someone_else)
+        check_script.download_model(target, Event(), lambda fraction: None,
+                                    prepare=prepare_while_someone_else_writes_into_the_folder)
+    assert sorted(path.name for path in target.iterdir()) == ['tokenizer.json', 'visual.onnx'], \
+        '거두지 못한 파일 하나 때문에 거둘 수 있던 파일까지 남았다'
+    assert (target / 'visual.onnx').read_text(encoding='utf-8') == '남의 파일'
+    assert raised.value.kind == 'storage' and isinstance(raised.value.__cause__, FileExistsError)
+    assert str(target / 'tokenizer.json') in caplog.text and 'textual.onnx' not in caplog.text
+    assert [path.name for path in tmp_path.iterdir()] == ['test']
+
+
 def test_check_script_fails_a_query_whose_search_result_is_empty_or_starts_outside_the_expected_span(check_script):
     query = check_script.Query('en', 'a solid red screen', 'colors.mp4', 0.0, 18.0)
 
