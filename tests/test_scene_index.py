@@ -102,8 +102,8 @@ def wait_until(predicate, seconds=5):
 
 
 def finished(index):
-    return wait_until(lambda: not index.status().running and index._worker is not None
-                      and not index._worker.is_alive())
+    """요청한 색인이 모두 끝났는지. 요청을 받은 순간부터 줄이 빌 때까지 상태는 진행 중이다."""
+    return wait_until(lambda: not index.status().running)
 
 
 def test_canonical_query_matches_openclip_canonicalize():
@@ -181,7 +181,8 @@ def test_indexes_picked_videos_in_batches_and_finds_best_scenes(tmp_path):
     index.request([1, 2, 1])
     assert finished(index)
     assert index.status().phase == 'idle'
-    assert len(media.seen) == 44 and encoder.batches == [16, 16, 9, 3]
+    # 모델에는 한 장씩 넣고(고정 배치 1), 저장은 16장씩 묶는다: a는 16·16·9장과 끝 표시, b는 3장과 끝 표시.
+    assert len(media.seen) == 44 and encoder.batches == [1] * 44 and index.version == 6
     assert encoder.released == 1  # 다 끝나면 이미지 모델을 내린다.
     store = index.store()
     assert store.progress('v1:1:a.mp4') == (82.0, True) and store.progress('v1:2:b.mp4') == (6.0, True)

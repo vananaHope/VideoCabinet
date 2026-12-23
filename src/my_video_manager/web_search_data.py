@@ -66,7 +66,9 @@ def result_data(result, query) -> SearchResultData:
 def scene_status_data(status, indexed: int, *, preparing: bool, error: str) -> SceneStatusData:
     """검색 화면 아래의 장면 색인 한 줄. 진행 중이면 멈추기 단추를 함께 보인다."""
     remaining = f' · 남은 영상 {status.queued}개' if status.queued else ''
-    if status.phase == 'download':
+    if status.phase == 'checking':
+        line = f'장면 색인을 시작하는 중…{remaining}'
+    elif status.phase == 'download':
         line = f'장면 검색 모델 받는 중 {status.fraction:.0%}{remaining}'
     elif status.phase == 'waiting':
         line = f"재생하는 동안 장면 색인을 쉽니다: '{status.title}'{remaining}"

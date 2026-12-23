@@ -15,6 +15,7 @@ import json
 import logging
 from pathlib import Path
 import shutil
+import stat
 import string
 from threading import Event, Lock, Thread
 from typing import Protocol
@@ -27,7 +28,7 @@ from .runtime_assets import SCENE_MODEL_FILES, SCENE_MODEL_ID, DownloadAsset
 SCENE_SAMPLE_SECONDS = 2.0
 # 모델 입력 크기(px). 영상 비율과 상관없이 정사각형으로 눌러 맞춘다(모델의 학습 방식, preprocess_cfg의 squash).
 SCENE_FRAME_SIZE = 224
-# 한 번에 모델에 넣는 장 수. 이만큼 모이면 벡터로 바꿔 저장하므로 중간에 멈춰도 이 단위로 이어서 색인한다.
+# 한 번에 저장하는 장 수. 모델에는 한 장씩 넣고(고정 배치 1) 이만큼 모이면 저장하므로 중간에 멈춰도 이 단위로 이어서 색인한다.
 SCENE_BATCH = 16
 # ONNX Runtime 스레드 수. ffmpeg 디코딩 2개와 합쳐 4코어 PC에서도 화면이 버벅이지 않게 둔다.
 SCENE_THREADS = 2
@@ -78,7 +79,7 @@ class SceneMatch:
 
 @dataclass(frozen=True)
 class SceneIndexStatus:
-    """색인 진행 상태. phase: idle / download / waiting(재생 중이라 쉼) / indexing / error."""
+    """색인 진행 상태. phase: idle / checking(시작해 파일을 확인하는 중) / download / waiting(재생 중이라 쉼) / indexing / error."""
     phase: str = 'idle'
     title: str = ''
     fraction: float = 0.0
@@ -87,7 +88,7 @@ class SceneIndexStatus:
 
     @property
     def running(self) -> bool:
-        return self.phase in ('download', 'waiting', 'indexing')
+        return self.phase in ('checking', 'download', 'waiting', 'indexing')
 
 
 def canonical_query(text: str) -> str:
@@ -97,15 +98,18 @@ def canonical_query(text: str) -> str:
 
 
 def model_ready(directory: Path, assets: tuple[DownloadAsset, ...] = SCENE_MODEL_FILES) -> bool:
-    """완료 표시(ready.json)가 지금 고정값과 같고 파일 크기가 맞으면 준비된 것이다."""
+    """완료 표시(ready.json)가 지금 고정값과 같고 파일 크기가 맞으면 준비된 것이다. 읽을 수 없으면 준비되지 않은 것이다."""
     try:
         ready = json.loads((directory / 'ready.json').read_text(encoding='utf-8'))
+        if not isinstance(ready, dict) or ready.get('assets') != _manifest(assets):
+            return False
+        for asset in assets:
+            info = (directory / asset.name).stat()
+            if not stat.S_ISREG(info.st_mode) or info.st_size != asset.size:
+                return False
+        return True
     except (OSError, ValueError):
         return False
-    if ready.get('assets') != _manifest(assets):
-        return False
-    return all((directory / asset.name).is_file() and (directory / asset.name).stat().st_size == asset.size
-               for asset in assets)
 
 
 def _manifest(assets: tuple[DownloadAsset, ...]) -> list[dict]:
@@ -146,6 +150,22 @@ def prepare_model(directory: Path, cancellation: Event, progress: Callable[[floa
         raise PreparationError('storage', error) from error
 
 
+def discard_damaged_model(directory: Path, assets: tuple[DownloadAsset, ...] = SCENE_MODEL_FILES, *,
+                          adapter=None) -> bool:
+    """모델을 열지 못했을 때 파일 해시를 다시 확인한다. 하나라도 다르면 완료 표시를 지워 다음 요청이 다시 받게 하고 True를 돌려준다."""
+    adapter = adapter or RuntimeDownloadAdapter()
+    try:
+        for asset in assets:
+            adapter.verify(asset, directory / asset.name, Event(), None)
+        return False
+    except (PreparationError, OSError):
+        try:
+            (directory / 'ready.json').unlink(missing_ok=True)
+        except OSError:
+            return False
+        return True
+
+
 DOWNLOAD_MESSAGES = {
     'network': '모델을 내려받다 끊겼습니다. 인터넷 연결을 확인하고 다시 시도하세요.',
     'server': '모델 서버가 응답하지 않습니다. 잠시 뒤 다시 시도하세요.',
@@ -154,6 +174,14 @@ DOWNLOAD_MESSAGES = {
     'storage': '모델 파일을 저장할 수 없습니다. 데이터 폴더의 권한을 확인하세요.',
     'interrupted': '모델을 다 받기 전에 멈췄습니다. 다시 시도하세요.',
 }
+
+
+class SceneModelError(RuntimeError):
+    """모델을 열 수 없거나 모델이 맞지 않는 값을 냈다. load가 참이면 파일을 여는 데서 실패한 것이다."""
+
+    def __init__(self, message: str, *, load: bool = False):
+        super().__init__(message)
+        self.load = load
 
 
 class OnnxSceneEncoder:
@@ -166,34 +194,57 @@ class OnnxSceneEncoder:
         self._lock = Lock()
 
     def _session(self, name: str):
-        import onnxruntime
-        options = onnxruntime.SessionOptions()
-        options.intra_op_num_threads = self.threads
-        options.inter_op_num_threads = 1
-        return onnxruntime.InferenceSession(str(self.directory / name), options, providers=['CPUExecutionProvider'])
+        try:
+            import onnxruntime
+            options = onnxruntime.SessionOptions()
+            options.intra_op_num_threads = self.threads
+            options.inter_op_num_threads = 1
+            return onnxruntime.InferenceSession(str(self.directory / name), options,
+                                                providers=['CPUExecutionProvider'])
+        except Exception as error:
+            raise SceneModelError(f'장면 검색 모델({name})을 열 수 없습니다: {error}', load=True) from error
+
+    def _text_tokenizer(self):
+        try:
+            from tokenizers import Tokenizer
+            tokenizer = Tokenizer.from_file(str(self.directory / 'tokenizer.json'))
+            pad_id = tokenizer.token_to_id(SCENE_PAD_TOKEN) or 0
+            tokenizer.enable_padding(length=SCENE_CONTEXT_LENGTH, pad_id=pad_id, pad_token=SCENE_PAD_TOKEN)
+            tokenizer.enable_truncation(max_length=SCENE_CONTEXT_LENGTH)
+            return tokenizer
+        except Exception as error:
+            raise SceneModelError(f'장면 검색 모델(tokenizer.json)을 열 수 없습니다: {error}', load=True) from error
 
     def encode_images(self, pixels):
-        """pixels: (N, 224, 224, 3) uint8 RGB. 돌려주는 값: (N, D) float32 단위 벡터."""
+        """pixels: (N, 224, 224, 3) uint8 RGB. 돌려주는 값: (N, D) float32 단위 벡터.
+
+        이미지 모델의 입력은 고정 배치 1(`[1, 3, 224, 224]`)이라 한 장씩 넣는다.
+        """
         import numpy as np
         with self._lock:
             if self._visual is None:
                 self._visual = self._session('visual.onnx')
             session = self._visual
-        # mean·std 0.5: [0, 255] → [-1, 1], NHWC → NCHW.
-        batch = (pixels.astype(np.float32) / 127.5 - 1.0).transpose(0, 3, 1, 2)
-        output = session.run(None, {session.get_inputs()[0].name: np.ascontiguousarray(batch)})[0]
-        return _normalized(output)
+        name = session.get_inputs()[0].name
+        declared = session.get_outputs()[0].shape[-1]
+        vectors = []
+        for image in pixels:
+            # mean·std 0.5: [0, 255] → [-1, 1], HWC → CHW.
+            batch = (image.astype(np.float32) / 127.5 - 1.0).transpose(2, 0, 1)[np.newaxis]
+            output = np.asarray(session.run(None, {name: np.ascontiguousarray(batch)})[0])
+            if (output.ndim != 2 or output.shape[0] != 1 or output.shape[1] == 0
+                    or (isinstance(declared, int) and output.shape[1] != declared)):
+                raise SceneModelError(f'장면 검색 모델의 출력이 한 장에 벡터 하나가 아닙니다: {output.shape}')
+            vectors.append(output[0])
+        if not vectors:
+            return np.zeros((0, declared if isinstance(declared, int) else 0), dtype=np.float32)
+        return _normalized(np.stack(vectors))
 
     def encode_text(self, text: str):
         import numpy as np
         with self._lock:
             if self._textual is None:
-                from tokenizers import Tokenizer
-                tokenizer = Tokenizer.from_file(str(self.directory / 'tokenizer.json'))
-                pad_id = tokenizer.token_to_id(SCENE_PAD_TOKEN) or 0
-                tokenizer.enable_padding(length=SCENE_CONTEXT_LENGTH, pad_id=pad_id, pad_token=SCENE_PAD_TOKEN)
-                tokenizer.enable_truncation(max_length=SCENE_CONTEXT_LENGTH)
-                self._tokenizer, self._textual = tokenizer, self._session('textual.onnx')
+                self._tokenizer, self._textual = self._text_tokenizer(), self._session('textual.onnx')
             session, tokenizer = self._textual, self._tokenizer
         model_input = session.get_inputs()[0]
         dtype = np.int64 if 'int64' in model_input.type else np.int32
@@ -330,13 +381,14 @@ class SceneIndex:
     def __init__(self, data_directory: Path, media: SceneFrames, source: Callable[[int], SceneSource],
                  playing: Callable[[], bool], *, encoder: SceneEncoder | None = None,
                  prepare: Callable[[Path, Event, Callable[[float], None]], None] = prepare_model,
-                 ready: Callable[[Path], bool] = model_ready):
+                 ready: Callable[[Path], bool] = model_ready,
+                 damaged: Callable[[Path], bool] = discard_damaged_model):
         self.model_directory = data_directory / SCENE_MODEL_DIRECTORY
         self._store_path = data_directory / SCENE_INDEX_FILE
         self._store: SceneStore | None = None
         self._media, self._source, self._playing = media, source, playing
         self._encoder = encoder
-        self._prepare, self._ready = prepare, ready
+        self._prepare, self._ready, self._damaged = prepare, ready, damaged
         self._lock = Lock()
         self._queue: deque[int] = deque()
         self._current: _Run | None = None
@@ -390,6 +442,8 @@ class SceneIndex:
                     self._queue.append(video_id)
             if self._status.phase == 'error':
                 self._status = SceneIndexStatus()
+            if self._queue and not self._status.running:
+                self._status = SceneIndexStatus('checking')
             if self._queue and not self._working:
                 self._working = True
                 self._worker = Thread(target=self._work, name='scene-index', daemon=True)
@@ -417,40 +471,56 @@ class SceneIndex:
             self._status = replace(self._status, **changes)
 
     def _work(self) -> None:
+        released = False
         try:
             while True:
                 with self._lock:
                     if not self._queue or self._closed:
                         self._current, self._working = None, False
                         self._status = SceneIndexStatus() if self._status.phase != 'error' else self._status
+                        released = True
                         return
                     run = self._current = _Run(self._queue.popleft())
-                if not self._ensure_model(run):
-                    continue  # 줄을 비웠다. 그사이 들어온 요청이 있으면 그것부터 한다.
+                    self._status = SceneIndexStatus('checking')
                 try:
-                    self._index(run)
+                    if self._ensure_model(run):
+                        self._index(run)
                 except Exception as error:  # noqa: BLE001 - 한 영상의 실패로 줄 전체를 멈추지 않는다.
                     logger.warning('장면 색인 실패 (영상 %s): %s', run.video_id, error)
+                    if isinstance(error, SceneModelError) and error.load:
+                        self._discard_damaged_model()
         finally:
+            if not released:
+                with self._lock:
+                    self._current, self._working = None, False
             release = getattr(self._encoder, 'release_images', None)
             if release:
                 release()
 
-    def _ensure_model(self, run: _Run) -> bool:
-        if self.model_ready:
-            return True
-        self._set(phase='download', title='', fraction=0.0, message='')
+    def _discard_damaged_model(self) -> bool:
         try:
+            return self._damaged(self.model_directory)
+        except Exception as error:  # noqa: BLE001
+            logger.warning('장면 검색 모델 확인 실패: %s', error)
+            return False
+
+    def _ensure_model(self, run: _Run) -> bool:
+        try:
+            if self.model_ready:
+                return True
+            self._set(phase='download', title='', fraction=0.0, message='')
             self._prepare(self.model_directory, run.cancellation, lambda fraction: self._set(fraction=fraction))
             return True
-        except PreparationError as error:
+        except Exception as error:  # noqa: BLE001 - 모델이 없으면 줄의 어느 영상도 색인할 수 없다.
+            kind = error.kind if isinstance(error, PreparationError) else ''
+            message = DOWNLOAD_MESSAGES.get(kind) or f'장면 검색 모델을 준비하지 못했습니다: {error}'
             with self._lock:
                 self._queue.clear()
                 self._current = None
-                self._status = (SceneIndexStatus() if error.kind == 'cancelled' else
-                                SceneIndexStatus('error', message=DOWNLOAD_MESSAGES.get(error.kind, str(error))))
-            if error.kind != 'cancelled':
-                logger.warning('장면 검색 모델 준비 실패: %s (%s)', error.kind, error.detail)
+                self._status = SceneIndexStatus() if kind == 'cancelled' else SceneIndexStatus('error', message=message)
+            if kind != 'cancelled':
+                logger.warning('장면 검색 모델 준비 실패: %s (%s)', kind or type(error).__name__,
+                               getattr(error, 'detail', error))
             return False
 
     def encoder(self) -> SceneEncoder:
@@ -506,23 +576,27 @@ class SceneIndex:
 
         frame_bytes = SCENE_FRAME_SIZE * SCENE_FRAME_SIZE * 3
         times: list[float] = []
-        frames: list[bytes] = []
+        vectors: list = []
         sampled = start
+
+        def encode(image: bytes):
+            pixels = np.frombuffer(image, dtype=np.uint8).reshape(1, SCENE_FRAME_SIZE, SCENE_FRAME_SIZE, 3)
+            vector = np.asarray(self.encoder().encode_images(pixels))
+            if vector.ndim != 2 or len(vector) != 1 or (vectors and vector.shape[1] != len(vectors[0])):
+                raise SceneModelError(f'장면 한 장의 벡터가 하나가 아니거나 크기가 다릅니다: {vector.shape}')
+            return vector[0]
 
         def flush():
             nonlocal sampled
-            if not frames:
+            if not times:
                 return
-            pixels = np.frombuffer(b''.join(frames), dtype=np.uint8).reshape(len(frames), SCENE_FRAME_SIZE,
-                                                                             SCENE_FRAME_SIZE, 3)
-            vectors = self.encoder().encode_images(pixels)
             sampled = times[-1] + SCENE_SAMPLE_SECONDS
-            store.append(source.fingerprint, times, vectors, sampled)
+            store.append(source.fingerprint, times, np.stack(vectors), sampled)
             self._version += 1
             if expected:
                 self._set(fraction=min(1.0, sampled / SCENE_SAMPLE_SECONDS / expected))
             times.clear()
-            frames.clear()
+            vectors.clear()
 
         frames_iter = self._media.scene_frames(source.path, start=start, interval=SCENE_SAMPLE_SECONDS,
                                                size=SCENE_FRAME_SIZE, cancellation=reading)
@@ -532,9 +606,9 @@ class SceneIndex:
                     break
                 if len(image) != frame_bytes:
                     raise RuntimeError('장면 프레임 크기가 맞지 않습니다.')
+                vectors.append(encode(image))
                 times.append(seconds)
-                frames.append(image)
-                if len(frames) == SCENE_BATCH:
+                if len(times) == SCENE_BATCH:
                     flush()
             else:
                 if not cancelled():
@@ -563,7 +637,13 @@ class SceneIndex:
             return
         if not self.model_ready:
             raise RuntimeError("장면 검색 모델이 없습니다. 영상 메뉴의 '장면 색인 만들기'로 다시 받으세요.")
-        self.encoder().encode_text('')
+        try:
+            self.encoder().encode_text('')
+        except SceneModelError as error:
+            if error.load and self._discard_damaged_model():
+                raise SceneModelError("장면 검색 모델 파일이 손상되었습니다. 영상 메뉴의 '장면 색인 만들기'로 다시 받으세요.",
+                                      load=True) from error
+            raise
         self._query_ready = True
 
     def find(self, query: str, videos: Iterable[tuple[int, str]]) -> tuple[SceneMatch, ...]:
