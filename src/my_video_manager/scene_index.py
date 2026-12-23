@@ -633,8 +633,8 @@ class SceneIndex:
         self._search = Condition()
         self._wanted: str | None = None
         self._inflight: str | None = None
-        self._wanted_change: object = None
-        self._inflight_change: object = None
+        self._wanted_library_change: object = None
+        self._inflight_library_change: object = None
         self._search_state = SceneSearchState()
         self._model_ready_publications = 0
         self._searcher: Thread | None = None
@@ -1052,16 +1052,18 @@ class SceneIndex:
             if self._closed:
                 return
             state = self._search_state
-            if self._wanted == query:
-                self._wanted_change = library_change
+            queued_and_will_read_the_library_later = self._wanted == query
+            running = self._wanted is None and self._inflight == query
+            running_on_the_same_library = (running and library_change is not None
+                                           and library_change == self._inflight_library_change)
+            idle_with_the_current_answer = (self._wanted is None and self._inflight is None
+                                            and state.query == query and state.version == self._version)
+            if queued_and_will_read_the_library_later:
+                self._wanted_library_change = library_change
                 return
-            if self._wanted is None and self._inflight == query:
-                if not refresh or (library_change is not None and library_change == self._inflight_change):
-                    return
-            elif (not refresh and self._wanted is None and self._inflight is None
-                  and state.query == query and state.version == self._version):
+            if running_on_the_same_library or (not refresh and (running or idle_with_the_current_answer)):
                 return
-            self._wanted, self._wanted_change = query, library_change
+            self._wanted, self._wanted_library_change = query, library_change
             self._search_state = replace(state, searching=True)
             if self._searcher is None or not self._searcher.is_alive():
                 self._searcher = Thread(target=self._search_work, name='scene-search', daemon=True)
@@ -1079,7 +1081,7 @@ class SceneIndex:
                 if self._closed:
                     return
                 query, self._wanted = self._wanted, None
-                self._inflight, self._inflight_change = query, self._wanted_change
+                self._inflight, self._inflight_library_change = query, self._wanted_library_change
                 version = self._version
                 model_ready_publications = self._model_ready_publications
             try:
