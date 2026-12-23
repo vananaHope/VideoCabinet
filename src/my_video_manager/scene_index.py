@@ -53,7 +53,7 @@ SCENE_PAUSE_POLL = 0.5
 
 SCENE_VECTOR_CACHE_LIMIT_BYTES = 256 * 1024 * 1024
 SCENE_SHUTDOWN_WAIT_SECONDS = 3.0
-SCENE_LOCK_WAIT_SECONDS = 0.1
+SCENE_LOCK_WAIT_SLICE_SECONDS = 0.1
 SCENE_CLOSE_OVERRUN_SECONDS = 0.5
 SCENE_FAILURE_MESSAGE_LENGTH = 200
 
@@ -368,12 +368,12 @@ class _CloseCutoff:
         if not db.in_transaction:
             self.refuse_after()
             return
-        db.execute(f'PRAGMA busy_timeout = {int(SCENE_LOCK_WAIT_SECONDS * 1000)}')
+        db.execute(f'PRAGMA busy_timeout = {int(SCENE_LOCK_WAIT_SLICE_SECONDS * 1000)}')
         self._apply_unless_passed(db.commit)
 
     def enable_wal(self, connections: ThreadConnections) -> None:
         def step():
-            with busy_timeout(SCENE_LOCK_WAIT_SECONDS):
+            with busy_timeout(SCENE_LOCK_WAIT_SLICE_SECONDS):
                 connections.enable_wal()
         self._apply_unless_passed(step)
 
@@ -457,9 +457,9 @@ class SceneStore:
         """연결을 닫는다. 진행 중인 읽기·쓰기는 timeout초(기한)까지만 기다린다.
 
         기한이 지난 뒤에는 어떤 쓰기도 새로 커밋을 시작하지 않는다. 표 만들기와 다른 모델의 옛 벡터 지우기도
-        한 트랜잭션이라 같다. 기한에 이미 시작한 COMMIT이 다른 연결의 잠금을 기다리는 중이면 SCENE_LOCK_WAIT_SECONDS
-        안에 끊기고, 다시 시도하기 전에 기한이 지난 것을 보고 롤백한다. close()는 그 COMMIT이 끊길 때까지
-        SCENE_CLOSE_OVERRUN_SECONDS 안에서 더 기다렸다 돌아온다. 잠금을 기다리지 않고 이미 저장 장치에 넘긴
+        한 트랜잭션이라 같다. 기한에 이미 시작한 COMMIT이 다른 연결의 잠금을 기다리는 중이면
+        SCENE_LOCK_WAIT_SLICE_SECONDS 안에 끊기고, 다시 시도하기 전에 기한이 지난 것을 보고 롤백한다. close()는 그
+        COMMIT이 끊길 때까지 SCENE_CLOSE_OVERRUN_SECONDS 안에서 더 기다렸다 돌아온다. 잠금을 기다리지 않고 이미 저장 장치에 넘긴
         COMMIT은 close() 뒤에 끝날 수 있고, 그 결과는 온전한 묶음 하나다.
         기한까지 끝나지 않은 트랜잭션의 연결은 그 스레드가 트랜잭션을 끝낼 때 닫힌다.
         """
@@ -684,7 +684,7 @@ class SceneIndex:
 
     def _read_library_unless_closed(self, read, *args):
         def attempt():
-            with entry_guard(self._refuse_closed), busy_timeout(SCENE_LOCK_WAIT_SECONDS):
+            with entry_guard(self._refuse_closed), busy_timeout(SCENE_LOCK_WAIT_SLICE_SECONDS):
                 self._refuse_closed()
                 return read(*args)
         return _again_while_locked(attempt)
