@@ -36,14 +36,14 @@ PC에 흩어진 영상 파일을 한 라이브러리로 모아 썸네일로 보�
 
 ## Capabilities and Constraints
 
-- **기능:** 감시 폴더 검사와 시리즈 자동 묶음, 태그, mpv 재생(HEVC·AC3·DTS, 이어 보기, 배속, 키 배치 변경), 지점·구간 하이라이트와 모아보기, 자동 자막과 대기열·자동 규칙, 번역(Codex·Claude·Antigravity CLI, OpenCode Go), 한국어 다듬기, 외부 자막(SRT·VTT·SMI), 대사 검색, 시청 통계, ZIP 백업·복원, 트레이, 긴급 탈출(일시정지 후 창을 트레이로 숨김).
+- **기능:** 감시 폴더 검사와 시리즈 자동 묶음, 태그, mpv 재생(HEVC·AC3·DTS, 이어 보기, 배속, 키 배치 변경), 지점·구간 하이라이트와 모아보기, 자동 자막과 대기열·자동 규칙, 번역(Codex·Claude·Antigravity CLI, OpenCode Go), 한국어 다듬기, 외부 자막(SRT·VTT·SMI), 대사 검색, 장면 검색(고른 영상만 색인), 시청 통계, ZIP 백업·복원, 트레이, 긴급 탈출(일시정지 후 창을 트레이로 숨김).
 - **UI 기술:** React 19 + TypeScript + Tailwind v4 + shadcn/ui(new-york) + Radix, 아이콘은 lucide.
 - **디자인 강제 장치:** `@shadcn/lint` 규칙 6개(`no-restyle`, `no-raw-colors`, `no-arbitrary-values`, `no-inline-styles`, `no-unknown-classes`, `require-static-classes`)가 모두 오류다. 색·간격·둥글기는 테마 토큰으로만 정하고, 특별한 모양은 variant를 가진 전용 컴포넌트로 만든다. 인라인 비활성 주석은 쓰지 않는다.
 - **토큰 원본:** `src/my_video_manager/web_tokens.json`. `frontend/src/tokens.css`는 `scripts/generate_web_types.py`가 생성하므로 직접 고치지 않는다.
 - **오프라인:** 빌드한 웹 파일을 앱과 함께 배포하며, 실행 중 네트워크나 CDN에 기대지 않는다. 글꼴·이미지도 번들에 넣어야 한다.
 - **완료 조건:** `frontend/`에서 `npm run lint`, `npm run typecheck`, `npm run build` 통과. 브리지 계약을 바꾸면 타입 생성 후 pytest.
 - **용어:** 화면 문구는 한국어이며 `GLOSSARY.md`의 용어(영상, 위치, 파일 없음, 제외, 감시 폴더, 시리즈, 다음 볼 화, 시청, 다 본 영상, 보다 만 영상, 틀어보기 등)와 그 _Avoid_ 목록을 따른다.
-- **진행 중 스펙:** #258(앱 전반 UI/UX 다듬기: 빠른 반응과 흔들림 없는 화면 전환)이 열려 있다. #258은 색·글꼴 체계 재설계와 큰 화면 개편을 범위 밖으로 둔다. 시각 체계를 바꾸는 작업은 #258과 별도로 정한다.
+- **시각 체계:** #258(앱 전반 UI/UX 다듬기: 빠른 반응과 흔들림 없는 화면 전환)은 완료되어 닫혔다. 색·글꼴 체계 재설계나 대규모 화면 개편 등 시각 체계를 크게 바꾸는 작업은 별도로 합의한다.
 
 ## Brand Commitments
 

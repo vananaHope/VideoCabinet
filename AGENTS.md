@@ -10,6 +10,7 @@ This codebase is yours: what it's for and how it's built are your call, and you'
 ## 개발 문서
 
 - 준비·개발 서버 연결·새 웹 페이지 등록은 `docs/development.md`의 해당 절을 따른다.
+- 화면을 바꾸는 작업은 `PRODUCT.md`와 `DESIGN.md`를 따른다. 애니메이션 스킬의 기준이 `DESIGN.md`의 Motion 절과 다르면 `DESIGN.md`를 따른다.
 
 ## Agent skills
 
@@ -29,8 +30,7 @@ Single-context: one `GLOSSARY.md` + `docs/adr/` at the repo root. See `docs/agen
 
 Settings for the vstack plugin (delegation and the `orchestrate-issues` skill). See `docs/agents/orchestration.md` and `docs/agents/common-findings.md`.
 
-이 스킬은 vstack 플러그인의 `/vstack:orchestrate-issues`이고 Orca에서 쓴다(herdr app, omp, T3 Code로는 지휘하지 않는다).
-
-- `orchestration.md`의 모든 절과 `common-findings.md`를 따른다.
+- 지휘는 Orca에서 `/vstack:orchestrate-issues`로만 한다. `orchestration.md`의 어느 절을 누가 읽는지는 그 문서의 머리말을 따른다.
+- 구현자와 검토자는 `common-findings.md`를 따른다.
 - worktree 정리·생성은 스킬의 실행 환경 문서(Orca)를 따른다.
 - 문서의 `~/.agent-orchestra/bin/desktop_lock.py run ... -- <명령>`은 이 스크립트가 없으면 `<명령>`만 실행한다. 실창 검사는 한 번에 하나만 돌린다.
