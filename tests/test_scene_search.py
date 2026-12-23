@@ -33,8 +33,8 @@ class ReadyGate:
         self.calls, self.held_call = 0, None
         self.entered, self.release = Event(), Event()
 
-    def hold_call(self, number):
-        self.held_call = self.calls + number
+    def hold_the_call_this_many_calls_from_now(self, count):
+        self.held_call = self.calls + count
 
     def __call__(self, directory):
         self.calls += 1
@@ -176,7 +176,7 @@ def test_query_replaced_while_the_model_files_are_checked_before_opening_does_no
     encoder, ready, earlier = RecordingEncoder(), ReadyGate(), set(threads())
     index, media, library_threads = indexed_library(tmp_path, [[1, 5]], encoder=encoder, ready=ready)
     the_check_right_before_opening = 2
-    ready.hold_call(the_check_right_before_opening)
+    ready.hold_the_call_this_many_calls_from_now(the_check_right_before_opening)
     index.search('1')
     try:
         assert ready.entered.wait(5) and index.search_state().opening
