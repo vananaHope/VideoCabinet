@@ -108,6 +108,17 @@ def test_setup_keeps_required_steps_and_skips_only_optional_checks(tmp_path, fas
     assert any(call.startswith("venv -m pytest") for call in calls) is not fast
 
 
+@pytest.mark.parametrize("installed,removed", [("onnxruntime-1.23.2", True), ("onnxruntime_directml-1.23.0", False)])
+def test_setup_removes_a_leftover_cpu_onnxruntime_before_syncing(tmp_path, installed, removed):
+    (tmp_path / f".venv/Lib/site-packages/{installed}.dist-info").mkdir(parents=True)
+    result, calls, error = run_setup(tmp_path)
+    assert result.returncode == 0, (error, result.stdout, result.stderr)
+    uninstall = "uv pip uninstall --python .venv/Scripts/python.exe onnxruntime onnxruntime-directml"
+    assert (uninstall in calls) is removed
+    if removed:
+        assert calls.index(uninstall) < next(i for i, call in enumerate(calls) if call.startswith("uv sync "))
+
+
 @pytest.mark.parametrize("missing,message", [("7z", "7-Zip이 없습니다"), ("ffmpeg", "FFmpeg/ffprobe 확인에 실패")])
 def test_fast_mode_missing_tools_fails_with_full_setup_guidance(tmp_path, missing, message):
     result, calls, error = run_setup(tmp_path, missing=missing)

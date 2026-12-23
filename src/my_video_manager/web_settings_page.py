@@ -136,6 +136,15 @@ class SettingsBridge(QObject):
         except (ValueError, OSError, sqlite3.Error) as error:
             return encode({'error': str(error)})
 
+    @SETTINGS.slot('setSceneIndexAcceleration')
+    def setSceneIndexAcceleration(self, value):
+        try:
+            self.page.core.set_scene_index_acceleration(value)
+            self.page.refresh()
+            return self.snapshot()
+        except (ValueError, OSError, sqlite3.Error) as error:
+            return encode({'error': str(error)})
+
     @SETTINGS.slot('checkUpdate')
     def checkUpdate(self):
         try:
@@ -212,6 +221,7 @@ class WebSettingsPage(WebPageController):
                     automaticDetection=self.core.automatic_detection_enabled(),
                     recommendationPeriods=[self.recommendation_period(period) for period
                                            in self.core.recommendation_period_definitions()],
+                    sceneIndexAcceleration=self.core.scene_index_acceleration(),
                     translationCli=self.core.translation_cli, translation=self.core.translation_settings(),
                     heldTranslations=sum(entry.state == 'held' for entry in queue),
                     failedTranslations=sum(entry.state == 'failed' for entry in queue),

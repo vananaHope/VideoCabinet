@@ -158,6 +158,7 @@ def bundle(packaging, tmp_path, monkeypatch):
     files = [
         'my-video-manager.exe', 'my_video_manager/web/index.html', 'my_video_manager/web_tokens.json',
         'my_video_manager/app.ico', 'my_video_manager/tray.ico', 'my_video_manager/build-version.txt', 'mpv/libmpv-2.dll',
+        'onnxruntime/capi/onnxruntime.dll', 'onnxruntime/capi/DirectML.dll',
         'PySide6/QtWebEngineProcess.exe', 'PySide6/plugins/platforms/qwindows.dll', 'PySide6/opengl32sw.dll',
         *checker.QT_BINARIES,
         *('PySide6/resources/' + name for name in ['icudtl.dat', 'qtwebengine_resources.pak',
@@ -173,9 +174,10 @@ def bundle(packaging, tmp_path, monkeypatch):
         path.write_bytes(b'asset')
     (tmp_path / checker.APP_ICON).write_bytes(checker.SOURCE_APP_ICON.read_bytes())
     (tmp_path / checker.TRAY_ICON).write_bytes(checker.SOURCE_TRAY_ICON.read_bytes())
-    for kind, file in [('python', 'faster-whisper/metadata/LICENSE'), ('web', 'node_modules/react/LICENSE')]:
+    for kind, name, file in [('python', 'onnxruntime-directml', 'onnxruntime-directml/onnxruntime/LICENSE'),
+                             ('web', 'react', 'node_modules/react/LICENSE')]:
         (tmp_path / 'licenses' / kind / 'manifest.json').write_text(json.dumps([
-            {'name': 'example', 'files': [{'path': file, 'sha256': hashlib.sha256(b'asset').hexdigest()}]}
+            {'name': name, 'files': [{'path': file, 'sha256': hashlib.sha256(b'asset').hexdigest()}]}
         ]))
     (tmp_path / 'ffmpeg/source.json').write_text(json.dumps({
         'version': ffmpeg.VERSION, 'url': ffmpeg.URL, 'sha256': ffmpeg.SHA256,
@@ -237,7 +239,8 @@ for icon in (playback_icons.icon('play'), playback_icons.menu_icon('power')):
     'ffmpeg/README.txt', 'licenses/LGPL-3.0.txt',
     'licenses/GPL-3.0.txt', 'licenses/python/ctranslate2/LICENSE',
     'licenses/python/faster-whisper/metadata/LICENSE', 'licenses/python/tokenizers/LICENSE',
-    'licenses/python/av/metadata/licenses/LICENSE.txt',
+    'licenses/python/av/metadata/licenses/LICENSE.txt', 'licenses/python/onnxruntime-directml/onnxruntime/LICENSE',
+    'licenses/DirectML-LICENSE.txt', 'onnxruntime/capi/DirectML.dll',
     'licenses/web/THIRD-PARTY-WEB.txt', 'licenses/web/node_modules/react/LICENSE', 'PySide6/QtWebEngineProcess.exe', 'PySide6/resources/v8_context_snapshot.bin',
     'my_video_manager/web/assets/Pretendard-Medium.subset-AbCd1234.woff2', 'my_video_manager/web/assets/Pretendard-SemiBold-AbCd1234.woff2',
     'licenses/web/node_modules/pretendard/dist/LICENSE.txt',
@@ -262,6 +265,16 @@ def test_bundle_rejects_excluded_assets(bundle, name):
     path.parent.mkdir(parents=True, exist_ok=True)
     path.touch()
     with pytest.raises(RuntimeError, match='설치판 자산 검사 실패'):
+        checker.check_bundle(directory)
+
+
+@pytest.mark.parametrize('names', [['onnxruntime'], ['onnxruntime', 'onnxruntime-directml'], []])
+def test_bundle_accepts_only_the_directml_build_of_onnxruntime(bundle, names):
+    checker, directory = bundle
+    manifest = directory / 'licenses/python/manifest.json'
+    files = json.loads(manifest.read_text())[0]['files']
+    manifest.write_text(json.dumps([{'name': name, 'files': files} for name in ['numpy', *names]]))
+    with pytest.raises(RuntimeError, match='onnxruntime-directml 하나가 아닙니다'):
         checker.check_bundle(directory)
 
 

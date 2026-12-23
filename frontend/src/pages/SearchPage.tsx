@@ -172,6 +172,7 @@ export default function SearchPage() {
     {/* 장면 색인 진행·모델 준비 한 줄. 색인 중이면 멈출 수 있다. 저장한 장면은 남아 다음에 이어서 색인한다. */}
     {data?.scenes.line && <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 text-label text-muted-foreground">
       <p role="status" className="min-w-0 wrap-anywhere">{data.scenes.line}</p>
+      {data.scenes.device && <StatusBadge variant="outline">{data.scenes.device}</StatusBadge>}
       {data.scenes.running && <Button size="xs" variant="outline" onClick={stopScenes}>색인 멈추기</Button>}
     </div>}
     {data?.scenes.failure && <p role="status" className="min-w-0 wrap-anywhere text-label text-muted-foreground">{data.scenes.failure}</p>}

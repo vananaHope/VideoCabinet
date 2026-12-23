@@ -254,6 +254,9 @@ try:
     capture('settings-translation')
     category('transcription')
     capture('settings-transcription')
+    category('scenes')
+    assert '자동 (GPU 우선, 실패 시 CPU)' in content('[aria-label="장면 색인 설정"]')
+    capture('settings-scenes')
     category('keys')
 
     capture('settings-keys')

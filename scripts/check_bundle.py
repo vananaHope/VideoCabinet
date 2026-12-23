@@ -28,8 +28,9 @@ REQUIRED_LICENSES = (
     'licenses/python/faster-whisper/metadata/LICENSE',
     'licenses/python/tokenizers/LICENSE',
     'licenses/python/av/metadata/licenses/LICENSE.txt',
-    'licenses/python/onnxruntime/onnxruntime/LICENSE',
-    'licenses/python/onnxruntime/onnxruntime/ThirdPartyNotices.txt',
+    'licenses/python/onnxruntime-directml/onnxruntime/LICENSE',
+    'licenses/python/onnxruntime-directml/onnxruntime/ThirdPartyNotices.txt',
+    'licenses/DirectML-LICENSE.txt', 'licenses/DirectML-ThirdPartyNotices.txt',
     'licenses/web/THIRD-PARTY-WEB.txt', 'licenses/web/manifest.json',
     'licenses/web/node_modules/react/LICENSE',
     'licenses/web/node_modules/react-dom/LICENSE',
@@ -61,6 +62,16 @@ def check_licenses(directory):
                 if not path.is_relative_to(base.resolve()) or not path.is_file() or digest(path) != record['sha256']:
                     raise RuntimeError(f'License file missing or changed: {record["path"]}')
 
+
+def check_onnxruntime(directory):
+    """ONNX Runtime은 DirectML 빌드 하나만 들어 있어야 한다(ADR-0011). CPU 빌드와 같은 폴더를 써서 섞이면 어느 쪽 DLL인지 알 수 없다."""
+    packages = json.loads((directory / 'licenses/python/manifest.json').read_text(encoding='utf-8'))
+    names = sorted(package['name'] for package in packages if package['name'].startswith('onnxruntime'))
+    if names != ['onnxruntime-directml']:
+        raise RuntimeError(f'ONNX Runtime 배포판이 onnxruntime-directml 하나가 아닙니다: {names}. '
+                           'scripts/setup.ps1로 Python 환경을 다시 준비하세요.')
+
+
 def pyav_versions(directory):
     libraries = directory / 'av.libs'
     codecs = list(libraries.glob('avcodec-*.dll'))
@@ -90,7 +101,8 @@ def check_bundle(directory: Path):
         'my-video-manager.exe', 'my_video_manager/web/index.html',
         'my_video_manager/web_tokens.json', APP_ICON, TRAY_ICON,
         'my_video_manager/build-version.txt', 'ffmpeg/ffmpeg.exe', 'ffmpeg/ffprobe.exe',
-        'mpv/libmpv-2.dll', 'PySide6/QtWebEngineProcess.exe',
+        'mpv/libmpv-2.dll', 'onnxruntime/capi/onnxruntime.dll', 'onnxruntime/capi/DirectML.dll',
+        'PySide6/QtWebEngineProcess.exe',
         'PySide6/resources/icudtl.dat', 'PySide6/resources/qtwebengine_resources.pak',
         'PySide6/resources/qtwebengine_resources_100p.pak',
         'PySide6/resources/qtwebengine_resources_200p.pak',
@@ -117,6 +129,7 @@ def check_bundle(directory: Path):
     if digest(directory / TRAY_ICON) != digest(SOURCE_TRAY_ICON):
         raise RuntimeError(f'설치판 트레이 아이콘이 {SOURCE_TRAY_ICON.relative_to(SOURCE_TRAY_ICON.parents[2])}와 다릅니다')
     check_licenses(directory)
+    check_onnxruntime(directory)
     check_pyav(directory)
     total_bytes = sum(path.stat().st_size for path in directory.rglob('*') if path.is_file())
     if total_bytes > MAX_BUNDLE_BYTES:
@@ -136,10 +149,10 @@ def check_bundle(directory: Path):
             raise RuntimeError(f'FFmpeg 버전 불일치: {first_line}')
         print(first_line)
     result = subprocess.run([str((directory / 'my-video-manager.exe').resolve()), '--check-bundle-imports'],
-                            cwd=directory, capture_output=True, text=True, errors='replace', timeout=30)
+                            cwd=directory, capture_output=True, text=True, errors='replace', timeout=60)
     if result.returncode or result.stdout.strip() != 'bundle-imports-ok':
         raise RuntimeError(f'설치판 import 검사 실패 ({result.returncode}): {result.stderr}')
-    print('설치판 QtSvg·playback_icons·ui import, 필수 자산·ko/en-US 로캘·FFmpeg 해시 확인, CUDA DLL·QML·debug 리소스 없음')
+    print('설치판 QtSvg·playback_icons·ui import, ONNX Runtime DirectML 빌드·Silero VAD, 필수 자산·ko/en-US 로캘·FFmpeg 해시 확인, CUDA DLL·QML·debug 리소스 없음')
 
 
 if __name__ == '__main__':

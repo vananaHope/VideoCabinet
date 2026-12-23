@@ -104,6 +104,10 @@ npm production 의존성(전이 의존성 포함)의 원문을 `licenses/web/`�
 각 `manifest.json`에 버전·원문 경로·SHA-256이 있으며, Python 배포물에 원문이 없으면
 `metadata_only`와 해당 패키지의 `NOTICE.txt`에 라이선스 이름·URL을 남깁니다.
 `check_bundle.py`는 대표 원문·고지와 manifest의 모든 원문 해시를 검사합니다.
+`DirectML.dll`의 라이선스와 제3자 고지는 `onnxruntime-directml` 배포물에 없어 `installer/licenses/`에 원문을 두고 함께 싣습니다
+(출처와 SHA-256은 `installer/license-sources/README.md`). `check_bundle.py`는 두 원문과 `onnxruntime.dll`·`DirectML.dll`이 있는지,
+CPU 빌드의 `onnxruntime`이 함께 들어가지 않았는지 검사하고, 설치된 exe의 `--check-bundle-imports`로 DirectML 실행기와 Silero VAD를 확인합니다.
+`onnxruntime-directml`의 버전을 올리면 그 안의 `DirectML.dll` 버전에 맞춰 원문도 다시 확인합니다.
 GPLv3 원문은 FFmpeg와 독립적인 `licenses/GPL-3.0.txt`에도 있습니다.
 
 ## 새 버전 올리기

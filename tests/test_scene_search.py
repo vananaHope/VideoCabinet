@@ -296,13 +296,13 @@ def test_search_does_not_wait_for_the_image_model_being_opened_and_opens_the_tex
             super().__init__(directory)
             self.opened, self.opening_the_image_model, self.resume = [], Event(), Event()
 
-        def _session(self, name):
+        def _session(self, name, **options):
             self.opened.append(name)
             if name != 'visual.onnx':
                 return TextSession()
             self.opening_the_image_model.set()
             assert self.resume.wait(10)
-            return super()._session(name)
+            return super()._session(name, **options)
 
         def _text_tokenizer(self):
             self.opened.append('tokenizer.json')

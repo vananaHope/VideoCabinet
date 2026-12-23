@@ -31,6 +31,11 @@ class FakeEncoder:
     def __init__(self):
         self.batches = []
         self.released = 0
+        self.accelerations = []
+
+    def prepare_images(self, acceleration):
+        self.accelerations.append(acceleration)
+        return 'gpu' if acceleration == 'auto' else 'cpu'
 
     def encode_images(self, pixels):
         self.batches.append(len(pixels))

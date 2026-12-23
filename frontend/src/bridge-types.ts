@@ -567,6 +567,7 @@ export interface SearchResultData {
 
 export interface SceneStatusData {
   line: string
+  device: string
   failure: string
   running: boolean
   indexed: number
@@ -969,6 +970,7 @@ export interface SettingsData {
   scanning: boolean
   automaticDetection: boolean
   recommendationPeriods: Array<RecommendationPeriodData>
+  sceneIndexAcceleration: string
   translationCli: string
   translation: TranslationSettingsData
   heldTranslations: number
@@ -1029,6 +1031,7 @@ export interface BackupData {
 }
 
 export type SettingsAction = "translation" | "quit" | "releases"
+export type SceneIndexAcceleration = "auto" | "cpu"
 export type BackupAction = "refresh" | "create" | "choose" | "preview" | "schedule" | "discard" | "cancel" | "restart" | "openFolder"
 export interface SettingsBridge {
   ready: (reply: Reply) => void
@@ -1041,6 +1044,7 @@ export interface SettingsBridge {
   setAutomaticDetection: (enabled: boolean, reply: Reply) => void
   setRecommendationPeriod: (criterion: string, days: string, reply: Reply) => void
   resetRecommendationPeriod: (criterion: string, reply: Reply) => void
+  setSceneIndexAcceleration: (value: SceneIndexAcceleration, reply: Reply) => void
   checkUpdate: (reply: Reply) => void
   setAutomaticUpdateCheck: (enabled: boolean, reply: Reply) => void
   action: (name: SettingsAction, reply: Reply) => void
@@ -1064,6 +1068,7 @@ export function publicSettingsBridge(raw: SettingsBridge): SettingsBridge {
     setAutomaticDetection: raw.setAutomaticDetection.bind(raw),
     setRecommendationPeriod: raw.setRecommendationPeriod.bind(raw),
     resetRecommendationPeriod: raw.resetRecommendationPeriod.bind(raw),
+    setSceneIndexAcceleration: raw.setSceneIndexAcceleration.bind(raw),
     checkUpdate: raw.checkUpdate.bind(raw),
     setAutomaticUpdateCheck: raw.setAutomaticUpdateCheck.bind(raw),
     action: raw.action.bind(raw),

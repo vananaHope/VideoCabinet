@@ -105,6 +105,14 @@ TypeScript 배열, 고정 길이 tuple을 TypeScript tuple로 확장합니다. �
 첫 프레임 한 장을 0초 장면으로 씁니다. 그것도 없으면 그 영상은 실패이며, 장면이 없는 영상은 끝난 것으로 적지 않습니다.
 재생 중에는 쉬었다가 `sampled_until`부터 이어 갑니다.
 
+이미지 모델(`visual.onnx`)을 돌릴 장치는 장면 색인 가속(`scene_index.acceleration` 설정, `auto`·`cpu`, 기본 `auto`)이 정합니다
+([ADR-0011](../adr/0011-directml-as-the-single-onnxruntime.md)). `auto`는 `DmlExecutionProvider`로 먼저 열고, 열지 못하면 경고를 로그에 남긴 뒤
+CPU로 엽니다. 검색어 모델(`textual.onnx`)은 늘 CPU에서 엽니다. `SceneIndex`는 영상을 읽기 시작할 때와 쉬었다 이을 때마다 설정을 읽어
+`SceneEncoder.prepare_images(acceleration)`에 넘기므로, 읽는 중에 바꾼 값은 다음 영상이나 다음에 이어 읽을 때부터 쓰입니다.
+`prepare_images`는 연 세션의 실행기 목록으로 실제 장치(`gpu`·`cpu`)를 돌려주고, 이 값이 `SceneIndexStatus.device`를 거쳐 검색 화면의 진행 줄에 나옵니다.
+모델 키에는 장치가 들어가지 않으므로 설정을 바꿔도 저장한 벡터를 지우지 않습니다.
+세션을 연 뒤 GPU 추론이 실패하면 CPU로 바꾸지 않고 그 영상을 실패로 둡니다(#542에서 다룹니다).
+
 영상의 정체성은 지문입니다. 색인을 시작할 때와 쉬었다 이을 때마다 `Library.verified_location`으로 지금 위치의
 파일 내용이 그 지문과 같은지 다시 확인합니다. 묶음을 저장하기 직전마다, 그리고 끝났다고 적기 직전에 제외 여부와
 파일(크기·수정 시각·파일 식별자), 내용 지문을 다시 확인합니다(`SceneSource.check`, 묶음마다 64 KiB 세 곳 읽기).

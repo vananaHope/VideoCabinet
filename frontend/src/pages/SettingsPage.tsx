@@ -10,6 +10,7 @@ import { KeyBindingsEditor } from "@/components/key-bindings-editor"
 import { BackupSettings } from "@/components/backup-settings"
 import { UpdateSettings } from "@/components/update-settings"
 import { RecommendationPeriods } from "@/components/recommendation-periods"
+import { SceneIndexAcceleration } from "@/components/scene-index-acceleration"
 import { SettingsCard, SettingsSection } from "@/components/settings-parts"
 import type { KeyGuideGroup } from "@/lib/key-guide"
 import { useLayoutChange } from "@/lib/layout-change"
@@ -19,7 +20,7 @@ import { focusPage } from "@/lib/page-focus"
 import appIcon from "@/assets/app-icon.png"
 import { firstData } from "@/lib/entry"
 
-const categories = [['general', '일반'], ['keys', '키 배치'], ['recommend', '추천'], ['translation', '번역'], ['transcription', '받아쓰기'], ['backup', '백업'], ['update', '업데이트']] as const
+const categories = [['general', '일반'], ['keys', '키 배치'], ['recommend', '추천'], ['translation', '번역'], ['transcription', '받아쓰기'], ['scenes', '장면 색인'], ['backup', '백업'], ['update', '업데이트']] as const
 
 // 이 화면에서만 쓰는 키. pages/index.ts의 pageKeyGuides에 등록해 키 안내 '지금 화면'에 보인다.
 export const keyGuide: readonly KeyGuideGroup[] = [
@@ -107,6 +108,9 @@ export default function SettingsPage() {
           <SettingsCard title="원어 자막과 자동 규칙" description="라이브러리의 ‘자막 만들기 / 원어 지정’에서 영상마다 원어를 자동 감지하거나 직접 지정합니다. 재생 중에도 대기열 순서대로 받아쓰기를 계속합니다."
             control={<Button variant="outline" onClick={() => request(reply => shell.navigate('queue', reply)).catch(error => setError(String(error)))}>자막 대기열 열기</Button>}
             note="감시 폴더·태그에 대한 자동 자막 규칙, 처리 순서, 취소와 실패 항목 재시도는 자막 대기열에서 관리합니다." />
+        </SettingsSection>
+        <SettingsSection hidden={category !== 'scenes'} aria-label="장면 색인 설정" title="장면 색인" description="말로 장면을 찾으려고 고른 영상에서 장면을 뽑아 두는 작업의 설정입니다.">
+          <SceneIndexAcceleration value={data.sceneIndexAcceleration} onChange={async value => { await request(reply => bridge.setSceneIndexAcceleration(value, reply)) }} />
         </SettingsSection>
       </div>
     </div>

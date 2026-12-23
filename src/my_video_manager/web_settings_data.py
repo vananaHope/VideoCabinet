@@ -35,6 +35,7 @@ class SettingsData(GenerationData):
     scanning: bool
     automaticDetection: bool
     recommendationPeriods: list[RecommendationPeriodData]
+    sceneIndexAcceleration: str
     translationCli: str
     translation: TranslationSettingsData
     heldTranslations: int

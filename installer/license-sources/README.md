@@ -39,6 +39,13 @@ SHA-256을 검증한다. 원문 없는 새 배포물은 빈 기본 허용 목록
 - shadcn/ui MIT: https://raw.githubusercontent.com/shadcn-ui/ui/6ea6856f5a1082d4d9c231559b6bc3ee73827493/LICENSE.md
   - SHA-256: `1564074e13439397221ffd522e2e504d56561994a23d371aa5e3ad43e4f5423f`
 
+- DirectML 1.15.4: `onnxruntime-directml` wheel에 든 `DirectML.dll`(파일 버전 1.15.4)의 조건이다. wheel에는 원문이 없어
+  공식 NuGet 패키지에서 바이트 그대로 가져와 `installer/licenses/`에 두었다. `onnxruntime-directml` 버전을 올리면
+  DLL의 파일 버전을 확인하고 같은 버전의 원문으로 바꾼다.
+  - 출처: https://api.nuget.org/v3-flatcontainer/microsoft.ai.directml/1.15.4/microsoft.ai.directml.1.15.4.nupkg
+  - `LICENSE.txt` SHA-256: `a05138e3a085ff60a44881eedfa58dccb03ecc1d7b1f6ae888418e8c2fec4b8d`
+  - `ThirdPartyNotices.txt` SHA-256: `2c95795c13ff48a58b6ed916f37901c23d964b5d9d601af422f17ad2172e7950`
+
 CPython은 빌드 Python의 `sys.base_prefix/LICENSE.txt`를 바이트 그대로 복사해
 Windows 추가 조건까지 동봉하고 `sys.version` 및 SHA-256을 manifest에 기록한다.
 Tailwind CSS와 Vite는 개발 의존성이지만 산출물에 코드가 들어가므로 수집한다.
