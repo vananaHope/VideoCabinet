@@ -1,3 +1,4 @@
+import os
 from pathlib import Path
 import shutil
 import sqlite3
@@ -245,8 +246,88 @@ def test_scenes_read_while_the_file_was_being_replaced_are_dropped(tmp_path):
         core.request_scene_index([video.id])
         assert settled(core)
         core.prepare_scene_search()
-        assert core.scene_search('5') == () and [r.start for r in core.scene_search('1')] == [0.0, 20.0]
+        assert core.scene_search('5') == () and core.scene_search('1') == ()
         assert len(media.seen) == 20 and '바뀌' in core.scene_index_status().failures[0].message
+        media.seen.clear()
+        media.on_frame = None
+        path.write_bytes(b'a.mkv')
+        core.request_scene_index([video.id])
+        assert settled(core)
+        assert media.seen[0] == ('a.mkv', 0.0) and [r.start for r in core.scene_search('5')] == [32.0]
+    finally:
+        core.close()
+
+
+def keeping_size_and_time(path, change):
+    before = path.stat()
+    change()
+    os.utime(path, ns=(before.st_atime_ns, before.st_mtime_ns))
+    after = path.stat()
+    assert (after.st_size, after.st_mtime_ns) == (before.st_size, before.st_mtime_ns)
+
+
+def overwrite_in_place(path, content):
+    with open(path, 'r+b') as file:
+        file.write(content)
+
+
+def test_file_replaced_by_another_of_the_same_size_and_time_while_being_read_leaves_no_scenes(tmp_path):
+    media = SceneMedia()
+    core = scene_core(tmp_path, media)
+    try:
+        path, video = registered(tmp_path, core, media, [1, 1, 5, 1])
+        other = video_file(tmp_path / 'videos', 'other.tmp', b'b.mkv')
+        media.on_frame = lambda name, seconds: (
+            keeping_size_and_time(path, lambda: os.replace(other, path)) if seconds == 0.0 else None)
+        core.request_scene_index([video.id])
+        assert settled(core)
+        failure, = core.scene_index_status().failures
+        assert '바뀌' in failure.message and len(media.seen) == 4
+        assert core.scene_indexed_video_count() == 0
+    finally:
+        core.close()
+
+
+def test_content_replaced_in_place_with_the_same_size_and_time_drops_every_scene_this_run_saved(tmp_path):
+    media = SceneMedia()
+    core = scene_core(tmp_path, media)
+    try:
+        path, video = registered(tmp_path, core, media, [1] * 16 + [5] * 4)
+        media.on_frame = lambda name, seconds: (
+            keeping_size_and_time(path, lambda: overwrite_in_place(path, b'b.mkv')) if seconds == 34.0 else None)
+        core.request_scene_index([video.id])
+        assert settled(core)
+        failure, = core.scene_index_status().failures
+        assert '바뀌' in failure.message and len(media.seen) == 20
+        assert core.scene_indexed_video_count() == 0
+        media.seen.clear()
+        media.on_frame = None
+        path.write_bytes(b'a.mkv')
+        core.request_scene_index([video.id])
+        assert settled(core)
+        assert media.seen[0] == ('a.mkv', 0.0) and core.scene_index_status().failures == ()
+        core.prepare_scene_search()
+        assert [r.start for r in core.scene_search('5')] == [32.0]
+    finally:
+        core.close()
+
+
+def test_content_replaced_in_place_after_a_resume_keeps_the_scenes_saved_before_the_resume(tmp_path):
+    media = SceneMedia()
+    core = scene_core(tmp_path, media)
+    try:
+        path, video = registered(tmp_path, core, media, [1] * 16 + [5] * 4)
+        media.on_frame = lambda name, seconds: core.stop_scene_index() if seconds == 34.0 else None
+        core.request_scene_index([video.id])
+        assert settled(core) and core.scene_index_status().failures == ()
+        media.seen.clear()
+        media.on_frame = lambda name, seconds: (
+            keeping_size_and_time(path, lambda: overwrite_in_place(path, b'b.mkv')) if seconds == 36.0 else None)
+        core.request_scene_index([video.id])
+        assert settled(core)
+        assert media.seen[0] == ('a.mkv', 32.0) and '바뀌' in core.scene_index_status().failures[0].message
+        core.prepare_scene_search()
+        assert core.scene_search('5') == () and [r.start for r in core.scene_search('1')] == [0.0, 20.0]
         media.seen.clear()
         media.on_frame = None
         path.write_bytes(b'a.mkv')
