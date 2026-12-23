@@ -3,14 +3,16 @@
     python scripts/check_scene_model.py --model-directory <폴더>
 
 모델 폴더에 받아 둔 모델이 있으면 그대로 쓰고, 폴더가 없거나 비어 있으면 내려받아 해시를 확인한다.
-받아 둔 모델이 아닌 다른 것이 든 폴더는 쓰지 않고 실패한다. 모델 폴더는 지우지 않는다.
-내려받을 때는 모델 폴더 옆에 이 스크립트가 새로 만든 폴더 안에서 받고, 다 받은 모델만 모델 폴더로 옮긴다.
+받아 둔 모델이 아닌 다른 것이 든 폴더는 쓰지 않고 실패한다. 모델 폴더는 지우지 않는다. 원래 있던 빈 폴더도 그대로 쓴다.
+내려받을 때는 모델 폴더 옆에 이 스크립트가 새로 만든 폴더 안에서 받고, 다 받아 확인한 파일만 모델 폴더 안으로 옮긴다.
+완료 표시(ready.json)는 마지막에 옮긴다. 옮기다 실패하면 이번에 옮긴 파일만 거둔다.
 이 스크립트가 만들지 않은 폴더와 파일은 지우지 않는다.
 영상과 장면 DB는 임시 폴더에 만들고 끝나면 지운다. 결과는 표준 출력에 JSON 한 줄로 내고, 통과하면 0으로 끝난다.
 통과 여부는 공개 검색 결과(search_state().matches)의 1위가 기대한 구간인지로 정한다.
 SCENE_MIN_SCORE는 바꾸지 않는다. 저장한 벡터로 직접 잰 가장 높은 점수가 그 값 위인지 아래인지만 적는다.
 """
 import argparse
+import contextlib
 import json
 import logging
 import shutil
@@ -80,19 +82,37 @@ def wait(predicate, seconds):
 
 
 def download_model(model_directory, cancellation, progress, *, prepare=prepare_model):
-    """모델 폴더 옆에 새로 만든 폴더 안에서 내려받고, 다 받은 모델만 모델 폴더로 옮긴다."""
+    """모델 폴더 옆에 새로 만든 폴더 안에서 내려받고, 다 받은 파일을 모델 폴더 안으로 옮긴다. ready.json을 마지막에 옮긴다.
+
+    모델 폴더가 이미 있으면 그 폴더를 그대로 쓴다. 같은 이름이 이미 있으면 덮어쓰지 않고 실패한다.
+    실패하면 이번에 옮긴 파일과 이번에 만든 모델 폴더만 지운다.
+    """
     try:
         model_directory.parent.mkdir(parents=True, exist_ok=True)
         own = Path(tempfile.mkdtemp(prefix=f'{model_directory.name}.check-', dir=model_directory.parent))
     except OSError as error:
         raise PreparationError('storage', error) from error
+    moved, created = [], False
     try:
         prepare(own / 'model', cancellation, progress)
-        if model_directory.exists():
-            model_directory.rmdir()
-        (own / 'model').replace(model_directory)
-    except OSError as error:
-        raise PreparationError('storage', error) from error
+        created = not model_directory.exists()
+        model_directory.mkdir(exist_ok=True)
+        names = sorted(path.name for path in (own / 'model').iterdir())
+        for name in [name for name in names if name != 'ready.json'] + ['ready.json']:
+            target = model_directory / name
+            if target.exists():
+                raise FileExistsError(f'모델 폴더에 이미 있습니다: {target}')
+            (own / 'model' / name).rename(target)
+            moved.append(target)
+    except BaseException as error:
+        for target in reversed(moved):
+            target.unlink(missing_ok=True)
+        if created:
+            with contextlib.suppress(OSError):
+                model_directory.rmdir()
+        if isinstance(error, OSError):
+            raise PreparationError('storage', error) from error
+        raise
     finally:
         shutil.rmtree(own, ignore_errors=True)
 
@@ -198,7 +218,7 @@ def main():
     model_directory = args.model_directory.resolve()
     if model_directory.exists() and not model_ready(model_directory) and any(model_directory.iterdir()):
         print(json.dumps({'ok': False, 'model_directory': str(model_directory), 'problems': [
-            '모델 폴더에 받아 둔 모델이 아닌 다른 것이 있습니다. 내려받기가 폴더를 통째로 바꾸므로 쓰지 않습니다. '
+            '모델 폴더에 받아 둔 모델이 아닌 다른 것이 있습니다. 남의 파일과 섞지 않으려고 쓰지 않습니다. '
             '비어 있거나 없는 폴더를 주세요.']}, ensure_ascii=False))
         return 1
     data = Path(tempfile.mkdtemp(prefix='mvm-scene-check-'))
