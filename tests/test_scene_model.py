@@ -9,10 +9,10 @@ import pytest
 from my_video_manager import scene_index
 from my_video_manager.cuda_runtime import PreparationError
 from my_video_manager.scene_index import (
-    SCENE_FRAME_SIZE, OnnxSceneEncoder, SceneIndex, SceneSource, model_ready, prepare_model,
+    SCENE_FRAME_SIZE, OnnxSceneEncoder, SceneIndex, SceneSource, SceneVideo, model_ready, prepare_model,
 )
 from scene_models import image_model
-from test_scene_index import FakeAdapter, FakeEncoder, FakeMedia, assets_for, finished, make_index
+from test_scene_index import FakeAdapter, FakeEncoder, FakeMedia, assets_for, finished, make_index, wait_until
 
 
 def colored(count):
@@ -91,12 +91,12 @@ def test_model_ready_is_false_when_a_file_cannot_be_read(tmp_path, monkeypatch):
     assert model_ready(tmp_path / 'model', assets) is False
 
 
-def real_model_index(tmp_path, media, payloads, adapter, fingerprint='v1:a'):
+def real_model_index(tmp_path, media, payloads, adapter, fingerprint='v1:a', **kwargs):
     assets = assets_for(payloads)
     return SceneIndex(tmp_path, media, lambda video_id: SceneSource(Path('a.mp4'), fingerprint, 6.0, 'a'),
                       lambda: False, prepare=partial(prepare_model, assets=assets, adapter=adapter),
                       ready=partial(model_ready, assets=assets),
-                      damaged=partial(scene_index.discard_damaged_model, assets=assets))
+                      damaged=partial(scene_index.discard_damaged_model, assets=assets), **kwargs)
 
 
 class CountingAdapter(FakeAdapter):
@@ -140,6 +140,21 @@ def test_damaged_text_model_is_reported_and_marked_for_download(tmp_path):
     with pytest.raises(RuntimeError):
         index.prepare_query()
     assert not index.model_ready and not index.query_ready
+    index.shutdown()
+
+
+def test_search_that_found_the_text_model_damaged_says_the_model_is_not_ready(tmp_path):
+    payloads = {'visual.onnx': image_model(), 'textual.onnx': b'not a model', 'tokenizer.json': b'{}'}
+    adapter = CountingAdapter(payloads)
+    index = real_model_index(tmp_path, FakeMedia({}), payloads, adapter, library=lambda: [SceneVideo(1, 'v1:a')])
+    prepare_model(index.model_directory, Event(), lambda fraction: None, assets=assets_for(payloads), adapter=adapter)
+    (index.model_directory / 'textual.onnx').write_bytes(b'damaged....')
+    index.store().append('v1:a', [0.0], np.eye(1, 4), sampled_until=2.0)
+    index.search('바다')
+    assert wait_until(lambda: index.search_state().query == '바다' and not index.search_state().searching)
+    state = index.search_state()
+    assert '손상' in state.error and not index.model_ready
+    assert state.model_ready is False
     index.shutdown()
 
 

@@ -27,11 +27,29 @@ class RecordingEncoder(FakeEncoder):
         return super().encode_text(text)
 
 
+class LibraryGate:
+    """library()가 불린 횟수를 센다. hold()한 동안에는 불린 것을 알리고 release할 때까지 붙잡는다."""
+
+    def __init__(self):
+        self.reads = 0
+        self.entered, self.release = Event(), Event()
+        self.release.set()
+
+    def hold(self):
+        self.entered.clear()
+        self.release.clear()
+
+    def __call__(self):
+        self.reads += 1
+        self.entered.set()
+        assert self.release.wait(10)
+
+
 def searched(index, query):
     return wait_until(lambda: index.search_state().query == query and not index.search_state().searching)
 
 
-def indexed_library(tmp_path, kinds, *, encoder=None, request=None, **kwargs):
+def indexed_library(tmp_path, kinds, *, encoder=None, request=None, library_read=lambda: None, **kwargs):
     from my_video_manager.scene_index import SceneVideo
 
     names = {video_id: f'{video_id}.mp4' for video_id in range(1, len(kinds) + 1)}
@@ -41,6 +59,7 @@ def indexed_library(tmp_path, kinds, *, encoder=None, request=None, **kwargs):
 
     def library():
         library_threads.add(current_thread())
+        library_read()
         return [SceneVideo(video_id, f'v1:{video_id}:{names[video_id]}', f'제목 {video_id}', video_id == 2)
                 for video_id in names]
 
@@ -89,6 +108,62 @@ def test_only_the_latest_query_is_searched_and_a_late_result_of_an_older_query_i
     assert [(m.video_id, m.seconds) for m in index.search_state().matches] == [(2, 2.0)]
     assert [text for text in encoder.texts if text] == ['1', '5', '2']
     assert main_thread() not in encoder.threads
+    index.shutdown()
+
+
+def test_query_replaced_while_the_library_is_being_read_does_not_open_the_model_or_get_encoded(tmp_path):
+    encoder, gate = RecordingEncoder(), LibraryGate()
+    index, media, library_threads = indexed_library(tmp_path, [[1, 5]], encoder=encoder, library_read=gate)
+    gate.hold()
+    index.search('1')
+    assert gate.entered.wait(5)
+    index.search('5')
+    assert encoder.texts == []
+    gate.release.set()
+    assert searched(index, '5')
+    assert [m.seconds for m in index.search_state().matches] == [2.0] and encoder.texts == ['', '5']
+    index.shutdown()
+
+
+def test_query_replaced_while_another_search_holds_the_scoring_lock_is_not_encoded(tmp_path):
+    encoder, gate = RecordingEncoder(), LibraryGate()
+    index, media, library_threads = indexed_library(tmp_path, [[1, 5]], encoder=encoder, library_read=gate)
+    index.search('3')
+    assert searched(index, '3')
+    encoder.hold('2')
+    finding = Thread(target=index.find, args=('2', [(1, 'v1:1:1.mp4')]), daemon=True)
+    finding.start()
+    assert encoder.entered['2'].wait(5)
+    gate.hold()
+    index.search('1')
+    assert gate.entered.wait(5)
+    gate.release.set()
+    index.search('5')
+    encoder.release['2'].set()
+    finding.join(5)
+    assert searched(index, '5')
+    assert [text for text in encoder.texts if text] == ['3', '2', '5']
+    index.shutdown()
+
+
+def test_refresh_for_the_same_query_and_library_state_joins_the_search_already_running(tmp_path):
+    encoder, gate = RecordingEncoder(), LibraryGate()
+    index, media, library_threads = indexed_library(tmp_path, [[1, 5]], encoder=encoder, library_read=gate)
+    gate.hold()
+    index.search('5', library_change=7)
+    assert gate.entered.wait(5)
+    index.search('5', refresh=True, library_change=7)
+    index.search('5', refresh=True, library_change=7)
+    gate.release.set()
+    assert searched(index, '5') and gate.reads == 1
+
+    gate.hold()
+    index.search('5', refresh=True, library_change=7)
+    assert gate.entered.wait(5) and gate.reads == 2
+    index.search('5', refresh=True, library_change=8)
+    gate.release.set()
+    assert wait_until(lambda: gate.reads == 3) and searched(index, '5')
+    assert [m.seconds for m in index.search_state().matches] == [2.0] and encoder.texts.count('5') == 1
     index.shutdown()
 
 

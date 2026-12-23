@@ -439,6 +439,71 @@ def test_core_prunes_scenes_of_videos_no_longer_in_the_library_but_keeps_missing
     store.close()
 
 
+def test_scenes_of_a_video_restored_from_excluded_while_pruning_are_kept(tmp_path):
+    media, encoder = SceneMedia(), FakeEncoder()
+    core = scene_core(tmp_path, media, encoder)
+    try:
+        path, video = registered(tmp_path, core, media, [1, 1])
+        core.request_scene_index([video.id])
+        assert wait_until(lambda: encoder.released == 1) and core.scene_indexed_video_count() == 1
+        core.exclude_video(video.id)
+        excluded_videos = core.excluded_videos
+
+        def restored_between_the_two_reads():
+            core.restore_video(video.id)
+            return excluded_videos()
+
+        core.excluded_videos = restored_between_the_two_reads
+        pruned = core.prune_scene_index()
+        core.excluded_videos = excluded_videos
+        if core.excluded_videos():
+            core.restore_video(video.id)
+        assert pruned == 0 and core.scene_indexed_video_count() == 1
+    finally:
+        core.close()
+
+
+def test_scenes_saved_while_the_library_is_being_read_for_pruning_are_kept(tmp_path):
+    media, encoder = FakeMedia({'a.mp4': [1, 1]}), FakeEncoder()
+
+    def known():
+        index.store().append('v1:registered-meanwhile', [0.0], np.eye(1, 8), sampled_until=2.0)
+        return ['v1:1:a.mp4']
+
+    index = make_index(tmp_path, media, encoder=encoder, sources={1: ('a.mp4', 4.0)}, known=known)
+    index.store().append('v1:gone', [0.0], np.eye(1, 8), sampled_until=2.0)
+    index.request([1])
+    assert wait_until(lambda: encoder.released == 1)
+    assert index.indexed() == {'v1:1:a.mp4', 'v1:registered-meanwhile'}
+    index.shutdown()
+
+
+def test_failure_of_a_stopped_run_does_not_come_back_after_the_video_is_requested_again(tmp_path):
+    reading, fail = Event(), Event()
+
+    class OldDecoderFails(FakeMedia):
+        runs = 0
+
+        def scene_frames(self, path, **kwargs):
+            self.runs += 1
+            if self.runs == 1:
+                reading.set()
+                assert fail.wait(5)
+                raise RuntimeError('old decoder')
+            yield from super().scene_frames(path, **kwargs)
+
+    media = OldDecoderFails({'a.mp4': [1, 1]})
+    index = make_index(tmp_path, media, sources={1: ('a.mp4', 4.0)})
+    index.request([1])
+    assert reading.wait(5)
+    index.stop()
+    index.request([1])
+    fail.set()
+    assert finished(index) and media.runs == 2
+    assert index.store().progress('v1:1:a.mp4') == (4.0, True) and index.status().failures == ()
+    index.shutdown()
+
+
 def test_scenes_of_videos_unknown_to_the_library_are_forgotten_after_an_index_session(tmp_path):
     media = FakeMedia({'a.mp4': [1, 1]})
     index = make_index(tmp_path, media, sources={1: ('a.mp4', 4.0)},
