@@ -11,7 +11,7 @@ from test_web_library_page import window_factory
 from test_library_return_ui import Player
 from test_reel import mark
 from my_video_manager.core import Command, CommandType
-from my_video_manager.search import SearchResponse, SearchResult
+from my_video_manager.search import SceneSearch, SearchResponse, SearchResult
 from my_video_manager.web_search_data import matched_parts
 from my_video_manager.search_matching import match_spans
 from qt_wait import wait_for
@@ -363,17 +363,8 @@ def test_dismissed_reel_completion_reappears_after_next_web_play(window_factory,
     wait_for(lambda: js(success) == 1)
 
 
-def test_scene_results_follow_text_results_play_early_and_update_while_indexing(window_factory, core, monkeypatch):
-    from my_video_manager.scene_index import SCENE_RESULT_LIMIT, SceneIndexStatus
-    from my_video_manager.search import SceneSearch
-
-    core.prepare_search()
-    video = core.videos()[0]
-    scenes = [SearchResult(video.id, video.title, 'scene', '', 30.0, False, score=0.2)]
-    indexed = {'value': 1}
-    found = {'value': SceneSearch()}
-    status = {'value': SceneIndexStatus('indexing', video.title, 0.5, 1)}
-    stopped = []
+def answer_scene_searches_at_once(core, monkeypatch, scenes):
+    indexed, found = {'value': 1}, {'value': SceneSearch()}
 
     def request(query, *, refresh=False, library_change=None):
         found['value'] = SceneSearch(query, tuple(scenes) if query.strip() and indexed['value'] else (),
@@ -381,6 +372,45 @@ def test_scene_results_follow_text_results_play_early_and_update_while_indexing(
 
     monkeypatch.setattr(core, 'request_scene_search', request)
     monkeypatch.setattr(core, 'scene_search_state', lambda: found['value'])
+    return indexed
+
+
+def scene_starts_and_indexed_count(page):
+    data = snapshot(page)
+    return [result['start'] for result in data['results'] if result['group'] == 'scene'], data['scenes']['indexed']
+
+
+@pytest.mark.parametrize('next_step', ['find', 'poll'])
+def test_scene_results_appear_right_after_the_first_index_on_a_new_find_or_on_the_poll(
+        window_factory, core, monkeypatch, next_step):
+    core.prepare_search()
+    video = core.videos()[0]
+    indexed = answer_scene_searches_at_once(
+        core, monkeypatch, [SearchResult(video.id, video.title, 'scene', '', 30.0, False, score=0.2)])
+    indexed['value'] = 0
+    window = window_factory()
+    window.show_search()
+    page = window.web_host.controllers['search']
+    page.bridge.find(video.title + ' ')
+    assert scene_starts_and_indexed_count(page) == ([], 0)
+
+    indexed['value'] = 1
+    if next_step == 'find':
+        page.bridge.find(video.title)
+    else:
+        page.poll_scenes()
+    assert scene_starts_and_indexed_count(page) == ([30.0], 1)
+
+
+def test_scene_results_follow_text_results_play_early_and_update_while_indexing(window_factory, core, monkeypatch):
+    from my_video_manager.scene_index import SCENE_RESULT_LIMIT, SceneIndexStatus
+
+    core.prepare_search()
+    video = core.videos()[0]
+    scenes = [SearchResult(video.id, video.title, 'scene', '', 30.0, False, score=0.2)]
+    indexed = answer_scene_searches_at_once(core, monkeypatch, scenes)
+    status = {'value': SceneIndexStatus('indexing', video.title, 0.5, 1)}
+    stopped = []
     monkeypatch.setattr(core, 'scene_index_status', lambda: status['value'])
     monkeypatch.setattr(core, 'stop_scene_index', lambda: stopped.append(True))
     window = window_factory()
@@ -421,16 +451,6 @@ def test_scene_results_follow_text_results_play_early_and_update_while_indexing(
 
     indexed['value'] = 0
     page.activated()
-    page.bridge.find(video.title + ' ')
-    data = snapshot(page)
-    assert not [r for r in data['results'] if r['group'] == 'scene'] and data['scenes']['indexed'] == 0
-    indexed['value'] = 1
-    page.bridge.find(video.title)
-    data = snapshot(page)
-    assert [r['start'] for r in data['results'] if r['group'] == 'scene'] == [30.0, 90.0]
-    assert data['scenes']['indexed'] == 1
-
-    indexed['value'] = 0
     page.bridge.find(video.title + ' ')
     data = snapshot(page)
     assert not [r for r in data['results'] if r['group'] == 'scene'] and data['scenes']['indexed'] == 0
