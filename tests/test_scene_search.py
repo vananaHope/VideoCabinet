@@ -1,3 +1,4 @@
+import sys
 from threading import Event, Thread, current_thread, enumerate as threads, main_thread
 import time
 
@@ -59,6 +60,13 @@ class LibraryGate:
         self.reads += 1
         self.entered.set()
         assert self.release.wait(10)
+
+
+def search_worker_stands_in(function, earlier):
+    """earlier 뒤에 생긴 scene-search 스레드가 지금 function 안에 서 있는지(그 안에서 잠금을 기다리는 것 포함)."""
+    frames = sys._current_frames()
+    return any(thread.name == 'scene-search' and thread not in earlier and thread.ident in frames
+               and frames[thread.ident].f_code.co_name == function for thread in threads())
 
 
 def searched(index, query):
@@ -142,7 +150,7 @@ def test_query_replaced_while_the_library_is_being_read_does_not_open_the_model_
 
 
 def test_query_replaced_while_another_search_holds_the_scoring_lock_is_not_encoded(tmp_path):
-    encoder, gate = RecordingEncoder(), LibraryGate()
+    encoder, gate, earlier = RecordingEncoder(), LibraryGate(), set(threads())
     index, media, library_threads = indexed_library(tmp_path, [[1, 5]], encoder=encoder, library_read=gate)
     index.search('3')
     assert searched(index, '3')
@@ -154,6 +162,7 @@ def test_query_replaced_while_another_search_holds_the_scoring_lock_is_not_encod
     index.search('1')
     assert gate.entered.wait(5)
     gate.release.set()
+    assert wait_until(lambda: search_worker_stands_in('_score', earlier)), "'1'이 점수 잠금까지 오지 않았다"
     index.search('5')
     encoder.release['2'].set()
     finding.join(5)
