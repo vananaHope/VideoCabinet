@@ -3,9 +3,12 @@
     python scripts/check_scene_model.py --model-directory <폴더>
 
 모델 폴더에 받아 둔 모델이 있으면 그대로 쓰고, 폴더가 없거나 비어 있으면 내려받아 해시를 확인한다.
-받아 둔 모델이 아닌 다른 것이 든 폴더는 쓰지 않고 실패한다(내려받기가 폴더를 통째로 바꾸기 때문이다). 이 폴더는 지우지 않는다.
+받아 둔 모델이 아닌 다른 것이 든 폴더는 쓰지 않고 실패한다. 모델 폴더는 지우지 않는다.
+내려받을 때는 모델 폴더 옆에 이 스크립트가 새로 만든 폴더 안에서 받고, 다 받은 모델만 모델 폴더로 옮긴다.
+이 스크립트가 만들지 않은 폴더와 파일은 지우지 않는다.
 영상과 장면 DB는 임시 폴더에 만들고 끝나면 지운다. 결과는 표준 출력에 JSON 한 줄로 내고, 통과하면 0으로 끝난다.
-SCENE_MIN_SCORE는 바꾸지 않는다. 실제 점수가 그 값 위인지 아래인지만 적는다.
+통과 여부는 공개 검색 결과(search_state().matches)의 1위가 기대한 구간인지로 정한다.
+SCENE_MIN_SCORE는 바꾸지 않는다. 저장한 벡터로 직접 잰 가장 높은 점수가 그 값 위인지 아래인지만 적는다.
 """
 import argparse
 import json
@@ -19,6 +22,7 @@ from pathlib import Path
 from typing import NamedTuple
 
 from my_video_manager.adapters import FFmpegMediaReader
+from my_video_manager.cuda_runtime import PreparationError
 from my_video_manager.scene_index import (SCENE_SAVE_BATCH, SCENE_MIN_SCORE, SCENE_SAMPLE_SECONDS, OnnxSceneEncoder, SceneIndex,
                                           SceneSource, SceneVideo, model_ready, prepare_model)
 
@@ -75,6 +79,39 @@ def wait(predicate, seconds):
     return True
 
 
+def download_model(model_directory, cancellation, progress, *, prepare=prepare_model):
+    """모델 폴더 옆에 새로 만든 폴더 안에서 내려받고, 다 받은 모델만 모델 폴더로 옮긴다.
+
+    prepare_model은 대상 옆의 `<대상>.partial`을 지우고 쓴다. 앱 데이터 폴더에서는 그것이 앱의 이전 잔여물이지만,
+    여기서는 대상의 이웃이 남의 폴더일 수 있다. 그래서 대상과 그 `.partial`이 모두 새로 만든 폴더 안에 놓이게 한다.
+    """
+    try:
+        model_directory.parent.mkdir(parents=True, exist_ok=True)
+        own = Path(tempfile.mkdtemp(prefix=f'{model_directory.name}.check-', dir=model_directory.parent))
+    except OSError as error:
+        raise PreparationError('storage', error) from error
+    try:
+        prepare(own / 'model', cancellation, progress)
+        if model_directory.exists():
+            model_directory.rmdir()
+        (own / 'model').replace(model_directory)
+    except OSError as error:
+        raise PreparationError('storage', error) from error
+    finally:
+        shutil.rmtree(own, ignore_errors=True)
+
+
+def search_problem(query, matches):
+    """공개 검색 결과로 본 문제. 결과가 없거나 1위가 기대한 영상·구간이 아니면 그 까닭을, 맞으면 None을 돌려준다."""
+    if not matches:
+        return f'{query.text}: 찾은 장면이 없습니다 (기대 {query.best_video} {query.best_from_seconds}~{query.best_to_seconds}초).'
+    top = matches[0]
+    if top.title != query.best_video or not query.best_from_seconds <= top.seconds <= query.best_to_seconds:
+        return (f'{query.text}: 검색 결과 1위가 {top.title} {top.seconds}초입니다 '
+                f'(기대 {query.best_video} {query.best_from_seconds}~{query.best_to_seconds}초).')
+    return None
+
+
 def check(model_directory, data):
     import numpy as np
 
@@ -92,7 +129,7 @@ def check(model_directory, data):
     encoder = OnnxSceneEncoder(model_directory)
     index = SceneIndex(data, media, videos.__getitem__, lambda: False, encoder=encoder,
                        ready=lambda directory: model_ready(model_directory),
-                       prepare=lambda directory, cancellation, progress: prepare_model(model_directory, cancellation, progress),
+                       prepare=lambda directory, cancellation, progress: download_model(model_directory, cancellation, progress),
                        damaged=lambda directory: False,
                        library=lambda: [SceneVideo(number, source.fingerprint, source.title) for number, source in videos.items()])
     try:
@@ -104,6 +141,9 @@ def check(model_directory, data):
             problems.append(status.message)
         problems += [f'{failure.title}: {failure.message}' for failure in status.failures]
         result['index_seconds'] = round(time.perf_counter() - started, 2)
+        if not model_ready(model_directory):
+            result['problems'], result['ok'] = problems or ['장면 검색 모델을 준비하지 못했습니다.'], False
+            return result
         result['visual_input'] = model_input(model_directory, 'visual.onnx')
         result['textual_input'] = model_input(model_directory, 'textual.onnx')
 
@@ -121,27 +161,28 @@ def check(model_directory, data):
                                      'expected_scenes': expected})
 
         result['queries'] = []
-        for language, query, wanted, first, last in QUERIES:
+        for query in QUERIES:
             asked = time.perf_counter()
-            index.search(query)
-            if not wait(lambda: index.search_state().query == query and not index.search_state().searching, SEARCH_TIMEOUT):
-                problems.append(f'{query}: 찾기가 {SEARCH_TIMEOUT}초 안에 끝나지 않았습니다.')
+            index.search(query.text)
+            if not wait(lambda: index.search_state().query == query.text and not index.search_state().searching,
+                        SEARCH_TIMEOUT):
+                problems.append(f'{query.text}: 찾기가 {SEARCH_TIMEOUT}초 안에 끝나지 않았습니다.')
                 continue
             state = index.search_state()
-            entry = {'language': language, 'query': query, 'seconds': round(time.perf_counter() - asked, 2),
+            entry = {'language': query.language, 'query': query.text, 'seconds': round(time.perf_counter() - asked, 2),
                      'matches': [{'video': match.title, 'seconds': match.seconds, 'score': round(match.score, 4)}
                                  for match in state.matches]}
             if state.error:
-                problems.append(f'{query}: {state.error}')
-            text = encoder.encode_text(query).astype(np.float32)
+                problems.append(f'{query.text}: {state.error}')
+            elif problem := search_problem(query, state.matches):
+                problems.append(problem)
+            text = encoder.encode_text(query.text).astype(np.float32)
             best = max(((float(score), name, float(seconds)) for name, (times, vectors) in stored.items()
                         for seconds, score in zip(times, vectors.astype(np.float32) @ text)), default=None)
             if best is not None:
                 score, name, seconds = best
-                entry['top'] = {'video': name, 'seconds': seconds, 'score': round(score, 4),
-                                'above_min_score': score >= SCENE_MIN_SCORE}
-                if name != wanted or not first <= seconds <= last:
-                    problems.append(f'{query}: 가장 닮은 장면이 {name} {seconds}초입니다 (기대 {wanted} {first}~{last}초).')
+                entry['highest_stored_score'] = {'video': name, 'seconds': seconds, 'score': round(score, 4),
+                                                 'above_min_score': score >= SCENE_MIN_SCORE}
             result['queries'].append(entry)
     finally:
         index.shutdown()
