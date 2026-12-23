@@ -1,4 +1,5 @@
 import json
+import logging
 import os
 from pathlib import Path
 import sqlite3
@@ -7,6 +8,7 @@ import sys
 from threading import Event, Thread, current_thread, enumerate as threads, main_thread
 import time
 
+import numpy as np
 import pytest
 
 from my_video_manager.core import AppCore
@@ -359,6 +361,102 @@ def test_tables_are_not_created_after_the_deadline_when_another_connection_block
     tables = other.execute('SELECT count(*) FROM sqlite_master').fetchone()[0]
     other.close()
     assert tables == 0
+    os.replace(database, tmp_path / 'moved.sqlite')
+
+
+class WhileWarning(logging.Handler):
+    def __init__(self, act):
+        super().__init__(logging.WARNING)
+        self.act, self.acted = act, False
+
+    def emit(self, record):
+        if not self.acted:
+            self.acted = True
+            self.act()
+
+
+def locked_by_another_connection(database, waiting_in):
+    other = sqlite3.connect(database, isolation_level=None, check_same_thread=False)
+    if waiting_in == 'COMMIT':
+        assert other.execute('PRAGMA journal_mode = DELETE').fetchone()[0] == 'delete'
+        other.execute('BEGIN')
+        other.execute('SELECT count(*) FROM sqlite_master').fetchall()
+    else:
+        other.execute('BEGIN EXCLUSIVE')
+    return other
+
+
+def one_scene_written_from_another_thread(store):
+    def write():
+        try:
+            store.append('v1:b', [0.0], np.eye(1, 4), sampled_until=2.0)
+        except Exception:  # noqa: BLE001 - 닫힌 저장소의 거절이든 끊긴 문장이든, 남은 행으로 판정한다.
+            pass
+
+    return Thread(target=write, name='scene-test-writer', daemon=True)
+
+
+@pytest.mark.parametrize('waiting_in', ['the write lock', 'COMMIT'])
+def test_write_whose_lock_is_released_while_the_shutdown_warning_is_logged_is_not_kept(tmp_path, monkeypatch, waiting_in):
+    hang, earlier = Hang(), set(threads())
+    index, _ = stuck_index(tmp_path, 'source', hang)
+    database = tmp_path / 'scene_index.sqlite'
+    store = index.store()
+    assert store.progress('v1:b') == (0.0, False)
+    close_connections(database)
+    other = locked_by_another_connection(database, waiting_in)
+    sql = SqlStarted(monkeypatch, database)
+    waiting = sql.event('COMMIT') if waiting_in == 'COMMIT' else sql.event('INSERT', 'BEGIN IMMEDIATE')
+    writer = one_scene_written_from_another_thread(store)
+
+    def release_the_lock_and_let_the_writer_end():
+        other.rollback()
+        writer.join(SLOW_MACHINE_SLACK_SECONDS)
+
+    warning = WhileWarning(release_the_lock_and_let_the_writer_end)
+    logger = logging.getLogger('my_video_manager.scene_index')
+    index.request([1])
+    try:
+        assert hang.entered.wait(5)
+        writer.start()
+        assert waiting.wait(5)
+        logger.addHandler(warning)
+        ended = calls_end_within(SHORT_SHUTDOWN_BOUND_SECONDS + SLOW_MACHINE_SLACK_SECONDS,
+                                 lambda: index.shutdown(SHORT_SHUTDOWN_DEADLINE_SECONDS))
+    finally:
+        logger.removeHandler(warning)
+        hang.release.set()
+        if other.in_transaction:
+            other.rollback()
+    assert ended and warning.acted, '기한이 지나 경고를 쓰는 동안 잠금을 풀지 못했다'
+    writer.join(10)
+    assert not writer.is_alive() and only_earlier_scene_workers_left(earlier)
+    kept = other.execute('SELECT count(*) FROM scene_vectors').fetchone()[0]
+    other.close()
+    assert kept == 0, '종료 기한이 지난 뒤에 풀린 쓰기가 커밋됐다'
+    os.replace(database, tmp_path / 'moved.sqlite')
+
+
+def test_write_whose_lock_is_released_after_the_store_was_closed_directly_is_not_kept(tmp_path, monkeypatch):
+    database = tmp_path / 'scene_index.sqlite'
+    store = SceneStore(database)
+    assert store.progress('v1:b') == (0.0, False)
+    close_connections(database)
+    other = locked_by_another_connection(database, 'the write lock')
+    waiting = SqlStarted(monkeypatch, database).event('INSERT', 'BEGIN IMMEDIATE')
+    writer = one_scene_written_from_another_thread(store)
+    writer.start()
+    try:
+        assert waiting.wait(5)
+        ended = calls_end_within(SHORT_SHUTDOWN_BOUND_SECONDS, lambda: store.close(SHORT_SHUTDOWN_DEADLINE_SECONDS))
+    finally:
+        other.rollback()
+    assert ended, '다른 연결이 막은 쓰기를 닫기가 기한을 넘겨 기다렸다'
+    writer.join(10)
+    assert not writer.is_alive()
+    kept = other.execute('SELECT count(*) FROM scene_vectors').fetchone()[0]
+    other.close()
+    assert kept == 0
     os.replace(database, tmp_path / 'moved.sqlite')
 
 
