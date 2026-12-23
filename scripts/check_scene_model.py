@@ -1,0 +1,161 @@
+"""실제 장면 검색 모델로 합성 영상을 색인하고 한국어·영어 검색어로 찾아 본다. 창을 띄우지 않는다.
+
+    python scripts/check_scene_model.py --model-directory <폴더>
+
+모델 폴더에 받아 둔 모델이 없으면 내려받아 해시를 확인하고, 있으면 그대로 쓴다. 이 폴더는 지우지 않는다.
+영상과 장면 DB는 임시 폴더에 만들고 끝나면 지운다. 결과는 표준 출력에 JSON 한 줄로 내고, 통과하면 0으로 끝난다.
+SCENE_MIN_SCORE는 바꾸지 않는다. 실제 점수가 그 값 위인지 아래인지만 적는다.
+"""
+import argparse
+import json
+import logging
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+from my_video_manager.adapters import FFmpegMediaReader
+from my_video_manager.scene_index import (SCENE_BATCH, SCENE_MIN_SCORE, SCENE_SAMPLE_SECONDS, OnnxSceneEncoder, SceneIndex,
+                                          SceneSource, SceneVideo, model_ready, prepare_model)
+
+# (파일 이름, ffmpeg lavfi 입력들). 한 묶음(SCENE_BATCH장)보다 많은 장면이 나오게 32초보다 길다.
+VIDEOS = (
+    ('colors.mp4', ('color=c=red:s=320x240:r=5:d=20', 'color=c=blue:s=320x240:r=5:d=20')),
+    ('pattern.mp4', ('testsrc2=size=320x240:rate=5:duration=36',)),
+)
+# (언어, 검색어, 가장 닮아야 하는 영상, 그 영상 안의 시각 범위)
+QUERIES = (
+    ('ko', '빨간색 화면', 'colors.mp4', (0.0, 18.0)),
+    ('en', 'a solid red screen', 'colors.mp4', (0.0, 18.0)),
+    ('ko', '파란색 화면', 'colors.mp4', (20.0, 38.0)),
+    ('en', 'a solid blue screen', 'colors.mp4', (20.0, 38.0)),
+)
+INDEX_TIMEOUT = 1800
+SEARCH_TIMEOUT = 300
+
+
+def make_video(ffmpeg, path, inputs):
+    command = [ffmpeg, '-v', 'error', '-y']
+    for source in inputs:
+        command += ['-f', 'lavfi', '-i', source]
+    if len(inputs) > 1:
+        streams = ''.join(f'[{number}:v]' for number in range(len(inputs)))
+        command += ['-filter_complex', f'{streams}concat=n={len(inputs)}:v=1[v]', '-map', '[v]']
+    subprocess.run(command + ['-pix_fmt', 'yuv420p', str(path)], check=True, capture_output=True)
+
+
+def model_input(directory, name):
+    import onnxruntime
+    session = onnxruntime.InferenceSession(str(directory / name), providers=['CPUExecutionProvider'])
+    declared, output = session.get_inputs()[0], session.get_outputs()[0]
+    return {'name': declared.name, 'type': declared.type, 'shape': list(declared.shape), 'output_shape': list(output.shape)}
+
+
+def wait(predicate, seconds):
+    deadline = time.monotonic() + seconds
+    while not predicate():
+        if time.monotonic() > deadline:
+            return False
+        time.sleep(0.05)
+    return True
+
+
+def check(model_directory, data):
+    import numpy as np
+
+    problems = []
+    started = time.perf_counter()
+    result = {'model_directory': str(model_directory), 'downloaded': not model_ready(model_directory),
+              'min_score': SCENE_MIN_SCORE}
+    media = FFmpegMediaReader()
+    videos = {}
+    for number, (name, inputs) in enumerate(VIDEOS, 1):
+        path = data / 'videos' / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        make_video(media.ffmpeg, path, inputs)
+        videos[number] = SceneSource(path, f'check:{name}', media.read(path).duration, name)
+    encoder = OnnxSceneEncoder(model_directory)
+    # 모델이 없으면 앱과 같은 길(색인 작업자의 내려받기)로 받는다. 이 스크립트는 모델 폴더의 무엇도 지우지 않는다.
+    index = SceneIndex(data, media, videos.__getitem__, lambda: False, encoder=encoder,
+                       ready=lambda directory: model_ready(model_directory),
+                       prepare=lambda directory, cancellation, progress: prepare_model(model_directory, cancellation, progress),
+                       damaged=lambda directory: False,
+                       library=lambda: [SceneVideo(number, source.fingerprint, source.title) for number, source in videos.items()])
+    try:
+        index.request(list(videos))
+        if not wait(lambda: not index.status().running, INDEX_TIMEOUT):
+            problems.append(f'색인이 {INDEX_TIMEOUT}초 안에 끝나지 않았습니다.')
+        status = index.status()
+        if status.phase == 'error':
+            problems.append(status.message)
+        problems += [f'{failure.title}: {failure.message}' for failure in status.failures]
+        result['index_seconds'] = round(time.perf_counter() - started, 2)
+        result['visual_input'] = model_input(model_directory, 'visual.onnx')
+        result['textual_input'] = model_input(model_directory, 'textual.onnx')
+
+        stored, result['videos'] = {}, []
+        for source in videos.values():
+            expected = int(-(-source.duration // SCENE_SAMPLE_SECONDS))
+            vectors = None if problems else index.store().vectors(source.fingerprint)
+            scenes = 0 if vectors is None else len(vectors[0])
+            if vectors is not None:
+                stored[source.title] = vectors
+                result['vector_dimension'] = int(vectors[1].shape[1])
+            if scenes != expected or scenes <= SCENE_BATCH:
+                problems.append(f'{source.title}: 저장된 장면 {scenes}개 (기대 {expected}개, 한 묶음 {SCENE_BATCH}개보다 많아야 함)')
+            result['videos'].append({'name': source.title, 'duration': round(source.duration, 2), 'scenes': scenes,
+                                     'expected_scenes': expected})
+
+        result['queries'] = []
+        for language, query, wanted, (first, last) in QUERIES:
+            asked = time.perf_counter()
+            index.search(query)
+            if not wait(lambda: index.search_state().query == query and not index.search_state().searching, SEARCH_TIMEOUT):
+                problems.append(f'{query}: 찾기가 {SEARCH_TIMEOUT}초 안에 끝나지 않았습니다.')
+                continue
+            state = index.search_state()
+            entry = {'language': language, 'query': query, 'seconds': round(time.perf_counter() - asked, 2),
+                     'matches': [{'video': match.title, 'seconds': match.seconds, 'score': round(match.score, 4)}
+                                 for match in state.matches]}
+            if state.error:
+                problems.append(f'{query}: {state.error}')
+            # 점수 하한과 상관없이 가장 닮은 장면을 따로 본다. 전처리나 채널 차례가 틀리면 여기서 드러난다.
+            text = encoder.encode_text(query).astype(np.float32)
+            best = max(((float(score), name, float(seconds)) for name, (times, vectors) in stored.items()
+                        for seconds, score in zip(times, vectors.astype(np.float32) @ text)), default=None)
+            if best is not None:
+                score, name, seconds = best
+                entry['top'] = {'video': name, 'seconds': seconds, 'score': round(score, 4),
+                                'above_min_score': score >= SCENE_MIN_SCORE}
+                if name != wanted or not first <= seconds <= last:
+                    problems.append(f'{query}: 가장 닮은 장면이 {name} {seconds}초입니다 (기대 {wanted} {first}~{last}초).')
+            result['queries'].append(entry)
+    finally:
+        index.shutdown()
+    result['seconds'] = round(time.perf_counter() - started, 2)
+    result['problems'] = problems
+    result['ok'] = not problems
+    return result
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument('--model-directory', type=Path, required=True,
+                        help='장면 검색 모델 폴더. 받아 둔 모델이 없으면 여기에 내려받는다. 지우지 않는다.')
+    args = parser.parse_args()
+    logging.basicConfig(level=logging.WARNING, stream=sys.stderr)
+    sys.stdout.reconfigure(encoding='utf-8')
+    data = Path(tempfile.mkdtemp(prefix='mvm-scene-check-'))
+    try:
+        result = check(args.model_directory.resolve(), data)
+    finally:
+        shutil.rmtree(data, ignore_errors=True)
+    result['data_directory_removed'] = not data.exists()
+    print(json.dumps(result, ensure_ascii=False))
+    return 0 if result['ok'] and result['data_directory_removed'] else 1
+
+
+if __name__ == '__main__':
+    sys.exit(main())
