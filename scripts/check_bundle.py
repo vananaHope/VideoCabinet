@@ -14,7 +14,7 @@ from bundle_qt import QT_BINARIES
 from my_video_manager.web_tokens import web_tokens
 
 
-# DirectML.dll(18.5 MB)과 옛 DirectML 고지를 빼고 Windows 내장 DirectML을 쓰며 953.5 MB가 933.3 MB(933,274,300 bytes)로 줄어, 전과 비슷한 여유(약 27 MB)를 두고 낮췄다(ADR-0011).
+# DirectML.dll(약 18.5 MB)과 옛 DirectML 고지를 빼고 Windows 내장 DirectML을 쓰며 설치된 앱이 약 933 MB가 되어, 약 27 MB 여유를 두고 상한을 960 MB로 낮췄다(ADR-0011).
 MAX_BUNDLE_BYTES = 960_000_000  # MB (decimal), not MiB
 # 창·실행 파일·설치 프로그램·설치된 앱 목록이 쓰는 다중 크기 ICO. 저장소의 커밋 산출물과 같아야 한다(scripts/app_icon.py).
 APP_ICON = 'my_video_manager/app.ico'
@@ -137,7 +137,7 @@ def check_bundle(directory: Path):
     )
     if forbidden_directml:
         raise RuntimeError(
-            f'ADR-0011 위반: Microsoft 독점 DirectML.dll과 옛 DirectML 고지는 번들에 동봉할 수 없습니다'
+            f'ADR-0011 위반: DirectML.dll과 옛 DirectML 고지는 번들에 동봉하지 않습니다'
             f' (Windows 내장 DirectML 사용): {forbidden_directml}'
         )
     if digest(directory / APP_ICON) != digest(SOURCE_APP_ICON):

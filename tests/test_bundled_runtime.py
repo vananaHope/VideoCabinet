@@ -182,6 +182,7 @@ def _run_bundle_import_check(
     monkeypatch,
     capsys,
     *,
+    create_capi: bool = True,
     bundled_directml: str | None = None,
     providers=("DmlExecutionProvider", "CPUExecutionProvider"),
     directml_check=lambda ort=None: (True, ""),
@@ -193,8 +194,10 @@ def _run_bundle_import_check(
     from my_video_manager import scene_index
 
     ort_root = tmp_path / "onnxruntime"
+    ort_root.mkdir(parents=True, exist_ok=True)
     capi = ort_root / "capi"
-    capi.mkdir(parents=True, exist_ok=True)
+    if create_capi:
+        capi.mkdir(parents=True, exist_ok=True)
     ort_init = ort_root / "__init__.py"
     ort_init.write_text("", encoding="utf-8")
     if bundled_directml is not None:
@@ -311,3 +314,12 @@ def test_check_bundle_imports_fails_when_silero_vad_does_not_use_cpu(tmp_path, m
     assert code == 1
     assert "bundle-imports-ok" not in out
     assert "CPUExecutionProvider" in err
+
+
+def test_check_bundle_imports_fails_when_capi_directory_is_missing(tmp_path, monkeypatch, capsys):
+    code, out, err, _state = _run_bundle_import_check(
+        tmp_path, monkeypatch, capsys, create_capi=False
+    )
+    assert code == 1
+    assert "bundle-imports-ok" not in out
+    assert "onnxruntime/capi" in err

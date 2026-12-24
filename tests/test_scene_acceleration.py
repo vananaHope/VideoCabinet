@@ -827,9 +827,11 @@ def test_damaged_image_model_is_still_reported_as_a_load_error_with_a_gpu(tmp_pa
 
 
 def _setup_directml_boundary(monkeypatch, tmp_path, *, windll, bundled_name=None, platform='win32',
-                             available=(SCENE_GPU_PROVIDER, 'CPUExecutionProvider')):
+                             available=(SCENE_GPU_PROVIDER, 'CPUExecutionProvider'),
+                             system_dll_present=True):
     import ctypes
     import sys
+    from types import SimpleNamespace
     import onnxruntime
 
     ort_root = tmp_path / 'fake_ort'
@@ -841,6 +843,25 @@ def _setup_directml_boundary(monkeypatch, tmp_path, *, windll, bundled_name=None
     if bundled_name is not None:
         bundled_path = capi / bundled_name
         bundled_path.write_bytes(b'')
+
+    sys32 = (tmp_path / 'fake_system32').resolve()
+    sys32.mkdir(parents=True, exist_ok=True)
+    if system_dll_present:
+        (sys32 / 'DirectML.dll').write_bytes(b'')
+
+    def fake_get_system_directory(buf, size):
+        text = str(sys32)
+        if buf is None or size == 0:
+            return len(text) + 1
+        buf.value = text
+        return len(text)
+
+    fake_kernel32 = SimpleNamespace(GetSystemDirectoryW=fake_get_system_directory)
+
+    def dispatch_windll(name, *args, **kwargs):
+        if Path(str(name)).name.lower() in ('kernel32', 'kernel32.dll'):
+            return fake_kernel32
+        return windll(name, *args, **kwargs)
 
     opened = []
     real_session = onnxruntime.InferenceSession
@@ -857,11 +878,11 @@ def _setup_directml_boundary(monkeypatch, tmp_path, *, windll, bundled_name=None
     if windll is None:
         monkeypatch.delattr(ctypes, 'WinDLL', raising=False)
     else:
-        monkeypatch.setattr(ctypes, 'WinDLL', windll, raising=False)
+        monkeypatch.setattr(ctypes, 'WinDLL', dispatch_windll, raising=False)
     monkeypatch.setattr(onnxruntime, '__file__', str(ort_init))
     monkeypatch.setattr(onnxruntime, 'InferenceSession', fake_session)
     monkeypatch.setattr(onnxruntime, 'get_available_providers', lambda: list(available))
-    return opened, bundled_path
+    return opened, bundled_path, sys32
 
 
 def test_missing_directml_dll_falls_back_to_cpu_without_opening_gpu_session(tmp_path, monkeypatch, caplog):
@@ -870,7 +891,7 @@ def test_missing_directml_dll_falls_back_to_cpu_without_opening_gpu_session(tmp_
     def missing_dll(name, **kwargs):
         raise FileNotFoundError(f'Could not find module {name!r}')
 
-    opened, _ = _setup_directml_boundary(monkeypatch, tmp_path / 'ort', windll=missing_dll)
+    opened, _, _ = _setup_directml_boundary(monkeypatch, tmp_path / 'ort', windll=missing_dll)
     directory = model_directory(tmp_path)
     caplog.set_level(logging.WARNING, logger='my_video_manager.scene_index')
 
@@ -897,7 +918,7 @@ def test_directml_dll_without_dml_create_device1_falls_back_to_cpu_without_openi
     import logging
     from types import SimpleNamespace
 
-    opened, _ = _setup_directml_boundary(
+    opened, _, _ = _setup_directml_boundary(
         monkeypatch, tmp_path / 'ort', windll=lambda name, **kwargs: SimpleNamespace(),
     )
     caplog.set_level(logging.WARNING, logger='my_video_manager.scene_index')
@@ -911,6 +932,28 @@ def test_directml_dll_without_dml_create_device1_falls_back_to_cpu_without_openi
     )
 
 
+def test_wrapped_directml_load_error_reports_original_cause(tmp_path, monkeypatch, caplog):
+    import logging
+    from my_video_manager.scene_index import check_directml_dll
+
+    def wrapped_error(name, **kwargs):
+        cause = OSError('[WinError 193] %1은 올바른 Win32 응용 프로그램이 아닙니다.')
+        raise OSError(f'Failed to load dynlib/dll {name!r}. Most likely not found when frozen.') from cause
+
+    opened, _, _ = _setup_directml_boundary(monkeypatch, tmp_path / 'ort', windll=wrapped_error)
+    caplog.set_level(logging.WARNING, logger='my_video_manager.scene_index')
+
+    ready, reason = check_directml_dll()
+    assert ready is False
+    assert '[WinError 193]' in reason
+    assert 'Failed to load dynlib/dll' not in reason
+
+    encoder = OnnxSceneEncoder(model_directory(tmp_path))
+    assert encoder.prepare_images('auto') == 'cpu'
+    assert opened == [('visual.onnx', CPU)]
+    assert any('[WinError 193]' in record.getMessage() for record in caplog.records)
+
+
 @pytest.mark.parametrize('bundled_name', [None, 'DirectML.dll', 'directml.dll'])
 def test_directml_dll_check_uses_system32_or_bundled_capi_path(tmp_path, monkeypatch, bundled_name):
     from types import SimpleNamespace
@@ -922,10 +965,11 @@ def test_directml_dll_check_uses_system32_or_bundled_capi_path(tmp_path, monkeyp
         calls.append((name, kwargs))
         return SimpleNamespace(DMLCreateDevice1=object())
 
-    opened, bundled_path = _setup_directml_boundary(
+    opened, bundled_path, sys32 = _setup_directml_boundary(
         monkeypatch, tmp_path / 'ort', windll=fake_windll, bundled_name=bundled_name,
     )
-    expected = [(str(bundled_path.resolve()), {})] if bundled_path else [('DirectML.dll', {'winmode': 0x00000800})]
+    expected_path = bundled_path.resolve() if bundled_path else sys32 / 'DirectML.dll'
+    expected = [(str(expected_path), {})]
 
     assert check_directml_dll() == (True, '')
     assert calls == expected
@@ -937,13 +981,43 @@ def test_directml_dll_check_uses_system32_or_bundled_capi_path(tmp_path, monkeyp
     assert opened == [('visual.onnx', GPU)]
 
 
+def test_missing_system_directml_dll_never_loads_install_root_decoy(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from my_video_manager.scene_index import check_directml_dll
+
+    meipass = tmp_path / 'meipass'
+    meipass.mkdir()
+    decoy = meipass / 'DirectML.dll'
+    decoy.write_bytes(b'decoy')
+    loaded = []
+
+    def pyinstaller_like_windll(name, **kwargs):
+        resolved = Path(name)
+        if not resolved.is_file():
+            fallback = meipass / resolved.name
+            if fallback.is_file():
+                resolved = fallback
+        loaded.append(str(resolved))
+        return SimpleNamespace(DMLCreateDevice1=object())
+
+    opened, _, _ = _setup_directml_boundary(
+        monkeypatch, tmp_path / 'ort', windll=pyinstaller_like_windll, system_dll_present=False,
+    )
+    ready, reason = check_directml_dll()
+    assert ready is False and reason
+    assert loaded == []
+    encoder = OnnxSceneEncoder(model_directory(tmp_path))
+    assert encoder.prepare_images('auto') == 'cpu'
+    assert opened == [('visual.onnx', CPU)]
+
+
 def test_cpu_acceleration_and_text_encoder_never_probe_directml_dll(tmp_path, monkeypatch):
     from types import SimpleNamespace
 
     def forbid_windll(*args, **kwargs):
         pytest.fail(f'DirectML.dll을 확인하면 안 된다: {args}, {kwargs}')
 
-    opened, _ = _setup_directml_boundary(monkeypatch, tmp_path / 'ort', windll=forbid_windll)
+    opened, _, _ = _setup_directml_boundary(monkeypatch, tmp_path / 'ort', windll=forbid_windll)
     directory = model_directory(tmp_path)
     (directory / 'textual.onnx').write_bytes((directory / 'visual.onnx').read_bytes())
     encoder = OnnxSceneEncoder(directory)
@@ -958,7 +1032,7 @@ def test_cpu_acceleration_and_text_encoder_never_probe_directml_dll(tmp_path, mo
 def test_non_windows_directml_check_returns_false_and_falls_back_to_cpu(tmp_path, monkeypatch):
     from my_video_manager.scene_index import check_directml_dll
 
-    opened, _ = _setup_directml_boundary(monkeypatch, tmp_path / 'ort', windll=None, platform='linux')
+    opened, _, _ = _setup_directml_boundary(monkeypatch, tmp_path / 'ort', windll=None, platform='linux')
     ready, reason = check_directml_dll()
     assert ready is False and reason
     encoder = OnnxSceneEncoder(model_directory(tmp_path))

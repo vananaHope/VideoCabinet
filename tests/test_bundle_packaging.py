@@ -304,43 +304,32 @@ def test_bundle_rejects_legacy_directml_license_files(bundle, relative):
     assert relative in message
 
 
-def test_spec_and_check_bundle_share_excluded_directml_dll(packaging):
+def test_spec_filters_exclude_directml_dll_from_binaries_and_datas(packaging):
+    from types import SimpleNamespace
+
     root = Path(__file__).resolve().parents[1]
     bundle_directml = importlib.import_module('bundle_directml')
-    checker = packaging[1]
-    assert bundle_directml.EXCLUDED_DIRECTML_DLL == 'directml.dll'
-    assert checker.EXCLUDED_DIRECTML_DLL is bundle_directml.EXCLUDED_DIRECTML_DLL
-
-    for relative in ('installer/my-video-manager.spec', 'scripts/check_bundle.py'):
-        tree = ast.parse((root / relative).read_bytes())
-        imported = [
-            alias.name for node in ast.walk(tree)
-            if isinstance(node, ast.ImportFrom) and node.module == 'bundle_directml'
-            for alias in node.names
-        ]
-        assert 'EXCLUDED_DIRECTML_DLL' in imported, relative
-
+    bundle_cuda = importlib.import_module('bundle_cuda')
     spec_tree = ast.parse((root / 'installer/my-video-manager.spec').read_bytes())
+
     binaries_assign, = [
         node for node in spec_tree.body
         if isinstance(node, ast.Assign)
         and any(isinstance(t, ast.Attribute) and isinstance(t.value, ast.Name)
                 and t.value.id == 'a' and t.attr == 'binaries' for t in node.targets)
     ]
-    binaries_names = {n.id for n in ast.walk(binaries_assign.value) if isinstance(n, ast.Name)}
-    assert 'EXCLUDED_DIRECTML_DLL' in binaries_names
-    sample_binaries = [
+    sample_entries = [
         ('DirectML.dll', 'src', 'BINARY'),
+        ('directml.dll', 'src', 'BINARY'),
         ('onnxruntime/capi/DirectML.dll', 'src', 'BINARY'),
         ('nested/DIRECTML.DLL', 'src', 'BINARY'),
         ('onnxruntime/capi/onnxruntime.dll', 'src', 'BINARY'),
         ('onnxruntime/capi/onnxruntime_providers_shared.dll', 'src', 'BINARY'),
     ]
-    from types import SimpleNamespace
     bin_ns = {
-        'a': SimpleNamespace(binaries=sample_binaries),
+        'a': SimpleNamespace(binaries=sample_entries),
         'Path': Path,
-        'EXCLUDED_CUDA_DLL_PREFIXES': importlib.import_module('bundle_cuda').EXCLUDED_CUDA_DLL_PREFIXES,
+        'EXCLUDED_CUDA_DLL_PREFIXES': bundle_cuda.EXCLUDED_CUDA_DLL_PREFIXES,
         'EXCLUDED_DIRECTML_DLL': bundle_directml.EXCLUDED_DIRECTML_DLL,
         'unused_qt': set(),
         'path_openssl': set(),
@@ -355,26 +344,24 @@ def test_spec_and_check_bundle_share_excluded_directml_dll(packaging):
         node for node in spec_tree.body
         if isinstance(node, ast.FunctionDef) and node.name == 'keep_data'
     ]
-    keep_data_names = {n.id for n in ast.walk(keep_data_def) if isinstance(n, ast.Name)}
-    assert 'EXCLUDED_DIRECTML_DLL' in keep_data_names
-
     datas_assign, = [
         node for node in spec_tree.body
         if isinstance(node, ast.Assign)
         and any(isinstance(t, ast.Attribute) and isinstance(t.value, ast.Name)
                 and t.value.id == 'a' and t.attr == 'datas' for t in node.targets)
     ]
-    datas_names = {n.id for n in ast.walk(datas_assign.value) if isinstance(n, ast.Name)}
-    assert 'keep_data' in datas_names
-
-    ns = {'Path': Path, 'EXCLUDED_DIRECTML_DLL': bundle_directml.EXCLUDED_DIRECTML_DLL}
-    exec(compile(ast.Module(body=[keep_data_def], type_ignores=[]), '<spec>', 'exec'), ns)
-    keep_data = ns['keep_data']
-    assert not keep_data(('DirectML.dll', 'src', 'DATA'))
-    assert not keep_data(('onnxruntime/capi/DirectML.dll', 'src', 'DATA'))
-    assert not keep_data(('nested/DIRECTML.DLL', 'src', 'DATA'))
-    assert keep_data(('onnxruntime/capi/onnxruntime.dll', 'src', 'DATA'))
-    assert keep_data(('onnxruntime/capi/onnxruntime_providers_shared.dll', 'src', 'DATA'))
+    sample_datas = [(dest, src, 'DATA') for dest, src, _ in sample_entries]
+    data_ns = {
+        'a': SimpleNamespace(datas=sample_datas),
+        'Path': Path,
+        'EXCLUDED_DIRECTML_DLL': bundle_directml.EXCLUDED_DIRECTML_DLL,
+    }
+    exec(compile(ast.Module(body=[keep_data_def], type_ignores=[]), '<spec>', 'exec'), data_ns)
+    kept_datas = eval(compile(ast.Expression(datas_assign.value), '<spec>', 'eval'), data_ns)
+    assert [entry[0] for entry in kept_datas] == [
+        'onnxruntime/capi/onnxruntime.dll',
+        'onnxruntime/capi/onnxruntime_providers_shared.dll',
+    ]
 
 
 def test_installer_licenses_has_no_legacy_directml_notices():

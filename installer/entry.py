@@ -22,15 +22,15 @@ if sys.argv[1:] == ['--check-bundle-imports']:
         import numpy
         import onnxruntime
         from faster_whisper.vad import get_speech_timestamps, get_vad_model
-        from my_video_manager.scene_index import check_directml_dll
+        from my_video_manager.scene_index import bundled_directml_dll, check_directml_dll
 
         ort_file = getattr(onnxruntime, '__file__', None)
         capi_dir = Path(ort_file).resolve().parent / 'capi' if ort_file else None
         if capi_dir is None or not capi_dir.is_dir():
             raise RuntimeError('onnxruntime/capi directory not found')
-        for entry in capi_dir.iterdir():
-            if entry.name.lower() == 'directml.dll':
-                raise RuntimeError(f'bundled DirectML.dll must not exist: {entry}')
+        bundled = bundled_directml_dll(onnxruntime)
+        if bundled is not None:
+            raise RuntimeError(f'bundled DirectML.dll must not exist: {bundled}')
         if 'DmlExecutionProvider' not in onnxruntime.get_available_providers():
             raise RuntimeError('onnxruntime is not the DirectML build')
         check_directml_dll(onnxruntime)
