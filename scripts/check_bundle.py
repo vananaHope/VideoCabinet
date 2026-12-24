@@ -7,26 +7,22 @@ from pathlib import Path
 import subprocess
 
 from bundle_cuda import EXCLUDED_CUDA_DLL_PREFIXES
+from bundle_directml import EXCLUDED_DIRECTML_DLL
 from bundle_licenses import PYTHON_METADATA_ONLY
 from bundle_ffmpeg import EXECUTABLES, SHA256, URL, VERSION, digest
 from bundle_qt import QT_BINARIES
 from my_video_manager.web_tokens import web_tokens
 
 
-# DirectML 런타임으로 바꾸며 922.8 MB가 953.5 MB로 늘어, 전과 비슷한 여유(약 27 MB)를 두고 올렸다(ADR-0011).
-MAX_BUNDLE_BYTES = 980_000_000  # MB (decimal), not MiB
+# DirectML.dll(약 18.5 MB)과 옛 DirectML 고지를 빼고 Windows 내장 DirectML을 쓰며 설치된 앱이 약 933 MB가 되어, 약 27 MB 여유를 두고 상한을 960 MB로 낮췄다(ADR-0011).
+MAX_BUNDLE_BYTES = 960_000_000  # MB (decimal), not MiB
 # 창·실행 파일·설치 프로그램·설치된 앱 목록이 쓰는 다중 크기 ICO. 저장소의 커밋 산출물과 같아야 한다(scripts/app_icon.py).
 APP_ICON = 'my_video_manager/app.ico'
 SOURCE_APP_ICON = Path(__file__).resolve().parents[1] / 'src' / APP_ICON
 # 알림 영역(트레이) 아이콘. 같은 스크립트의 커밋 산출물과 같아야 한다. 빠지면 숨긴 창을 다시 열 곳이 안 보인다.
 TRAY_ICON = 'my_video_manager/tray.ico'
 SOURCE_TRAY_ICON = SOURCE_APP_ICON.with_name('tray.ico')
-SOURCE_LICENSES_DIR = Path(__file__).resolve().parents[1] / 'installer' / 'licenses'
-# DirectML 1.15.4 원문 정본 SHA-256 (출처: installer/license-sources/README.md).
-DIRECTML_LICENSES = {
-    'licenses/DirectML-LICENSE.txt': 'a05138e3a085ff60a44881eedfa58dccb03ecc1d7b1f6ae888418e8c2fec4b8d',
-    'licenses/DirectML-ThirdPartyNotices.txt': '2c95795c13ff48a58b6ed916f37901c23d964b5d9d601af422f17ad2172e7950',
-}
+EXCLUDED_DIRECTML_LICENSES = ('directml-license.txt', 'directml-thirdpartynotices.txt')
 UNUSED_QT_PREFIXES = ("qt6quick3d", "qt63d", "qt6charts", "qt6graphs",
                       "qt6multimedia", "qt6virtualkeyboard", "qt6pdf", "qt6location")
 REQUIRED_LICENSES = (
@@ -38,7 +34,6 @@ REQUIRED_LICENSES = (
     'licenses/python/av/metadata/licenses/LICENSE.txt',
     'licenses/python/onnxruntime-directml/onnxruntime/LICENSE',
     'licenses/python/onnxruntime-directml/onnxruntime/ThirdPartyNotices.txt',
-    'licenses/DirectML-LICENSE.txt', 'licenses/DirectML-ThirdPartyNotices.txt',
     'licenses/web/THIRD-PARTY-WEB.txt', 'licenses/web/manifest.json',
     'licenses/web/node_modules/react/LICENSE',
     'licenses/web/node_modules/react-dom/LICENSE',
@@ -69,13 +64,6 @@ def check_licenses(directory):
                 path = (base / record['path']).resolve()
                 if not path.is_relative_to(base.resolve()) or not path.is_file() or digest(path) != record['sha256']:
                     raise RuntimeError(f'License file missing or changed: {record["path"]}')
-    for relative, expected_sha256 in DIRECTML_LICENSES.items():
-        source = SOURCE_LICENSES_DIR / Path(relative).name
-        if not source.is_file() or digest(source) != expected_sha256:
-            raise RuntimeError(f'DirectML 라이선스 정본 해시 불일치: {source.name}')
-        bundled = directory / relative
-        if not bundled.is_file() or digest(bundled) != expected_sha256:
-            raise RuntimeError(f'DirectML 라이선스 파일 누락 또는 변조: {relative}')
 
 
 def check_onnxruntime(directory):
@@ -116,7 +104,7 @@ def check_bundle(directory: Path):
         'my-video-manager.exe', 'my_video_manager/web/index.html',
         'my_video_manager/web_tokens.json', APP_ICON, TRAY_ICON,
         'my_video_manager/build-version.txt', 'ffmpeg/ffmpeg.exe', 'ffmpeg/ffprobe.exe',
-        'mpv/libmpv-2.dll', 'onnxruntime/capi/onnxruntime.dll', 'onnxruntime/capi/DirectML.dll',
+        'mpv/libmpv-2.dll', 'onnxruntime/capi/onnxruntime.dll',
         'PySide6/QtWebEngineProcess.exe',
         'PySide6/resources/icudtl.dat', 'PySide6/resources/qtwebengine_resources.pak',
         'PySide6/resources/qtwebengine_resources_100p.pak',
@@ -139,6 +127,19 @@ def check_bundle(directory: Path):
                    or (path.parent.name == 'qtwebengine_locales' and path.name not in ('ko.pak', 'en-US.pak')))]
     if missing or cuda or unnecessary:
         raise RuntimeError(f'설치판 자산 검사 실패: missing={missing}, CUDA={cuda}, unnecessary={unnecessary}')
+    forbidden_directml = sorted(
+        path.relative_to(directory).as_posix()
+        for path in directory.rglob('*')
+        if path.is_file() and (
+            path.name.lower() == EXCLUDED_DIRECTML_DLL
+            or path.name.lower() in EXCLUDED_DIRECTML_LICENSES
+        )
+    )
+    if forbidden_directml:
+        raise RuntimeError(
+            f'ADR-0011 위반: DirectML.dll과 옛 DirectML 고지는 번들에 동봉하지 않습니다'
+            f' (Windows 내장 DirectML 사용): {forbidden_directml}'
+        )
     if digest(directory / APP_ICON) != digest(SOURCE_APP_ICON):
         raise RuntimeError(f'설치판 앱 아이콘이 {SOURCE_APP_ICON.relative_to(SOURCE_APP_ICON.parents[2])}와 다릅니다')
     if digest(directory / TRAY_ICON) != digest(SOURCE_TRAY_ICON):

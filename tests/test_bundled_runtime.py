@@ -172,3 +172,154 @@ def test_application_starts_model_cleanup_once_only_for_installation(tmp_path, m
                         lambda self: calls.append(('cleanup', self.data_directory)))
     assert __main__.main() == 0
     assert calls == (['show', ('cleanup', tmp_path), 'exec'] if frozen else ['show', 'exec'])
+
+
+ENTRY_SCRIPT = Path(__file__).resolve().parents[1] / "installer" / "entry.py"
+
+
+def _run_bundle_import_check(
+    tmp_path,
+    monkeypatch,
+    capsys,
+    *,
+    create_capi: bool = True,
+    bundled_directml: str | None = None,
+    providers=("DmlExecutionProvider", "CPUExecutionProvider"),
+    directml_check=lambda ort=None: (True, ""),
+    vad_providers=("CPUExecutionProvider",),
+    vad_speech=(),
+):
+    import runpy
+    import my_video_manager
+    from my_video_manager import scene_index
+
+    ort_root = tmp_path / "onnxruntime"
+    ort_root.mkdir(parents=True, exist_ok=True)
+    capi = ort_root / "capi"
+    if create_capi:
+        capi.mkdir(parents=True, exist_ok=True)
+    ort_init = ort_root / "__init__.py"
+    ort_init.write_text("", encoding="utf-8")
+    if bundled_directml is not None:
+        (capi / bundled_directml).write_bytes(b"")
+
+    session_calls = []
+    check_calls = []
+    vad_inputs = []
+
+    def fake_inference_session(*args, **kwargs):
+        session_calls.append((args, kwargs))
+        raise AssertionError("GPU 세션이 생성되면 안 된다")
+
+    fake_ort = SimpleNamespace(
+        __file__=str(ort_init),
+        get_available_providers=lambda: list(providers),
+        InferenceSession=fake_inference_session,
+    )
+
+    def fake_check(ort=None):
+        check_calls.append(ort)
+        return directml_check(ort)
+
+    vad_model = SimpleNamespace(session=SimpleNamespace(get_providers=lambda: list(vad_providers)))
+
+    def fake_get_speech_timestamps(audio, *args, **kwargs):
+        vad_inputs.append(audio)
+        return list(vad_speech)
+
+    fake_vad = SimpleNamespace(
+        get_vad_model=lambda: vad_model,
+        get_speech_timestamps=fake_get_speech_timestamps,
+    )
+    fake_faster_whisper = SimpleNamespace(__path__=[], vad=fake_vad)
+    fake_qt_gui = SimpleNamespace(
+        QImage=SimpleNamespace(fromData=lambda data, fmt: SimpleNamespace(isNull=lambda: False))
+    )
+    fake_qt_svg = SimpleNamespace(QSvgRenderer=object)
+    fake_playback_icons = SimpleNamespace(svg=lambda name, color: "<svg/>")
+    fake_ui = SimpleNamespace()
+
+    monkeypatch.setattr(sys, "argv", [str(ENTRY_SCRIPT), "--check-bundle-imports"])
+    monkeypatch.setitem(sys.modules, "onnxruntime", fake_ort)
+    monkeypatch.setitem(sys.modules, "faster_whisper", fake_faster_whisper)
+    monkeypatch.setitem(sys.modules, "faster_whisper.vad", fake_vad)
+    monkeypatch.setitem(sys.modules, "PySide6.QtGui", fake_qt_gui)
+    monkeypatch.setitem(sys.modules, "PySide6.QtSvg", fake_qt_svg)
+    monkeypatch.setitem(sys.modules, "my_video_manager.playback_icons", fake_playback_icons)
+    monkeypatch.setattr(my_video_manager, "playback_icons", fake_playback_icons, raising=False)
+    monkeypatch.setitem(sys.modules, "my_video_manager.ui", fake_ui)
+    monkeypatch.setattr(my_video_manager, "ui", fake_ui, raising=False)
+    monkeypatch.setattr(scene_index, "check_directml_dll", fake_check)
+
+    with pytest.raises(SystemExit) as exited:
+        runpy.run_path(str(ENTRY_SCRIPT), run_name="__main__")
+    captured = capsys.readouterr()
+    return exited.value.code, captured.out, captured.err, SimpleNamespace(
+        ort=fake_ort,
+        session_calls=session_calls,
+        check_calls=check_calls,
+        vad_inputs=vad_inputs,
+    )
+
+
+@pytest.mark.parametrize("directml_result", [(True, ""), (False, "missing")])
+def test_check_bundle_imports_passes_with_system_directml_and_cpu_vad(
+    tmp_path, monkeypatch, capsys, directml_result
+):
+    code, out, err, state = _run_bundle_import_check(
+        tmp_path, monkeypatch, capsys, directml_check=lambda ort=None: directml_result
+    )
+    assert code == 0, err
+    assert out == "bundle-imports-ok\n"
+    assert state.check_calls == [state.ort]
+    assert state.session_calls == []
+    assert len(state.vad_inputs) == 1 and state.vad_inputs[0].shape == (16000,)
+
+
+@pytest.mark.parametrize("dll_name", ["DirectML.dll", "directml.dll"])
+def test_check_bundle_imports_fails_when_directml_dll_is_bundled(tmp_path, monkeypatch, capsys, dll_name):
+    code, out, err, _state = _run_bundle_import_check(
+        tmp_path, monkeypatch, capsys, bundled_directml=dll_name
+    )
+    assert code == 1
+    assert "bundle-imports-ok" not in out
+    assert "DirectML.dll" in err
+
+
+def test_check_bundle_imports_fails_without_dml_provider(tmp_path, monkeypatch, capsys):
+    code, out, err, _state = _run_bundle_import_check(
+        tmp_path, monkeypatch, capsys, providers=("CPUExecutionProvider",)
+    )
+    assert code == 1
+    assert "bundle-imports-ok" not in out
+    assert "DirectML" in err
+
+
+def test_check_bundle_imports_fails_when_directml_check_raises(tmp_path, monkeypatch, capsys):
+    def explode(ort=None):
+        raise RuntimeError("directml probe error")
+
+    code, out, err, _state = _run_bundle_import_check(
+        tmp_path, monkeypatch, capsys, directml_check=explode
+    )
+    assert code == 1
+    assert "bundle-imports-ok" not in out
+    assert "directml probe error" in err
+
+
+def test_check_bundle_imports_fails_when_silero_vad_does_not_use_cpu(tmp_path, monkeypatch, capsys):
+    code, out, err, _state = _run_bundle_import_check(
+        tmp_path, monkeypatch, capsys, vad_providers=("DmlExecutionProvider", "CPUExecutionProvider")
+    )
+    assert code == 1
+    assert "bundle-imports-ok" not in out
+    assert "CPUExecutionProvider" in err
+
+
+def test_check_bundle_imports_fails_when_capi_directory_is_missing(tmp_path, monkeypatch, capsys):
+    code, out, err, _state = _run_bundle_import_check(
+        tmp_path, monkeypatch, capsys, create_capi=False
+    )
+    assert code == 1
+    assert "bundle-imports-ok" not in out
+    assert "onnxruntime/capi" in err

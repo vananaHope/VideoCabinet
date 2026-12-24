@@ -106,12 +106,15 @@ TypeScript 배열, 고정 길이 tuple을 TypeScript tuple로 확장합니다. �
 재생 중에는 쉬었다가 `sampled_until`부터 이어 갑니다.
 
 이미지 모델(`visual.onnx`)을 돌릴 장치는 장면 색인 가속(`scene_index.acceleration` 설정, `auto`·`cpu`, 기본 `auto`)이 정합니다
-([ADR-0011](../adr/0011-directml-as-the-single-onnxruntime.md)). `auto`는 `DmlExecutionProvider`로 먼저 열고, 열지 못하면 경고를 로그에 남긴 뒤
-CPU로 엽니다. 검색어 모델(`textual.onnx`)은 늘 CPU에서 엽니다. `SceneIndex`는 영상을 읽기 시작할 때와 쉬었다 이을 때마다 설정을 읽어
+([ADR-0011](../adr/0011-directml-as-the-single-onnxruntime.md)). `auto`는 `DmlExecutionProvider`로 GPU 세션을 열기 전에
+`DirectML.dll`(개발 `.venv`의 `onnxruntime/capi/DirectML.dll`, 없으면 `GetSystemDirectoryW`로 얻은 시스템 폴더의 전체 경로)이 로드되고
+`DMLCreateDevice1`을 내보내는지 먼저 확인합니다(`check_directml_dll`). 쓸 수 없으면 GPU를 시도하지 않고 경고를 로그에 남긴 뒤 CPU로 열어
+지연 로드 시 네이티브 예외 종료를 막으며, 세션을 열다 실패해도 경고를 로그에 남긴 뒤 CPU로 엽니다. `cpu` 설정과 늘 CPU에서 여는
+검색어 모델(`textual.onnx`)은 이 확인을 하지 않습니다. `SceneIndex`는 영상을 읽기 시작할 때와 쉬었다 이을 때마다 설정을 읽어
 `SceneEncoder.prepare_images(acceleration)`에 넘기므로, 읽는 중에 바꾼 값은 다음 영상이나 다음에 이어 읽을 때부터 쓰입니다.
 `prepare_images`는 연 세션의 실행기 목록으로 실제 장치(`gpu`·`cpu`)를 돌려주고, 이 값이 `SceneIndexStatus.device`를 거쳐 검색 화면의 진행 줄에 나옵니다.
 모델 키에는 장치가 들어가지 않으므로 설정을 바꿔도 저장한 벡터를 지우지 않습니다.
-`auto`에서 GPU를 열지 못했거나, 연 뒤에 추론이 실패하거나 출력 모양·빈 벡터·차원 불일치나 숫자가 아닌 값(NaN·무한대)이 나오면(`SceneGpuError`) `SceneIndex`가
+`auto`에서 `DirectML.dll` 확인이나 GPU 세션 열기에 실패했거나, 연 뒤에 추론이 실패하거나 출력 모양·빈 벡터·차원 불일치나 숫자가 아닌 값(NaN·무한대)이 나오면(`SceneGpuError`) `SceneIndex`가
 CPU로 바꿔 실패한 장면부터 같은 영상을 잇습니다. GPU 추론이나 CPU 폴백 모델을 여는 사이에 멈춤·종료·재생이 들어오면 `_gpu_failed`만 남기고
 CPU 모델 열기나 재추론 없이 빠져나와(재생이면 앞서 인코딩한 장면만 저장), 다음 재개 때 그 장면부터 CPU로 잇습니다. 앱을 끌 때까지는 설정이 `auto`여도 CPU로 엽니다(`_gpu_failed`, 저장하지 않음).
 그동안 `SceneIndexStatus.gpu_failed`가 참이고 진행 줄에 "GPU를 쓸 수 없어 CPU로 진행 중"이 나옵니다. 설정이 `cpu`면 나오지 않습니다.

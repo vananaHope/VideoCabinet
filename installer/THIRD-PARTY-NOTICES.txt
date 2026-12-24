@@ -45,10 +45,6 @@ Hugging Face Hub and tokenizers: Apache-2.0;
   https://github.com/huggingface/huggingface_hub
   https://github.com/huggingface/tokenizers
 ONNX Runtime (DirectML build): MIT; https://github.com/microsoft/onnxruntime
-DirectML 1.15.4 (DirectML.dll, included in the ONNX Runtime package): Microsoft Software License Terms;
-  Copyright (c) Microsoft Corporation. Not open source; redistributable in applications for Windows.
-  License text: licenses/DirectML-LICENSE.txt; licenses/DirectML-ThirdPartyNotices.txt.
-  https://www.nuget.org/packages/Microsoft.AI.DirectML/1.15.4
 NumPy: BSD-3-Clause; https://github.com/numpy/numpy
 PyAV: BSD-3-Clause (FFmpeg libraries carry their own licenses);
   https://github.com/PyAV-Org/PyAV
@@ -66,6 +62,7 @@ CUDA libraries, Whisper models and the scene search model are not included in th
 Their download sources and terms apply separately when subtitle preparation or scene indexing runs.
 The scene search model is SigLIP 2 ViT-B/16 (Google; OpenCLIP weights timm/ViT-B-16-SigLIP2,
 Apache-2.0) in the ONNX export published by Immich (immich-app/ViT-B-16-SigLIP2__webli on Hugging Face).
+DirectML.dll is not included in this installer; the application uses the DirectML.dll system library built into Windows.
 
 Complete collected Python license texts: licenses/python/<package>/.
 The manifest lists the distributions actually included by PyInstaller.

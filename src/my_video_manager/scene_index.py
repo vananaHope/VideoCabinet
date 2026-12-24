@@ -12,6 +12,7 @@
 from collections import OrderedDict, deque
 from collections.abc import Callable, Iterable, Iterator
 from contextlib import ExitStack, contextmanager
+import ctypes
 from dataclasses import dataclass, replace
 import hashlib
 import json
@@ -22,6 +23,7 @@ import shutil
 import sqlite3
 import stat
 import string
+import sys
 from threading import Condition, Event, Lock, Thread
 import time
 from typing import NamedTuple, Protocol, TypeVar
@@ -45,6 +47,8 @@ SCENE_ACCELERATION_KEY = 'scene_index.acceleration'
 SCENE_GPU_PROVIDER = 'DmlExecutionProvider'
 # GPU가 둘이면(내장 + 외장) 빠른 쪽을 쓴다.
 SCENE_GPU_OPTIONS = {'performance_preference': 'high_performance'}
+DIRECTML_DLL_NAME = 'DirectML.dll'
+DIRECTML_REQUIRED_SYMBOL = 'DMLCreateDevice1'
 # ONNX Runtime 스레드 수. ffmpeg 디코딩 2개와 합쳐 4코어 PC에서도 화면이 버벅이지 않게 둔다.
 SCENE_THREADS = 2
 # 영상 하나에서 보여 줄 장면 수와, 같은 영상에서 고른 장면끼리 떨어져야 하는 최소 간격(초).
@@ -270,6 +274,55 @@ class SceneGpuError(SceneModelError):
     """GPU에서 연 이미지 모델이 장면을 처리하지 못했다. CPU로 다시 하면 될 수 있다."""
 
 
+def bundled_directml_dll(onnxruntime_module) -> Path | None:
+    ort_file = getattr(onnxruntime_module, '__file__', None)
+    if not ort_file:
+        return None
+    capi = Path(ort_file).resolve().parent / 'capi'
+    if not capi.is_dir():
+        return None
+    target = DIRECTML_DLL_NAME.lower()
+    for entry in capi.iterdir():
+        if entry.name.lower() == target and entry.is_file():
+            return entry
+    return None
+
+
+def _windows_system_directory() -> Path:
+    kernel32 = ctypes.WinDLL('kernel32', use_last_error=True)
+    get_system_directory = kernel32.GetSystemDirectoryW
+    get_system_directory.argtypes = [ctypes.c_wchar_p, ctypes.c_uint]
+    get_system_directory.restype = ctypes.c_uint
+    length = get_system_directory(None, 0)
+    if not length:
+        raise ctypes.WinError(ctypes.get_last_error())
+    buffer = ctypes.create_unicode_buffer(length)
+    written = get_system_directory(buffer, length)
+    if not written or written >= length:
+        raise ctypes.WinError(ctypes.get_last_error())
+    return Path(buffer.value)
+
+
+def check_directml_dll(onnxruntime_module=None) -> tuple[bool, str]:
+    """DirectML.dll을 불러올 수 있고 DMLCreateDevice1을 내보내는지 GPU 세션 전에 확인한다."""
+    if sys.platform != 'win32':
+        return False, 'Windows에서만 DirectML을 사용할 수 있습니다.'
+    if onnxruntime_module is None:
+        import onnxruntime as onnxruntime_module
+    try:
+        target = bundled_directml_dll(onnxruntime_module)
+        if target is None:
+            target = _windows_system_directory() / DIRECTML_DLL_NAME
+            if not target.is_file():
+                return False, f'시스템 폴더에 {DIRECTML_DLL_NAME}이 없습니다: {target}'
+        library = ctypes.WinDLL(str(target))
+        getattr(library, DIRECTML_REQUIRED_SYMBOL)
+    except (OSError, AttributeError) as error:
+        cause = error.__cause__
+        return False, (str(cause) if cause is not None and str(cause) else str(error))
+    return True, ''
+
+
 class OnnxSceneEncoder:
     """ONNX Runtime으로 이미지와 검색어를 같은 공간의 단위 벡터로 바꾼다. 두 모델은 처음 쓸 때 연다.
 
@@ -287,10 +340,14 @@ class OnnxSceneEncoder:
         try:
             import onnxruntime
             if gpu_first and SCENE_GPU_PROVIDER in onnxruntime.get_available_providers():
-                try:
-                    return self._open(onnxruntime, name, [(SCENE_GPU_PROVIDER, SCENE_GPU_OPTIONS), 'CPUExecutionProvider'])
-                except Exception as error:  # noqa: BLE001 - GPU가 없거나 드라이버가 거절하면 CPU로 연다.
-                    logger.warning('장면 검색 모델(%s)을 GPU에서 열지 못해 CPU로 엽니다: %s', name, error)
+                ready, reason = check_directml_dll(onnxruntime)
+                if not ready:
+                    logger.warning('장면 검색 모델(%s)에 쓸 DirectML.dll을 준비하지 못해 CPU로 엽니다: %s', name, reason)
+                else:
+                    try:
+                        return self._open(onnxruntime, name, [(SCENE_GPU_PROVIDER, SCENE_GPU_OPTIONS), 'CPUExecutionProvider'])
+                    except Exception as error:  # noqa: BLE001 - GPU가 없거나 드라이버가 거절하면 CPU로 연다.
+                        logger.warning('장면 검색 모델(%s)을 GPU에서 열지 못해 CPU로 엽니다: %s', name, error)
             return self._open(onnxruntime, name, ['CPUExecutionProvider'])
         except Exception as error:
             raise SceneModelError(f'장면 검색 모델({name})을 열 수 없습니다: {error}', load=True) from error
