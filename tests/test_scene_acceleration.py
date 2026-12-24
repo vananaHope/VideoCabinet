@@ -7,7 +7,8 @@ import pytest
 
 from my_video_manager.core import AppCore
 from my_video_manager.scene_index import (
-    SCENE_ACCELERATION_KEY, SCENE_GPU_PROVIDER, OnnxSceneEncoder, SceneIndex, SceneModelError, SceneSource, scene_model_key,
+    SCENE_ACCELERATION_KEY, SCENE_GPU_PROVIDER, OnnxSceneEncoder, SceneIndex, SceneMatch, SceneModelError, SceneSource,
+    scene_model_key,
 )
 from test_library import NOW, video_file
 from test_scene_index import FakeEncoder, FakeMedia, finished, make_index, wait_until
@@ -416,9 +417,16 @@ def test_gpu_comparison_passes_close_vectors_and_fails_far_vectors_or_a_missing_
 
 
 def test_gpu_ranking_may_differ_only_between_scenes_with_the_same_score(check_script):
-    cpu = np.array([0.30, 0.2001, 0.2, 0.1])
-    assert check_script.rank_problem(cpu, np.array([0.30, 0.2, 0.2001, 0.1]), 3) is None
-    assert '2위' in check_script.rank_problem(cpu, np.array([0.30, 0.1, 0.1, 0.2]), 3)
+    cpu = {1: (np.array([0.0, 20.0, 40.0, 60.0]), np.array([0.30, 0.2001, 0.2, 0.1], dtype=np.float32))}
+
+    def matches(*seconds_list):
+        return tuple(SceneMatch(1, seconds, 0.2, 'a.mp4') for seconds in seconds_list)
+
+    assert check_script.rank_problem(cpu, matches(0.0, 40.0, 20.0), names={1: 'a.mp4'}) is None
+    assert '2위' in check_script.rank_problem(cpu, matches(0.0, 60.0, 20.0), names={1: 'a.mp4'})
+    non_tie = {1: (np.array([0.0, 20.0]), np.array([0.300, 0.296], dtype=np.float32))}
+    assert '1위' in check_script.rank_problem(non_tie, matches(20.0, 0.0), names={1: 'a.mp4'})
+    assert '2위' in check_script.rank_problem(non_tie, matches(0.0), names={1: 'a.mp4'})
 
 
 # --- 같은 ONNX Runtime을 쓰는 받아쓰기의 음성 구간 찾기 ---
