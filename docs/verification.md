@@ -181,6 +181,26 @@ GPU가 있는 Windows PC에서는 `--compare-gpu`로 GPU(DirectML)와 CPU의 벡
 .venv/Scripts/python.exe scripts/check_scene_model.py --model-directory .local/scene-model --compare-gpu <영상 파일>
 ```
 
+위 명령을 개발 `.venv`에서 그대로 실행하면 `onnxruntime-directml` wheel에 들어 있는 `DirectML.dll`을 씁니다.
+배포본은 `DirectML.dll`을 동봉하지 않고 Windows 내장 DLL을 쓰므로, 배포본과 같은 경로로 확인하려면
+`.venv/Lib/site-packages/onnxruntime` 폴더를 임시 폴더에 복사해 **사본에서** `onnxruntime/capi/DirectML.dll`을 지운 뒤
+`PYTHONPATH`에 두고 실행합니다. `.venv` 안의 파일은 `uv` 캐시와 하드링크되어 있으므로 지우거나 고치지 마세요.
+
+```powershell
+$tmpOrt = Join-Path $env:TEMP 'mvm-ort-inbox'
+if (Test-Path -LiteralPath $tmpOrt) { Remove-Item -LiteralPath $tmpOrt -Recurse -Force }
+Copy-Item -LiteralPath '.venv/Lib/site-packages/onnxruntime' -Destination (Join-Path $tmpOrt 'onnxruntime') -Recurse
+Remove-Item -LiteralPath (Join-Path $tmpOrt 'onnxruntime/capi/DirectML.dll') -Force
+$prevPythonPath = $env:PYTHONPATH
+try {
+    $env:PYTHONPATH = $tmpOrt
+    .venv/Scripts/python.exe scripts/check_scene_model.py --model-directory .local/scene-model --compare-gpu <영상 파일>
+} finally {
+    if ($null -eq $prevPythonPath) { Remove-Item Env:PYTHONPATH -ErrorAction SilentlyContinue } else { $env:PYTHONPATH = $prevPythonPath }
+    Remove-Item -LiteralPath $tmpOrt -Recurse -Force -ErrorAction SilentlyContinue
+}
+```
+
 웹의 일치 강조는 `search_matching.py`의 `match_spans`를 공유하고, 비동기 색인 준비는
 `search_preparation.py`가 담당합니다. `search.py`는 Qt 의존성 없이 출처 이름과 결과 상한을
 정의하며, 웹은 상한을 payload의 `limit`으로 받습니다.

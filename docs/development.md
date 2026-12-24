@@ -85,7 +85,7 @@ winget install --id 7zip.7zip --version 26.04 --exact --source winget --accept-p
 
 Windows에서는 ONNX Runtime을 `onnxruntime-directml` 하나만 씁니다([ADR-0011](adr/0011-directml-as-the-single-onnxruntime.md)).
 CPU 빌드(`onnxruntime`)나 GPU 빌드(`onnxruntime-gpu`) 등 다른 ONNX Runtime 배포판도 같은 `onnxruntime/` 폴더에 설치되어 함께 두면 서로 덮어쓰기 때문입니다.
-개발 `.venv`에는 wheel의 `onnxruntime-directml`이 설치되지만, 설치 파일 번들에서는 `DirectML.dll`을 빼고 Windows 내장 DirectML을 사용합니다.
+개발 `.venv`에는 wheel의 `onnxruntime-directml`이 설치되어 개발 실행과 `--compare-gpu`는 wheel에 든 `DirectML.dll`을 쓰지만, 설치 파일 번들에서는 `DirectML.dll`을 빼고 Windows 내장 DirectML을 사용합니다. 배포본과 같은 내장 DLL로 `--compare-gpu`를 확인하는 방법은 [검증 문서](verification.md#외부-자막추천모아보기검색)를 보세요.
 `uv`는 `pyproject.toml`의 override로 CPU 빌드를 빼지만 `pip`는 그 설정을 읽지 않으므로 위의 두 명령으로 충돌 배포판을 지우고 Python 버전에 맞는 DirectML 빌드를 다시 설치합니다.
 이 변경 전에 만든 `.venv`나 다른 ONNX Runtime 배포판이 깔린 `.venv`에서는 `scripts/setup.ps1`을 다시 실행하면 충돌 배포판을 지우고 DirectML 빌드만 다시 설치합니다(`uv sync --inexact`만으로는 지워지지 않습니다).
 반대로 이 변경 전 커밋으로 되돌리면 옛 `scripts/setup.ps1`은 남아 있는 `onnxruntime-directml`을 지우지 않으므로, 되돌릴 때는 `.venv` 폴더를 지우고 새로 만드세요.

@@ -107,7 +107,7 @@ TypeScript 배열, 고정 길이 tuple을 TypeScript tuple로 확장합니다. �
 
 이미지 모델(`visual.onnx`)을 돌릴 장치는 장면 색인 가속(`scene_index.acceleration` 설정, `auto`·`cpu`, 기본 `auto`)이 정합니다
 ([ADR-0011](../adr/0011-directml-as-the-single-onnxruntime.md)). `auto`는 `DmlExecutionProvider`로 GPU 세션을 열기 전에
-`DirectML.dll`(개발 `.venv`의 `onnxruntime/capi/DirectML.dll`, 없으면 `LOAD_LIBRARY_SEARCH_SYSTEM32`로 System32의 것)이 로드되고
+`DirectML.dll`(개발 `.venv`의 `onnxruntime/capi/DirectML.dll`, 없으면 `GetSystemDirectoryW`로 얻은 시스템 폴더의 전체 경로)이 로드되고
 `DMLCreateDevice1`을 내보내는지 먼저 확인합니다(`check_directml_dll`). 쓸 수 없으면 GPU를 시도하지 않고 경고를 로그에 남긴 뒤 CPU로 열어
 지연 로드 시 네이티브 예외 종료를 막으며, 세션을 열다 실패해도 경고를 로그에 남긴 뒤 CPU로 엽니다. `cpu` 설정과 늘 CPU에서 여는
 검색어 모델(`textual.onnx`)은 이 확인을 하지 않습니다. `SceneIndex`는 영상을 읽기 시작할 때와 쉬었다 이을 때마다 설정을 읽어
