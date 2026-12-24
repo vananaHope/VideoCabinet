@@ -567,6 +567,254 @@ def test_gpu_vector_dimension_change_mid_video_falls_back_to_cpu_once(tmp_path, 
     index.shutdown()
 
 
+def test_stop_while_waiting_on_failing_gpu_skips_cpu_fallback_and_resumes_on_cpu_from_that_scene(tmp_path):
+    in_gpu, fail_gpu = Event(), Event()
+    kinds = [number % 7 for number in range(20)]
+
+    class BlockingGpuFailEncoder(FakeEncoder):
+        def __init__(self):
+            super().__init__()
+            self.device = 'cpu'
+            self.gpu_calls = 0
+            self.cpu_encodes = 0
+
+        def prepare_images(self, acceleration):
+            super().prepare_images(acceleration)
+            self.device = 'gpu' if acceleration == 'auto' else 'cpu'
+            return self.device
+
+        def encode_images(self, pixels):
+            if self.device == 'gpu':
+                self.gpu_calls += 1
+                if self.gpu_calls == 19:
+                    in_gpu.set()
+                    assert fail_gpu.wait(10)
+                    raise SceneGpuError('GPU device removed')
+            else:
+                self.cpu_encodes += 1
+            return super().encode_images(pixels)
+
+    encoder = BlockingGpuFailEncoder()
+    media = FakeMedia({'a.mp4': kinds})
+    index = make_index(tmp_path, media, encoder=encoder, sources={1: ('a.mp4', 40.0)})
+    try:
+        index.request([1])
+        assert in_gpu.wait(10)
+        index.stop()
+        fail_gpu.set()
+        assert finished(index)
+        assert encoder.accelerations == ['auto']
+        assert encoder.cpu_encodes == 0
+        assert index.status().failures == ()
+        assert index.store().progress('v1:1:a.mp4') == (32.0, False)
+
+        index.request([1])
+        assert finished(index)
+        assert index.status().failures == ()
+        assert encoder.accelerations == ['auto', 'cpu']
+        times, vectors = index.store().vectors('v1:1:a.mp4')
+        assert times.tolist() == [2.0 * i for i in range(20)]
+        assert np.argmax(vectors, axis=1).tolist() == kinds
+        assert index.store().progress('v1:1:a.mp4') == (40.0, True)
+    finally:
+        fail_gpu.set()
+        index.shutdown()
+
+
+def test_shutdown_while_waiting_on_failing_gpu_skips_cpu_fallback_and_returns_promptly(tmp_path):
+    from threading import Thread
+    import time
+
+    in_gpu, fail_gpu, cpu_opened, unblock_cpu = Event(), Event(), Event(), Event()
+
+    class SlowCpuFallbackEncoder(FakeEncoder):
+        def __init__(self):
+            super().__init__()
+            self.device = 'cpu'
+            self.cpu_encodes = 0
+
+        def prepare_images(self, acceleration):
+            super().prepare_images(acceleration)
+            self.device = 'gpu' if acceleration == 'auto' else 'cpu'
+            if self.device == 'cpu':
+                cpu_opened.set()
+                unblock_cpu.wait(10)
+            return self.device
+
+        def encode_images(self, pixels):
+            if self.device == 'gpu':
+                in_gpu.set()
+                assert fail_gpu.wait(10)
+                raise SceneGpuError('GPU device removed')
+            self.cpu_encodes += 1
+            return super().encode_images(pixels)
+
+    encoder = SlowCpuFallbackEncoder()
+    index = make_index(tmp_path, FakeMedia({'a.mp4': [1, 2]}), encoder=encoder, sources={1: ('a.mp4', 4.0)})
+    try:
+        index.request([1])
+        assert in_gpu.wait(10)
+        started = time.monotonic()
+        closer = Thread(target=lambda: index.shutdown(timeout=1.5))
+        closer.start()
+        assert wait_until(lambda: index._closed)
+        fail_gpu.set()
+        closer.join(timeout=3.0)
+        elapsed = time.monotonic() - started
+        assert not closer.is_alive()
+        assert elapsed < 1.2
+        assert not cpu_opened.is_set()
+        assert encoder.cpu_encodes == 0
+        assert index.status().failures == ()
+    finally:
+        fail_gpu.set()
+        unblock_cpu.set()
+        index.shutdown()
+
+
+def test_playback_while_waiting_on_failing_gpu_saves_prior_scenes_skips_cpu_and_resumes_from_failed_scene(tmp_path):
+    in_gpu, fail_gpu, playing = Event(), Event(), Event()
+    kinds = [1, 2, 3, 4, 5, 6]
+
+    class BlockingGpuFailEncoder(FakeEncoder):
+        def __init__(self):
+            super().__init__()
+            self.device = 'cpu'
+            self.gpu_calls = 0
+            self.cpu_encodes = 0
+
+        def prepare_images(self, acceleration):
+            super().prepare_images(acceleration)
+            self.device = 'gpu' if acceleration == 'auto' else 'cpu'
+            return self.device
+
+        def encode_images(self, pixels):
+            if self.device == 'gpu':
+                self.gpu_calls += 1
+                if self.gpu_calls == 3:
+                    in_gpu.set()
+                    assert fail_gpu.wait(10)
+                    raise SceneGpuError('GPU device removed')
+            else:
+                self.cpu_encodes += 1
+            return super().encode_images(pixels)
+
+    encoder = BlockingGpuFailEncoder()
+    media = FakeMedia({'a.mp4': kinds})
+    index = make_index(tmp_path, media, encoder=encoder, playing=playing.is_set, sources={1: ('a.mp4', 12.0)})
+    try:
+        index.request([1])
+        assert in_gpu.wait(10)
+        playing.set()
+        fail_gpu.set()
+        assert wait_until(lambda: index.status().phase == 'waiting')
+        assert encoder.accelerations == ['auto']
+        assert encoder.cpu_encodes == 0
+        assert index.status().failures == ()
+        assert index.store().progress('v1:1:a.mp4') == (4.0, False)
+        assert index.store().vectors('v1:1:a.mp4')[0].tolist() == [0.0, 2.0]
+
+        media.seen.clear()
+        playing.clear()
+        assert finished(index)
+        assert index.status().failures == ()
+        assert encoder.accelerations == ['auto', 'cpu']
+        assert media.seen[0] == ('a.mp4', 4.0)
+        times, vectors = index.store().vectors('v1:1:a.mp4')
+        assert times.tolist() == [0.0, 2.0, 4.0, 6.0, 8.0, 10.0]
+        assert np.argmax(vectors, axis=1).tolist() == kinds
+        assert index.store().progress('v1:1:a.mp4') == (12.0, True)
+    finally:
+        fail_gpu.set()
+        playing.clear()
+        index.shutdown()
+
+
+@pytest.mark.parametrize('interrupt', ['stop', 'shutdown', 'playback'])
+def test_interruption_while_opening_cpu_fallback_model_skips_cpu_inference(tmp_path, interrupt):
+    from threading import Thread
+
+    opening_cpu, release_cpu, playing = Event(), Event(), Event()
+    kinds = [1, 2, 3, 4]
+
+    class BlockingCpuOpenEncoder(FakeEncoder):
+        def __init__(self):
+            super().__init__()
+            self.device = 'cpu'
+            self.gpu_calls = 0
+            self.cpu_encodes = 0
+            self.cpu_opens = 0
+
+        def prepare_images(self, acceleration):
+            super().prepare_images(acceleration)
+            self.device = 'gpu' if acceleration == 'auto' else 'cpu'
+            if self.device == 'cpu':
+                self.cpu_opens += 1
+                if self.cpu_opens == 1:
+                    opening_cpu.set()
+                    assert release_cpu.wait(10)
+            return self.device
+
+        def encode_images(self, pixels):
+            if self.device == 'gpu':
+                self.gpu_calls += 1
+                if self.gpu_calls == 2:
+                    raise SceneGpuError('GPU device removed')
+            else:
+                self.cpu_encodes += 1
+            return super().encode_images(pixels)
+
+    encoder = BlockingCpuOpenEncoder()
+    media = FakeMedia({'a.mp4': kinds})
+    index = make_index(tmp_path, media, encoder=encoder, playing=playing.is_set, sources={1: ('a.mp4', 8.0)})
+    try:
+        index.request([1])
+        assert opening_cpu.wait(10)
+        if interrupt == 'stop':
+            index.stop()
+            release_cpu.set()
+            assert finished(index)
+            assert encoder.cpu_encodes == 0
+            assert index.status().failures == ()
+            assert index.store().progress('v1:1:a.mp4') == (0.0, False)
+            index.request([1])
+            assert finished(index)
+            assert index.status().failures == ()
+            assert encoder.accelerations == ['auto', 'cpu', 'cpu']
+            times, vectors = index.store().vectors('v1:1:a.mp4')
+            assert times.tolist() == [0.0, 2.0, 4.0, 6.0]
+            assert np.argmax(vectors, axis=1).tolist() == kinds
+        elif interrupt == 'shutdown':
+            closer = Thread(target=lambda: index.shutdown(timeout=1.5))
+            closer.start()
+            assert wait_until(lambda: index._closed)
+            release_cpu.set()
+            closer.join(timeout=3.0)
+            assert not closer.is_alive()
+            assert encoder.cpu_encodes == 0
+            assert index.status().failures == ()
+        else:
+            playing.set()
+            release_cpu.set()
+            assert wait_until(lambda: index.status().phase == 'waiting')
+            assert encoder.cpu_encodes == 0
+            assert index.status().failures == ()
+            assert index.store().progress('v1:1:a.mp4') == (2.0, False)
+            assert index.store().vectors('v1:1:a.mp4')[0].tolist() == [0.0]
+            media.seen.clear()
+            playing.clear()
+            assert finished(index)
+            assert index.status().failures == ()
+            assert media.seen[0] == ('a.mp4', 2.0)
+            times, vectors = index.store().vectors('v1:1:a.mp4')
+            assert times.tolist() == [0.0, 2.0, 4.0, 6.0]
+            assert np.argmax(vectors, axis=1).tolist() == kinds
+    finally:
+        release_cpu.set()
+        playing.clear()
+        index.shutdown()
+
+
 def test_damaged_image_model_is_still_reported_as_a_load_error_with_a_gpu(tmp_path, runtime):
     directory = model_directory(tmp_path)
     (directory / 'visual.onnx').write_bytes(b'damaged')
