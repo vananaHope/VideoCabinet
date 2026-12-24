@@ -292,7 +292,7 @@ def compare_gpu(model_directory, media, paths, *, encoder=None):
                 for name in ('cpu', 'gpu')
             }
             try:
-                video_pairs, names = [], {}
+                video_pairs, names, aborted = [], {}, False
                 for video_id, path in enumerate(paths, 1):
                     samples = list(media.scene_frames(path, start=0.0, interval=SCENE_SAMPLE_SECONDS,
                                                       size=SCENE_FRAME_SIZE, cancellation=Event()))
@@ -303,18 +303,18 @@ def compare_gpu(model_directory, media, paths, *, encoder=None):
                     frames = [image for _, image in samples]
                     pixels = np.frombuffer(b''.join(frames), dtype=np.uint8).reshape(
                         -1, SCENE_FRAME_SIZE, SCENE_FRAME_SIZE, 3)
-                    seconds_spent, vectors, failed = {}, {}, False
+                    seconds_spent, vectors = {}, {}
                     for name, device in (('gpu', gpu), ('cpu', cpu)):
                         started = time.perf_counter()
                         try:
                             vectors[name] = device.encode_images(pixels)
                         except SceneModelError as error:
                             problems.append(f'{path.name}: {name.upper()} 비교 추론 실패: {error}')
-                            failed = True
+                            aborted = True
                             break
                         seconds_spent[name] = round(time.perf_counter() - started, 2)
-                    if failed:
-                        continue
+                    if aborted:
+                        break
                     cosine = float(np.sum(vectors['gpu'] * vectors['cpu'], axis=1).min())
                     result['videos'].append({'name': path.name, 'scenes': len(frames), 'min_cosine': round(cosine, 6),
                                              'encode_seconds': seconds_spent})
@@ -330,7 +330,7 @@ def compare_gpu(model_directory, media, paths, *, encoder=None):
                     video_pairs.append((video_id, fingerprint))
                     names[video_id] = path.name
 
-                if video_pairs:
+                if video_pairs and not aborted:
                     for query in QUERIES:
                         vector = texts[query.text]
                         cpu_matches = indices['cpu'].find(query.text, video_pairs)
