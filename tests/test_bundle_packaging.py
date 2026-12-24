@@ -158,7 +158,7 @@ def bundle(packaging, tmp_path, monkeypatch):
     files = [
         'my-video-manager.exe', 'my_video_manager/web/index.html', 'my_video_manager/web_tokens.json',
         'my_video_manager/app.ico', 'my_video_manager/tray.ico', 'my_video_manager/build-version.txt', 'mpv/libmpv-2.dll',
-        'onnxruntime/capi/onnxruntime.dll', 'onnxruntime/capi/DirectML.dll',
+        'onnxruntime/capi/onnxruntime.dll',
         'PySide6/QtWebEngineProcess.exe', 'PySide6/plugins/platforms/qwindows.dll', 'PySide6/opengl32sw.dll',
         *checker.QT_BINARIES,
         *('PySide6/resources/' + name for name in ['icudtl.dat', 'qtwebengine_resources.pak',
@@ -174,8 +174,6 @@ def bundle(packaging, tmp_path, monkeypatch):
         path.write_bytes(b'asset')
     (tmp_path / checker.APP_ICON).write_bytes(checker.SOURCE_APP_ICON.read_bytes())
     (tmp_path / checker.TRAY_ICON).write_bytes(checker.SOURCE_TRAY_ICON.read_bytes())
-    for relative in checker.DIRECTML_LICENSES:
-        (tmp_path / relative).write_bytes((checker.SOURCE_LICENSES_DIR / Path(relative).name).read_bytes())
     for kind, name, file in [('python', 'onnxruntime-directml', 'onnxruntime-directml/onnxruntime/LICENSE'),
                              ('web', 'react', 'node_modules/react/LICENSE')]:
         (tmp_path / 'licenses' / kind / 'manifest.json').write_text(json.dumps([
@@ -242,7 +240,6 @@ for icon in (playback_icons.icon('play'), playback_icons.menu_icon('power')):
     'licenses/GPL-3.0.txt', 'licenses/python/ctranslate2/LICENSE',
     'licenses/python/faster-whisper/metadata/LICENSE', 'licenses/python/tokenizers/LICENSE',
     'licenses/python/av/metadata/licenses/LICENSE.txt', 'licenses/python/onnxruntime-directml/onnxruntime/LICENSE',
-    'licenses/DirectML-LICENSE.txt', 'licenses/DirectML-ThirdPartyNotices.txt', 'onnxruntime/capi/DirectML.dll',
     'licenses/web/THIRD-PARTY-WEB.txt', 'licenses/web/node_modules/react/LICENSE', 'PySide6/QtWebEngineProcess.exe', 'PySide6/resources/v8_context_snapshot.bin',
     'my_video_manager/web/assets/Pretendard-Medium.subset-AbCd1234.woff2', 'my_video_manager/web/assets/Pretendard-SemiBold-AbCd1234.woff2',
     'licenses/web/node_modules/pretendard/dist/LICENSE.txt',
@@ -271,17 +268,99 @@ def test_bundle_rejects_excluded_assets(bundle, name):
 
 
 @pytest.mark.parametrize('relative', [
-    'licenses/DirectML-LICENSE.txt',
-    'licenses/DirectML-ThirdPartyNotices.txt',
+    'DirectML.dll',
+    'directml.dll',
+    'onnxruntime/capi/DirectML.dll',
+    'onnxruntime/capi/directml.dll',
+    'nested/DIRECTML.DLL',
 ])
-def test_bundle_rejects_tampered_directml_license(bundle, relative):
+def test_bundle_rejects_bundled_directml_dll(bundle, relative):
     checker, directory = bundle
     target = directory / relative
-    original = bytearray(target.read_bytes())
-    original[-1] ^= 0x01
-    target.write_bytes(bytes(original))
-    with pytest.raises(RuntimeError, match='DirectML 라이선스'):
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_bytes(b'dll')
+    with pytest.raises(RuntimeError) as exc_info:
         checker.check_bundle(directory)
+    message = str(exc_info.value)
+    assert 'ADR-0011' in message
+    assert relative in message
+
+
+@pytest.mark.parametrize('relative', [
+    'licenses/DirectML-LICENSE.txt',
+    'licenses/DirectML-ThirdPartyNotices.txt',
+    'directml-license.txt',
+    'sub/DirectML-ThirdPartyNotices.txt',
+])
+def test_bundle_rejects_legacy_directml_license_files(bundle, relative):
+    checker, directory = bundle
+    target = directory / relative
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_bytes(b'notice')
+    with pytest.raises(RuntimeError) as exc_info:
+        checker.check_bundle(directory)
+    message = str(exc_info.value)
+    assert 'ADR-0011' in message
+    assert relative in message
+
+
+def test_spec_and_check_bundle_share_excluded_directml_dll(packaging):
+    root = Path(__file__).resolve().parents[1]
+    bundle_directml = importlib.import_module('bundle_directml')
+    checker = packaging[1]
+    assert bundle_directml.EXCLUDED_DIRECTML_DLL == 'directml.dll'
+    assert checker.EXCLUDED_DIRECTML_DLL is bundle_directml.EXCLUDED_DIRECTML_DLL
+
+    for relative in ('installer/my-video-manager.spec', 'scripts/check_bundle.py'):
+        tree = ast.parse((root / relative).read_bytes())
+        imported = [
+            alias.name for node in ast.walk(tree)
+            if isinstance(node, ast.ImportFrom) and node.module == 'bundle_directml'
+            for alias in node.names
+        ]
+        assert 'EXCLUDED_DIRECTML_DLL' in imported, relative
+
+    spec_tree = ast.parse((root / 'installer/my-video-manager.spec').read_bytes())
+    binaries_assign, = [
+        node for node in spec_tree.body
+        if isinstance(node, ast.Assign)
+        and any(isinstance(t, ast.Attribute) and isinstance(t.value, ast.Name)
+                and t.value.id == 'a' and t.attr == 'binaries' for t in node.targets)
+    ]
+    binaries_names = {n.id for n in ast.walk(binaries_assign.value) if isinstance(n, ast.Name)}
+    assert 'EXCLUDED_DIRECTML_DLL' in binaries_names
+
+    keep_data_def, = [
+        node for node in spec_tree.body
+        if isinstance(node, ast.FunctionDef) and node.name == 'keep_data'
+    ]
+    keep_data_names = {n.id for n in ast.walk(keep_data_def) if isinstance(n, ast.Name)}
+    assert 'EXCLUDED_DIRECTML_DLL' in keep_data_names
+
+    datas_assign, = [
+        node for node in spec_tree.body
+        if isinstance(node, ast.Assign)
+        and any(isinstance(t, ast.Attribute) and isinstance(t.value, ast.Name)
+                and t.value.id == 'a' and t.attr == 'datas' for t in node.targets)
+    ]
+    datas_names = {n.id for n in ast.walk(datas_assign.value) if isinstance(n, ast.Name)}
+    assert 'keep_data' in datas_names
+
+    ns = {'Path': Path, 'EXCLUDED_DIRECTML_DLL': bundle_directml.EXCLUDED_DIRECTML_DLL}
+    exec(compile(ast.Module(body=[keep_data_def], type_ignores=[]), '<spec>', 'exec'), ns)
+    keep_data = ns['keep_data']
+    assert not keep_data(('DirectML.dll', 'src', 'DATA'))
+    assert not keep_data(('onnxruntime/capi/DirectML.dll', 'src', 'DATA'))
+    assert not keep_data(('nested/DIRECTML.DLL', 'src', 'DATA'))
+    assert keep_data(('onnxruntime/capi/onnxruntime.dll', 'src', 'DATA'))
+    assert keep_data(('onnxruntime/capi/onnxruntime_providers_shared.dll', 'src', 'DATA'))
+
+
+def test_installer_licenses_has_no_legacy_directml_notices():
+    licenses_dir = Path(__file__).resolve().parents[1] / 'installer' / 'licenses'
+    existing = {path.name.lower() for path in licenses_dir.iterdir() if path.is_file()}
+    assert 'directml-license.txt' not in existing
+    assert 'directml-thirdpartynotices.txt' not in existing
 
 
 @pytest.mark.parametrize('name', [

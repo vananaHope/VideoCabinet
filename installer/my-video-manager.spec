@@ -6,6 +6,7 @@ from PyInstaller.utils.hooks import collect_data_files, copy_metadata
 root = Path(SPECPATH).parent
 sys.path.insert(0, str(root / 'scripts'))
 from bundle_cuda import EXCLUDED_CUDA_DLL_PREFIXES
+from bundle_directml import EXCLUDED_DIRECTML_DLL
 from bundle_qt import QT_MODULES
 
 stage = root / 'build' / 'bundle-assets'
@@ -35,12 +36,15 @@ unused_qt = {'Qt6Quick3DUtils.dll', 'Qt6VirtualKeyboard.dll', 'Qt6Pdf.dll',
 path_openssl = {'libssl-3-x64.dll', 'libcrypto-3-x64.dll'}
 a.binaries = [entry for entry in a.binaries
               if not Path(entry[0]).name.lower().startswith(EXCLUDED_CUDA_DLL_PREFIXES)
+              and Path(entry[0]).name.lower() != EXCLUDED_DIRECTML_DLL
               and Path(entry[0]).name not in unused_qt
               and Path(entry[0]).name.lower() not in path_openssl
               and '/qmltooling/' not in Path(entry[0]).as_posix()]
 # QML은 위 훅에서 수집하지 않는다. Qt의 release 리소스와 ko/en-US만 남긴다.
 def keep_data(entry):
     path = Path(entry[0])
+    if path.name.lower() == EXCLUDED_DIRECTML_DLL:
+        return False
     normalized = path.as_posix().lower()
     if not normalized.startswith('pyside6/'):
         return True
