@@ -111,7 +111,7 @@ CPU로 엽니다. 검색어 모델(`textual.onnx`)은 늘 CPU에서 엽니다. `
 `SceneEncoder.prepare_images(acceleration)`에 넘기므로, 읽는 중에 바꾼 값은 다음 영상이나 다음에 이어 읽을 때부터 쓰입니다.
 `prepare_images`는 연 세션의 실행기 목록으로 실제 장치(`gpu`·`cpu`)를 돌려주고, 이 값이 `SceneIndexStatus.device`를 거쳐 검색 화면의 진행 줄에 나옵니다.
 모델 키에는 장치가 들어가지 않으므로 설정을 바꿔도 저장한 벡터를 지우지 않습니다.
-`auto`에서 GPU를 열지 못했거나, 연 뒤에 추론이 실패하거나 벡터에 숫자가 아닌 값(NaN·무한대)이 나오면(`SceneGpuError`) `SceneIndex`가
+`auto`에서 GPU를 열지 못했거나, 연 뒤에 추론이 실패하거나 출력 모양·빈 벡터·차원 불일치나 숫자가 아닌 값(NaN·무한대)이 나오면(`SceneGpuError`) `SceneIndex`가
 CPU로 바꿔 실패한 장면부터 같은 영상을 잇습니다. 앱을 끌 때까지는 설정이 `auto`여도 CPU로 엽니다(`_gpu_failed`, 저장하지 않음).
 그동안 `SceneIndexStatus.gpu_failed`가 참이고 진행 줄에 "GPU를 쓸 수 없어 CPU로 진행 중"이 나옵니다. 설정이 `cpu`면 나오지 않습니다.
 CPU에서도 추론이 실패하면 저장하지 않고 그 영상을 실패로 둡니다. 모델 파일이 손상되어 GPU와 CPU 모두 열지 못한 것은 GPU 실패로 치지 않습니다.

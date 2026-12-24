@@ -350,7 +350,7 @@ class OnnxSceneEncoder:
                 raise self._image_failure(session, str(error)) from error
             if (output.ndim != 2 or output.shape[0] != 1 or output.shape[1] == 0
                     or (isinstance(declared, int) and output.shape[1] != declared)):
-                raise SceneModelError(f'장면 검색 모델의 출력이 한 장에 벡터 하나가 아닙니다: {output.shape}')
+                raise self._image_failure(session, f'장면 검색 모델의 출력이 한 장에 벡터 하나가 아닙니다: {output.shape}')
             if not np.isfinite(output).all():
                 # 저장하면 그 영상은 끝난 것으로 남아 다시 색인하지 못하고, 모든 검색어의 결과에 끼어든다.
                 raise self._image_failure(session, '장면 벡터에 숫자가 아닌 값이 있습니다.')
@@ -1001,7 +1001,7 @@ class SceneIndex:
             expected = max(1, int(source.duration // SCENE_SAMPLE_SECONDS) + 1) if source.duration > 0 else 0
             self._set(phase='indexing', title=source.title, message='', device=device, gpu_failed=gpu_failed,
                       fraction=min(1.0, start / SCENE_SAMPLE_SECONDS / expected) if expected else 0.0)
-            interrupted = self._read(run, source, start, store, expected)
+            interrupted = self._read(run, source, start, store, expected, device=device)
             if interrupted is None:
                 return  # 멈춤
             if interrupted is False:
@@ -1021,19 +1021,31 @@ class SceneIndex:
         self._gpu_failed = self._gpu_failed or gpu_failed
         return device, gpu_failed
 
-    def _encode_images(self, pixels):
+    @staticmethod
+    def _validate_image_vector(vector, expected_dim: int | None, *, on_gpu: bool = False):
+        import numpy as np
+        array = np.asarray(vector)
+        if (array.ndim != 2 or len(array) != 1 or array.shape[1] == 0
+                or not np.isfinite(array).all()
+                or (expected_dim is not None and array.shape[1] != expected_dim)):
+            error_type = SceneGpuError if on_gpu else SceneModelError
+            raise error_type(f'장면 한 장의 벡터가 하나가 아니거나 크기가 다릅니다: {array.shape}')
+        return array[0]
+
+    def _encode_images(self, pixels, *, on_gpu: bool = False, expected_dim: int | None = None):
         try:
-            return self.encoder().encode_images(pixels)
+            raw = self.encoder().encode_images(pixels)
+            return self._validate_image_vector(raw, expected_dim, on_gpu=on_gpu)
         except SceneGpuError as error:
             logger.warning('앱을 끌 때까지 장면을 CPU로 색인합니다: %s', error)
         # except를 벗어난 뒤에 연다. 안에서 열면 예외가 붙잡은 GPU 세션이 CPU 모델과 함께 메모리에 남는다.
         self._gpu_failed = True
         self._set(device='cpu', gpu_failed=True)
         self.encoder().prepare_images('cpu')
-        return self.encoder().encode_images(pixels)
+        return self._validate_image_vector(self.encoder().encode_images(pixels), expected_dim, on_gpu=False)
 
     def _read(self, run: _Run, source: SceneSource, start: float, store: SceneStore,
-              expected: int) -> float | bool | None:
+              expected: int, *, device: str = 'cpu') -> float | bool | None:
         """끝까지 읽으면 False, 재생이 시작되어 끊으면 이어 읽을 시각, 멈추면 None."""
         import numpy as np
 
@@ -1061,10 +1073,9 @@ class SceneIndex:
 
         def encode(image: bytes):
             pixels = np.frombuffer(image, dtype=np.uint8).reshape(1, SCENE_FRAME_SIZE, SCENE_FRAME_SIZE, 3)
-            vector = np.asarray(self._encode_images(pixels))
-            if vector.ndim != 2 or len(vector) != 1 or (vectors and vector.shape[1] != len(vectors[0])):
-                raise SceneModelError(f'장면 한 장의 벡터가 하나가 아니거나 크기가 다릅니다: {vector.shape}')
-            return vector[0]
+            expected_dim = len(vectors[0]) if vectors else None
+            return self._encode_images(pixels, on_gpu=device == 'gpu' and not self._gpu_failed,
+                                       expected_dim=expected_dim)
 
         def flush():
             nonlocal sampled
