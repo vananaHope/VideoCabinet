@@ -461,6 +461,112 @@ def test_real_encoder_finishes_every_video_on_the_cpu_after_one_gpu_failure(tmp_
     index.shutdown()
 
 
+@pytest.mark.parametrize('broken', [
+    np.empty((1, 0), dtype=np.float32),
+    np.empty((0, 3), dtype=np.float32),
+    np.ones((2, 3), dtype=np.float32),
+    np.ones((1, 5), dtype=np.float32),
+    np.ones((3,), dtype=np.float32),
+    np.full((1, 3), np.inf, dtype=np.float32),
+])
+def test_bad_gpu_output_shape_or_empty_vector_falls_back_to_cpu_and_fails_when_cpu_also_breaks(
+        tmp_path, runtime, monkeypatch, broken):
+    directory = model_directory(tmp_path)
+    encoder = OnnxSceneEncoder(directory)
+    for acceleration, on_gpu in (('auto', True), ('cpu', False)):
+        encoder.prepare_images(acceleration)
+        monkeypatch.setattr(encoder._visual, 'run', lambda *args: [broken], raising=False)
+        with pytest.raises(SceneModelError) as failure:
+            encoder.encode_images(colored(1))
+        assert isinstance(failure.value, SceneGpuError) is on_gpu
+        assert not failure.value.load
+        assert encoder.encode_images(colored(1)).shape == (1, 3)
+
+    real = OnnxSceneEncoder._visual_session
+    runtime.opened = []
+
+    def broken_on_gpu(enc):
+        session = real(enc)
+        if SCENE_GPU_PROVIDER in session.get_providers():
+            monkeypatch.setattr(session, 'run', lambda *args: [broken], raising=False)
+        return session
+
+    monkeypatch.setattr(OnnxSceneEncoder, '_visual_session', broken_on_gpu)
+    media = FakeMedia({'a.mp4': [1, 2, 3], 'b.mp4': [4, 5]})
+    index = make_index(tmp_path / 'gpu_only', media, encoder=OnnxSceneEncoder(directory),
+                       sources={1: ('a.mp4', 6.0), 2: ('b.mp4', 4.0)})
+    index.request([1, 2])
+    assert finished(index) and index.status().failures == ()
+    assert [len(index.store().vectors(f'v1:{name}')[0]) for name in ('1:a.mp4', '2:b.mp4')] == [3, 2]
+    assert runtime.opened == [('visual.onnx', GPU), ('visual.onnx', CPU)]
+    index.shutdown()
+
+    calls = []
+
+    def broken_on_both(enc):
+        session = real(enc)
+        device = 'gpu' if SCENE_GPU_PROVIDER in session.get_providers() else 'cpu'
+
+        def run(*args):
+            calls.append(device)
+            return [broken]
+
+        monkeypatch.setattr(session, 'run', run, raising=False)
+        return session
+
+    monkeypatch.setattr(OnnxSceneEncoder, '_visual_session', broken_on_both)
+    index = make_index(tmp_path / 'both', FakeMedia({'a.mp4': [1, 2]}),
+                       encoder=OnnxSceneEncoder(directory),
+                       sources={1: ('a.mp4', 4.0)})
+    index.request([1])
+    assert finished(index)
+    assert len(index.status().failures) == 1
+    assert index.store().progress('v1:1:a.mp4') == (0.0, False)
+    assert calls == ['gpu', 'cpu']
+    index.shutdown()
+
+
+@pytest.mark.parametrize('cpu_also_wrong', [False, True])
+def test_gpu_vector_dimension_change_mid_video_falls_back_to_cpu_once(tmp_path, cpu_also_wrong):
+    class DimensionMismatchOnGpu(FakeEncoder):
+        def __init__(self):
+            super().__init__()
+            self.device = 'cpu'
+            self.gpu_calls = 0
+            self.cpu_calls = 0
+
+        def prepare_images(self, acceleration):
+            super().prepare_images(acceleration)
+            self.device = 'gpu' if acceleration == 'auto' else 'cpu'
+            return self.device
+
+        def encode_images(self, pixels):
+            if self.device == 'gpu':
+                self.gpu_calls += 1
+                if self.gpu_calls == 2:
+                    return np.ones((len(pixels), 5), dtype=np.float32)
+            else:
+                self.cpu_calls += 1
+                if cpu_also_wrong:
+                    return np.ones((len(pixels), 5), dtype=np.float32)
+            return super().encode_images(pixels)
+
+    encoder = DimensionMismatchOnGpu()
+    media = FakeMedia({'a.mp4': [1, 2, 3], 'b.mp4': [4, 5]})
+    index = make_index(tmp_path, media, encoder=encoder, sources={1: ('a.mp4', 6.0), 2: ('b.mp4', 4.0)})
+    index.request([1, 2])
+    assert finished(index)
+    if cpu_also_wrong:
+        assert [failure.video_id for failure in index.status().failures] == [1]
+        assert index.store().progress('v1:1:a.mp4') == (0.0, False)
+        assert encoder.cpu_calls == 3
+    else:
+        assert index.status().failures == ()
+        assert [len(index.store().vectors(f'v1:{name}')[0]) for name in ('1:a.mp4', '2:b.mp4')] == [3, 2]
+        assert encoder.accelerations == ['auto', 'cpu', 'cpu']
+    index.shutdown()
+
+
 def test_damaged_image_model_is_still_reported_as_a_load_error_with_a_gpu(tmp_path, runtime):
     directory = model_directory(tmp_path)
     (directory / 'visual.onnx').write_bytes(b'damaged')
