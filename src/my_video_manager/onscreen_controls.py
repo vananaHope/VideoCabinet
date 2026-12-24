@@ -59,7 +59,7 @@ class OnScreenSubtitleControls(QObject):
         self.worker = None
 
     def shutdown(self):
-        """멈춘 작업은 대기로 돌아가 다음 실행에서 처음부터 다시 읽는다."""
+        """멈춘 작업은 대기로 돌아가 다음 실행에서 체크포인트부터 이어 읽는다."""
         self.timer.stop()
         self.stopping = True
         self.core.stop_onscreen_subtitle_processing()

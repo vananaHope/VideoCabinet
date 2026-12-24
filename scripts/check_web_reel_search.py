@@ -77,8 +77,8 @@ class OnScreenMedia(Media):
     def read(self, path):
         return MediaInfo(120, 'mp4')
 
-    def region_frames(self, path, region, *, fps, cancellation, start=None, end=None):
-        for index in range(round((start or 0) * fps), round((120 if end is None else end) * fps)):
+    def region_frames(self, path, region, *, fps, cancellation, start=None, end=None, skip=0):
+        for index in range(round((start or 0) * fps) + skip, round((120 if end is None else end) * fps)):
             seconds = index / fps
             text = next((t for start, end, t in self.captions if start <= seconds < end), '')
             pixels = hashlib.shake_256(text.encode()).digest(64) if text else bytes(64)
@@ -92,6 +92,9 @@ class Ocr:
 
     def missing_language_guidance(self, language):
         return ''
+
+    def engine_version(self):
+        return 'check 1'
 
     def read_text(self, image, language):
         return SHOWN[image.pixels]

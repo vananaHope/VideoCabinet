@@ -225,3 +225,62 @@ def test_range_reads_only_that_interval_with_video_times(reader, tmp_path):
     bright = {time: sum(image.pixels) / len(image.pixels) > 200 for time, image in images}
     assert bright[1.5] and bright[1.75]
     assert not any(value for time, value in bright.items() if time > 2.1)
+
+
+def encode_moving(reader, path, *output, rate="24000/1001", duration=40):
+    """장마다 그림이 다른 영상."""
+    subprocess.run([reader.ffmpeg, "-v", "error", "-nostdin", "-y", "-f", "lavfi",
+                    "-i", f"testsrc2=s=160x120:r={rate}:d={duration}", *output, str(path)], check=True, capture_output=True)
+    return path
+
+
+H264 = ("-c:v", "libx264", "-preset", "veryfast", "-threads", "1")
+
+
+def slides_mp4(reader, folder):
+    """슬라이드: 16초 넘게 새 장이 없다가 키프레임으로 이어진다. B 프레임이 있어 탐색하면 뒤 슬라이드에서 시작한다."""
+    return encode_moving(reader, folder / "slides.mp4", "-vf", "select='lt(mod(t,18),1)'", *H264, rate=24)
+
+
+def resized_ts(reader, folder):
+    """이어 붙인 녹화: 중간에 화면 크기가 바뀐다."""
+    first = encode_moving(reader, folder / "first.ts", *H264, duration=20).read_bytes()
+    second = encode_moving(reader, folder / "second.ts", "-vf", "scale=320:240", *H264, duration=20).read_bytes()
+    path = folder / "resized.ts"
+    path.write_bytes(first + second)
+    return path
+
+
+def long_gop_ts(reader, folder):
+    """탐색표가 없고 키프레임 간격이 20초다."""
+    return encode_moving(reader, folder / "gop.ts", *H264, "-g", "480", "-sc_threshold", "0")
+
+
+def joined_ts(reader, folder):
+    """이어 붙인 녹화: 중간에 시각이 처음으로 돌아간다."""
+    part = encode_moving(reader, folder / "part.ts", *H264, duration=20).read_bytes()
+    path = folder / "joined.ts"
+    path.write_bytes(part + part)
+    return path
+
+
+def b_frame_avi(reader, folder):
+    """시각의 단위가 0.25초로 나누어떨어지지 않고 B 프레임이 있다."""
+    return encode_moving(reader, folder / "old.avi", "-c:v", "mpeg4", "-g", "300", "-bf", "2")
+
+
+@pytest.mark.parametrize("make", [slides_mp4, resized_ts, long_gop_ts, joined_ts, b_frame_avi])
+def test_skipping_frames_already_read_gives_the_rest_of_the_same_reading(reader, tmp_path, make):
+    """멈춘 화면 자막 읽기를 이어도 한 번에 읽은 것과 같은 그림·시각이어야 줄이 같다(#548)."""
+    path, region = make(reader, tmp_path), RegionRect(.2, .2, .4, .4)
+
+    def read(**options):
+        return list(reader.region_frames(path, region, fps=4, cancellation=Event(), **options))
+    for interval in ({}, {"start": 3.1, "end": 36}):
+        whole = read(**interval)
+        assert len(whole) > 60
+        for skip in (1, 61, 77, 100, len(whole) - 1, len(whole)):
+            rest = read(**interval, skip=skip)
+            assert [time for time, _ in rest] == [time for time, _ in whole[skip:]], skip
+            # 화소를 그대로 단언하면 실패 설명이 너무 길다. 다른 장의 번호만 본다.
+            assert [number for number, pair in enumerate(zip(rest, whole[skip:])) if pair[0] != pair[1]] == [], skip

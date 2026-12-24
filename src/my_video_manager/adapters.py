@@ -175,9 +175,11 @@ class FFmpegMediaReader:
 
     def region_frames(
         self, path: Path, region: RegionRect, *, fps: float, cancellation: Event,
-        start: float | None = None, end: float | None = None,
+        start: float | None = None, end: float | None = None, skip: int = 0,
     ) -> Iterator[tuple[float, RegionImage]]:
-        """표시 방향의 영역을 디스크에 쓰지 않고 회색조 프레임으로 읽는다. start·end를 주면 그 구간만 읽는다."""
+        """표시 방향의 영역을 디스크에 쓰지 않고 회색조 프레임으로 읽는다. start·end를 주면 그 구간만 읽는다.
+        skip을 주면 그 읽기의 앞 skip장을 뺀 나머지를 낸다. 앞부분으로 탐색해 건너뛰지 않고 같은 명령으로 풀면서 버린다.
+        탐색하면 장 사이가 비거나 시각·크기가 도중에 바뀌는 영상에서 한 번에 읽을 때와 다른 장이 나온다."""
         # 크기 조사도 취소를 받는다. 취소되면 아무 장도 내보내지 않고 끝나 실패가 아닌 대기로 돌아간다.
         try:
             info = self.read_resolution(path, cancellation=cancellation, timeout=REGION_PROBE_TIMEOUT_SECONDS)
@@ -241,7 +243,8 @@ class FFmpegMediaReader:
                     return
                 if len(pixels) != frame_size:
                     break
-                yield (start or 0) + index / fps, RegionImage(width, height, pixels)
+                if index >= skip:
+                    yield (start or 0) + index / fps, RegionImage(width, height, pixels)
                 index += 1
             code = process.wait()
             error_reader.join()
