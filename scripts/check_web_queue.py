@@ -295,7 +295,43 @@ try:
             # 같은 영상의 받아쓰기·화면 자막 작업이 따로 줄을 선다.
             items.insert(1, replace(items[0], state='queued', progress=0, error=None,
                                     task_label=QUEUE_KIND_LABELS[ONSCREEN_SUBTITLE], queue_kind=ONSCREEN_SUBTITLE))
+            items.insert(4, replace(items[2], state='reading', progress=0.985, error=None,
+                                    task_label=QUEUE_KIND_LABELS[ONSCREEN_SUBTITLE], queue_kind=ONSCREEN_SUBTITLE,
+                                    resumed=True))
         return tuple(items)
+
+    def assert_resumed_row_layout(expected_selected):
+        info = js_json(r"""(() => {
+            const row = [...document.querySelectorAll('#queue-list [data-queue-row]')].find(
+                r => r.querySelector('[data-slot=status-badge]')?.textContent?.includes('화면 자막 · 이어서 읽는 중 ('));
+            if (!row) return {found: false};
+            const cells = row.querySelectorAll(':scope > [role=gridcell]');
+            const stateCell = cells[1], progressCell = cells[2];
+            const badge = stateCell.querySelector('[data-slot=status-badge]');
+            const badgeRect = badge.getBoundingClientRect();
+            const stateCellRect = stateCell.getBoundingClientRect();
+            const progressCellRect = progressCell.getBoundingClientRect();
+            const label = badge.textContent ?? '';
+            const match = label.match(/\((\d+)%\)$/);
+            return {
+                found: true,
+                selected: row.getAttribute('aria-selected'),
+                label,
+                progressText: progressCell.querySelector('span')?.textContent?.trim() ?? '',
+                labelPercent: match ? `${match[1]}%` : null,
+                scrollWidth: badge.scrollWidth,
+                clientWidth: badge.clientWidth,
+                badgeRight: badgeRect.right,
+                stateCellRight: stateCellRect.right,
+                progressCellLeft: progressCellRect.left,
+            };
+        })()""")
+        assert info['found'], info
+        assert info['selected'] == expected_selected, info
+        assert info['labelPercent'] is not None and info['labelPercent'] == info['progressText'], info
+        assert info['scrollWidth'] <= info['clientWidth'] + 1, info
+        assert info['badgeRight'] <= info['stateCellRight'] + 1, info
+        assert info['badgeRight'] <= info['progressCellLeft'] + 1, info
 
     core.subtitle_queue_items = display_items
     page.refresh()
@@ -308,7 +344,19 @@ try:
         return getComputedStyle(row).backgroundColor !== getComputedStyle(badge).backgroundColor
             && getComputedStyle(row).backgroundColor !== getComputedStyle(track).backgroundColor;
     })()""")
+    assert_resumed_row_layout('false')
     capture('few-all-states-long')
+    assert js("""(() => {
+        const row = [...document.querySelectorAll('#queue-list [data-queue-row]')].find(
+            r => r.querySelector('[data-slot=status-badge]')?.textContent?.includes('화면 자막 · 이어서 읽는 중 ('));
+        if (!row) return false;
+        row.click();
+        return true;
+    })()""")
+    settle()
+    assert_resumed_row_layout('true')
+    capture('resumed-selected')
+    metrics['checks'].append('이어 읽는 상태 배지(보통/선택 행) 잘림·겹침 없음 및 진행률 퍼센트 일치')
     if args.quick:
         print('quick: empty disabled, failed enabled, selected badge/track visible; 2 captures', flush=True)
         raise SystemExit(0)
@@ -489,4 +537,5 @@ finally:
         app.sendPostedEvents(None, QEvent.Type.DeferredDelete)
         app.processEvents()
     finally:
+        core.close()
         temporary_library.cleanup()

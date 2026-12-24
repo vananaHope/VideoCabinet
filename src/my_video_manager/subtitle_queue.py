@@ -31,6 +31,7 @@ class SubtitleQueueItem:
     error: str | None
     task_label: str
     queue_kind: str = TRANSCRIPTION
+    resumed: bool = False
 
 
 NO_SPEECH_NOTICE = "말소리를 찾지 못했습니다."
@@ -230,12 +231,17 @@ class SubtitleQueue:
             with self._lock:
                 self._active -= 1
 
-    def hide(self, video_id, *, kind=TRANSCRIPTION):
+    def forget(self, video_id, *, kind=TRANSCRIPTION):
         key = video_id, kind
         with self._lock:
             self._outcomes.pop(key, None)
             self._completed.discard(key)
             self._notices.pop(key, None)
+
+    def hide(self, video_id, *, kind=TRANSCRIPTION):
+        key = video_id, kind
+        with self._lock:
+            self.forget(video_id, kind=kind)
             with self.order.connect() as db:
                 db.execute("INSERT OR IGNORE INTO subtitle_queue_hidden(video_id, kind) VALUES (?, ?)", key)
 
@@ -272,8 +278,11 @@ class SubtitleQueue:
             title = video["title"]
             s, t = subtitles.get(key), translations.get(key)
             if s:
-                result.append(SubtitleQueueItem(video_id, title, s.state, s.progress,
-                                               s.error_detail or s.error, QUEUE_KIND_LABELS.get(kind, kind), queue_kind=kind))
+                result.append(SubtitleQueueItem(
+                    video_id, title, s.state, s.progress,
+                    s.error_detail or s.error, QUEUE_KIND_LABELS.get(kind, kind),
+                    queue_kind=kind,
+                    resumed=getattr(s, "resumed", False) if kind == ONSCREEN_SUBTITLE else False))
             elif t:
                 detail = _display_error_detail(t.error_detail)
                 summary = t.error

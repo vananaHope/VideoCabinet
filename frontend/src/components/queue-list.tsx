@@ -6,9 +6,11 @@ import { selectableItem } from "@/components/ui/selectable-item"
 import type { KeyGuideRow } from "@/lib/key-guide"
 import { QueueStore } from "./queue-store"
 
-// 열 비율은 영상 2 : 상태 1 : 진행률 1 : 안내 2로 두어 긴 안내가 일찍 잘리지 않게 한다.
-const columns = "grid grid-cols-6 gap-3 px-3"
-const wide = "col-span-2 min-w-0"
+const columns = "grid grid-cols-12 gap-3 px-3"
+const titleCol = "col-span-3 min-w-0"
+const stateCol = "col-span-3 min-w-0"
+const progressCol = "col-span-2 min-w-0"
+const messageCol = "col-span-4 min-w-0"
 const rowClass = cva(`${columns} items-center border-b py-1 text-body`, { variants: { selected: { true: selectableItem({ selected: true }), false: ["bg-card", selectableItem({ selected: false, inner: "muted" })] } } })
 // 안내가 많아도 머리글과 행 세 개 이상이 보이는 높이를 지킨다.
 // 고정 머리글 높이 토큰을 scroll-padding에도 써서, 키보드로 위쪽 행을 골라도 머리글에 가리지 않게 한다.
@@ -27,10 +29,10 @@ const QueueRow = memo(function QueueRow({ store, id, selected, onSelect }: { sto
   const row = useSyncExternalStore(subscribe, () => store.rows.get(id))
   if (!row) return null
   return <div id={`queue-row-${id}`} role="row" aria-selected={selected} data-queue-row={id} data-queue-kind={row.queueKind} className={rowClass({ selected })} onClick={() => onSelect(id)}>
-    <div role="gridcell" title={row.title} className={`${wide} truncate text-body-strong`}>{row.title}</div>
-    <div role="gridcell"><StatusBadge variant={selected && row.state === "queued" ? "selectedMuted" : badges[row.state as keyof typeof badges]}>{row.stateLabel}</StatusBadge></div>
-    <div role="gridcell" className="flex min-w-0 items-center gap-2"><svg viewBox="0 0 100 8" preserveAspectRatio="none" role="progressbar" aria-label={`${row.title} 진행률`} aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(row.progress * 100)} className={trackClass}><rect width={Math.max(0, Math.min(100, row.progress * 100))} height={8} className={fillClass({ state: fills[row.state as keyof typeof fills] ?? "active" })} /></svg><span className="w-9 shrink-0 text-right text-label tabular-nums">{Math.round(row.progress * 100)}%</span></div>
-    <div role="gridcell" className={`${wide} text-muted-foreground`}>{row.message && <InlineNotice tone={tones[row.state as keyof typeof tones] ?? "info"} text={row.message} />}</div>
+    <div role="gridcell" title={row.title} className={`${titleCol} truncate text-body-strong`}>{row.title}</div>
+    <div role="gridcell" className={stateCol}><StatusBadge variant={selected && row.state === "queued" ? "selectedMuted" : badges[row.state as keyof typeof badges]}>{row.stateLabel}</StatusBadge></div>
+    <div role="gridcell" className={`${progressCol} flex items-center gap-2`}><svg viewBox="0 0 100 8" preserveAspectRatio="none" role="progressbar" aria-label={`${row.title} 진행률`} aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(row.progress * 100)} className={trackClass}><rect width={Math.max(0, Math.min(100, row.progress * 100))} height={8} className={fillClass({ state: fills[row.state as keyof typeof fills] ?? "active" })} /></svg><span className="w-9 shrink-0 text-right text-label tabular-nums">{Math.round(row.progress * 100)}%</span></div>
+    <div role="gridcell" className={`${messageCol} text-muted-foreground`}>{row.message && <InlineNotice tone={tones[row.state as keyof typeof tones] ?? "info"} text={row.message} />}</div>
   </div>
 })
 
@@ -59,7 +61,12 @@ export function QueueList({ store, ids, selected, onSelect, emptyState }: { stor
     document.getElementById(`queue-row-${ids[next]}`)?.scrollIntoView({ block: "nearest" })
   }
   return <div id="queue-list" role={ids.length ? "grid" : "region"} aria-label="자막 대기열" aria-activedescendant={selected === null ? undefined : `queue-row-${selected}`} tabIndex={0} onKeyDown={keyDown} className={listClass({ empty: !ids.length })}>
-    {!ids.length ? emptyState : <div role="row" className={`${columns} sticky top-0 z-10 h-queue-header items-center border-b bg-muted text-label text-muted-foreground`}>{["영상", "상태", "진행률", "안내"].map(label => <div key={label} role="columnheader" className={label === "영상" || label === "안내" ? wide : undefined}>{label}</div>)}</div>}
+    {!ids.length ? emptyState : <div role="row" className={`${columns} sticky top-0 z-10 h-queue-header items-center border-b bg-muted text-label text-muted-foreground`}>
+      <div role="columnheader" className={titleCol}>영상</div>
+      <div role="columnheader" className={stateCol}>상태</div>
+      <div role="columnheader" className={progressCol}>진행률</div>
+      <div role="columnheader" className={messageCol}>안내</div>
+    </div>}
     {ids.map(id => <QueueRow key={id} store={store} id={id} selected={id === selected} onSelect={onSelect} />)}
   </div>
 }

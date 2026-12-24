@@ -9,6 +9,7 @@ from dataclasses import astuple, dataclass, field, fields
 from itertools import groupby
 import logging
 import sqlite3
+from typing import Sequence
 import zlib
 
 from .subtitle_queue_kind import ONSCREEN_SUBTITLE
@@ -74,25 +75,70 @@ class OnScreenCheckpoints:
     def __init__(self, connect):
         self._connect = connect
 
-    def resume(self, region_id: int, video_id: int, conditions: ReadingConditions) -> RegionReading:
-        """조건이 모두 같은 체크포인트가 있으면 거기까지 읽은 상태, 없으면 처음 상태.
-        조건이 다른 것은 쓰지 않으며, 새로 읽은 첫 체크포인트(save)가 대신한다."""
-        reading = RegionReading(region_id, video_id, conditions)
+    def resume(self, queue_id: int, video_id: int,
+               targets: Sequence[tuple[int, ReadingConditions]]) -> tuple[RegionReading, ...]:
+        """한 번의 읽기 스냅샷에서 이번 대상 영역 전체의 체크포인트를 대조한다.
+
+        조건이 다르거나 장별 글자 연속성이 어긋난 체크포인트는 빈 상태로 돌려주고 폐기 목록에 모아,
+        폐기할 것이 있을 때만 쓰기 잠금을 열어 지운다.
+        """
+        targets = tuple(targets)
+        if not targets:
+            return ()
+        readings, stale = [], []
         with self._connect() as db:
             db.execute("BEGIN")  # 머리와 장별 글자를 같은 읽기 스냅샷에서 읽는다.
-            row = db.execute("SELECT * FROM onscreen_subtitle_checkpoints WHERE region_id = ?", (region_id,)).fetchone()
-            if row is None or tuple(row[name] for name in _CONDITIONS) != astuple(conditions):
-                return reading
-            for sample in db.execute("SELECT count, text FROM onscreen_subtitle_checkpoint_samples "
-                                     "WHERE region_id = ? ORDER BY first", (region_id,)):
-                reading.texts += [sample["text"]] * sample["count"]
-        if row["image"] is not None:
-            reading.image = row["image_width"], row["image_height"], zlib.decompress(row["image"])
-        reading.completed, reading.saved = bool(row["completed"]), len(reading.texts)
-        return reading
+            for region_id, conditions in targets:
+                reading = RegionReading(region_id, video_id, conditions)
+                row = db.execute("SELECT * FROM onscreen_subtitle_checkpoints WHERE region_id = ?",
+                                 (region_id,)).fetchone()
+                if row is None:
+                    readings.append(reading)
+                    continue
+                if tuple(row[name] for name in _CONDITIONS) != astuple(conditions):
+                    stale.append(region_id)
+                    readings.append(reading)
+                    continue
+                texts, contiguous = [], True
+                for sample in db.execute("SELECT first, count, text FROM onscreen_subtitle_checkpoint_samples "
+                                         "WHERE region_id = ? ORDER BY first", (region_id,)):
+                    if sample["first"] != len(texts) or sample["count"] <= 0:
+                        contiguous = False
+                        break
+                    texts += [sample["text"]] * sample["count"]
+                completed = bool(row["completed"])
+                if not contiguous or (not texts and not completed):
+                    stale.append(region_id)
+                    readings.append(reading)
+                    continue
+                if row["image"] is not None:
+                    try:
+                        reading.image = row["image_width"], row["image_height"], zlib.decompress(row["image"])
+                    except zlib.error:
+                        stale.append(region_id)
+                        readings.append(reading)
+                        continue
+                reading.texts = texts
+                reading.completed, reading.saved = completed, len(texts)
+                readings.append(reading)
+        if stale:
+            self._discard(queue_id, stale)
+        return tuple(readings)
+
+    def _discard(self, queue_id: int, region_ids: Sequence[int]) -> None:
+        try:
+            with self._connect() as db:
+                db.execute("BEGIN IMMEDIATE")
+                if not db.execute("SELECT 1 FROM subtitle_queue WHERE id = ? AND kind = ?",
+                                  (queue_id, ONSCREEN_SUBTITLE)).fetchone():
+                    return
+                for region_id in region_ids:
+                    delete_region_checkpoint(db, region_id)
+        except sqlite3.OperationalError:
+            logger.warning("조건이 맞지 않는 화면 자막 체크포인트를 지우지 못했습니다.", exc_info=True)
 
     def save(self, queue_id: int, reading: RegionReading, completed_until: float) -> None:
-        """지난번 뒤에 읽은 장을 더한다. 그사이 요청이 바뀌었거나 영역이 지워졌으면 아무것도 쓰지 않는다.
+        """지난번 뒤에 읽은 장을 더한다. 그사이 요청이 바뀌었거나 영역·머리 행이 지워졌으면 아무것도 쓰지 않는다.
 
         체크포인트는 다시 읽는 시간을 줄일 뿐이라, DB가 바쁘거나 쓰지 못해도 읽기를 멈추지 않는다. 못 남긴 장은 다음에
         함께 남긴다.
@@ -112,21 +158,29 @@ class OnScreenCheckpoints:
                                   (queue_id, ONSCREEN_SUBTITLE, reading.region_id)).fetchone():
                     return
                 if not reading.saved:  # 조건이 달라 쓰지 않은 이전 체크포인트를 버린다.
-                    db.execute("DELETE FROM onscreen_subtitle_checkpoints WHERE region_id = ?", (reading.region_id,))
-                db.execute(
-                    f"INSERT INTO onscreen_subtitle_checkpoints(region_id, video_id, {', '.join(_CONDITIONS)}, "
-                    "completed_until, completed, image_width, image_height, image) "
-                    f"VALUES ({', '.join('?' * (len(_CONDITIONS) + 7))}) "
-                    "ON CONFLICT(region_id) DO UPDATE SET completed_until = excluded.completed_until, "
-                    "completed = excluded.completed, image_width = excluded.image_width, "
-                    "image_height = excluded.image_height, image = excluded.image",
-                    (reading.region_id, reading.video_id, *astuple(reading.conditions), completed_until,
-                     reading.completed, *image))
+                    delete_region_checkpoint(db, reading.region_id)
+                    db.execute(
+                        f"INSERT INTO onscreen_subtitle_checkpoints(region_id, video_id, {', '.join(_CONDITIONS)}, "
+                        "completed_until, completed, image_width, image_height, image) "
+                        f"VALUES ({', '.join('?' * (len(_CONDITIONS) + 7))})",
+                        (reading.region_id, reading.video_id, *astuple(reading.conditions), completed_until,
+                         reading.completed, *image))
+                else:
+                    changed = db.execute(
+                        "UPDATE onscreen_subtitle_checkpoints SET completed_until = ?, completed = ?, "
+                        "image_width = ?, image_height = ?, image = ? WHERE region_id = ?",
+                        (completed_until, reading.completed, *image, reading.region_id)).rowcount
+                    if changed != 1:
+                        return
                 db.executemany("INSERT INTO onscreen_subtitle_checkpoint_samples VALUES (?, ?, ?, ?)", rows)
         except sqlite3.OperationalError:
             logger.warning("화면 자막 읽기의 체크포인트를 남기지 못했습니다.", exc_info=True)
             return
         reading.saved = len(reading.texts)
+
+
+def delete_region_checkpoint(db, region_id: int) -> None:
+    db.execute("DELETE FROM onscreen_subtitle_checkpoints WHERE region_id = ?", (region_id,))
 
 
 def delete_checkpoints(db, video_id: int) -> None:

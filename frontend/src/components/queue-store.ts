@@ -3,6 +3,7 @@ import type { QueueCountData, QueueData, QueueRowData } from "@/bridge-types"
 const sameRow = (a: QueueRowData, b: QueueRowData) =>
   a.title === b.title && a.state === b.state && a.progress === b.progress && a.message === b.message
   && a.taskLabel === b.taskLabel && a.stateLabel === b.stateLabel && a.queueKind === b.queueKind
+  && a.resumed === b.resumed
 const sameCounts = (a: QueueCountData[], b: QueueCountData[]) =>
   a.length === b.length && a.every((item, index) => item.count === b[index].count && item.state === b[index].state)
 const sameOrder = (a: string[], b: string[]) => a.length === b.length && a.every((key, index) => key === b[index])
