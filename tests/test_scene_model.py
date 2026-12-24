@@ -1,9 +1,11 @@
 from functools import partial
 import json
+import math
 from pathlib import Path
 import shutil
 import sys
 from threading import Event
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -11,7 +13,9 @@ import pytest
 from my_video_manager import scene_index
 from my_video_manager.cuda_runtime import PreparationError
 from my_video_manager.scene_index import (
-    SCENE_FRAME_SIZE, OnnxSceneEncoder, SceneIndex, SceneMatch, SceneSource, SceneVideo, model_ready, prepare_model,
+    SCENE_FRAME_SIZE, SCENE_MIN_SCORE, SCENE_RESULT_LIMIT, SCENE_RESULTS_PER_VIDEO, SCENE_SAMPLE_SECONDS,
+    OnnxSceneEncoder, SceneIndex, SceneMatch, SceneModelError, SceneSource, SceneStore, SceneVideo, model_ready,
+    prepare_model,
 )
 from scene_models import image_model
 from test_scene_index import FakeAdapter, FakeEncoder, FakeMedia, assets_for, finished, make_index, wait_until
@@ -453,3 +457,197 @@ def test_prepare_model_replaces_leftovers_of_an_interrupted_download(tmp_path):
     (stage / 'visual.onnx.part').write_bytes(b'old half')
     prepare_model(target, Event(), lambda fraction: None, assets=assets, adapter=FakeAdapter(payloads))
     assert model_ready(target, assets) and [path.name for path in (tmp_path / 'runtime').iterdir()] == ['scene-model']
+
+
+# --- check_scene_model.py A2: 실제 검색 경로 기반 GPU/CPU 순위 비교 ---
+
+def _compare_gpu_with_scores(tmp_path, check_script, specs):
+    """specs: {파일명: [(시각, cpu_score, gpu_score), ...]}. 코사인 유사도는 통과하게 두고 순위 판정만 본다."""
+    ordered = list(specs.items())
+    by_name = {name: (video_index, scenes) for video_index, (name, scenes) in enumerate(ordered)}
+    frame_size = SCENE_FRAME_SIZE * SCENE_FRAME_SIZE * 3
+
+    class ScoredMedia:
+        def scene_frames(self, path, *, start, interval, size, cancellation):
+            video_index, scenes = by_name[path.name]
+            for scene_index, (seconds, _, _) in enumerate(scenes):
+                if seconds < start:
+                    continue
+                header = bytes([video_index >> 8, video_index & 0xFF, scene_index >> 8, scene_index & 0xFF])
+                yield seconds, header + b'\x00' * (frame_size - 4)
+
+    class ScoredEncoder:
+        def __init__(self, directory):
+            self.device = 'cpu'
+
+        def prepare_images(self, acceleration):
+            self.device = 'gpu' if acceleration == 'auto' else 'cpu'
+            return self.device
+
+        def encode_images(self, pixels):
+            rows = []
+            for image in pixels:
+                video_index = (int(image[0, 0, 0]) << 8) | int(image[0, 0, 1])
+                scene_index = (int(image[0, 0, 2]) << 8) | int(image[0, 1, 0])
+                _, cpu_score, gpu_score = ordered[video_index][1][scene_index]
+                score = gpu_score if self.device == 'gpu' else cpu_score
+                rows.append((score, math.sqrt(max(0.0, 1.0 - score * score))))
+            return np.asarray(rows, dtype=np.float32)
+
+        def encode_text(self, text):
+            return np.array([1.0, 0.0], dtype=np.float32)
+
+        def release_images(self):
+            pass
+
+    paths = [tmp_path / name for name in specs]
+    return check_script.compare_gpu(tmp_path, ScoredMedia(), paths, encoder=ScoredEncoder)
+
+
+def _non_cosine_problems(problems):
+    return [problem for problem in problems if '코사인 유사도' not in problem]
+
+
+def test_compare_gpu_rejects_non_tie_rank_swap_within_and_across_videos(tmp_path, check_script):
+    _, same_video = _compare_gpu_with_scores(tmp_path, check_script, {
+        'a.mp4': [(0.0, 0.300, 0.296), (20.0, 0.296, 0.300)],
+    })
+    assert _non_cosine_problems(same_video) and not any('코사인 유사도' in p for p in same_video)
+
+    _, across_videos = _compare_gpu_with_scores(tmp_path, check_script, {
+        'a.mp4': [(0.0, 0.300, 0.296)],
+        'b.mp4': [(0.0, 0.296, 0.300)],
+    })
+    assert _non_cosine_problems(across_videos) and not any('코사인 유사도' in p for p in across_videos)
+
+
+def test_compare_gpu_allows_true_tie_and_valid_spacing_cascade_but_rejects_skipping_better_candidate(
+        tmp_path, check_script):
+    # 진짜 동점(허용치 이내): 같은 영상 내·영상 사이 모두 통과
+    _, same_video_tie = _compare_gpu_with_scores(tmp_path, check_script, {
+        'a.mp4': [(0.0, 0.3000, 0.2998), (2.0, 0.2998, 0.3000), (20.0, 0.2500, 0.2500), (22.0, 0.2500, 0.2500)],
+    })
+    assert same_video_tie == []
+
+    _, across_video_tie = _compare_gpu_with_scores(tmp_path, check_script, {
+        'a.mp4': [(0.0, 0.3000, 0.2998)],
+        'b.mp4': [(0.0, 0.2998, 0.3000)],
+    })
+    assert across_video_tie == []
+
+    # 동점(0초 vs 2초) 때문에 20초가 막혀 22초를 고른 경우: 여전히 유효한 후보 중 최고 점수이므로 통과
+    _, valid_cascade = _compare_gpu_with_scores(tmp_path, check_script, {
+        'a.mp4': [(0.0, 0.3000, 0.2998), (2.0, 0.2998, 0.3000), (20.0, 0.2500, 0.2500), (22.0, 0.2000, 0.2000)],
+    })
+    assert valid_cascade == []
+
+    # 2초 선택 뒤 42초(CPU 0.2240)가 22초(CPU 0.2200)보다 더 나은 유효 후보인데 22초를 먼저 고르면 실패
+    _, invalid_cascade = _compare_gpu_with_scores(tmp_path, check_script, {
+        'a.mp4': [
+            (0.0, 0.3000, 0.2998),
+            (2.0, 0.2998, 0.3000),
+            (20.0, 0.2500, 0.2500),
+            (22.0, 0.2200, 0.2240),
+            (42.0, 0.2240, 0.2200),
+        ],
+    })
+    assert _non_cosine_problems(invalid_cascade) and not any('코사인 유사도' in p for p in invalid_cascade)
+
+
+def test_compare_gpu_checks_min_score_boundary_and_result_count_differences(tmp_path, check_script):
+    # SCENE_MIN_SCORE 근처 허용치 안쪽 경계 차이는 양쪽 모두 통과
+    _, cpu_only_near_boundary = _compare_gpu_with_scores(tmp_path, check_script, {
+        'a.mp4': [(0.0, 0.30, 0.30), (20.0, SCENE_MIN_SCORE + 0.0003, SCENE_MIN_SCORE - 0.0003)],
+    })
+    assert cpu_only_near_boundary == []
+
+    _, gpu_only_near_boundary = _compare_gpu_with_scores(tmp_path, check_script, {
+        'a.mp4': [(0.0, 0.30, 0.30), (20.0, SCENE_MIN_SCORE - 0.0003, SCENE_MIN_SCORE + 0.0003)],
+    })
+    assert gpu_only_near_boundary == []
+
+    # SCENE_MIN_SCORE에서 허용치 이상 멀리 떨어진 결과가 한쪽에만 있으면 실패
+    _, cpu_only_far = _compare_gpu_with_scores(tmp_path, check_script, {
+        'a.mp4': [(0.0, 0.30, 0.30), (20.0, SCENE_MIN_SCORE + 0.004, SCENE_MIN_SCORE - 0.004)],
+    })
+    assert _non_cosine_problems(cpu_only_far) and not any('코사인 유사도' in p for p in cpu_only_far)
+
+    _, gpu_only_far = _compare_gpu_with_scores(tmp_path, check_script, {
+        'a.mp4': [(0.0, 0.30, 0.30), (20.0, SCENE_MIN_SCORE - 0.004, SCENE_MIN_SCORE + 0.004)],
+    })
+    assert _non_cosine_problems(gpu_only_far) and not any('코사인 유사도' in p for p in gpu_only_far)
+
+    _, single_cpu_only = _compare_gpu_with_scores(tmp_path, check_script, {
+        'a.mp4': [(0.0, SCENE_MIN_SCORE + 0.004, SCENE_MIN_SCORE - 0.004)],
+    })
+    assert _non_cosine_problems(single_cpu_only) and not any('코사인 유사도' in p for p in single_cpu_only)
+
+    _, single_gpu_only = _compare_gpu_with_scores(tmp_path, check_script, {
+        'a.mp4': [(0.0, SCENE_MIN_SCORE - 0.004, SCENE_MIN_SCORE + 0.004)],
+    })
+    assert _non_cosine_problems(single_gpu_only) and not any('코사인 유사도' in p for p in single_gpu_only)
+
+
+def test_compare_gpu_follows_real_search_spacing_per_video_limit_combined_limit_and_store(
+        tmp_path, monkeypatch, check_script):
+    # 20초 간격 안에 가려진 장면끼리 역전돼도 실제 검색 결과는 같으므로 통과
+    _, spacing_ignored = _compare_gpu_with_scores(tmp_path, check_script, {
+        'a.mp4': [(0.0, 0.40, 0.40), (2.0, 0.25, 0.20), (4.0, 0.20, 0.25)],
+    })
+    assert spacing_ignored == []
+
+    # 영상당 3개 제한 밖(4·5번째 장면)의 역전은 실제 검색 결과에 나오지 않으므로 통과
+    _, per_video_limit_ignored = _compare_gpu_with_scores(tmp_path, check_script, {
+        'a.mp4': [
+            (0.0, 0.50, 0.50),
+            (20.0, 0.45, 0.45),
+            (40.0, 0.40, 0.40),
+            (60.0, 0.25, 0.20),
+            (80.0, 0.20, 0.25),
+        ],
+    })
+    assert SCENE_RESULTS_PER_VIDEO == 3 and per_video_limit_ignored == []
+
+    # 통합 순위 상한(SCENE_RESULT_LIMIT=30) 경계: 30위와 31위가 뒤집히면 실패, 31위와 32위가 뒤집히면 통과
+    top_29 = {f'v{i:02d}.mp4': [(0.0, 0.50 - 0.005 * i, 0.50 - 0.005 * i)] for i in range(1, SCENE_RESULT_LIMIT)}
+    _, rank_30_swapped = _compare_gpu_with_scores(tmp_path, check_script, {
+        **top_29,
+        'v30.mp4': [(0.0, 0.25, 0.20)],
+        'v31.mp4': [(0.0, 0.20, 0.25)],
+    })
+    assert _non_cosine_problems(rank_30_swapped) and not any('코사인 유사도' in p for p in rank_30_swapped)
+
+    top_30 = {f'v{i:02d}.mp4': [(0.0, 0.50 - 0.005 * i, 0.50 - 0.005 * i)] for i in range(1, SCENE_RESULT_LIMIT + 1)}
+    _, rank_31_32_swapped = _compare_gpu_with_scores(tmp_path, check_script, {
+        **top_30,
+        'v31.mp4': [(0.0, 0.25, 0.20)],
+        'v32.mp4': [(0.0, 0.20, 0.25)],
+    })
+    assert rank_31_32_swapped == []
+
+    # 제품 코드 SceneStore.append(float16 저장)와 SceneIndex.find를 장치마다 실제로 거치는지 확인
+    appended_stores, stored_dtypes, find_calls = set(), set(), []
+    real_append, real_find = SceneStore.append, SceneIndex.find
+
+    def tracked_append(self, fingerprint, times, vectors, sampled_until):
+        real_append(self, fingerprint, times, vectors, sampled_until)
+        appended_stores.add(self._path)
+        stored = self.vectors(fingerprint)
+        assert stored is not None
+        stored_dtypes.add(stored[1].dtype)
+
+    def tracked_find(self, query, videos):
+        find_calls.append((self._store_path, query))
+        return real_find(self, query, videos)
+
+    monkeypatch.setattr(SceneStore, 'append', tracked_append)
+    monkeypatch.setattr(SceneIndex, 'find', tracked_find)
+    _, problems = _compare_gpu_with_scores(tmp_path, check_script, {
+        'a.mp4': [(0.0, 0.30, 0.30)],
+        'b.mp4': [(0.0, 0.20, 0.20)],
+    })
+    assert problems == []
+    assert len(appended_stores) == 2 and stored_dtypes == {np.dtype(np.float16)}
+    assert len({path for path, _ in find_calls}) == 2
+    assert len(find_calls) >= 2 * len(check_script.QUERIES)
+
