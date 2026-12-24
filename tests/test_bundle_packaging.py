@@ -329,6 +329,27 @@ def test_spec_and_check_bundle_share_excluded_directml_dll(packaging):
     ]
     binaries_names = {n.id for n in ast.walk(binaries_assign.value) if isinstance(n, ast.Name)}
     assert 'EXCLUDED_DIRECTML_DLL' in binaries_names
+    sample_binaries = [
+        ('DirectML.dll', 'src', 'BINARY'),
+        ('onnxruntime/capi/DirectML.dll', 'src', 'BINARY'),
+        ('nested/DIRECTML.DLL', 'src', 'BINARY'),
+        ('onnxruntime/capi/onnxruntime.dll', 'src', 'BINARY'),
+        ('onnxruntime/capi/onnxruntime_providers_shared.dll', 'src', 'BINARY'),
+    ]
+    from types import SimpleNamespace
+    bin_ns = {
+        'a': SimpleNamespace(binaries=sample_binaries),
+        'Path': Path,
+        'EXCLUDED_CUDA_DLL_PREFIXES': importlib.import_module('bundle_cuda').EXCLUDED_CUDA_DLL_PREFIXES,
+        'EXCLUDED_DIRECTML_DLL': bundle_directml.EXCLUDED_DIRECTML_DLL,
+        'unused_qt': set(),
+        'path_openssl': set(),
+    }
+    kept_binaries = eval(compile(ast.Expression(binaries_assign.value), '<spec>', 'eval'), bin_ns)
+    assert [entry[0] for entry in kept_binaries] == [
+        'onnxruntime/capi/onnxruntime.dll',
+        'onnxruntime/capi/onnxruntime_providers_shared.dll',
+    ]
 
     keep_data_def, = [
         node for node in spec_tree.body
