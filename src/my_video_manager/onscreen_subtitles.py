@@ -19,7 +19,8 @@ from typing import Iterable, Iterator, Protocol, Sequence
 from uuid import uuid4
 
 from .library import _fingerprint
-from .onscreen_checkpoint import OnScreenCheckpoints, ReadingConditions, delete_checkpoints
+from .onscreen_checkpoint import (OnScreenCheckpoints, ReadingConditions, delete_checkpoints,
+                                  delete_region_checkpoint)
 from .review import widen_range
 from .subtitle_queue_kind import ONSCREEN_SUBTITLE
 from .translation_source import ONSCREEN
@@ -207,6 +208,7 @@ class OnScreenSubtitleQueueEntry:
     # 완료한 작업의 줄 수. 0이면 읽은 글자 없음이다.
     line_count: int | None = None
     queue_kind: str = ONSCREEN_SUBTITLE
+    resumed: bool = False
 
     @property
     def no_text(self) -> bool:
@@ -215,6 +217,12 @@ class OnScreenSubtitleQueueEntry:
     @property
     def notice(self) -> str:
         return f"화면 자막 {self.line_count}줄" if self.state == "completed" and self.line_count else ""
+
+
+@dataclass(frozen=True)
+class _ReadingProgress:
+    progress: float = 0.0
+    resumed: bool = False
 
 
 def normalize_onscreen_text(text: str) -> str:
@@ -589,6 +597,7 @@ class OnScreenSubtitles:
             db.execute("INSERT OR REPLACE INTO onscreen_subtitle_review_ranges(region_id, generation_id, start, end) "
                        "VALUES (?, ?, ?, ?)",
                        (region_id, generation[0], start, end))
+            delete_region_checkpoint(db, region_id)
             return entry
 
     def subtitles(self, video_id: int) -> tuple[OnScreenSubtitle, ...]:
@@ -617,9 +626,12 @@ class OnScreenSubtitles:
                 detail = error["detail"]
             except (ValueError, TypeError, KeyError):
                 pass
+        status = self._progress.get(row["id"], _ReadingProgress())
         values = dict(id=row["id"], video_id=row["video_id"], requested_at=datetime.fromisoformat(row["requested_at"]),
                       state=row["state"], error=message, error_detail=detail,
-                      progress=self._progress.get(row["id"], 0.0), retry_guidance=RETRY_GUIDANCE if message else None)
+                      progress=status.progress,
+                      resumed=status.resumed if row["state"] == "reading" else False,
+                      retry_guidance=RETRY_GUIDANCE if message else None)
         values.update(updates)
         return OnScreenSubtitleQueueEntry(**values)
 
@@ -630,14 +642,17 @@ class OnScreenSubtitles:
         return self._order.sort(entries)
 
     def remove(self, video_id: int) -> None:
-        """대기열에서 뺀다. 그 영상의 구간 요청도 버려, 나중에 다른 이유로 다시 요청할 때 되살아나지 않는다."""
+        """대기열에서 뺀다. 그 영상의 구간 요청과 체크포인트도 버려, 나중에 다른 이유로 다시 요청할 때 되살아나지 않는다."""
         with self._activity:
+            if self._active_video == video_id and self._active_cancellation:
+                self._active_cancellation.set()
             with self._connect() as db:
+                db.execute("BEGIN IMMEDIATE")
                 db.execute("DELETE FROM subtitle_queue WHERE video_id = ? AND kind = ?", (video_id, ONSCREEN_SUBTITLE))
                 db.execute("DELETE FROM onscreen_subtitle_review_ranges WHERE region_id IN "
                            "(SELECT id FROM onscreen_subtitle_regions WHERE video_id = ?)", (video_id,))
-            if self._active_video == video_id and self._active_cancellation:
-                self._active_cancellation.set()
+                delete_checkpoints(db, video_id)
+                self._order.finish(db, video_id, kind=ONSCREEN_SUBTITLE)
 
     def retry_failed(self, queue_id: int) -> None:
         with self._connect() as db:
@@ -764,25 +779,32 @@ class OnScreenSubtitles:
             fingerprint = _fingerprint(path)
         except OSError as error:
             raise RuntimeError(f"영상 파일을 읽을 수 없습니다: {error}") from error
-        result = []
-        for index, (region, interval) in enumerate(work):
-            if not self._ocr.language_available(region.language):
-                raise OcrLanguageUnavailable(region.language, self._ocr.missing_language_guidance(region.language))
+        engine = self._ocr.engine_version()
+        targets = []
+        for region, interval in work:
             whole = interval is None or bool(interval["whole"])
             begin, finish = (0.0, duration) if whole else (interval["start"], interval["end"])
-            reading = self._checkpoints.resume(region.id, pending.video_id, ReadingConditions(
-                fingerprint, *_rect_values(region.rect), region.language, self._ocr.engine_version(),
-                whole, begin, finish))
+            targets.append((region.id, ReadingConditions(
+                fingerprint, *_rect_values(region.rect), region.language, engine, whole, begin, finish)))
+        readings = self._checkpoints.resume_all(pending.id, pending.video_id, targets)
+        result, resumed = [], False
+        for index, ((region, interval), reading) in enumerate(zip(work, readings)):
+            if not self._ocr.language_available(region.language):
+                raise OcrLanguageUnavailable(region.language, self._ocr.missing_language_guidance(region.language))
+            if reading.saved > 0 or reading.completed:
+                resumed = True
             if not reading.completed:
                 self._read_region(pending.id, path, region.rect, reading, cancellation,
-                                  lambda share: (index + share) / len(work))
+                                  lambda share: (index + share) / len(work), resumed=resumed)
+            whole = reading.conditions.whole
+            begin, finish = reading.conditions.start, reading.conditions.end
             lines = merge_samples([(_sample_time(begin, number), text) for number, text in enumerate(reading.texts)])
             if not whole:
                 lines = tuple((max(begin, s), min(finish, e), t) for s, e, t in lines if max(begin, s) < min(finish, e))
             result.append((region.id, interval, lines))
         return result
 
-    def _read_region(self, queue_id, path, rect, reading, cancellation, overall):
+    def _read_region(self, queue_id, path, rect, reading, cancellation, overall, *, resumed: bool = False):
         """영역 하나를 reading이 멈춘 자리부터 끝까지 읽는다. overall은 이 영역의 진행률을 작업 전체의 진행률로 바꾼다."""
         conditions, texts = reading.conditions, reading.texts
         begin, finish = conditions.start, conditions.end
@@ -792,7 +814,7 @@ class OnScreenSubtitles:
 
         def report():
             done = overall(min(1.0, (_sample_time(begin, len(texts)) - begin) / max(finish - begin, 0.001)))
-            self._progress[queue_id] = min(0.99, max(0.0, done))
+            self._progress[queue_id] = _ReadingProgress(min(0.99, max(0.0, done)), resumed)
         report()  # 이미 읽은 장을 지나는 동안에도 멈춘 자리의 진행률을 보인다.
         for _, image in self._frames.region_frames(
                 path, rect, fps=SAMPLES_PER_SECOND, cancellation=cancellation,
@@ -913,12 +935,13 @@ def insert_region(db, video_id, rect: RegionRect, language: str, now: str, serie
 
 
 def reread_region(db, region_id, rect: RegionRect, language: str) -> None:
-    """영역의 자리·크기·읽을 언어를 그 자리에서 고치고 그 영역의 화면 자막을 지운다(다시 읽을 차례가 된다)."""
+    """영역의 자리·크기·읽을 언어를 그 자리에서 고치고 그 영역의 화면 자막과 체크포인트를 지운다."""
     if not db.execute("UPDATE onscreen_subtitle_regions SET x = ?, y = ?, width = ?, height = ?, language = ? "
                       "WHERE id = ?", (*_rect_values(rect), language, region_id)).rowcount:
         raise ValueError("화면 자막 영역이 바뀌었습니다. 영역 정하기를 다시 여세요.")
     # 세대를 지우면 줄이 지워지고, 줄에 걸린 화면 번역 자막과 검수 기록도 함께 지워진다.
     db.execute("DELETE FROM onscreen_subtitles WHERE region_id = ?", (region_id,))
+    delete_region_checkpoint(db, region_id)
 
 
 def require_read(db, region_id) -> None:
@@ -929,11 +952,18 @@ def require_read(db, region_id) -> None:
 
 def place_region(db, region_id, rect: RegionRect, language: str, *, reread: bool) -> None:
     """영역의 사각형만 그 자리에서 바꾼다(자리만 바꾸기·다시 읽기). 세대·줄·화면 번역 자막·검수 기록은 그대로다.
-    읽을 언어가 language가 아니면 바꾸지 않는다. reread면 세대가 있는 영역에 영상 전체 다시 읽기 요청(whole)을 남겨
-    그 영역의 구간 요청을 대신한다. 세대가 없는 영역은 어차피 전체를 읽는다."""
-    if not db.execute("UPDATE onscreen_subtitle_regions SET x = ?, y = ?, width = ?, height = ? "
-                      "WHERE id = ? AND language = ?", (*_rect_values(rect), region_id, language)).rowcount:
+    읽을 언어가 language가 아니면 바꾸지 않는다. reread이거나 사각형이 실제로 달라졌으면 그 영역의 체크포인트를
+    지운다. reread면 세대가 있는 영역에 영상 전체 다시 읽기 요청(whole)을 남겨 그 영역의 구간 요청을 대신한다.
+    세대가 없는 영역은 어차피 전체를 읽는다."""
+    current = db.execute("SELECT x, y, width, height FROM onscreen_subtitle_regions WHERE id = ? AND language = ?",
+                         (region_id, language)).fetchone()
+    if current is None:
         raise ValueError("화면 자막 영역이 바뀌었습니다. 영역 정하기를 다시 여세요.")
+    new_rect = _rect_values(rect)
+    db.execute("UPDATE onscreen_subtitle_regions SET x = ?, y = ?, width = ?, height = ? "
+               "WHERE id = ? AND language = ?", (*new_rect, region_id, language))
+    if reread or tuple(current) != new_rect:
+        delete_region_checkpoint(db, region_id)
     if not reread:
         return
     row = db.execute("SELECT s.id, v.duration FROM onscreen_subtitles s JOIN onscreen_subtitle_regions r "
