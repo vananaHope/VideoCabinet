@@ -71,7 +71,7 @@ libmpv는 [mpv 공식 설치 안내](https://mpv.io/installation/)에 연결된
 python -m venv .venv
 .venv/Scripts/python -m pip install --upgrade pip
 .venv/Scripts/python -m pip install -e '.[dev,cuda]'
-.venv/Scripts/python -m pip uninstall -y onnxruntime onnxruntime-gpu onnxruntime-openvino onnxruntime-qnn onnxruntime-silicon onnxruntime-training onnxruntime-training-cpu onnxruntime-rocm onnxruntime-vitisai onnxruntime-cann onnxruntime-migraphx onnxruntime-dnnl onnxruntime-tvm onnxruntime-webgpu onnxruntime-azure
+.venv/Scripts/python -m pip uninstall -y onnxruntime onnxruntime-gpu onnxruntime-openvino onnxruntime-qnn onnxruntime-silicon onnxruntime-training onnxruntime-training-cpu onnxruntime-rocm onnxruntime-vitisai onnxruntime-cann onnxruntime-migraphx onnxruntime-dnnl onnxruntime-tvm onnxruntime-webgpu onnxruntime-azure onnxruntime-windowsml
 .venv/Scripts/python -m pip install --force-reinstall --no-deps "onnxruntime-directml==1.23.0; python_version < '3.11'" "onnxruntime-directml==1.24.4; python_version >= '3.11'"
 npm --prefix frontend ci
 npm --prefix frontend run lint

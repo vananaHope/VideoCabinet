@@ -39,37 +39,63 @@ if (-not (Test-Path '.venv/Scripts/python.exe')) {
     uv venv --python $PinnedPython .venv
     Confirm-Exit 'venv'
 }
-# onnxruntime/ 폴더를 공유하는 공식 ONNX Runtime 배포판(onnxruntime-directml 제외)이 남아 있으면
-# --inexact가 지우지 않으므로 충돌 배포판과 onnxruntime-directml을 함께 지운 뒤 아래 sync가 DirectML 빌드만 다시 설치하게 한다(ADR-0011).
-$ConflictingOnnxRuntime = @(
-    'onnxruntime',
-    'onnxruntime-gpu',
-    'onnxruntime-openvino',
-    'onnxruntime-qnn',
-    'onnxruntime-silicon',
-    'onnxruntime-training',
-    'onnxruntime-training-cpu',
-    'onnxruntime-rocm',
-    'onnxruntime-vitisai',
-    'onnxruntime-cann',
-    'onnxruntime-migraphx',
-    'onnxruntime-dnnl',
-    'onnxruntime-tvm',
-    'onnxruntime-webgpu',
-    'onnxruntime-azure'
-)
+# onnxruntime/ 폴더를 공유하는 다른 ONNX Runtime 배포판(onnxruntime-directml 제외)이 남아 있으면
+# --inexact가 지우지 않으므로 각 dist-info의 RECORD를 확인해 충돌 배포판과 onnxruntime-directml을 함께 지운 뒤
+# 아래 sync가 DirectML 빌드만 다시 설치하게 한다(ADR-0011).
 $FoundConflictingOnnxRuntime = @()
 if (Test-Path '.venv/Lib/site-packages') {
-    $DistInfoNames = @(Get-ChildItem -LiteralPath '.venv/Lib/site-packages' -Filter '*.dist-info' -Directory | Select-Object -ExpandProperty Name)
-    $FoundConflictingOnnxRuntime = @(
-        foreach ($Package in $ConflictingOnnxRuntime) {
-            $Normalized = $Package -replace '-', '_'
-            $Pattern = "^($([regex]::Escape($Package))|$([regex]::Escape($Normalized)))-\d.*\.dist-info$"
-            if ($DistInfoNames | Where-Object { $_ -imatch $Pattern }) {
-                $Package
+    $ConflictingSet = [System.Collections.Generic.SortedSet[string]]::new([System.StringComparer]::Ordinal)
+    foreach ($DistInfo in @(Get-ChildItem -LiteralPath '.venv/Lib/site-packages' -Filter '*.dist-info' -Directory)) {
+        $RecordPath = Join-Path $DistInfo.FullName 'RECORD'
+        if (-not [System.IO.File]::Exists($RecordPath)) {
+            continue
+        }
+        $HasOnnxRuntimeInit = $false
+        foreach ($RecordLine in [System.IO.File]::ReadLines($RecordPath, [System.Text.Encoding]::UTF8)) {
+            if ([string]::IsNullOrWhiteSpace($RecordLine)) {
+                continue
+            }
+            if ($RecordLine.StartsWith('"')) {
+                if ($RecordLine -match '^"((?:[^"]|"")*)"(?:,|$)') {
+                    $EntryPath = $Matches[1] -replace '""', '"'
+                } else {
+                    continue
+                }
+            } else {
+                $CommaIndex = $RecordLine.IndexOf(',')
+                $EntryPath = if ($CommaIndex -ge 0) { $RecordLine.Substring(0, $CommaIndex) } else { $RecordLine }
+            }
+            $NormalizedEntryPath = ($EntryPath -replace '\\', '/') -replace '^(\./)+', ''
+            if ($NormalizedEntryPath -ieq 'onnxruntime/__init__.py') {
+                $HasOnnxRuntimeInit = $true
+                break
             }
         }
-    )
+        if (-not $HasOnnxRuntimeInit) {
+            continue
+        }
+        $PackageName = $null
+        $MetadataPath = Join-Path $DistInfo.FullName 'METADATA'
+        if ([System.IO.File]::Exists($MetadataPath)) {
+            foreach ($MetaLine in [System.IO.File]::ReadLines($MetadataPath, [System.Text.Encoding]::UTF8)) {
+                if ($MetaLine -eq '') {
+                    break
+                }
+                if ($MetaLine -imatch '^Name\s*:\s*(.+)$') {
+                    $PackageName = $Matches[1].Trim()
+                    break
+                }
+            }
+        }
+        if (-not $PackageName) {
+            $PackageName = ($DistInfo.Name -replace '-\d.*\.dist-info$', '') -replace '\.dist-info$', ''
+        }
+        $NormalizedName = $PackageName.ToLowerInvariant() -replace '[-_.]+', '-'
+        if ($NormalizedName -and $NormalizedName -ne 'onnxruntime-directml') {
+            [void]$ConflictingSet.Add($NormalizedName)
+        }
+    }
+    $FoundConflictingOnnxRuntime = @($ConflictingSet)
 }
 if ($FoundConflictingOnnxRuntime.Count -gt 0) {
     uv pip uninstall --python .venv/Scripts/python.exe @FoundConflictingOnnxRuntime onnxruntime-directml

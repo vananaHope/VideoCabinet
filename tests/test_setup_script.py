@@ -108,27 +108,122 @@ def test_setup_keeps_required_steps_and_skips_only_optional_checks(tmp_path, fas
     assert any(call.startswith("venv -m pytest") for call in calls) is not fast
 
 
+def _install_dist(
+    tmp_path: Path,
+    dist_dir: str,
+    *,
+    record: str | None = None,
+    metadata: str | None = None,
+) -> None:
+    dist_path = tmp_path / ".venv/Lib/site-packages" / f"{dist_dir}.dist-info"
+    dist_path.mkdir(parents=True, exist_ok=True)
+    if record is not None:
+        (dist_path / "RECORD").write_text(record, encoding="utf-8")
+    if metadata is not None:
+        (dist_path / "METADATA").write_text(metadata, encoding="utf-8")
+
+
 @pytest.mark.parametrize(
     "installed,expected_removed",
     [
-        (["onnxruntime-1.23.2"], ["onnxruntime"]),
-        (["onnxruntime_gpu-1.23.2"], ["onnxruntime-gpu"]),
         (
-            ["onnxruntime-1.23.2", "onnxruntime_gpu-1.23.2", "onnxruntime_openvino-1.23.0"],
-            ["onnxruntime", "onnxruntime-gpu", "onnxruntime-openvino"],
+            [("onnxruntime-1.23.2", "onnxruntime/__init__.py,sha256=abc,10\n", None)],
+            ["onnxruntime"],
         ),
         (
-            ["onnxruntime_gpu-1.23.2", "onnxruntime_directml-1.23.0", "onnxruntime_extensions-0.13.0"],
+            [("onnxruntime_gpu-1.23.2", "onnxruntime/__init__.py,sha256=abc,10\n", None)],
             ["onnxruntime-gpu"],
         ),
-        (["onnxruntime_directml-1.23.0"], []),
-        (["onnxruntime_extensions-0.13.0"], []),
-        (["onnxruntime-extensions-0.13.0", "onnxruntime_directml-1.23.0"], []),
+        (
+            [
+                (
+                    "onnxruntime_windowsml-1.23.0",
+                    "onnxruntime/__init__.py,sha256=abc,10\n",
+                    "Metadata-Version: 2.1\nName: onnxruntime-windowsml\n",
+                )
+            ],
+            ["onnxruntime-windowsml"],
+        ),
+        (
+            [
+                ("onnxruntime_windowsml-1.23.0", "onnxruntime/__init__.py,sha256=abc,10\n", None),
+                ("onnxruntime-1.22.0", "onnxruntime/__init__.py,sha256=abc,10\n", None),
+                ("onnxruntime-1.23.2", "onnxruntime/__init__.py,sha256=abc,10\n", None),
+                ("onnxruntime_gpu-1.23.2", "onnxruntime/__init__.py,sha256=abc,10\n", None),
+                ("onnxruntime_directml-1.23.0", "onnxruntime/__init__.py,sha256=abc,10\n", None),
+                ("onnxruntime_extensions-0.13.0", "onnxruntime_extensions/__init__.py,sha256=abc,10\n", None),
+            ],
+            ["onnxruntime", "onnxruntime-gpu", "onnxruntime-windowsml"],
+        ),
+        (
+            [
+                ("onnxruntime_gpu-1.23.2", "onnxruntime/__init__.py,sha256=abc,10\n", None),
+                ("onnxruntime_directml-1.23.0", "onnxruntime/__init__.py,sha256=abc,10\n", None),
+                ("onnxruntime_extensions-0.13.0", "onnxruntime_extensions/__init__.py,sha256=abc,10\n", None),
+            ],
+            ["onnxruntime-gpu"],
+        ),
+        (
+            [
+                (
+                    "onnxruntime_directml-1.23.0",
+                    "onnxruntime/__init__.py,sha256=abc,10\n",
+                    "Metadata-Version: 2.1\nName: OnnxRuntime_DirectML\n",
+                )
+            ],
+            [],
+        ),
+        (
+            [
+                ("onnxruntime_qnn-2.0.0", "onnxruntime_qnn/__init__.py,sha256=abc,10\n", None),
+                ("onnxruntime_extensions-0.13.0", "onnxruntime_extensions/__init__.py,sha256=abc,10\n", None),
+            ],
+            [],
+        ),
+        (
+            [
+                ("onnxruntime-1.23.2", None, "Metadata-Version: 2.1\nName: onnxruntime\n"),
+                ("onnxruntime_qnn-2.0.0", None, None),
+            ],
+            [],
+        ),
+        (
+            [
+                (
+                    "vendor_ort_dir-1.0.0",
+                    "onnxruntime/__init__.py,sha256=abc,10\n",
+                    "Metadata-Version: 2.1\nName: Vendor_ORT.Custom\nVersion: 1.0.0\n\nName: ignored-body\n",
+                )
+            ],
+            ["vendor-ort-custom"],
+        ),
+        (
+            [
+                (
+                    "custom_ort.build-0.9.0",
+                    "onnxruntime/__init__.py,sha256=abc,10\n",
+                    None,
+                )
+            ],
+            ["custom-ort-build"],
+        ),
+        (
+            [
+                (
+                    "not_conflicting-1.0.0",
+                    "my_onnxruntime/__init__.py,sha256=abc,10\n"
+                    "nested/onnxruntime/__init__.py,sha256=abc,10\n"
+                    "other.py,onnxruntime/__init__.py,10\n",
+                    "Metadata-Version: 2.1\nName: not-conflicting\n",
+                )
+            ],
+            [],
+        ),
     ],
 )
 def test_setup_removes_conflicting_onnxruntime_before_syncing(tmp_path, installed, expected_removed):
-    for dist in installed:
-        (tmp_path / f".venv/Lib/site-packages/{dist}.dist-info").mkdir(parents=True)
+    for dist_dir, record, metadata in installed:
+        _install_dist(tmp_path, dist_dir, record=record, metadata=metadata)
     result, calls, error = run_setup(tmp_path)
     assert result.returncode == 0, (error, result.stdout, result.stderr)
     uninstall_calls = [call for call in calls if call.startswith("uv pip uninstall ")]
@@ -138,6 +233,31 @@ def test_setup_removes_conflicting_onnxruntime_before_syncing(tmp_path, installe
         assert calls.index(expected) < next(i for i, call in enumerate(calls) if call.startswith("uv sync "))
     else:
         assert uninstall_calls == []
+
+
+@pytest.mark.parametrize(
+    "record_line",
+    [
+        r"onnxruntime\__init__.py,sha256=abc,123",
+        "ONNXRUNTIME/__INIT__.PY,sha256=abc,123",
+        '"onnxruntime/__init__.py",sha256=abc,123',
+        "./onnxruntime/__init__.py,sha256=abc,123",
+        r'".\onnxruntime\__init__.py",sha256=abc,123',
+    ],
+)
+def test_setup_parses_record_path_variants(tmp_path, record_line):
+    _install_dist(
+        tmp_path,
+        "onnxruntime_windowsml-1.23.0",
+        record=f"onnxruntime_windowsml-1.23.0.dist-info/METADATA,sha256=zzz,42\n{record_line}\n",
+        metadata="Metadata-Version: 2.1\nName: onnxruntime-windowsml\n",
+    )
+    result, calls, error = run_setup(tmp_path)
+    assert result.returncode == 0, (error, result.stdout, result.stderr)
+    uninstall_calls = [call for call in calls if call.startswith("uv pip uninstall ")]
+    expected = "uv pip uninstall --python .venv/Scripts/python.exe onnxruntime-windowsml onnxruntime-directml"
+    assert uninstall_calls == [expected]
+    assert calls.index(expected) < next(i for i, call in enumerate(calls) if call.startswith("uv sync "))
 
 
 @pytest.mark.parametrize("missing,message", [("7z", "7-Zip이 없습니다"), ("ffmpeg", "FFmpeg/ffprobe 확인에 실패")])
