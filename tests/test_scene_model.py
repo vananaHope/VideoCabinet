@@ -1068,5 +1068,90 @@ def test_check_reports_real_gpu_to_cpu_fallback_and_fails_compare_gpu(
     compared, compared_encoder = run_check('compared', compare=[])
     assert not compared['ok']
     assert compared['device'] == expected_device and compared['devices'] == expected_devices
+    assert compared['gpu_cpu']['skipped'] is True
     assert compared_encoder.accelerations == ['auto', 'cpu', 'cpu']
     assert any('GPU' in problem for problem in compared['problems'])
+
+
+@pytest.mark.parametrize('scenes_before_failure,expected_device,expected_devices', [
+    (0, 'cpu', ['cpu']),
+    (5, 'gpu->cpu', ['gpu', 'cpu']),
+])
+def test_main_with_real_gpu_fallback_skips_compare_gpu_and_prints_json_when_compare_gpu_also_fails(
+        tmp_path, monkeypatch, capsys, check_script, scenes_before_failure, expected_device, expected_devices):
+    instances = []
+
+    class PersistentGpuFailureEncoder:
+        def __init__(self, directory):
+            self.index = len(instances)
+            self.device = 'cpu'
+            self.left = scenes_before_failure
+            instances.append(self)
+
+        def prepare_images(self, acceleration):
+            self.device = 'gpu' if acceleration == 'auto' else 'cpu'
+            return self.device
+
+        def encode_images(self, pixels):
+            if self.device == 'gpu':
+                if self.index > 0 or self.left == 0:
+                    raise SceneGpuError('GPU device removed')
+                self.left -= 1
+            return _fake_check_vectors(pixels)
+
+        def encode_text(self, text):
+            return _fake_check_text(text)
+
+        def release_images(self):
+            pass
+
+    model_dir = tmp_path / 'model'
+    model_dir.mkdir()
+    _patch_check_environment(monkeypatch, check_script, PersistentGpuFailureEncoder)
+    monkeypatch.setattr(sys, 'argv', ['check_scene_model.py', '--model-directory', str(model_dir), '--compare-gpu'])
+
+    assert check_script.main() == 1
+    output = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
+    assert not output['ok']
+    assert output['device'] == expected_device and output['devices'] == expected_devices
+    assert output['gpu_cpu']['skipped'] is True
+    assert len(instances) == 1
+    assert any('GPU로 끝까지 돌지 않았습니다' in problem for problem in output['problems'])
+
+
+def test_main_records_compare_gpu_scene_gpu_error_as_problem_and_prints_json(
+        tmp_path, monkeypatch, capsys, check_script):
+    instances = []
+
+    class CompareSceneGpuErrorEncoder:
+        def __init__(self, directory):
+            self.index = len(instances)
+            self.device = 'cpu'
+            instances.append(self)
+
+        def prepare_images(self, acceleration):
+            self.device = 'gpu' if acceleration == 'auto' else 'cpu'
+            return self.device
+
+        def encode_images(self, pixels):
+            if self.index > 0 and self.device == 'gpu':
+                raise SceneGpuError('GPU device removed during compare')
+            return _fake_check_vectors(pixels)
+
+        def encode_text(self, text):
+            return _fake_check_text(text)
+
+        def release_images(self):
+            pass
+
+    model_dir = tmp_path / 'model'
+    model_dir.mkdir()
+    _patch_check_environment(monkeypatch, check_script, CompareSceneGpuErrorEncoder)
+    monkeypatch.setattr(sys, 'argv', ['check_scene_model.py', '--model-directory', str(model_dir), '--compare-gpu'])
+
+    assert check_script.main() == 1
+    output = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
+    assert not output['ok']
+    assert output['device'] == 'gpu' and output['devices'] == ['gpu']
+    assert output['gpu_cpu'].get('skipped') is not True
+    assert any('GPU device removed during compare' in problem for problem in output['problems'])
