@@ -873,6 +873,7 @@ class SceneIndex:
                     if isinstance(error, SceneModelError) and error.load and self._discard_damaged_model():
                         message = '장면 검색 모델 파일이 손상되었습니다. 다시 색인을 요청하면 모델을 다시 받습니다.'
                     with self._lock:
+                        self._current = None
                         stopped = run.cancellation.is_set()
                         if not stopped:
                             title = getattr(error, 'title', '') or run.title
