@@ -459,10 +459,7 @@ def test_prepare_model_replaces_leftovers_of_an_interrupted_download(tmp_path):
     assert model_ready(target, assets) and [path.name for path in (tmp_path / 'runtime').iterdir()] == ['scene-model']
 
 
-# --- check_scene_model.py A2: 실제 검색 경로 기반 GPU/CPU 순위 비교 ---
-
 def _compare_gpu_with_scores(tmp_path, check_script, specs):
-    """specs: {파일명: [(시각, cpu_score, gpu_score), ...]}. 코사인 유사도는 통과하게 두고 순위 판정만 본다."""
     ordered = list(specs.items())
     by_name = {name: (video_index, scenes) for video_index, (name, scenes) in enumerate(ordered)}
     frame_size = SCENE_FRAME_SIZE * SCENE_FRAME_SIZE * 3
@@ -523,7 +520,6 @@ def test_compare_gpu_rejects_non_tie_rank_swap_within_and_across_videos(tmp_path
 
 def test_compare_gpu_allows_true_tie_and_valid_spacing_cascade_but_rejects_skipping_better_candidate(
         tmp_path, check_script):
-    # 진짜 동점(허용치 이내): 같은 영상 내·영상 사이 모두 통과
     _, same_video_tie = _compare_gpu_with_scores(tmp_path, check_script, {
         'a.mp4': [(0.0, 0.3000, 0.2998), (2.0, 0.2998, 0.3000), (20.0, 0.2500, 0.2500), (22.0, 0.2500, 0.2500)],
     })
@@ -535,13 +531,11 @@ def test_compare_gpu_allows_true_tie_and_valid_spacing_cascade_but_rejects_skipp
     })
     assert across_video_tie == []
 
-    # 동점(0초 vs 2초) 때문에 20초가 막혀 22초를 고른 경우: 여전히 유효한 후보 중 최고 점수이므로 통과
     _, valid_cascade = _compare_gpu_with_scores(tmp_path, check_script, {
         'a.mp4': [(0.0, 0.3000, 0.2998), (2.0, 0.2998, 0.3000), (20.0, 0.2500, 0.2500), (22.0, 0.2000, 0.2000)],
     })
     assert valid_cascade == []
 
-    # 2초 선택 뒤 42초(CPU 0.2240)가 22초(CPU 0.2200)보다 더 나은 유효 후보인데 22초를 먼저 고르면 실패
     _, invalid_cascade = _compare_gpu_with_scores(tmp_path, check_script, {
         'a.mp4': [
             (0.0, 0.3000, 0.2998),
@@ -555,7 +549,6 @@ def test_compare_gpu_allows_true_tie_and_valid_spacing_cascade_but_rejects_skipp
 
 
 def test_compare_gpu_checks_min_score_boundary_and_result_count_differences(tmp_path, check_script):
-    # SCENE_MIN_SCORE 근처 허용치 안쪽 경계 차이는 양쪽 모두 통과
     _, cpu_only_near_boundary = _compare_gpu_with_scores(tmp_path, check_script, {
         'a.mp4': [(0.0, 0.30, 0.30), (20.0, SCENE_MIN_SCORE + 0.0003, SCENE_MIN_SCORE - 0.0003)],
     })
@@ -566,7 +559,6 @@ def test_compare_gpu_checks_min_score_boundary_and_result_count_differences(tmp_
     })
     assert gpu_only_near_boundary == []
 
-    # SCENE_MIN_SCORE에서 허용치 이상 멀리 떨어진 결과가 한쪽에만 있으면 실패
     _, cpu_only_far = _compare_gpu_with_scores(tmp_path, check_script, {
         'a.mp4': [(0.0, 0.30, 0.30), (20.0, SCENE_MIN_SCORE + 0.004, SCENE_MIN_SCORE - 0.004)],
     })
@@ -590,13 +582,11 @@ def test_compare_gpu_checks_min_score_boundary_and_result_count_differences(tmp_
 
 def test_compare_gpu_follows_real_search_spacing_per_video_limit_combined_limit_and_store(
         tmp_path, monkeypatch, check_script):
-    # 20초 간격 안에 가려진 장면끼리 역전돼도 실제 검색 결과는 같으므로 통과
     _, spacing_ignored = _compare_gpu_with_scores(tmp_path, check_script, {
         'a.mp4': [(0.0, 0.40, 0.40), (2.0, 0.25, 0.20), (4.0, 0.20, 0.25)],
     })
     assert spacing_ignored == []
 
-    # 영상당 3개 제한 밖(4·5번째 장면)의 역전은 실제 검색 결과에 나오지 않으므로 통과
     _, per_video_limit_ignored = _compare_gpu_with_scores(tmp_path, check_script, {
         'a.mp4': [
             (0.0, 0.50, 0.50),
@@ -608,7 +598,6 @@ def test_compare_gpu_follows_real_search_spacing_per_video_limit_combined_limit_
     })
     assert SCENE_RESULTS_PER_VIDEO == 3 and per_video_limit_ignored == []
 
-    # 통합 순위 상한(SCENE_RESULT_LIMIT=30) 경계: 30위와 31위가 뒤집히면 실패, 31위와 32위가 뒤집히면 통과
     top_29 = {f'v{i:02d}.mp4': [(0.0, 0.50 - 0.005 * i, 0.50 - 0.005 * i)] for i in range(1, SCENE_RESULT_LIMIT)}
     _, rank_30_swapped = _compare_gpu_with_scores(tmp_path, check_script, {
         **top_29,
@@ -625,7 +614,6 @@ def test_compare_gpu_follows_real_search_spacing_per_video_limit_combined_limit_
     })
     assert rank_31_32_swapped == []
 
-    # 제품 코드 SceneStore.append(float16 저장)와 SceneIndex.find를 장치마다 실제로 거치는지 확인
     appended_stores, stored_dtypes, find_calls = set(), set(), []
     real_append, real_find = SceneStore.append, SceneIndex.find
 
@@ -650,8 +638,6 @@ def test_compare_gpu_follows_real_search_spacing_per_video_limit_combined_limit_
     assert len(appended_stores) == 2 and stored_dtypes == {np.dtype(np.float16)}
     assert len({path for path, _ in find_calls}) == 2
     assert len(find_calls) >= 2 * len(check_script.QUERIES)
-
-# --- check_scene_model.py A3: 색인 장치 기록과 GPU 세션 해제 ---
 
 class FakeCheckMedia:
     ffmpeg = 'ffmpeg'

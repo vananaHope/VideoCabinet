@@ -26,7 +26,6 @@ a = Analysis([str(root / 'installer' / 'entry.py')], pathex=[str(root / 'src')],
              excludes=['nvidia', 'torch', 'pytest', 'tkinter', 'PyQt5', 'PyQt6'],
              hookspath=[str(root / 'installer' / 'hooks')], runtime_hooks=[], noarchive=False)
 # 네이티브 의존성 탐색이 빌드 PC의 CUDA·TensorRT를 발견해도 설치 파일에 섞지 않는다.
-# 제외 접두사는 scripts/bundle_cuda.py 한 곳에서 관리한다.
 # QML 디버거·가상 키보드·Qt 이미지 PDF 판독기는 웹 셸에서 사용하지 않는다.
 # QtWebEngineCore 내부 PDF 지원은 이 별도 QtPdf 모듈과 무관하다.
 unused_qt = {'Qt6Quick3DUtils.dll', 'Qt6VirtualKeyboard.dll', 'Qt6Pdf.dll',

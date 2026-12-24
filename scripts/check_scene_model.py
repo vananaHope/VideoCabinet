@@ -147,8 +147,6 @@ def search_problem(query, matches):
 
 
 class _QueryEncoder:
-    """compare_gpu에서 두 장치의 SceneIndex.find가 CPU에서 만든 같은 검색어 벡터를 쓰도록 넘기는 얇은 어댑터."""
-
     def __init__(self, vectors):
         self._vectors = vectors
 
@@ -229,8 +227,6 @@ def rank_problem(cpu_scores, gpu_matches, *, names=None, count=SCENE_RESULT_LIMI
 
 
 class _RecordingEncoder:
-    """색인에서 장면을 실제로 인코딩한 장치를 순서대로(연속 중복 없이) 기록한다."""
-
     def __init__(self, inner):
         self._inner = inner
         self._lock = Lock()
