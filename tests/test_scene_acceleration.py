@@ -353,11 +353,13 @@ def test_video_indexed_on_one_device_is_not_indexed_again_after_the_setting_chan
 def runtime(monkeypatch):
     """GPU가 있는 척하는 onnxruntime. 세션은 진짜 CPU 세션이고, 요청받은 장치를 기록해 그대로 돌려준다."""
     import onnxruntime
+    from my_video_manager import scene_index
 
     class Runtime:
         opened = []
         gpu_error = None
         available = [SCENE_GPU_PROVIDER, 'CPUExecutionProvider']
+        directml_ready = (True, '')
 
     state = Runtime()
     state.opened = []
@@ -375,6 +377,7 @@ def runtime(monkeypatch):
 
     monkeypatch.setattr(onnxruntime, 'InferenceSession', session)
     monkeypatch.setattr(onnxruntime, 'get_available_providers', lambda: state.available)
+    monkeypatch.setattr(scene_index, 'check_directml_dll', lambda ort=None: state.directml_ready)
     return state
 
 
@@ -821,6 +824,148 @@ def test_damaged_image_model_is_still_reported_as_a_load_error_with_a_gpu(tmp_pa
     with pytest.raises(SceneModelError) as raised:
         OnnxSceneEncoder(directory).prepare_images('auto')
     assert raised.value.load
+
+
+# --- DirectML.dll 사전 확인 (check_directml_dll을 모의하지 않고 OS·DLL·ORT 경계만 제어) ---
+
+def _setup_directml_boundary(monkeypatch, tmp_path, *, windll, bundled_name=None, platform='win32',
+                             available=(SCENE_GPU_PROVIDER, 'CPUExecutionProvider')):
+    import ctypes
+    import sys
+    import onnxruntime
+
+    ort_root = tmp_path / 'fake_ort'
+    capi = ort_root / 'capi'
+    capi.mkdir(parents=True, exist_ok=True)
+    ort_init = ort_root / '__init__.py'
+    ort_init.write_text('', encoding='utf-8')
+    bundled_path = None
+    if bundled_name is not None:
+        bundled_path = capi / bundled_name
+        bundled_path.write_bytes(b'')
+
+    opened = []
+    real_session = onnxruntime.InferenceSession
+
+    def fake_session(path, options, *, providers, **kwargs):
+        names = [provider if isinstance(provider, str) else provider[0] for provider in providers]
+        opened.append((Path(path).name, names))
+        assert kwargs == {'enable_fallback': 0}
+        session = real_session(path, options, providers=['CPUExecutionProvider'], **kwargs)
+        monkeypatch.setattr(session, 'get_providers', lambda: names, raising=False)
+        return session
+
+    monkeypatch.setattr(sys, 'platform', platform)
+    if windll is None:
+        monkeypatch.delattr(ctypes, 'WinDLL', raising=False)
+    else:
+        monkeypatch.setattr(ctypes, 'WinDLL', windll, raising=False)
+    monkeypatch.setattr(onnxruntime, '__file__', str(ort_init))
+    monkeypatch.setattr(onnxruntime, 'InferenceSession', fake_session)
+    monkeypatch.setattr(onnxruntime, 'get_available_providers', lambda: list(available))
+    return opened, bundled_path
+
+
+def test_missing_directml_dll_falls_back_to_cpu_without_opening_gpu_session(tmp_path, monkeypatch, caplog):
+    import logging
+
+    def missing_dll(name, **kwargs):
+        raise FileNotFoundError(f'Could not find module {name!r}')
+
+    opened, _ = _setup_directml_boundary(monkeypatch, tmp_path / 'ort', windll=missing_dll)
+    directory = model_directory(tmp_path)
+    caplog.set_level(logging.WARNING, logger='my_video_manager.scene_index')
+
+    encoder = OnnxSceneEncoder(directory)
+    assert encoder.prepare_images('auto') == 'cpu'
+    assert opened == [('visual.onnx', CPU)]
+    assert any('DirectML.dll' in record.getMessage() and 'CPU' in record.getMessage() for record in caplog.records)
+
+    opened.clear()
+    media = FakeMedia({'a.mp4': [1, 2, 3], 'b.mp4': [4, 5]})
+    index = make_index(tmp_path / 'index', media, encoder=OnnxSceneEncoder(directory),
+                       sources={1: ('a.mp4', 6.0), 2: ('b.mp4', 4.0)})
+    seen = device_seen_at_each_scene(index, media)
+    index.request([1, 2])
+    assert finished(index) and index.status().failures == ()
+    assert [len(index.store().vectors(f'v1:{name}')[0]) for name in ('1:a.mp4', '2:b.mp4')] == [3, 2]
+    assert [entry[2:] for entry in seen] == [('cpu', True)] * 5
+    assert opened == [('visual.onnx', CPU)]
+    index.shutdown()
+
+
+def test_directml_dll_without_dml_create_device1_falls_back_to_cpu_without_opening_gpu_session(
+        tmp_path, monkeypatch, caplog):
+    import logging
+    from types import SimpleNamespace
+
+    opened, _ = _setup_directml_boundary(
+        monkeypatch, tmp_path / 'ort', windll=lambda name, **kwargs: SimpleNamespace(),
+    )
+    caplog.set_level(logging.WARNING, logger='my_video_manager.scene_index')
+
+    encoder = OnnxSceneEncoder(model_directory(tmp_path))
+    assert encoder.prepare_images('auto') == 'cpu'
+    assert opened == [('visual.onnx', CPU)]
+    assert any(
+        'DirectML.dll' in record.getMessage() and 'DMLCreateDevice1' in record.getMessage()
+        for record in caplog.records
+    )
+
+
+@pytest.mark.parametrize('bundled_name', [None, 'DirectML.dll', 'directml.dll'])
+def test_directml_dll_check_uses_system32_or_bundled_capi_path(tmp_path, monkeypatch, bundled_name):
+    from types import SimpleNamespace
+    from my_video_manager.scene_index import check_directml_dll
+
+    calls = []
+
+    def fake_windll(name, **kwargs):
+        calls.append((name, kwargs))
+        return SimpleNamespace(DMLCreateDevice1=object())
+
+    opened, bundled_path = _setup_directml_boundary(
+        monkeypatch, tmp_path / 'ort', windll=fake_windll, bundled_name=bundled_name,
+    )
+    expected = [(str(bundled_path.resolve()), {})] if bundled_path else [('DirectML.dll', {'winmode': 0x00000800})]
+
+    assert check_directml_dll() == (True, '')
+    assert calls == expected
+
+    calls.clear()
+    encoder = OnnxSceneEncoder(model_directory(tmp_path))
+    assert encoder.prepare_images('auto') == 'gpu'
+    assert calls == expected
+    assert opened == [('visual.onnx', GPU)]
+
+
+def test_cpu_acceleration_and_text_encoder_never_probe_directml_dll(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    def forbid_windll(*args, **kwargs):
+        pytest.fail(f'DirectML.dll을 확인하면 안 된다: {args}, {kwargs}')
+
+    opened, _ = _setup_directml_boundary(monkeypatch, tmp_path / 'ort', windll=forbid_windll)
+    directory = model_directory(tmp_path)
+    (directory / 'textual.onnx').write_bytes((directory / 'visual.onnx').read_bytes())
+    encoder = OnnxSceneEncoder(directory)
+    monkeypatch.setattr(encoder, '_text_tokenizer', lambda: SimpleNamespace(encode=lambda text: SimpleNamespace(ids=[1])))
+
+    assert encoder.prepare_images('cpu') == 'cpu'
+    with pytest.raises(Exception):
+        encoder.encode_text('바다')
+    assert opened == [('visual.onnx', CPU), ('textual.onnx', CPU)]
+
+
+def test_non_windows_directml_check_returns_false_and_falls_back_to_cpu(tmp_path, monkeypatch):
+    from my_video_manager.scene_index import check_directml_dll
+
+    opened, _ = _setup_directml_boundary(monkeypatch, tmp_path / 'ort', windll=None, platform='linux')
+    ready, reason = check_directml_dll()
+    assert ready is False and reason
+    encoder = OnnxSceneEncoder(model_directory(tmp_path))
+    assert encoder.prepare_images('auto') == 'cpu'
+    assert opened == [('visual.onnx', CPU)]
 
 
 def test_vectors_from_the_real_gpu_match_the_cpu(tmp_path):

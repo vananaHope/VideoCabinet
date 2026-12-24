@@ -13,17 +13,32 @@ for name in ('stdout', 'stderr'):
 if sys.argv[1:] == ['--check-bundle-imports']:
     # windowed 실행 파일의 예외 대화상자를 막고 빌드 로그에 원인을 남긴다.
     try:
+        from pathlib import Path
         from PySide6.QtGui import QImage
         from PySide6.QtSvg import QSvgRenderer
         from my_video_manager import playback_icons, ui
         if QImage.fromData(playback_icons.svg('play', '#ffffff').encode(), 'SVG').isNull():
             raise RuntimeError('SVG image plugin failed')
-        # 받아쓰기의 음성 구간 찾기(Silero VAD)와 장면 색인이 한 onnxruntime을 쓴다. DirectML 빌드인지, VAD가 도는지 본다(ADR-0011).
+        # 받아쓰기의 음성 구간 찾기(Silero VAD)와 장면 색인이 한 onnxruntime을 쓴다.
+        # 번들에는 DirectML.dll을 넣지 않고 Windows 내장 DirectML을 쓰므로(ADR-0011),
+        # 동봉 DLL 부재·DirectML 빌드·사전 확인 무예외·VAD CPU 실행을 본다.
         import numpy
         import onnxruntime
-        from faster_whisper.vad import get_speech_timestamps
+        from faster_whisper.vad import get_speech_timestamps, get_vad_model
+        from my_video_manager.scene_index import check_directml_dll
+
+        ort_file = getattr(onnxruntime, '__file__', None)
+        capi_dir = Path(ort_file).resolve().parent / 'capi' if ort_file else None
+        if capi_dir is None or not capi_dir.is_dir():
+            raise RuntimeError('onnxruntime/capi directory not found')
+        for entry in capi_dir.iterdir():
+            if entry.name.lower() == 'directml.dll':
+                raise RuntimeError(f'bundled DirectML.dll must not exist: {entry}')
         if 'DmlExecutionProvider' not in onnxruntime.get_available_providers():
             raise RuntimeError('onnxruntime is not the DirectML build')
+        check_directml_dll(onnxruntime)
+        if get_vad_model().session.get_providers() != ['CPUExecutionProvider']:
+            raise RuntimeError('Silero VAD is not running on CPUExecutionProvider')
         if get_speech_timestamps(numpy.zeros(16000, dtype=numpy.float32)):
             raise RuntimeError('Silero VAD found speech in silence')
     except Exception:
