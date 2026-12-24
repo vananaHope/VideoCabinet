@@ -187,7 +187,7 @@ def test_broken_scene_database_does_not_break_find_snapshot_or_poll(window_facto
     assert data['state'] == 'results' and [result['group'] for result in data['results']] == ['text'] * len(data['results'])
     line = data['scenes'].pop('line')
     assert line.startswith('장면 색인을 읽지 못했습니다: ')
-    assert data['scenes'] == {'failure': '', 'running': False, 'indexed': 0, 'preparing': False, 'truncated': False,
+    assert data['scenes'] == {'device': '', 'failure': '', 'running': False, 'indexed': 0, 'preparing': False, 'truncated': False,
                               'limit': SCENE_RESULT_LIMIT}
     assert changes[-1]['results'] == data['results'] and changes[-1]['scenes']['line'] == line
 
@@ -208,7 +208,7 @@ def test_scene_state_that_cannot_be_read_leaves_text_search_working(window_facto
     page.poll_scenes()
     data = snapshot(page)
     assert data['state'] == 'results' and data['results'] and data['error'] == ''
-    assert data['scenes'] == {'line': '장면 상태를 읽지 못했습니다: 장면 저장소 고장', 'failure': '', 'running': False,
+    assert data['scenes'] == {'line': '장면 상태를 읽지 못했습니다: 장면 저장소 고장', 'device': '', 'failure': '', 'running': False,
                               'indexed': 0, 'preparing': False, 'truncated': False, 'limit': SCENE_RESULT_LIMIT}
     assert json.loads(page.bridge.stopScenes()) == {'ok': True}
 

@@ -50,7 +50,8 @@ from .external_subtitles import ExternalSubtitleFile, ExternalSubtitleFileSummar
 from .resolution import ResolutionBackfill, ResolutionResult
 from .library_views import build_index, default_options, normalize_options, upgrade_options
 from .thumbnails import ThumbnailBackfill
-from .scene_index import SceneEncoder, SceneIndex, SceneIndexStatus, SceneSource, SceneSourceError, SceneVideo
+from .scene_index import (SCENE_ACCELERATION_DEFAULT, SCENE_ACCELERATION_KEY, SCENE_ACCELERATIONS, SceneEncoder, SceneIndex,
+                          SceneIndexStatus, SceneSource, SceneSourceError, SceneVideo)
 from .seek_preview import PreviewFrame, SeekPreviews
 from .subtitle_delay import STEP as SUBTITLE_DELAY_STEP, SubtitleDelays
 from .random_continuous_play import RandomContinuousPlay, RandomPlayScope, ScopeLabel
@@ -294,7 +295,8 @@ class AppCore:
             injected = dict(encoder=scene_encoder, ready=lambda directory: True) if scene_encoder is not None else {}
             self._scenes = SceneIndex(self.database.parent, media, self._scene_source,
                                       lambda: self.playback.session is not None,
-                                      known=self._scene_fingerprints, library=self._scene_library, **injected)
+                                      known=self._scene_fingerprints, library=self._scene_library,
+                                      acceleration=self.scene_index_acceleration, **injected)
         except BaseException:
             self._connections.close()
             raise
@@ -338,6 +340,17 @@ class AppCore:
 
     def scene_index_status(self) -> SceneIndexStatus:
         return self._scenes.status()
+
+    def scene_index_acceleration(self) -> str:
+        """장면 색인 가속. auto(GPU 우선, 실패 시 CPU) 또는 cpu(CPU만 사용). 저장된 값이 없거나 모르는 값이면 auto다."""
+        value = self.settings.get(SCENE_ACCELERATION_KEY, SCENE_ACCELERATION_DEFAULT)
+        return value if value in SCENE_ACCELERATIONS else SCENE_ACCELERATION_DEFAULT
+
+    def set_scene_index_acceleration(self, value: str) -> None:
+        """장면 색인 가속을 저장한다. 색인 중이면 다음 영상이나 다음에 이어 읽을 때부터 쓴다. 저장한 장면은 그대로 둔다."""
+        if value not in SCENE_ACCELERATIONS:
+            raise ValueError('장면 색인 가속은 자동이나 CPU만 사용 중에서 고르세요.')
+        self.settings.set(SCENE_ACCELERATION_KEY, value)
 
     @property
     def scene_index_version(self) -> int:

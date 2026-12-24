@@ -18,6 +18,14 @@ if sys.argv[1:] == ['--check-bundle-imports']:
         from my_video_manager import playback_icons, ui
         if QImage.fromData(playback_icons.svg('play', '#ffffff').encode(), 'SVG').isNull():
             raise RuntimeError('SVG image plugin failed')
+        # 받아쓰기의 음성 구간 찾기(Silero VAD)와 장면 색인이 한 onnxruntime을 쓴다. DirectML 빌드인지, VAD가 도는지 본다(ADR-0011).
+        import numpy
+        import onnxruntime
+        from faster_whisper.vad import get_speech_timestamps
+        if 'DmlExecutionProvider' not in onnxruntime.get_available_providers():
+            raise RuntimeError('onnxruntime is not the DirectML build')
+        if get_speech_timestamps(numpy.zeros(16000, dtype=numpy.float32)):
+            raise RuntimeError('Silero VAD found speech in silence')
     except Exception:
         import traceback
         traceback.print_exc()

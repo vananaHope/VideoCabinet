@@ -38,6 +38,13 @@ SCENE_SAMPLE_SECONDS = 2.0
 SCENE_FRAME_SIZE = 224
 SCENE_PREPROCESS_VERSION = 1
 SCENE_SAVE_BATCH = 16
+# 장면 색인 가속: auto는 이미지 모델을 GPU(DirectML)에서 먼저 열고 안 되면 CPU로, cpu는 CPU로만 돌린다(ADR-0011).
+SCENE_ACCELERATIONS = ('auto', 'cpu')
+SCENE_ACCELERATION_DEFAULT = 'auto'
+SCENE_ACCELERATION_KEY = 'scene_index.acceleration'
+SCENE_GPU_PROVIDER = 'DmlExecutionProvider'
+# GPU가 둘이면(내장 + 외장) 빠른 쪽을 쓴다.
+SCENE_GPU_OPTIONS = {'performance_preference': 'high_performance'}
 # ONNX Runtime 스레드 수. ffmpeg 디코딩 2개와 합쳐 4코어 PC에서도 화면이 버벅이지 않게 둔다.
 SCENE_THREADS = 2
 # 영상 하나에서 보여 줄 장면 수와, 같은 영상에서 고른 장면끼리 떨어져야 하는 최소 간격(초).
@@ -71,6 +78,7 @@ class SceneFrames(Protocol):
 
 
 class SceneEncoder(Protocol):
+    def prepare_images(self, acceleration: str) -> str: ...
     def encode_images(self, pixels: 'np.ndarray') -> 'np.ndarray': ...  # noqa: F821
     def encode_text(self, text: str) -> 'np.ndarray': ...  # noqa: F821
 
@@ -147,6 +155,7 @@ class SceneIndexStatus:
     queued: int = 0
     message: str = ''
     failures: tuple[SceneFailure, ...] = ()
+    device: str = ''  # indexing일 때 이미지 모델이 실제로 도는 장치: gpu / cpu
 
     @property
     def running(self) -> bool:
@@ -257,24 +266,50 @@ class SceneModelError(RuntimeError):
 
 
 class OnnxSceneEncoder:
-    """ONNX Runtime CPU로 이미지와 검색어를 같은 공간의 단위 벡터로 바꾼다. 두 모델은 처음 쓸 때 연다."""
+    """ONNX Runtime으로 이미지와 검색어를 같은 공간의 단위 벡터로 바꾼다. 두 모델은 처음 쓸 때 연다.
+
+    이미지 모델만 장면 색인 가속을 따른다. 검색어 모델은 GPU 메모리를 계속 차지하지 않도록 늘 CPU에서 돈다.
+    """
 
     def __init__(self, directory: Path, *, threads: int = SCENE_THREADS):
         self.directory = directory
         self.threads = threads
         self._visual = self._textual = self._tokenizer = None
+        self._acceleration = 'cpu'
         self._visual_lock, self._textual_lock = Lock(), Lock()
 
-    def _session(self, name: str):
+    def _session(self, name: str, *, gpu_first: bool = False):
         try:
             import onnxruntime
-            options = onnxruntime.SessionOptions()
-            options.intra_op_num_threads = self.threads
-            options.inter_op_num_threads = 1
-            return onnxruntime.InferenceSession(str(self.directory / name), options,
-                                                providers=['CPUExecutionProvider'])
+            if gpu_first and SCENE_GPU_PROVIDER in onnxruntime.get_available_providers():
+                try:
+                    return self._open(onnxruntime, name, [(SCENE_GPU_PROVIDER, SCENE_GPU_OPTIONS), 'CPUExecutionProvider'])
+                except Exception as error:  # noqa: BLE001 - GPU가 없거나 드라이버가 거절하면 CPU로 연다.
+                    logger.warning('장면 검색 모델(%s)을 GPU에서 열지 못해 CPU로 엽니다: %s', name, error)
+            return self._open(onnxruntime, name, ['CPUExecutionProvider'])
         except Exception as error:
             raise SceneModelError(f'장면 검색 모델({name})을 열 수 없습니다: {error}', load=True) from error
+
+    def _open(self, onnxruntime, name: str, providers: list):
+        options = onnxruntime.SessionOptions()
+        options.intra_op_num_threads = self.threads
+        options.inter_op_num_threads = 1
+        if len(providers) > 1:
+            options.enable_mem_pattern = False  # DirectML은 메모리 패턴을 지원하지 않는다.
+        # enable_fallback을 끄지 않으면 ONNX Runtime이 말없이 CPU로 바꿔, 보이는 장치와 실제 장치가 달라진다.
+        return onnxruntime.InferenceSession(str(self.directory / name), options, providers=providers, enable_fallback=0)
+
+    def _visual_session(self):
+        if self._visual is None:
+            self._visual = self._session('visual.onnx', gpu_first=self._acceleration == 'auto')
+        return self._visual
+
+    def prepare_images(self, acceleration: str) -> str:
+        """이미지 모델을 이 가속 설정으로 연다. 이미 같은 설정으로 열려 있으면 그대로 쓴다. 실제로 도는 장치(gpu / cpu)를 돌려준다."""
+        with self._visual_lock:
+            if acceleration != self._acceleration:
+                self._visual, self._acceleration = None, acceleration
+            return 'gpu' if SCENE_GPU_PROVIDER in self._visual_session().get_providers() else 'cpu'
 
     def _text_tokenizer(self):
         try:
@@ -294,23 +329,37 @@ class OnnxSceneEncoder:
         """
         import numpy as np
         with self._visual_lock:
-            if self._visual is None:
-                self._visual = self._session('visual.onnx')
-            session = self._visual
+            session = self._visual_session()
         name = session.get_inputs()[0].name
         declared = session.get_outputs()[0].shape[-1]
         vectors = []
         for image in pixels:
             # mean·std 0.5: [0, 255] → [-1, 1], HWC → CHW.
             batch = (image.astype(np.float32) / 127.5 - 1.0).transpose(2, 0, 1)[np.newaxis]
-            output = np.asarray(session.run(None, {name: np.ascontiguousarray(batch)})[0])
+            try:
+                output = np.asarray(session.run(None, {name: np.ascontiguousarray(batch)})[0])
+            except Exception as error:
+                raise self._image_failure(session, str(error)) from error
             if (output.ndim != 2 or output.shape[0] != 1 or output.shape[1] == 0
                     or (isinstance(declared, int) and output.shape[1] != declared)):
                 raise SceneModelError(f'장면 검색 모델의 출력이 한 장에 벡터 하나가 아닙니다: {output.shape}')
+            if not np.isfinite(output).all():
+                # 저장하면 그 영상은 끝난 것으로 남아 다시 색인하지 못하고, 모든 검색어의 결과에 끼어든다.
+                raise self._image_failure(session, '장면 벡터에 숫자가 아닌 값이 있습니다.')
             vectors.append(output[0])
         if not vectors:
             return np.zeros((0, declared if isinstance(declared, int) else 0), dtype=np.float32)
         return _normalized(np.stack(vectors))
+
+    def _image_failure(self, session, detail: str) -> SceneModelError:
+        """추론이 실패한 세션을 내려 다음 영상은 새로 열게 하고, GPU에서 실패했으면 CPU로 색인하는 방법을 알린다."""
+        with self._visual_lock:
+            if self._visual is session:
+                self._visual = None
+        if SCENE_GPU_PROVIDER in session.get_providers():
+            return SceneModelError("GPU로 색인하지 못했습니다. 설정의 장면 색인에서 'CPU만 사용'을 고른 뒤 다시 시도하세요. "
+                                   f'({detail})')
+        return SceneModelError(f'장면 검색 모델이 장면을 처리하지 못했습니다: {detail}')
 
     def encode_text(self, text: str):
         import numpy as np
@@ -637,6 +686,8 @@ class SceneIndex:
     playing()이 참인 동안은 색인을 쉬었다가 재생이 끝나면 끊긴 곳부터 잇는다.
     known()은 라이브러리의 모든 영상 지문(파일 없음·제외 포함)이다. 색인 작업이 끝나면 거기 없는 지문의 장면을 지운다.
     library()는 장면을 찾을 영상 목록이다. search()가 뒤 작업자에서 부른다.
+    acceleration()은 장면 색인 가속(SCENE_ACCELERATIONS)이다. 영상을 읽기 시작하거나 쉬었다 이을 때마다 부르므로,
+    읽는 중에 바꾼 값은 다음 영상이나 다음에 이어 읽을 때부터 쓴다. 벡터는 장치와 상관없이 같은 모델 키로 저장한다.
     """
 
     def __init__(self, data_directory: Path, media: SceneFrames, source: Callable[[int], SceneSource],
@@ -645,19 +696,21 @@ class SceneIndex:
                  ready: Callable[[Path], bool] = model_ready,
                  damaged: Callable[[Path], bool] = discard_damaged_model,
                  known: Callable[[], Iterable[str]] | None = None,
-                 library: Callable[[], Iterable[SceneVideo]] | None = None):
+                 library: Callable[[], Iterable[SceneVideo]] | None = None,
+                 acceleration: Callable[[], str] = lambda: SCENE_ACCELERATION_DEFAULT):
         self.model_directory = data_directory / SCENE_MODEL_DIRECTORY
         self._store_path = data_directory / SCENE_INDEX_FILE
         self._store = SceneStore(self._store_path)
         self._media, self._source, self._playing = media, source, playing
         self._encoder = encoder
+        self._acceleration = acceleration
         self._prepare, self._ready, self._damaged, self._known = prepare, ready, damaged, known
         self._lock = Lock()
         self._queue: deque[int] = deque()
         self._current: _Run | None = None
         self._worker: Thread | None = None
-        # 작업자가 줄을 맡고 있는지. 작업자는 줄이 빈 것을 본 그 잠금 안에서 내려놓으므로,
-        # 끝나 가는 작업자(이미지 모델 내리는 중)가 있어도 새 요청은 새 작업자를 띄운다.
+        # 작업자가 줄을 맡고 있는지. 이미지 모델을 내린 뒤 줄이 빈 것을 본 그 잠금 안에서 내려놓는다.
+        # 모델을 내리는 동안 온 요청은 그 작업자가 이어받고, 그 뒤 정리(prune) 중에 온 요청은 새 작업자를 띄운다.
         self._working = False
         self._status = SceneIndexStatus()
         self._failures: dict[int, SceneFailure] = {}
@@ -788,17 +841,28 @@ class SceneIndex:
             self._status = replace(self._status, **changes)
 
     def _work(self) -> None:
-        released = False
+        released = images_released = False
         try:
             while True:
                 with self._lock:
-                    if not self._queue or self._closed:
+                    idle = not self._queue or self._closed
+                    if idle and images_released:
                         self._current, self._working = None, False
                         self._status = SceneIndexStatus() if self._status.phase != 'error' else self._status
                         released = True
                         return
-                    run = self._current = _Run(self._queue.popleft())
-                    self._status = SceneIndexStatus('checking')
+                    if idle:
+                        # 모델을 내리는 동안 방금 끝난 영상을 다시 요청하면 색인 중으로 보고 버리지 않게 한다.
+                        self._current = None
+                    else:
+                        run = self._current = _Run(self._queue.popleft())
+                        self._status = SceneIndexStatus('checking')
+                if idle:
+                    # 다음 작업자가 시작할 수 있기 전에 내린다. 뒤에 내리면 그 작업자가 연 이미지 모델을 내려 버린다.
+                    self._release_images()
+                    images_released = True
+                    continue
+                images_released = False
                 try:
                     if self._ensure_model(run):
                         self._index(run)
@@ -809,6 +873,7 @@ class SceneIndex:
                     if isinstance(error, SceneModelError) and error.load and self._discard_damaged_model():
                         message = '장면 검색 모델 파일이 손상되었습니다. 다시 색인을 요청하면 모델을 다시 받습니다.'
                     with self._lock:
+                        self._current = None
                         stopped = run.cancellation.is_set()
                         if not stopped:
                             title = getattr(error, 'title', '') or run.title
@@ -817,6 +882,7 @@ class SceneIndex:
                         logger.warning('장면 색인 실패 (영상 %s): %s', run.video_id, error)
         finally:
             if not released:
+                self._release_images()
                 with self._lock:
                     self._current, self._working = None, False
             elif not self._closed:
@@ -826,9 +892,14 @@ class SceneIndex:
                     pass
                 except Exception as error:
                     logger.warning('장면 색인 정리 실패: %s', error)
-            release = getattr(self._encoder, 'release_images', None)
-            if release:
+
+    def _release_images(self) -> None:
+        release = getattr(self._encoder, 'release_images', None)
+        if release:
+            try:
                 release()
+            except Exception as error:  # noqa: BLE001 - 내리지 못해도 다음 요청은 받아야 한다.
+                logger.warning('장면 검색 이미지 모델을 내리지 못했습니다: %s', error)
 
     def _discard_damaged_model(self) -> bool:
         try:
@@ -905,13 +976,16 @@ class SceneIndex:
                 source_needs_recheck = True
                 continue
             if source_needs_recheck:
+                # 설정이 바뀌었으면 모델을 새로 여느라 몇 초 걸린다. 그동안 재생 때문에 쉰다고 보이지 않게 한다.
+                self._set(phase='checking')
                 source = self._read_library_unless_closed(self._source, run.video_id)
                 start, done = store.progress(source.fingerprint)
                 if done:
                     return
                 source_needs_recheck = False
+            device = self.encoder().prepare_images(self._read_library_unless_closed(self._acceleration))
             expected = max(1, int(source.duration // SCENE_SAMPLE_SECONDS) + 1) if source.duration > 0 else 0
-            self._set(phase='indexing', title=source.title, message='',
+            self._set(phase='indexing', title=source.title, message='', device=device,
                       fraction=min(1.0, start / SCENE_SAMPLE_SECONDS / expected) if expected else 0.0)
             interrupted = self._read(run, source, start, store, expected)
             if interrupted is None:

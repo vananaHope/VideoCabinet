@@ -71,6 +71,8 @@ libmpv는 [mpv 공식 설치 안내](https://mpv.io/installation/)에 연결된
 python -m venv .venv
 .venv/Scripts/python -m pip install --upgrade pip
 .venv/Scripts/python -m pip install -e '.[dev,cuda]'
+.venv/Scripts/python -m pip uninstall -y onnxruntime onnxruntime-gpu onnxruntime-openvino onnxruntime-qnn onnxruntime-silicon onnxruntime-training onnxruntime-training-cpu onnxruntime-rocm onnxruntime-vitisai onnxruntime-cann onnxruntime-migraphx onnxruntime-dnnl onnxruntime-tvm onnxruntime-webgpu onnxruntime-azure onnxruntime-windowsml
+.venv/Scripts/python -m pip install --force-reinstall --no-deps "onnxruntime-directml==1.23.0; python_version < '3.11'" "onnxruntime-directml==1.24.4; python_version >= '3.11'"
 npm --prefix frontend ci
 npm --prefix frontend run lint
 npm --prefix frontend run typecheck
@@ -80,6 +82,12 @@ winget install --id 7zip.7zip --version 26.04 --exact --source winget --accept-p
 .venv/Scripts/python scripts/install_libmpv.py
 .venv/Scripts/python -m pytest -n auto
 ```
+
+Windows에서는 ONNX Runtime을 `onnxruntime-directml` 하나만 씁니다([ADR-0011](adr/0011-directml-as-the-single-onnxruntime.md)).
+CPU 빌드(`onnxruntime`)나 GPU 빌드(`onnxruntime-gpu`) 등 다른 ONNX Runtime 배포판도 같은 `onnxruntime/` 폴더에 설치되어 함께 두면 서로 덮어쓰기 때문입니다.
+`uv`는 `pyproject.toml`의 override로 CPU 빌드를 빼지만 `pip`는 그 설정을 읽지 않으므로 위의 두 명령으로 충돌 배포판을 지우고 Python 버전에 맞는 DirectML 빌드를 다시 설치합니다.
+이 변경 전에 만든 `.venv`나 다른 ONNX Runtime 배포판이 깔린 `.venv`에서는 `scripts/setup.ps1`을 다시 실행하면 충돌 배포판을 지우고 DirectML 빌드만 다시 설치합니다(`uv sync --inexact`만으로는 지워지지 않습니다).
+반대로 이 변경 전 커밋으로 되돌리면 옛 `scripts/setup.ps1`은 남아 있는 `onnxruntime-directml`을 지우지 않으므로, 되돌릴 때는 `.venv` 폴더를 지우고 새로 만드세요.
 
 ### 테스트
 

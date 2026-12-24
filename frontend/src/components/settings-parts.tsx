@@ -5,7 +5,7 @@ type SectionProps = Omit<ComponentProps<"section">, "title" | "children"> & {
   title: string; description?: ReactNode; headingId?: string; children: ReactNode
 }
 
-/** 설정의 한 분류(일반·추천·번역·받아쓰기·백업·업데이트). 구역 제목과 설명 아래에 설정 카드가 같은 간격으로 쌓인다. */
+/** 설정의 한 분류(일반·추천·번역·받아쓰기·장면 색인·백업·업데이트). 구역 제목과 설명 아래에 설정 카드가 같은 간격으로 쌓인다. */
 export function SettingsSection({ title, description, headingId, children, className, ...props }: SectionProps) {
   return <section aria-labelledby={props["aria-label"] ? undefined : headingId} {...props} className={cn("space-y-3", className)}>
     <div className="space-y-1">

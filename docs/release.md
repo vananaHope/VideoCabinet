@@ -95,7 +95,7 @@ WebEngine이 참조하는 Qml·Quick 기반 DLL과 소프트웨어 렌더러는 
 설치 진입점은 이 자식 출력의 인코딩을 UTF-8로 지정해 한국어 JSON을 전달합니다.
 
 새 `src/` 하위 프로세스 호출은 Windows에서 `CREATE_NO_WINDOW`를 사용해야 하며 정적 회귀 테스트로 검사합니다.
-FFmpeg 원본 `LICENSE`·`README.txt`도 함께 추출합니다. 번들은 불필요한 Qt 모듈과 950,000,000 bytes 상한을 검사합니다.
+FFmpeg 원본 `LICENSE`·`README.txt`도 함께 추출합니다. 번들은 불필요한 Qt 모듈과 980,000,000 bytes 상한을 검사합니다.
 
 ### 설치 파일에 담기는 라이선스
 
@@ -104,6 +104,10 @@ npm production 의존성(전이 의존성 포함)의 원문을 `licenses/web/`�
 각 `manifest.json`에 버전·원문 경로·SHA-256이 있으며, Python 배포물에 원문이 없으면
 `metadata_only`와 해당 패키지의 `NOTICE.txt`에 라이선스 이름·URL을 남깁니다.
 `check_bundle.py`는 대표 원문·고지와 manifest의 모든 원문 해시를 검사합니다.
+`DirectML.dll`의 라이선스와 제3자 고지는 `onnxruntime-directml` 배포물에 없어 `installer/licenses/`에 원문을 두고 함께 싣습니다
+(출처와 SHA-256은 `installer/license-sources/README.md`). `check_bundle.py`는 두 원문의 정본 SHA-256과 `onnxruntime.dll`·`DirectML.dll`이 있는지,
+CPU 빌드의 `onnxruntime`이나 CUDA·ONNX Runtime GPU DLL(`scripts/bundle_cuda.py`)이 함께 들어가지 않았는지 검사하고, 설치된 exe의 `--check-bundle-imports`로 DirectML 실행기와 Silero VAD를 확인합니다.
+`onnxruntime-directml`의 버전을 올리면 그 안의 `DirectML.dll` 버전에 맞춰 원문과 `check_bundle.py`의 고정 해시도 함께 갱신합니다.
 GPLv3 원문은 FFmpeg와 독립적인 `licenses/GPL-3.0.txt`에도 있습니다.
 
 ## 새 버전 올리기

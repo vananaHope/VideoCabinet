@@ -171,6 +171,16 @@ python $HOME/.agent-orchestra/bin/desktop_lock.py run --owner issue-204 -- .venv
 아래에서 두 번째 명령을 실행합니다. 실제 한국어 IME 자판 입력과 다중 모니터·배율별
 포커스 복귀는 별도 수동 확인 항목입니다.
 
+장면 색인 모델은 창 없이 `scripts/check_scene_model.py`로 확인합니다. 모델이 없으면 약 1.5 GB를 내려받습니다.
+GPU가 있는 Windows PC에서는 `--compare-gpu`로 GPU(DirectML)와 CPU의 벡터를 견줍니다. 합성 영상과 함께 준 영상의 장면마다
+코사인 유사도가 0.995 이상이고, 검색어마다 실제 검색 경로(`SceneStore` float16 저장·점수 하한·20초 간격·영상당 3개·통합 상한)로
+찾은 상위 장면 순위가 허용치(0.0002) 이내로 같아야 통과하며, 색인이 GPU로 끝까지 돌지 않거나 시간 초과·GPU 열기 실패 시 실패합니다.
+
+```powershell
+.venv/Scripts/python.exe scripts/check_scene_model.py --model-directory .local/scene-model
+.venv/Scripts/python.exe scripts/check_scene_model.py --model-directory .local/scene-model --compare-gpu <영상 파일>
+```
+
 웹의 일치 강조는 `search_matching.py`의 `match_spans`를 공유하고, 비동기 색인 준비는
 `search_preparation.py`가 담당합니다. `search.py`는 Qt 의존성 없이 출처 이름과 결과 상한을
 정의하며, 웹은 상한을 payload의 `limit`으로 받습니다.

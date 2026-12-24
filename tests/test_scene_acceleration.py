@@ -1,0 +1,461 @@
+"""장면 색인 가속: 설정 저장, 장치 고르기, 설정을 바꿨을 때의 적용 시점, 저장한 장면 유지, 두 장치의 벡터 일치."""
+from pathlib import Path
+from threading import Event
+
+import numpy as np
+import pytest
+
+from my_video_manager.core import AppCore
+from my_video_manager.scene_index import (
+    SCENE_ACCELERATION_KEY, SCENE_GPU_PROVIDER, OnnxSceneEncoder, SceneIndex, SceneMatch, SceneModelError, SceneSource,
+    scene_model_key,
+)
+from test_library import NOW, video_file
+from test_scene_index import FakeEncoder, FakeMedia, finished, make_index, wait_until
+from test_scene_model import check_script, colored, model_directory  # noqa: F401 - check_script는 픽스처
+from test_scene_search import SceneMedia
+
+
+# --- 설정 ---
+
+def open_core(tmp_path, **kwargs):
+    return AppCore(media=SceneMedia(), clock=lambda: NOW, database=tmp_path / 'data/library.sqlite3', **kwargs)
+
+
+def test_acceleration_is_auto_until_changed_and_survives_a_restart(tmp_path):
+    core = open_core(tmp_path)
+    assert core.scene_index_acceleration() == 'auto'
+    core.set_scene_index_acceleration('cpu')
+    core.close()
+    core = open_core(tmp_path)
+    assert core.scene_index_acceleration() == 'cpu'
+    core.set_scene_index_acceleration('auto')
+    assert core.scene_index_acceleration() == 'auto'
+    core.close()
+
+
+@pytest.mark.parametrize('value', ['gpu', '', None, True, ['cpu']])
+def test_unknown_acceleration_is_refused_and_a_broken_stored_value_reads_as_auto(tmp_path, value):
+    core = open_core(tmp_path)
+    core.set_scene_index_acceleration('cpu')
+    with pytest.raises(ValueError):
+        core.set_scene_index_acceleration(value)
+    assert core.scene_index_acceleration() == 'cpu'
+    core.settings.set(SCENE_ACCELERATION_KEY, value)
+    assert core.scene_index_acceleration() == 'auto'
+    core.close()
+
+
+def test_core_indexes_with_the_stored_acceleration(tmp_path):
+    encoder = FakeEncoder()
+    core = open_core(tmp_path, scene_encoder=encoder)
+    core._media.kinds['a.mkv'] = [1, 2]
+    core.add_file(video_file(tmp_path / 'videos', 'a.mkv', b'a'))
+    core.set_scene_index_acceleration('cpu')
+    core.request_scene_index([core.videos()[0].id])
+    assert wait_until(lambda: not core.scene_index_status().running)
+    assert not core.scene_index_status().failures and encoder.accelerations == ['cpu']
+    core.close()
+
+
+# --- 색인: 적용 시점과 장치 표시 ---
+
+class Setting:
+    def __init__(self, value='auto'):
+        self.value = value
+
+    def __call__(self):
+        return self.value
+
+
+def test_change_while_indexing_applies_to_the_next_video_and_the_status_names_the_device_in_use(tmp_path):
+    setting, encoder = Setting(), FakeEncoder()
+    media, seen = FakeMedia({'a.mp4': [1] * 4, 'b.mp4': [2] * 4}), []
+    index = make_index(tmp_path, media, encoder=encoder, acceleration=setting,
+                       sources={1: ('a.mp4', 8.0), 2: ('b.mp4', 8.0)})
+
+    def on_frame(name, seconds):
+        seen.append((name, index.status().phase, index.status().device))
+        if (name, seconds) == ('a.mp4', 2.0):
+            setting.value = 'cpu'
+
+    media.on_frame = on_frame
+    index.request([1, 2])
+    assert finished(index) and not index.status().failures
+    assert encoder.accelerations == ['auto', 'cpu']
+    assert seen == [('a.mp4', 'indexing', 'gpu')] * 4 + [('b.mp4', 'indexing', 'cpu')] * 4
+    assert index.status().device == ''
+    index.shutdown()
+
+
+def test_change_applies_when_a_stopped_video_is_resumed_and_keeps_the_scenes_already_saved(tmp_path):
+    setting, encoder = Setting(), FakeEncoder()
+    media = FakeMedia({'a.mp4': [1] * 20})
+    index = make_index(tmp_path, media, encoder=encoder, acceleration=setting, sources={1: ('a.mp4', 40.0)})
+    media.on_frame = lambda name, seconds: index.stop() if seconds == 34.0 else None
+    index.request([1])
+    assert finished(index)
+    saved = index.store().progress('v1:1:a.mp4')[0]
+    assert saved == 32.0
+    setting.value, media.on_frame, media.seen = 'cpu', None, []
+    index.request([1])
+    assert finished(index) and encoder.accelerations == ['auto', 'cpu']
+    assert media.seen[0] == ('a.mp4', saved)
+    assert index.store().progress('v1:1:a.mp4') == (40.0, True)
+    assert len(index.store().vectors('v1:1:a.mp4')[0]) == 20
+    index.shutdown()
+
+
+def test_change_applies_when_indexing_resumes_after_playback(tmp_path):
+    setting, encoder, playing = Setting(), FakeEncoder(), Event()
+    media = FakeMedia({'a.mp4': [1] * 4})
+    index = make_index(tmp_path, media, encoder=encoder, acceleration=setting, playing=playing.is_set,
+                       sources={1: ('a.mp4', 8.0)})
+    media.on_frame = lambda name, seconds: playing.set() if seconds == 2.0 and len(encoder.accelerations) == 1 else None
+    index.request([1])
+    assert wait_until(lambda: index.status().phase == 'waiting')
+    setting.value = 'cpu'
+    playing.clear()
+    assert finished(index) and encoder.accelerations == ['auto', 'cpu']
+    assert index.store().progress('v1:1:a.mp4') == (8.0, True)
+    index.shutdown()
+
+
+def test_progress_is_not_shown_as_paused_while_the_model_reopens_after_playback(tmp_path):
+    playing, phases = Event(), []
+
+    class Encoder(FakeEncoder):
+        def prepare_images(self, acceleration):
+            phases.append(index.status().phase)
+            return super().prepare_images(acceleration)
+
+    media, encoder = FakeMedia({'a.mp4': [1] * 4}), Encoder()
+    index = make_index(tmp_path, media, encoder=encoder, playing=playing.is_set, sources={1: ('a.mp4', 8.0)})
+    media.on_frame = lambda name, seconds: playing.set() if seconds == 2.0 and len(phases) == 1 else None
+    index.request([1])
+    assert wait_until(lambda: index.status().phase == 'waiting')
+    playing.clear()
+    assert finished(index) and phases == ['checking', 'checking']
+    index.shutdown()
+
+
+def test_finishing_worker_does_not_unload_the_model_a_new_request_opened(tmp_path):
+    """앞 작업자가 라이브러리에 없는 장면을 지우는 동안 들어온 요청은 새 작업자가 맡는다. 그 작업자의 모델을 내리면 안 된다."""
+    events, pruning, prune = [], Event(), Event()
+
+    class Encoder(FakeEncoder):
+        def prepare_images(self, acceleration):
+            events.append('open')
+            return super().prepare_images(acceleration)
+
+        def encode_images(self, pixels):
+            events.append('encode')
+            return super().encode_images(pixels)
+
+        def release_images(self):
+            events.append('release')
+
+    def known():
+        if not pruning.is_set():
+            pruning.set()
+            assert prune.wait(10)
+        return ['v1:1:a.mp4', 'v1:2:b.mp4']
+
+    media = FakeMedia({'a.mp4': [1], 'b.mp4': [2, 3]})
+    media.on_frame = lambda name, seconds: (prune.set(), first.join(10)) if name == 'b.mp4' and seconds == 2.0 else None
+    index = make_index(tmp_path, media, encoder=Encoder(), known=known, sources={1: ('a.mp4', 2.0), 2: ('b.mp4', 4.0)})
+    index.request([1])
+    assert pruning.wait(10)
+    first = index._worker
+    index.request([2])
+    assert wait_until(lambda: index.store().progress('v1:2:b.mp4')[1]) and finished(index)
+    assert wait_until(lambda: events.count('release') == 2)
+    assert events == ['open', 'encode', 'release', 'open', 'encode', 'encode', 'release']
+    index.shutdown()
+
+
+@pytest.mark.parametrize('release_error', [None, RuntimeError('device removed')])
+def test_failed_video_requested_again_while_the_model_unloads_is_indexed(tmp_path, release_error):
+    releasing, release = Event(), Event()
+
+    class Encoder(FakeEncoder):
+        broken = True
+
+        def encode_images(self, pixels):
+            if self.broken:
+                raise SceneModelError('GPU로 색인하지 못했습니다.')
+            return super().encode_images(pixels)
+
+        def release_images(self):
+            releasing.set()
+            assert release.wait(10)
+            if release_error:
+                raise release_error
+
+    encoder = Encoder()
+    index = make_index(tmp_path, FakeMedia({'a.mp4': [1, 2]}), encoder=encoder, sources={1: ('a.mp4', 4.0)})
+    index.request([1])
+    assert releasing.wait(10) and index.status().failures
+    encoder.broken = False
+    index.request([1])
+    release.set()
+    assert finished(index) and index.store().progress('v1:1:a.mp4') == (4.0, True)
+    assert index.status().failures == ()
+    index.shutdown()
+
+
+def test_failed_video_requested_again_while_failure_is_being_logged_is_indexed(tmp_path):
+    import logging
+    from my_video_manager import scene_index
+
+    logging_failure, resume_logging = Event(), Event()
+
+    class BlockingHandler(logging.Handler):
+        def emit(self, record):
+            if '장면 색인 실패' in record.getMessage() and not logging_failure.is_set():
+                logging_failure.set()
+                assert resume_logging.wait(10)
+
+    class Encoder(FakeEncoder):
+        broken = True
+
+        def encode_images(self, pixels):
+            if self.broken:
+                raise SceneModelError('GPU로 색인하지 못했습니다.')
+            return super().encode_images(pixels)
+
+    handler = BlockingHandler()
+    scene_index.logger.addHandler(handler)
+    encoder = Encoder()
+    index = make_index(tmp_path, FakeMedia({'a.mp4': [1, 2]}), encoder=encoder, sources={1: ('a.mp4', 4.0)})
+    try:
+        index.request([1])
+        assert logging_failure.wait(10)
+        assert [failure.video_id for failure in index.status().failures] == [1]
+        encoder.broken = False
+        index.request([1])
+        resume_logging.set()
+        assert finished(index)
+        assert index.store().progress('v1:1:a.mp4') == (4.0, True)
+        assert index.status().failures == ()
+    finally:
+        resume_logging.set()
+        scene_index.logger.removeHandler(handler)
+        index.shutdown()
+
+
+def test_video_indexed_on_one_device_is_not_indexed_again_after_the_setting_changes(tmp_path):
+    media = FakeMedia({'a.mp4': [1, 2, 3]})
+    sources = {1: ('a.mp4', 6.0)}
+    index = make_index(tmp_path, media, acceleration=lambda: 'auto', sources=sources)
+    index.request([1])
+    assert finished(index)
+    times, vectors = index.store().vectors('v1:1:a.mp4')
+    assert index.store().model == scene_model_key()
+    index.shutdown()
+
+    media.seen = []
+    index = make_index(tmp_path, media, acceleration=lambda: 'cpu', sources=sources)
+    index.request([1])
+    assert finished(index) and media.seen == []
+    again = index.store().vectors('v1:1:a.mp4')
+    assert np.array_equal(again[0], times) and np.array_equal(again[1], vectors)
+    index.shutdown()
+
+
+# --- 실제 인코더의 장치 고르기 (onnxruntime의 세션 만들기만 가로챈다) ---
+
+@pytest.fixture
+def runtime(monkeypatch):
+    """GPU가 있는 척하는 onnxruntime. 세션은 진짜 CPU 세션이고, 요청받은 장치를 기록해 그대로 돌려준다."""
+    import onnxruntime
+
+    class Runtime:
+        opened = []
+        gpu_error = None
+        available = [SCENE_GPU_PROVIDER, 'CPUExecutionProvider']
+
+    state = Runtime()
+    state.opened = []
+    real = onnxruntime.InferenceSession
+
+    def session(path, options, *, providers, **kwargs):
+        names = [provider if isinstance(provider, str) else provider[0] for provider in providers]
+        state.opened.append((Path(path).name, names))
+        assert kwargs == {'enable_fallback': 0}, 'onnxruntime이 말없이 CPU로 바꾸면 보이는 장치가 틀린다'
+        if SCENE_GPU_PROVIDER in names and state.gpu_error:
+            raise state.gpu_error
+        opened = real(path, options, providers=['CPUExecutionProvider'], **kwargs)
+        monkeypatch.setattr(opened, 'get_providers', lambda: names, raising=False)
+        return opened
+
+    monkeypatch.setattr(onnxruntime, 'InferenceSession', session)
+    monkeypatch.setattr(onnxruntime, 'get_available_providers', lambda: state.available)
+    return state
+
+
+GPU, CPU = [SCENE_GPU_PROVIDER, 'CPUExecutionProvider'], ['CPUExecutionProvider']
+
+
+def test_auto_opens_only_the_image_model_on_the_gpu(tmp_path, runtime, monkeypatch):
+    from types import SimpleNamespace
+
+    directory = model_directory(tmp_path)
+    (directory / 'textual.onnx').write_bytes((directory / 'visual.onnx').read_bytes())
+    encoder = OnnxSceneEncoder(directory)
+    monkeypatch.setattr(encoder, '_text_tokenizer', lambda: SimpleNamespace(encode=lambda text: SimpleNamespace(ids=[1])))
+    assert encoder.prepare_images('auto') == 'gpu'
+    assert encoder.encode_images(colored(2)).shape == (2, 3)
+    with pytest.raises(Exception):
+        encoder.encode_text('바다')  # 가짜 모델이라 추론은 실패하지만 세션은 연다.
+    assert runtime.opened == [('visual.onnx', GPU), ('textual.onnx', CPU)]
+
+
+def test_cpu_only_never_asks_for_the_gpu_and_a_change_reopens_the_image_model_once(tmp_path, runtime):
+    encoder = OnnxSceneEncoder(model_directory(tmp_path))
+    assert encoder.prepare_images('cpu') == 'cpu' and encoder.prepare_images('cpu') == 'cpu'
+    assert runtime.opened == [('visual.onnx', CPU)]
+    assert encoder.prepare_images('auto') == 'gpu' and encoder.prepare_images('auto') == 'gpu'
+    assert runtime.opened == [('visual.onnx', CPU), ('visual.onnx', GPU)]
+    encoder.release_images()
+    encoder.encode_images(colored(1))
+    assert runtime.opened[2:] == [('visual.onnx', GPU)], '내린 뒤 다시 열 때도 고른 설정을 따른다'
+
+
+def test_auto_opens_the_image_model_on_the_cpu_when_the_gpu_cannot_be_used(tmp_path, runtime):
+    encoder = OnnxSceneEncoder(model_directory(tmp_path))
+    runtime.gpu_error = RuntimeError('No GPUs or NPUs detected.')
+    assert encoder.prepare_images('auto') == 'cpu'
+    assert runtime.opened == [('visual.onnx', GPU), ('visual.onnx', CPU)]
+    assert encoder.encode_images(colored(1)).shape == (1, 3)
+
+    runtime.opened, runtime.available = [], ['CPUExecutionProvider']
+    assert OnnxSceneEncoder(encoder.directory).prepare_images('auto') == 'cpu'
+    assert runtime.opened == [('visual.onnx', CPU)]
+
+
+@pytest.mark.parametrize('broken', ['error', 'nan'])
+def test_failed_gpu_inference_points_to_the_cpu_setting_and_reopens_the_model_next_time(tmp_path, runtime, monkeypatch, broken):
+    def run(*args):
+        if broken == 'error':
+            raise RuntimeError('GPU device removed')
+        return [np.full((1, 3), np.nan, dtype=np.float32)]
+
+    encoder = OnnxSceneEncoder(model_directory(tmp_path))
+    encoder.prepare_images('auto')
+    monkeypatch.setattr(encoder._visual, 'run', run, raising=False)
+    with pytest.raises(SceneModelError, match='CPU만 사용') as failure:
+        encoder.encode_images(colored(1))
+    assert not failure.value.load, '모델 파일 손상으로 알고 다시 내려받으면 안 된다'
+    assert encoder.encode_images(colored(1)).shape == (1, 3)
+    assert runtime.opened == [('visual.onnx', GPU), ('visual.onnx', GPU)]
+
+    encoder.prepare_images('cpu')
+    monkeypatch.setattr(encoder._visual, 'run', run, raising=False)
+    with pytest.raises(SceneModelError) as failure:
+        encoder.encode_images(colored(1))
+    assert 'GPU로' not in str(failure.value)
+
+
+def test_damaged_image_model_is_still_reported_as_a_load_error_with_a_gpu(tmp_path, runtime):
+    directory = model_directory(tmp_path)
+    (directory / 'visual.onnx').write_bytes(b'damaged')
+    with pytest.raises(SceneModelError) as raised:
+        OnnxSceneEncoder(directory).prepare_images('auto')
+    assert raised.value.load
+
+
+def test_vectors_from_the_real_gpu_match_the_cpu(tmp_path):
+    """DirectML을 쓸 수 있는 Windows PC에서만 돈다. 실제 모델의 비교는 scripts/check_scene_model.py --compare-gpu."""
+    directory = model_directory(tmp_path)
+    gpu, cpu = OnnxSceneEncoder(directory), OnnxSceneEncoder(directory)
+    if gpu.prepare_images('auto') != 'gpu':
+        pytest.skip('DirectML을 쓸 수 있는 GPU가 없다')
+    assert cpu.prepare_images('cpu') == 'cpu'
+    pixels = colored(16)
+    assert np.sum(gpu.encode_images(pixels) * cpu.encode_images(pixels), axis=1).min() >= 0.995
+
+
+# --- 실제 모델로 두 장치를 견주는 검사 스크립트 ---
+
+class Frames:
+    def scene_frames(self, path, **kwargs):
+        return enumerate(image.tobytes() for image in colored(12))
+
+
+def device_encoder(directory, *, gpu_vectors=lambda vectors: vectors, gpu_device='gpu'):
+    class Encoder:
+        def __init__(self, directory):
+            self.device = 'cpu'
+
+        def prepare_images(self, acceleration):
+            self.device = gpu_device if acceleration == 'auto' else 'cpu'
+            return self.device
+
+        def encode_images(self, pixels):
+            angles = np.linspace(0, 1.5, len(pixels), dtype=np.float32)
+            vectors = np.stack([np.cos(angles), np.sin(angles)], axis=1)
+            return gpu_vectors(vectors) if self.device == 'gpu' else vectors
+
+        def encode_text(self, text):
+            return np.array([1, 0], dtype=np.float32)
+    return Encoder
+
+
+def test_gpu_comparison_passes_close_vectors_and_fails_far_vectors_or_a_missing_gpu(tmp_path, check_script):
+    def compare(**kwargs):
+        return check_script.compare_gpu(tmp_path, Frames(), [Path('a.mp4')], encoder=device_encoder(tmp_path, **kwargs))
+
+    result, problems = compare()
+    assert problems == [] and result['videos'][0]['scenes'] == 12 and result['videos'][0]['min_cosine'] >= 0.9999
+    _, problems = compare(gpu_vectors=lambda vectors: vectors[::-1])
+    assert any('코사인 유사도' in problem for problem in problems) and any('1위' in problem for problem in problems)
+    _, problems = compare(gpu_vectors=lambda vectors: vectors * np.nan)
+    assert any('코사인 유사도' in problem for problem in problems)
+    _, problems = compare(gpu_device='cpu')
+    assert any('GPU(DirectML)' in problem for problem in problems)
+
+
+def test_gpu_ranking_may_differ_only_between_scenes_with_the_same_score(check_script):
+    cpu = {1: (np.array([0.0, 20.0, 40.0, 60.0]), np.array([0.30, 0.2001, 0.2, 0.1], dtype=np.float32))}
+
+    def matches(*seconds_list):
+        return tuple(SceneMatch(1, seconds, 0.2, 'a.mp4') for seconds in seconds_list)
+
+    assert check_script.rank_problem(cpu, matches(0.0, 40.0, 20.0), names={1: 'a.mp4'}) is None
+    assert '2위' in check_script.rank_problem(cpu, matches(0.0, 60.0, 20.0), names={1: 'a.mp4'})
+    for high, low in ((0.300, 0.296), (0.3000, 0.2992)):
+        non_tie = {1: (np.array([0.0, 20.0]), np.array([high, low], dtype=np.float32))}
+        assert '1위' in check_script.rank_problem(non_tie, matches(20.0, 0.0), names={1: 'a.mp4'})
+        assert '2위' in check_script.rank_problem(non_tie, matches(0.0), names={1: 'a.mp4'})
+
+
+# --- 같은 ONNX Runtime을 쓰는 받아쓰기의 음성 구간 찾기 ---
+
+def spoken(seconds, rate=16000):
+    """사람 목소리와 닮은 합성음: 흔들리는 기본음의 배음을 모음 네 개의 포먼트로 번갈아 거른다."""
+    t = np.arange(int(rate * seconds)) / rate
+    pitch = 120 + 20 * np.sin(2 * np.pi * 3 * t)
+    phase = 2 * np.pi * np.cumsum(pitch) / rate
+    formants = np.array([[700, 1200, 2500], [300, 2300, 3000], [500, 900, 2400], [400, 2000, 2600]])[(t * 5).astype(int) % 4]
+    sound = sum(sum(1 / (1 + ((h * pitch - formants[:, k]) / (90 + 40 * k)) ** 2) for k in range(3)) * np.sin(h * phase)
+                for h in range(1, 33)) * (0.5 + 0.5 * np.sin(2 * np.pi * 5 * t - 1.5))
+    return (sound / np.abs(sound).max() * 0.5).astype(np.float32)
+
+
+EXPECTED_SPEECH_PROBABILITIES = [0.5243, 0.8492, 0.9409, 0.9663, 0.9851, 0.979, 0.989, 0.987, 0.1692]
+
+
+def test_silero_vad_still_finds_speech_with_the_installed_onnxruntime():
+    from faster_whisper.vad import VadOptions, get_speech_timestamps, get_vad_model
+    from my_video_manager.transcription import VAD_PARAMETERS
+
+    silence = np.zeros(16000, dtype=np.float32)
+    audio = np.concatenate([silence, spoken(2.0), silence])
+    assert get_vad_model().session.get_providers() == ['CPUExecutionProvider']
+    segment, = get_speech_timestamps(audio, VadOptions(**VAD_PARAMETERS))
+    assert 0.4 <= segment['start'] / 16000 <= 1.3 and 2.8 <= segment['end'] / 16000 <= 4.0
+    assert get_speech_timestamps(silence, VadOptions(**VAD_PARAMETERS)) == []
+    # onnxruntime 1.23.2 CPU 빌드(Linux)로 잰 확률. 런타임을 바꿔도 같은 모델은 같은 값을 내야 한다.
+    probabilities = get_vad_model()(np.pad(audio, (0, -len(audio) % 512))).ravel()
+    assert np.allclose(probabilities[32:100:8], EXPECTED_SPEECH_PROBABILITIES, atol=0.01)

@@ -6,19 +6,27 @@ import json
 from pathlib import Path
 import subprocess
 
+from bundle_cuda import EXCLUDED_CUDA_DLL_PREFIXES
 from bundle_licenses import PYTHON_METADATA_ONLY
 from bundle_ffmpeg import EXECUTABLES, SHA256, URL, VERSION, digest
 from bundle_qt import QT_BINARIES
 from my_video_manager.web_tokens import web_tokens
 
 
-MAX_BUNDLE_BYTES = 950_000_000  # MB (decimal), not MiB
+# DirectML 런타임으로 바꾸며 922.8 MB가 953.5 MB로 늘어, 전과 비슷한 여유(약 27 MB)를 두고 올렸다(ADR-0011).
+MAX_BUNDLE_BYTES = 980_000_000  # MB (decimal), not MiB
 # 창·실행 파일·설치 프로그램·설치된 앱 목록이 쓰는 다중 크기 ICO. 저장소의 커밋 산출물과 같아야 한다(scripts/app_icon.py).
 APP_ICON = 'my_video_manager/app.ico'
 SOURCE_APP_ICON = Path(__file__).resolve().parents[1] / 'src' / APP_ICON
 # 알림 영역(트레이) 아이콘. 같은 스크립트의 커밋 산출물과 같아야 한다. 빠지면 숨긴 창을 다시 열 곳이 안 보인다.
 TRAY_ICON = 'my_video_manager/tray.ico'
 SOURCE_TRAY_ICON = SOURCE_APP_ICON.with_name('tray.ico')
+SOURCE_LICENSES_DIR = Path(__file__).resolve().parents[1] / 'installer' / 'licenses'
+# DirectML 1.15.4 원문 정본 SHA-256 (출처: installer/license-sources/README.md).
+DIRECTML_LICENSES = {
+    'licenses/DirectML-LICENSE.txt': 'a05138e3a085ff60a44881eedfa58dccb03ecc1d7b1f6ae888418e8c2fec4b8d',
+    'licenses/DirectML-ThirdPartyNotices.txt': '2c95795c13ff48a58b6ed916f37901c23d964b5d9d601af422f17ad2172e7950',
+}
 UNUSED_QT_PREFIXES = ("qt6quick3d", "qt63d", "qt6charts", "qt6graphs",
                       "qt6multimedia", "qt6virtualkeyboard", "qt6pdf", "qt6location")
 REQUIRED_LICENSES = (
@@ -28,8 +36,9 @@ REQUIRED_LICENSES = (
     'licenses/python/faster-whisper/metadata/LICENSE',
     'licenses/python/tokenizers/LICENSE',
     'licenses/python/av/metadata/licenses/LICENSE.txt',
-    'licenses/python/onnxruntime/onnxruntime/LICENSE',
-    'licenses/python/onnxruntime/onnxruntime/ThirdPartyNotices.txt',
+    'licenses/python/onnxruntime-directml/onnxruntime/LICENSE',
+    'licenses/python/onnxruntime-directml/onnxruntime/ThirdPartyNotices.txt',
+    'licenses/DirectML-LICENSE.txt', 'licenses/DirectML-ThirdPartyNotices.txt',
     'licenses/web/THIRD-PARTY-WEB.txt', 'licenses/web/manifest.json',
     'licenses/web/node_modules/react/LICENSE',
     'licenses/web/node_modules/react-dom/LICENSE',
@@ -60,6 +69,23 @@ def check_licenses(directory):
                 path = (base / record['path']).resolve()
                 if not path.is_relative_to(base.resolve()) or not path.is_file() or digest(path) != record['sha256']:
                     raise RuntimeError(f'License file missing or changed: {record["path"]}')
+    for relative, expected_sha256 in DIRECTML_LICENSES.items():
+        source = SOURCE_LICENSES_DIR / Path(relative).name
+        if not source.is_file() or digest(source) != expected_sha256:
+            raise RuntimeError(f'DirectML 라이선스 정본 해시 불일치: {source.name}')
+        bundled = directory / relative
+        if not bundled.is_file() or digest(bundled) != expected_sha256:
+            raise RuntimeError(f'DirectML 라이선스 파일 누락 또는 변조: {relative}')
+
+
+def check_onnxruntime(directory):
+    """ONNX Runtime은 DirectML 빌드 하나만 들어 있어야 한다(ADR-0011). CPU 빌드와 같은 폴더를 써서 섞이면 어느 쪽 DLL인지 알 수 없다."""
+    packages = json.loads((directory / 'licenses/python/manifest.json').read_text(encoding='utf-8'))
+    names = sorted(package['name'] for package in packages if package['name'].startswith('onnxruntime'))
+    if names != ['onnxruntime-directml']:
+        raise RuntimeError(f'ONNX Runtime 배포판이 onnxruntime-directml 하나가 아닙니다: {names}. '
+                           'scripts/setup.ps1로 Python 환경을 다시 준비하세요.')
+
 
 def pyav_versions(directory):
     libraries = directory / 'av.libs'
@@ -90,7 +116,8 @@ def check_bundle(directory: Path):
         'my-video-manager.exe', 'my_video_manager/web/index.html',
         'my_video_manager/web_tokens.json', APP_ICON, TRAY_ICON,
         'my_video_manager/build-version.txt', 'ffmpeg/ffmpeg.exe', 'ffmpeg/ffprobe.exe',
-        'mpv/libmpv-2.dll', 'PySide6/QtWebEngineProcess.exe',
+        'mpv/libmpv-2.dll', 'onnxruntime/capi/onnxruntime.dll', 'onnxruntime/capi/DirectML.dll',
+        'PySide6/QtWebEngineProcess.exe',
         'PySide6/resources/icudtl.dat', 'PySide6/resources/qtwebengine_resources.pak',
         'PySide6/resources/qtwebengine_resources_100p.pak',
         'PySide6/resources/qtwebengine_resources_200p.pak',
@@ -106,7 +133,7 @@ def check_bundle(directory: Path):
     missing += [pattern for pattern in BUNDLED_FONTS
                 if not any(path.stat().st_size for path in directory.glob(pattern))]
     cuda = [str(path.relative_to(directory)) for path in directory.rglob('*.dll')
-            if path.name.lower().startswith(('cublas', 'cudnn', 'nvblas', 'cudart', 'nvrtc', 'cusparse', 'cufft', 'curand'))]
+            if path.name.lower().startswith(EXCLUDED_CUDA_DLL_PREFIXES)]
     unnecessary = [str(path.relative_to(directory)) for path in (directory / 'PySide6').rglob('*')
                    if path.is_file() and (path.name.lower().startswith(UNUSED_QT_PREFIXES) or '.debug.' in path.name.lower() or 'qml' in path.parts
                    or (path.parent.name == 'qtwebengine_locales' and path.name not in ('ko.pak', 'en-US.pak')))]
@@ -117,6 +144,7 @@ def check_bundle(directory: Path):
     if digest(directory / TRAY_ICON) != digest(SOURCE_TRAY_ICON):
         raise RuntimeError(f'설치판 트레이 아이콘이 {SOURCE_TRAY_ICON.relative_to(SOURCE_TRAY_ICON.parents[2])}와 다릅니다')
     check_licenses(directory)
+    check_onnxruntime(directory)
     check_pyav(directory)
     total_bytes = sum(path.stat().st_size for path in directory.rglob('*') if path.is_file())
     if total_bytes > MAX_BUNDLE_BYTES:
@@ -136,10 +164,10 @@ def check_bundle(directory: Path):
             raise RuntimeError(f'FFmpeg 버전 불일치: {first_line}')
         print(first_line)
     result = subprocess.run([str((directory / 'my-video-manager.exe').resolve()), '--check-bundle-imports'],
-                            cwd=directory, capture_output=True, text=True, errors='replace', timeout=30)
+                            cwd=directory, capture_output=True, text=True, errors='replace', timeout=60)
     if result.returncode or result.stdout.strip() != 'bundle-imports-ok':
         raise RuntimeError(f'설치판 import 검사 실패 ({result.returncode}): {result.stderr}')
-    print('설치판 QtSvg·playback_icons·ui import, 필수 자산·ko/en-US 로캘·FFmpeg 해시 확인, CUDA DLL·QML·debug 리소스 없음')
+    print('설치판 QtSvg·playback_icons·ui import, ONNX Runtime DirectML 빌드·Silero VAD, 필수 자산·ko/en-US 로캘·FFmpeg 해시 확인, CUDA DLL·QML·debug 리소스 없음')
 
 
 if __name__ == '__main__':

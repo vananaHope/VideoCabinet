@@ -772,6 +772,18 @@ def test_uv_lock_pins_bundle_contract_versions_and_matches_pyproject():
     assert packages['cryptography'] == {'50.0.2'}
     assert packages['pyside6'] == {'6.10.2'}
     assert '1.23.2' in packages['onnxruntime']
+    assert '1.23.0' in packages['onnxruntime-directml']
+
+
+def test_windows_locks_only_the_directml_build_of_onnxruntime():
+    # 두 배포판은 같은 onnxruntime 폴더를 쓴다. 함께 설치되면 나중 것이 앞의 DLL을 덮어쓴다(ADR-0011).
+    lock = tomllib.loads((ROOT / 'uv.lock').read_text(encoding='utf-8'))
+    windows = {'onnxruntime-directml': "sys_platform == 'win32'", 'onnxruntime': "sys_platform != 'win32'"}
+    dependencies = [dependency for entry in lock['package'] for dependency in entry.get('dependencies', ())
+                    if dependency['name'] in windows]
+    assert {dependency['name'] for dependency in dependencies} == set(windows)
+    for dependency in dependencies:
+        assert windows[dependency['name']] in dependency.get('marker', ''), dependency
 
 
 def test_decode_pem_secret_supports_raw_and_base64_and_never_echoes_secret(release_tools):

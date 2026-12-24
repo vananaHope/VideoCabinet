@@ -129,6 +129,9 @@ class SceneEncoder:
     def __init__(self):
         self.opening = None
 
+    def prepare_images(self, acceleration):
+        return 'gpu' if acceleration == 'auto' else 'cpu'
+
     def encode_images(self, pixels):
         import numpy as np
         vectors = np.zeros((len(pixels), 8), dtype=np.float32)
@@ -429,6 +432,7 @@ def scene_screenshots():
         wait_until(lambda: '색인 멈추기' in read(window, SEARCH_TEXT))
         text = read(window, SEARCH_TEXT)
         assert '장면을 색인하지 못한 영상 1개' in text and "장면 색인 중: '색인 중 영상'" in text
+        assert 'GPU' in text, '색인 중인 장치가 진행 줄에 없다'
         assert read(window, SEARCH_LIST_HEIGHT) >= 128
         shoot(window, core, 'search-scene-failure')
         media.held.pop(slow.locations[0].path.name).set()

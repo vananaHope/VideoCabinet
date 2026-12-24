@@ -158,6 +158,7 @@ def bundle(packaging, tmp_path, monkeypatch):
     files = [
         'my-video-manager.exe', 'my_video_manager/web/index.html', 'my_video_manager/web_tokens.json',
         'my_video_manager/app.ico', 'my_video_manager/tray.ico', 'my_video_manager/build-version.txt', 'mpv/libmpv-2.dll',
+        'onnxruntime/capi/onnxruntime.dll', 'onnxruntime/capi/DirectML.dll',
         'PySide6/QtWebEngineProcess.exe', 'PySide6/plugins/platforms/qwindows.dll', 'PySide6/opengl32sw.dll',
         *checker.QT_BINARIES,
         *('PySide6/resources/' + name for name in ['icudtl.dat', 'qtwebengine_resources.pak',
@@ -173,9 +174,12 @@ def bundle(packaging, tmp_path, monkeypatch):
         path.write_bytes(b'asset')
     (tmp_path / checker.APP_ICON).write_bytes(checker.SOURCE_APP_ICON.read_bytes())
     (tmp_path / checker.TRAY_ICON).write_bytes(checker.SOURCE_TRAY_ICON.read_bytes())
-    for kind, file in [('python', 'faster-whisper/metadata/LICENSE'), ('web', 'node_modules/react/LICENSE')]:
+    for relative in checker.DIRECTML_LICENSES:
+        (tmp_path / relative).write_bytes((checker.SOURCE_LICENSES_DIR / Path(relative).name).read_bytes())
+    for kind, name, file in [('python', 'onnxruntime-directml', 'onnxruntime-directml/onnxruntime/LICENSE'),
+                             ('web', 'react', 'node_modules/react/LICENSE')]:
         (tmp_path / 'licenses' / kind / 'manifest.json').write_text(json.dumps([
-            {'name': 'example', 'files': [{'path': file, 'sha256': hashlib.sha256(b'asset').hexdigest()}]}
+            {'name': name, 'files': [{'path': file, 'sha256': hashlib.sha256(b'asset').hexdigest()}]}
         ]))
     (tmp_path / 'ffmpeg/source.json').write_text(json.dumps({
         'version': ffmpeg.VERSION, 'url': ffmpeg.URL, 'sha256': ffmpeg.SHA256,
@@ -237,7 +241,8 @@ for icon in (playback_icons.icon('play'), playback_icons.menu_icon('power')):
     'ffmpeg/README.txt', 'licenses/LGPL-3.0.txt',
     'licenses/GPL-3.0.txt', 'licenses/python/ctranslate2/LICENSE',
     'licenses/python/faster-whisper/metadata/LICENSE', 'licenses/python/tokenizers/LICENSE',
-    'licenses/python/av/metadata/licenses/LICENSE.txt',
+    'licenses/python/av/metadata/licenses/LICENSE.txt', 'licenses/python/onnxruntime-directml/onnxruntime/LICENSE',
+    'licenses/DirectML-LICENSE.txt', 'licenses/DirectML-ThirdPartyNotices.txt', 'onnxruntime/capi/DirectML.dll',
     'licenses/web/THIRD-PARTY-WEB.txt', 'licenses/web/node_modules/react/LICENSE', 'PySide6/QtWebEngineProcess.exe', 'PySide6/resources/v8_context_snapshot.bin',
     'my_video_manager/web/assets/Pretendard-Medium.subset-AbCd1234.woff2', 'my_video_manager/web/assets/Pretendard-SemiBold-AbCd1234.woff2',
     'licenses/web/node_modules/pretendard/dist/LICENSE.txt',
@@ -262,6 +267,91 @@ def test_bundle_rejects_excluded_assets(bundle, name):
     path.parent.mkdir(parents=True, exist_ok=True)
     path.touch()
     with pytest.raises(RuntimeError, match='설치판 자산 검사 실패'):
+        checker.check_bundle(directory)
+
+
+@pytest.mark.parametrize('relative', [
+    'licenses/DirectML-LICENSE.txt',
+    'licenses/DirectML-ThirdPartyNotices.txt',
+])
+def test_bundle_rejects_tampered_directml_license(bundle, relative):
+    checker, directory = bundle
+    target = directory / relative
+    original = bytearray(target.read_bytes())
+    original[-1] ^= 0x01
+    target.write_bytes(bytes(original))
+    with pytest.raises(RuntimeError, match='DirectML 라이선스'):
+        checker.check_bundle(directory)
+
+
+@pytest.mark.parametrize('name', [
+    'onnxruntime/capi/onnxruntime_providers_cuda.dll',
+    'onnxruntime/capi/onnxruntime_providers_tensorrt.dll',
+    'cublasLt64_12.dll',
+    'cufftw64_11.dll',
+    'cusolver64_11.dll',
+    'cusolverMg64_11.dll',
+    'nvJitLink_120_0.dll',
+    'nvfatbin_120_0.dll',
+    'nppig64_12.dll',
+    'nppc64_12.dll',
+    'npps64_12.dll',
+    'nvjpeg64_12.dll',
+    'cupti64_2024.3.2.dll',
+    'nvinfer_10.dll',
+    'nvonnxparser_10.dll',
+])
+def test_bundle_rejects_cuda_and_ort_gpu_dlls(bundle, name):
+    checker, directory = bundle
+    path = directory / name
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(b'dll')
+    with pytest.raises(RuntimeError, match='CUDA='):
+        checker.check_bundle(directory)
+
+
+def test_bundle_allows_onnxruntime_providers_shared_dll(bundle):
+    checker, directory = bundle
+    shared = directory / 'onnxruntime/capi/onnxruntime_providers_shared.dll'
+    shared.parent.mkdir(parents=True, exist_ok=True)
+    shared.write_bytes(b'shared')
+    checker.check_bundle(directory)
+
+
+def test_spec_and_check_bundle_share_excluded_cuda_prefixes(packaging):
+    root = Path(__file__).resolve().parents[1]
+    bundle_cuda = importlib.import_module('bundle_cuda')
+    checker = packaging[1]
+    assert checker.EXCLUDED_CUDA_DLL_PREFIXES is bundle_cuda.EXCLUDED_CUDA_DLL_PREFIXES
+
+    for relative in ('installer/my-video-manager.spec', 'scripts/check_bundle.py'):
+        tree = ast.parse((root / relative).read_bytes())
+        imported = [
+            alias.name for node in ast.walk(tree)
+            if isinstance(node, ast.ImportFrom) and node.module == 'bundle_cuda'
+            for alias in node.names
+        ]
+        assert 'EXCLUDED_CUDA_DLL_PREFIXES' in imported, relative
+        startswith_args = [
+            node.args[0].id for node in ast.walk(tree)
+            if isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Attribute)
+            and node.func.attr == 'startswith'
+            and len(node.args) == 1
+            and isinstance(node.args[0], ast.Name)
+        ]
+        assert 'EXCLUDED_CUDA_DLL_PREFIXES' in startswith_args, relative
+
+    assert not 'onnxruntime_providers_shared.dll'.startswith(bundle_cuda.EXCLUDED_CUDA_DLL_PREFIXES)
+
+
+@pytest.mark.parametrize('names', [['onnxruntime'], ['onnxruntime', 'onnxruntime-directml'], []])
+def test_bundle_accepts_only_the_directml_build_of_onnxruntime(bundle, names):
+    checker, directory = bundle
+    manifest = directory / 'licenses/python/manifest.json'
+    files = json.loads(manifest.read_text())[0]['files']
+    manifest.write_text(json.dumps([{'name': name, 'files': files} for name in ['numpy', *names]]))
+    with pytest.raises(RuntimeError, match='onnxruntime-directml 하나가 아닙니다'):
         checker.check_bundle(directory)
 
 

@@ -30,6 +30,7 @@ class SearchResultData(TypedDict):
 
 class SceneStatusData(TypedDict):
     line: str
+    device: str  # 색인 중일 때 실제로 도는 장치('GPU' / 'CPU'). 그 밖에는 빈 글자
     failure: str
     running: bool
     indexed: int
@@ -73,6 +74,9 @@ def result_data(result, query) -> SearchResultData:
                 start=result.start, missing=result.missing)
 
 
+SCENE_DEVICE_LABELS = {'gpu': 'GPU', 'cpu': 'CPU'}
+
+
 def scene_status_data(status: SceneIndexStatus, scene: SceneSearch, *, preparing: bool, error: str) -> SceneStatusData:
     """검색 화면 아래의 장면 색인 한 줄. 진행 중이면 멈추기 단추를 함께 보인다."""
     remaining = f' · 남은 영상 {status.queued}개' if status.queued else ''
@@ -92,8 +96,9 @@ def scene_status_data(status: SceneIndexStatus, scene: SceneSearch, *, preparing
         line = '장면 검색 준비 중… 처음 한 번 몇 초 걸립니다.'
     else:
         line = f'장면 색인한 영상 {scene.indexed}개' if scene.indexed else ''
-    return dict(line=line, failure=scene_failure_line(status.failures), running=status.running, indexed=scene.indexed,
-                preparing=preparing, truncated=scene.truncated, limit=SCENE_RESULT_LIMIT)
+    device = SCENE_DEVICE_LABELS.get(status.device, '') if status.phase == 'indexing' else ''
+    return dict(line=line, device=device, failure=scene_failure_line(status.failures), running=status.running,
+                indexed=scene.indexed, preparing=preparing, truncated=scene.truncated, limit=SCENE_RESULT_LIMIT)
 
 
 def scene_failure_line(failures) -> str:

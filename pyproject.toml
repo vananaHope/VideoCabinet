@@ -11,6 +11,9 @@ requires-python = ">=3.10"
 dependencies = [
     "PySide6==6.10.2", "python-mpv==1.0.8", "faster-whisper==1.2.1", "ctranslate2==4.8.3",
     "huggingface-hub>=0.21,<3", "cryptography==50.0.2", "watchdog==6.0.0",
+    # Windows의 ONNX Runtime은 DirectML 빌드 하나뿐이다(ADR-0011). 아래 [tool.uv]의 override가 CPU 빌드를 뺀다.
+    "onnxruntime-directml==1.23.0; sys_platform == 'win32' and python_version < '3.11'",
+    "onnxruntime-directml==1.24.4; sys_platform == 'win32' and python_version >= '3.11'",
     "winrt-runtime==3.2.1; sys_platform == 'win32'",
     "winrt-Windows.Media.Ocr==3.2.1; sys_platform == 'win32'",
     "winrt-Windows.Graphics.Imaging==3.2.1; sys_platform == 'win32'",
@@ -47,3 +50,6 @@ constraint-dependencies = [
     "tokenizers==0.23.3",
     "onnxruntime==1.23.2; python_version < '3.11'",
 ]
+# faster-whisper가 요구하는 onnxruntime은 onnxruntime-directml과 같은 `onnxruntime` 폴더에 설치된다.
+# Windows에 둘을 함께 두면 서로 덮어쓰므로 Windows에서는 CPU 빌드를 설치하지 않는다.
+override-dependencies = ["onnxruntime>=1.14,<2; sys_platform != 'win32'"]

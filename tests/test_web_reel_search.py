@@ -403,13 +403,14 @@ def test_scene_results_appear_right_after_the_first_index_on_a_new_find_or_on_th
 
 
 def test_scene_results_follow_text_results_play_early_and_update_while_indexing(window_factory, core, monkeypatch):
+    from dataclasses import replace
     from my_video_manager.scene_index import SCENE_RESULT_LIMIT, SceneIndexStatus
 
     core.prepare_search()
     video = core.videos()[0]
     scenes = [SearchResult(video.id, video.title, 'scene', '', 30.0, False, score=0.2)]
     indexed = answer_scene_searches_at_once(core, monkeypatch, scenes)
-    status = {'value': SceneIndexStatus('indexing', video.title, 0.5, 1)}
+    status = {'value': SceneIndexStatus('indexing', video.title, 0.5, 1, device='gpu')}
     stopped = []
     monkeypatch.setattr(core, 'scene_index_status', lambda: status['value'])
     monkeypatch.setattr(core, 'stop_scene_index', lambda: stopped.append(True))
@@ -424,6 +425,10 @@ def test_scene_results_follow_text_results_play_early_and_update_while_indexing(
     assert groups[0] == 'text' and groups[-1] == 'scene' and groups.count('scene') == 1
     assert data['results'][-1]['source'] == '장면' and data['results'][-1]['start'] == 30.0
     assert data['scenes']['running'] and '50%' in data['scenes']['line'] and '남은 영상 1개' in data['scenes']['line']
+    assert data['scenes']['device'] == 'GPU'
+    status['value'] = replace(status['value'], device='cpu')
+    page.poll_scenes()
+    assert snapshot(page)['scenes']['device'] == 'CPU'
 
     choose(page, 'select', 0)
     scenes.append(SearchResult(video.id, video.title, 'scene', '', 90.0, False, score=0.1))
@@ -435,7 +440,7 @@ def test_scene_results_follow_text_results_play_early_and_update_while_indexing(
     assert json.loads(page.bridge.stopScenes()) == {'ok': True} and stopped == [True]
     status['value'] = SceneIndexStatus()
     page.poll_scenes()
-    assert snapshot(page)['scenes'] == {'line': '장면 색인한 영상 1개', 'failure': '', 'running': False, 'indexed': 1,
+    assert snapshot(page)['scenes'] == {'line': '장면 색인한 영상 1개', 'device': '', 'failure': '', 'running': False, 'indexed': 1,
                                         'preparing': False, 'truncated': False, 'limit': SCENE_RESULT_LIMIT}
 
     changes = []
