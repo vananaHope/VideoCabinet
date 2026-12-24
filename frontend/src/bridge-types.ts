@@ -425,6 +425,7 @@ export interface QueueRowData {
   message: string
   taskLabel: string
   stateLabel: string
+  resumed: boolean
 }
 
 export interface QueueCountData {

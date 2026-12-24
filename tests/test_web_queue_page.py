@@ -94,8 +94,8 @@ def test_progress_change_sends_whole_queue_and_nothing_when_unchanged(queue_page
     # 늦은 앞 메시지를 버려도 잃는 것이 없게 바뀌지 않은 행까지 전체를 보낸다(#265).
     assert len(changes) == 1
     assert changes[0]['rows'] == [
-        dict(key=f'{a.id}:transcription', videoId=a.id, queueKind='transcription', title=a.title, state='queued', progress=.5, message='', taskLabel='받아쓰기', stateLabel='받아쓰기 · 대기'),
-        dict(key=f'{b.id}:transcription', videoId=b.id, queueKind='transcription', title=b.title, state='queued', progress=0.0, message='', taskLabel='받아쓰기', stateLabel='받아쓰기 · 대기')]
+        dict(key=f'{a.id}:transcription', videoId=a.id, queueKind='transcription', title=a.title, state='queued', progress=.5, message='', taskLabel='받아쓰기', stateLabel='받아쓰기 · 대기', resumed=False),
+        dict(key=f'{b.id}:transcription', videoId=b.id, queueKind='transcription', title=b.title, state='queued', progress=0.0, message='', taskLabel='받아쓰기', stateLabel='받아쓰기 · 대기', resumed=False)]
     assert changes[0]['canRetryFailed'] is False
     assert {entry['state']: entry['count'] for entry in changes[0]['counts']}['queued'] == 2
 
@@ -664,3 +664,137 @@ def test_progress_fill_stands_out_from_track_on_selected_and_resting_rows(window
     for pair in pairs:
         assert ratio(pair['fill'], pair['track']) >= UI, pair
         assert pair['border'] == '1px', pair
+
+
+def test_web_queue_resumed_reading_percent_rounding_and_non_reading_states(queue_page, setup, monkeypatch):
+    """이어서 읽는 중 문구의 퍼센트는 프런트 Math.round(progress * 100)과 반올림(.5 올림)·상한(99%)이 일치한다."""
+    from my_video_manager.subtitle_queue import SubtitleQueueItem
+    from my_video_manager.subtitle_queue_kind import ONSCREEN_SUBTITLE
+    core, _, (a, _) = setup
+    page = queue_page
+
+    # Python round()가 짝수로 내리는 .5 경계(0.005→0, 0.025→2, 0.625→62, 0.985→98)를 포함해 Math.round와 일치해야 한다.
+    for progress, expected in ((0.0, 0), (0.005, 1), (0.025, 3), (0.625, 63), (0.875, 88), (0.985, 99), (0.996, 99)):
+        item = SubtitleQueueItem(a.id, a.title, 'reading', progress, None, '화면 자막',
+                                 queue_kind=ONSCREEN_SUBTITLE, resumed=True)
+        monkeypatch.setattr(core, 'subtitle_queue_items', lambda item=item: (item,))
+        page.refresh()
+        row, = reply(page.bridge.snapshot())['rows']
+        assert row['resumed'] is True
+        assert row['stateLabel'] == f'화면 자막 · 이어서 읽는 중 ({expected}%)'
+
+    # 처음부터 읽는 reading 행은 resumed=False, 기존 문구를 유지한다.
+    fresh = SubtitleQueueItem(a.id, a.title, 'reading', 0.625, None, '화면 자막',
+                              queue_kind=ONSCREEN_SUBTITLE, resumed=False)
+    monkeypatch.setattr(core, 'subtitle_queue_items', lambda: (fresh,))
+    page.refresh()
+    row, = reply(page.bridge.snapshot())['rows']
+    assert row['resumed'] is False
+    assert row['stateLabel'] == '화면 자막 · 읽는 중'
+
+    # reading이 아닌 상태(대기·실패·완료·처리 중·보류)에는 resumed가 들어와도 이어서 읽는 중이 나오지 않는다.
+    for state in ('queued', 'failed', 'completed', 'translating', 'held'):
+        item = SubtitleQueueItem(a.id, a.title, state, 0.625, None, '화면 자막',
+                                 queue_kind=ONSCREEN_SUBTITLE, resumed=True)
+        monkeypatch.setattr(core, 'subtitle_queue_items', lambda item=item: (item,))
+        page.refresh()
+        row, = reply(page.bridge.snapshot())['rows']
+        assert row['resumed'] is False
+        assert '이어서 읽는 중' not in row['stateLabel']
+
+
+def test_web_queue_onscreen_resumed_lifecycle_through_app_core(queue_page, setup):
+    """실제 AppCore·FakeMedia·FakeOcr·WebQueuePage 경계로 이어 읽기 상태 표시 전 과정을 검증한다(AC-7)."""
+    from my_video_manager.core import AppCore
+    from my_video_manager.subtitle_queue_kind import ONSCREEN_SUBTITLE
+    from test_onscreen_subtitles import BAND, FakeMedia, FakeOcr, NOW
+    core, transcriber, (a, b) = setup
+    media, ocr = FakeMedia(), FakeOcr()
+
+    def attach(database):
+        instance = AppCore(media=media, clock=lambda: NOW, transcriber=transcriber, ocr_engine=ocr, database=database)
+        queue_page.core = instance
+        return instance
+
+    def row_for(video_id):
+        queue_page.refresh()
+        return {row['key']: row for row in reply(queue_page.bridge.snapshot())['rows']}[f'{video_id}:onscreen_subtitle']
+
+    core = attach(core.database)
+    core.set_onscreen_subtitle_regions(a.id, [(BAND, 'en')])
+
+    # 1. 처음부터 읽는 작업: resumed=False, '화면 자막 · 읽는 중'. 240장 체크포인트 뒤 취소하면 대기로 복귀.
+    fresh_seen = []
+
+    def stop_after_checkpoint(index):
+        if index == 10:
+            fresh_seen.append(row_for(a.id))
+        elif index == 300:
+            core.stop_onscreen_subtitle_processing()
+
+    media.hook = stop_after_checkpoint
+    assert core.process_next_onscreen_subtitle().state == 'queued'
+    assert len(fresh_seen) == 1
+    assert (fresh_seen[0]['state'], fresh_seen[0]['resumed'], fresh_seen[0]['stateLabel']) == (
+        'reading', False, '화면 자막 · 읽는 중')
+
+    # 취소로 대기에 돌아온 행에는 이어서 읽는 중이 나오지 않는다.
+    queued_row = row_for(a.id)
+    assert (queued_row['state'], queued_row['resumed'], queued_row['stateLabel']) == ('queued', False, '화면 자막 · 대기')
+    assert '이어서 읽는 중' not in queued_row['stateLabel']
+
+    # 2. 체크포인트(240/400 = 60%)에서 이어 읽기: 60%와 .5 경계(250/400 = 0.625 → 63%) 확인 후 실패 유도.
+    core.resume_subtitle_processing()
+    resumed_seen = {}
+
+    def observe_resumed(index):
+        if index in (240, 250):
+            resumed_seen[index] = row_for(a.id)
+
+    media.hook = observe_resumed
+    media.error_at = 260
+    assert core.process_next_onscreen_subtitle().state == 'failed'
+    assert set(resumed_seen) == {240, 250}
+    assert (resumed_seen[240]['state'], resumed_seen[240]['resumed'], resumed_seen[240]['stateLabel']) == (
+        'reading', True, '화면 자막 · 이어서 읽는 중 (60%)')
+    assert (resumed_seen[250]['state'], resumed_seen[250]['resumed'], resumed_seen[250]['stateLabel']) == (
+        'reading', True, '화면 자막 · 이어서 읽는 중 (63%)')
+
+    # 실패 행에는 resumed=False이고 이어서 읽는 중이 나오지 않는다.
+    failed_row = row_for(a.id)
+    assert (failed_row['state'], failed_row['resumed'], failed_row['stateLabel']) == ('failed', False, '화면 자막 · 실패')
+    assert '이어서 읽는 중' not in failed_row['stateLabel']
+
+    # 재시도해 완료된 행에도 resumed=False이고 이어서 읽는 중이 나오지 않는다.
+    media.hook = None
+    media.error_at = None
+    assert core.retry_failed_subtitles(kind=ONSCREEN_SUBTITLE).retried == 1
+    assert core.process_next_onscreen_subtitle().state == 'completed'
+    completed_row = row_for(a.id)
+    assert completed_row['state'] == 'completed' and completed_row['resumed'] is False
+    assert '이어서 읽는 중' not in completed_row['stateLabel']
+
+    # 3. 조건 불일치(OCR 엔진 버전 변경)로 다시 시작한 작업: resumed=False, '화면 자막 · 읽는 중'.
+    core.set_onscreen_subtitle_regions(b.id, [(BAND, 'en')])
+
+    def crash_at_300(index):
+        if index == 300:
+            raise KeyboardInterrupt
+
+    media.hook = crash_at_300
+    with pytest.raises(KeyboardInterrupt):
+        core.process_next_onscreen_subtitle()
+    media.hook = None
+    core = attach(core.database)
+    ocr.version = 'fake 2'
+    mismatch_seen = {}
+
+    def observe_mismatch(index):
+        if index in (10, 250):
+            mismatch_seen[index] = row_for(b.id)
+
+    media.hook = observe_mismatch
+    assert core.process_next_onscreen_subtitle().state == 'completed'
+    assert set(mismatch_seen) == {10, 250}
+    for row in mismatch_seen.values():
+        assert (row['state'], row['resumed'], row['stateLabel']) == ('reading', False, '화면 자막 · 읽는 중')

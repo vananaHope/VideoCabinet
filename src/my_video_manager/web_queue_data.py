@@ -1,4 +1,5 @@
 """자막 대기열 웹 전송 값. 도메인 판단은 AppCore에 남긴다."""
+import math
 from typing import TypedDict
 
 from .web_contract_types import GenerationData
@@ -19,6 +20,7 @@ class QueueRowData(TypedDict):
     message: str
     taskLabel: str
     stateLabel: str
+    resumed: bool
 
 
 class PreparationData(TypedDict):
@@ -70,12 +72,16 @@ def row_key(video_id, queue_kind) -> str:
 
 
 def row_data(entry) -> QueueRowData:
+    resumed = entry.state == 'reading' and bool(getattr(entry, 'resumed', False))
+    percent = min(99, max(0, math.floor(entry.progress * 100 + 0.5)))
+    state_label = ('받아쓰는 중' if entry.state == 'transcribing'
+                   else f'{entry.task_label} · 이어서 읽는 중 ({percent}%)' if resumed
+                   else f'{entry.task_label} · 처리 중' if entry.state == 'translating'
+                   else f'{entry.task_label} · {STATES[entry.state]}')
     return dict(key=row_key(entry.video_id, entry.queue_kind), videoId=entry.video_id, queueKind=entry.queue_kind,
                 title=entry.title, state=entry.state,
                 progress=entry.progress, message=entry.error or '', taskLabel=entry.task_label,
-                stateLabel='받아쓰는 중' if entry.state == 'transcribing'
-                else f'{entry.task_label} · 처리 중' if entry.state == 'translating'
-                else f'{entry.task_label} · {STATES[entry.state]}')
+                stateLabel=state_label, resumed=resumed)
 
 
 def counts_data(entries) -> list[QueueCountData]:
