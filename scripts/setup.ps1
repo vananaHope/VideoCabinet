@@ -39,11 +39,41 @@ if (-not (Test-Path '.venv/Scripts/python.exe')) {
     uv venv --python $PinnedPython .venv
     Confirm-Exit 'venv'
 }
-# onnxruntime(CPU)과 onnxruntime-directml은 같은 폴더에 설치된다. 예전 환경에 CPU 빌드가 남아 있으면
-# --inexact가 지우지 않으므로 둘 다 지운 뒤 아래 sync가 DirectML 빌드만 다시 설치하게 한다(ADR-0011).
-if (Test-Path '.venv/Lib/site-packages/onnxruntime-*.dist-info') {
-    uv pip uninstall --python .venv/Scripts/python.exe onnxruntime onnxruntime-directml
-    Confirm-Exit 'Remove CPU onnxruntime'
+# onnxruntime/ 폴더를 공유하는 공식 ONNX Runtime 배포판(onnxruntime-directml 제외)이 남아 있으면
+# --inexact가 지우지 않으므로 충돌 배포판과 onnxruntime-directml을 함께 지운 뒤 아래 sync가 DirectML 빌드만 다시 설치하게 한다(ADR-0011).
+$ConflictingOnnxRuntime = @(
+    'onnxruntime',
+    'onnxruntime-gpu',
+    'onnxruntime-openvino',
+    'onnxruntime-qnn',
+    'onnxruntime-silicon',
+    'onnxruntime-training',
+    'onnxruntime-training-cpu',
+    'onnxruntime-rocm',
+    'onnxruntime-vitisai',
+    'onnxruntime-cann',
+    'onnxruntime-migraphx',
+    'onnxruntime-dnnl',
+    'onnxruntime-tvm',
+    'onnxruntime-webgpu',
+    'onnxruntime-azure'
+)
+$FoundConflictingOnnxRuntime = @()
+if (Test-Path '.venv/Lib/site-packages') {
+    $DistInfoNames = @(Get-ChildItem -LiteralPath '.venv/Lib/site-packages' -Filter '*.dist-info' -Directory | Select-Object -ExpandProperty Name)
+    $FoundConflictingOnnxRuntime = @(
+        foreach ($Package in $ConflictingOnnxRuntime) {
+            $Normalized = $Package -replace '-', '_'
+            $Pattern = "^($([regex]::Escape($Package))|$([regex]::Escape($Normalized)))-\d.*\.dist-info$"
+            if ($DistInfoNames | Where-Object { $_ -imatch $Pattern }) {
+                $Package
+            }
+        }
+    )
+}
+if ($FoundConflictingOnnxRuntime.Count -gt 0) {
+    uv pip uninstall --python .venv/Scripts/python.exe @FoundConflictingOnnxRuntime onnxruntime-directml
+    Confirm-Exit 'Remove conflicting onnxruntime'
 }
 # uv는 하드링크 불가 시 경고를 출력하고 복사로 자동 전환한다.
 uv sync --frozen --inexact --python $PinnedPython --link-mode hardlink --extra dev --extra cuda

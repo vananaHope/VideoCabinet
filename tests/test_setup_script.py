@@ -108,15 +108,36 @@ def test_setup_keeps_required_steps_and_skips_only_optional_checks(tmp_path, fas
     assert any(call.startswith("venv -m pytest") for call in calls) is not fast
 
 
-@pytest.mark.parametrize("installed,removed", [("onnxruntime-1.23.2", True), ("onnxruntime_directml-1.23.0", False)])
-def test_setup_removes_a_leftover_cpu_onnxruntime_before_syncing(tmp_path, installed, removed):
-    (tmp_path / f".venv/Lib/site-packages/{installed}.dist-info").mkdir(parents=True)
+@pytest.mark.parametrize(
+    "installed,expected_removed",
+    [
+        (["onnxruntime-1.23.2"], ["onnxruntime"]),
+        (["onnxruntime_gpu-1.23.2"], ["onnxruntime-gpu"]),
+        (
+            ["onnxruntime-1.23.2", "onnxruntime_gpu-1.23.2", "onnxruntime_openvino-1.23.0"],
+            ["onnxruntime", "onnxruntime-gpu", "onnxruntime-openvino"],
+        ),
+        (
+            ["onnxruntime_gpu-1.23.2", "onnxruntime_directml-1.23.0", "onnxruntime_extensions-0.13.0"],
+            ["onnxruntime-gpu"],
+        ),
+        (["onnxruntime_directml-1.23.0"], []),
+        (["onnxruntime_extensions-0.13.0"], []),
+        (["onnxruntime-extensions-0.13.0", "onnxruntime_directml-1.23.0"], []),
+    ],
+)
+def test_setup_removes_conflicting_onnxruntime_before_syncing(tmp_path, installed, expected_removed):
+    for dist in installed:
+        (tmp_path / f".venv/Lib/site-packages/{dist}.dist-info").mkdir(parents=True)
     result, calls, error = run_setup(tmp_path)
     assert result.returncode == 0, (error, result.stdout, result.stderr)
-    uninstall = "uv pip uninstall --python .venv/Scripts/python.exe onnxruntime onnxruntime-directml"
-    assert (uninstall in calls) is removed
-    if removed:
-        assert calls.index(uninstall) < next(i for i, call in enumerate(calls) if call.startswith("uv sync "))
+    uninstall_calls = [call for call in calls if call.startswith("uv pip uninstall ")]
+    if expected_removed:
+        expected = f"uv pip uninstall --python .venv/Scripts/python.exe {' '.join(expected_removed)} onnxruntime-directml"
+        assert uninstall_calls == [expected]
+        assert calls.index(expected) < next(i for i, call in enumerate(calls) if call.startswith("uv sync "))
+    else:
+        assert uninstall_calls == []
 
 
 @pytest.mark.parametrize("missing,message", [("7z", "7-Zip이 없습니다"), ("ffmpeg", "FFmpeg/ffprobe 확인에 실패")])
