@@ -826,8 +826,6 @@ def test_damaged_image_model_is_still_reported_as_a_load_error_with_a_gpu(tmp_pa
     assert raised.value.load
 
 
-# --- DirectML.dll 사전 확인 (check_directml_dll을 모의하지 않고 OS·DLL·ORT 경계만 제어) ---
-
 def _setup_directml_boundary(monkeypatch, tmp_path, *, windll, bundled_name=None, platform='win32',
                              available=(SCENE_GPU_PROVIDER, 'CPUExecutionProvider')):
     import ctypes

@@ -22,7 +22,6 @@ SOURCE_APP_ICON = Path(__file__).resolve().parents[1] / 'src' / APP_ICON
 # 알림 영역(트레이) 아이콘. 같은 스크립트의 커밋 산출물과 같아야 한다. 빠지면 숨긴 창을 다시 열 곳이 안 보인다.
 TRAY_ICON = 'my_video_manager/tray.ico'
 SOURCE_TRAY_ICON = SOURCE_APP_ICON.with_name('tray.ico')
-# ADR-0011: Microsoft 독점 DirectML.dll과 옛 DirectML 고지는 번들에 동봉하지 않는다(Windows 내장 DirectML 사용).
 EXCLUDED_DIRECTML_LICENSES = ('directml-license.txt', 'directml-thirdpartynotices.txt')
 UNUSED_QT_PREFIXES = ("qt6quick3d", "qt63d", "qt6charts", "qt6graphs",
                       "qt6multimedia", "qt6virtualkeyboard", "qt6pdf", "qt6location")

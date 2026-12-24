@@ -19,9 +19,6 @@ if sys.argv[1:] == ['--check-bundle-imports']:
         from my_video_manager import playback_icons, ui
         if QImage.fromData(playback_icons.svg('play', '#ffffff').encode(), 'SVG').isNull():
             raise RuntimeError('SVG image plugin failed')
-        # 받아쓰기의 음성 구간 찾기(Silero VAD)와 장면 색인이 한 onnxruntime을 쓴다.
-        # 번들에는 DirectML.dll을 넣지 않고 Windows 내장 DirectML을 쓰므로(ADR-0011),
-        # 동봉 DLL 부재·DirectML 빌드·사전 확인 무예외·VAD CPU 실행을 본다.
         import numpy
         import onnxruntime
         from faster_whisper.vad import get_speech_timestamps, get_vad_model
