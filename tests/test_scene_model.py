@@ -651,3 +651,180 @@ def test_compare_gpu_follows_real_search_spacing_per_video_limit_combined_limit_
     assert len({path for path, _ in find_calls}) == 2
     assert len(find_calls) >= 2 * len(check_script.QUERIES)
 
+# --- check_scene_model.py A3: 색인 장치 기록과 GPU 세션 해제 ---
+
+class FakeCheckMedia:
+    ffmpeg = 'ffmpeg'
+
+    def __init__(self):
+        self.kinds = {
+            'colors.mp4': [1] * 10 + [2] * 10,
+            'pattern.mp4': [3] * 18,
+        }
+
+    def read(self, path):
+        return SimpleNamespace(duration=len(self.kinds[path.name]) * SCENE_SAMPLE_SECONDS)
+
+    def scene_frames(self, path, *, start, interval, size, cancellation):
+        kinds = self.kinds[path.name]
+        frame_bytes = size * size * 3
+        index = round(start / interval)
+        while index < len(kinds):
+            if cancellation.is_set():
+                return
+            yield index * interval, bytes([kinds[index]]) * frame_bytes
+            index += 1
+
+
+def _fake_check_vectors(pixels):
+    vectors = np.zeros((len(pixels), 3), dtype=np.float32)
+    for row, image in enumerate(pixels):
+        kind = int(image[0, 0, 0])
+        vectors[row, (kind - 1) % 3] = 1.0
+    return vectors
+
+
+def _fake_check_text(text):
+    if '빨간' in text or 'red' in text:
+        return np.array([1.0, 0.0, 0.0], dtype=np.float32)
+    return np.array([0.0, 1.0, 0.0], dtype=np.float32)
+
+
+def _patch_check_environment(monkeypatch, check_script, encoder_cls):
+    real_compare_gpu = check_script.compare_gpu
+    monkeypatch.setattr(check_script, 'model_ready', lambda directory: True)
+    monkeypatch.setattr(check_script, 'model_input', lambda directory, name: {
+        'name': 'input', 'type': 'tensor(float)', 'shape': [1, 3, SCENE_FRAME_SIZE, SCENE_FRAME_SIZE], 'output_shape': [1, 3],
+    })
+    monkeypatch.setattr(check_script, 'make_video', lambda ffmpeg, path, inputs: path.write_bytes(b'fake'))
+    monkeypatch.setattr(check_script, 'FFmpegMediaReader', FakeCheckMedia)
+    monkeypatch.setattr(check_script, 'OnnxSceneEncoder', encoder_cls)
+    monkeypatch.setattr(
+        check_script, 'compare_gpu',
+        lambda directory, media, paths, **kwargs: real_compare_gpu(
+            directory, media, paths, encoder=kwargs.get('encoder', encoder_cls),
+        ),
+    )
+
+
+def test_check_does_not_reopen_model_or_report_gpu_when_gpu_indexing_failed(tmp_path, monkeypatch, check_script):
+    events = []
+
+    class FailingGpuEncoder:
+        def __init__(self, directory):
+            pass
+
+        def prepare_images(self, acceleration):
+            events.append(('prepare', acceleration))
+            return 'gpu' if acceleration == 'auto' else 'cpu'
+
+        def encode_images(self, pixels):
+            events.append(('encode', len(pixels)))
+            raise SceneModelError('GPU로 색인하지 못했습니다.')
+
+        def encode_text(self, text):
+            return _fake_check_text(text)
+
+        def release_images(self):
+            events.append(('release', None))
+
+    _patch_check_environment(monkeypatch, check_script, FailingGpuEncoder)
+    result = check_script.check(tmp_path / 'model', tmp_path / 'data')
+
+    assert not result['ok']
+    assert result['device'] != 'gpu'
+    assert result.get('devices') == []
+    prepare_calls = [event for event in events if event[0] == 'prepare']
+    assert len(prepare_calls) == len(check_script.VIDEOS), '결과를 적으려고 prepare_images를 다시 부르면 안 된다'
+
+
+def test_check_records_device_transition_and_fails_compare_gpu_when_indexing_fell_back_to_cpu(
+        tmp_path, monkeypatch, check_script):
+    def run_check(data_name, *, compare, indexing_devices):
+        instances = []
+
+        class SwitchingEncoder:
+            def __init__(self, directory):
+                self.index = len(instances)
+                self.prepare_calls = 0
+                instances.append(self)
+
+            def prepare_images(self, acceleration):
+                self.prepare_calls += 1
+                if acceleration == 'cpu':
+                    return 'cpu'
+                if self.index == 0 and self.prepare_calls <= len(indexing_devices):
+                    return indexing_devices[self.prepare_calls - 1]
+                return 'gpu'
+
+            def encode_images(self, pixels):
+                return _fake_check_vectors(pixels)
+
+            def encode_text(self, text):
+                return _fake_check_text(text)
+
+            def release_images(self):
+                pass
+
+        _patch_check_environment(monkeypatch, check_script, SwitchingEncoder)
+        result = check_script.check(tmp_path / 'model', tmp_path / data_name, compare=compare)
+        return result, instances[0].prepare_calls
+
+    plain, plain_prepares = run_check('data_plain', compare=None, indexing_devices=['gpu', 'cpu'])
+    assert plain['ok']
+    assert plain['device'] == 'gpu->cpu' and plain.get('devices') == ['gpu', 'cpu']
+    assert plain_prepares == len(check_script.VIDEOS)
+
+    compared_switch, compared_prepares = run_check('data_switch', compare=[], indexing_devices=['gpu', 'cpu'])
+    assert compared_switch['device'] == 'gpu->cpu' and compared_switch.get('devices') == ['gpu', 'cpu']
+    assert compared_prepares == len(check_script.VIDEOS)
+    assert not compared_switch['ok'] and any('GPU' in problem for problem in compared_switch['problems'])
+
+    compared_cpu, _ = run_check('data_cpu', compare=[], indexing_devices=['cpu', 'cpu'])
+    assert compared_cpu['device'] == 'cpu' and compared_cpu.get('devices') == ['cpu']
+    assert not compared_cpu['ok'] and any('GPU' in problem for problem in compared_cpu['problems'])
+
+
+def test_check_releases_indexing_image_session_before_compare_gpu_opens_one(tmp_path, monkeypatch, check_script):
+    state = {'active_gpu': 0, 'max_gpu': 0, 'instances': []}
+
+    class SessionTrackingEncoder:
+        def __init__(self, directory):
+            self.gpu_open = False
+            self.prepare_calls = 0
+            self.release_calls = 0
+            state['instances'].append(self)
+
+        def prepare_images(self, acceleration):
+            self.prepare_calls += 1
+            device = 'gpu' if acceleration == 'auto' else 'cpu'
+            if device == 'gpu' and not self.gpu_open:
+                self.gpu_open = True
+                state['active_gpu'] += 1
+                state['max_gpu'] = max(state['max_gpu'], state['active_gpu'])
+            elif device != 'gpu' and self.gpu_open:
+                self.gpu_open = False
+                state['active_gpu'] -= 1
+            return device
+
+        def encode_images(self, pixels):
+            return _fake_check_vectors(pixels)
+
+        def encode_text(self, text):
+            return _fake_check_text(text)
+
+        def release_images(self):
+            self.release_calls += 1
+            if self.gpu_open:
+                self.gpu_open = False
+                state['active_gpu'] -= 1
+
+    _patch_check_environment(monkeypatch, check_script, SessionTrackingEncoder)
+    result = check_script.check(tmp_path / 'model', tmp_path / 'data', compare=[])
+
+    assert result['ok']
+    assert state['max_gpu'] <= 1, f'동시에 열린 GPU 이미지 세션이 {state["max_gpu"]}개였다'
+    assert state['active_gpu'] == 0, '검사가 끝난 뒤에도 GPU 이미지 세션이 남아 있다'
+    assert state['instances'][0].prepare_calls == len(check_script.VIDEOS)
+    assert state['instances'][0].release_calls >= 1
+    assert result['device'] == 'gpu' and result.get('devices') == ['gpu']
