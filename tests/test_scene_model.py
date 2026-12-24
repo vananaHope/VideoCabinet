@@ -970,3 +970,52 @@ def test_check_skips_compare_gpu_when_indexing_times_out_keeping_at_most_one_gpu
     assert len(state['instances']) == 1
     assert state['max_gpu'] <= 1
     assert state['active_gpu'] == 0
+
+
+def test_compare_gpu_stops_remaining_videos_and_ranking_after_inference_failure(tmp_path, check_script):
+    frame_size = SCENE_FRAME_SIZE * SCENE_FRAME_SIZE * 3
+    encoded_videos = []
+
+    class ThreeVideoMedia:
+        def scene_frames(self, path, *, start, interval, size, cancellation):
+            video_id = {'a.mp4': 1, 'b.mp4': 2, 'c.mp4': 3}[path.name]
+            yield 0.0, bytes([video_id]) * frame_size
+
+    class FailThenReopenAsCpuEncoder:
+        def __init__(self, directory):
+            self.device = None
+            self.gpu_available = True
+            self.failed_once = False
+
+        def prepare_images(self, acceleration):
+            if acceleration == 'auto' and self.gpu_available:
+                self.device = 'gpu'
+            else:
+                self.device = 'cpu'
+            return self.device
+
+        def encode_images(self, pixels):
+            video_id = int(pixels[0, 0, 0, 0])
+            if self.device is None:
+                self.prepare_images('auto')
+            encoded_videos.append((self.device, video_id))
+            if self.device == 'gpu' and video_id == 2 and not self.failed_once:
+                self.failed_once = True
+                self.gpu_available = False
+                self.device = None
+                raise SceneModelError('GPU device removed')
+            return np.array([[1.0, 0.0]], dtype=np.float32)
+
+        def encode_text(self, text):
+            return np.array([1.0, 0.0], dtype=np.float32)
+
+        def release_images(self):
+            self.device = None
+
+    paths = [tmp_path / 'a.mp4', tmp_path / 'b.mp4', tmp_path / 'c.mp4']
+    result, problems = check_script.compare_gpu(tmp_path, ThreeVideoMedia(), paths, encoder=FailThenReopenAsCpuEncoder)
+
+    assert any('b.mp4' in problem and 'GPU device removed' in problem for problem in problems)
+    assert [video['name'] for video in result['videos']] == ['a.mp4']
+    assert result['queries'] == []
+    assert all(video_id != 3 for _, video_id in encoded_videos)
