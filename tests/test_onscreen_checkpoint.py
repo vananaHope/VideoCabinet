@@ -14,7 +14,6 @@ from legacy_schema import replace_with_frozen
 from my_video_manager import onscreen_subtitles
 from my_video_manager.database import busy_timeout
 from my_video_manager.library import LIBRARY_DB_VERSION
-from my_video_manager.onscreen_checkpoint import OnScreenCheckpoints, ReadingConditions, RegionReading
 from my_video_manager.onscreen_subtitles import CHECKPOINT_SAMPLES, RegionEdit, RegionRect
 from my_video_manager.subtitle_queue_kind import ONSCREEN_SUBTITLE, TRANSCRIPTION
 from my_video_manager.translation_source import ONSCREEN
@@ -610,20 +609,6 @@ def test_incremental_save_does_not_write_orphan_samples_or_advance_saved_when_he
     assert reads(media) == [(BAND, None, None, 0)]
     assert lines(core, a.id) == expected
 
-    core.set_onscreen_subtitle_regions(a.id, [(BAND, "en")])
-    entry, = core.subtitle_queue(kind=ONSCREEN_SUBTITLE)
-    region, = core.onscreen_subtitle_regions(a.id)
-    reading = RegionReading(
-        region.id, a.id,
-        ReadingConditions("fp", 0.1, 0.75, 0.8, 0.2, "en", "fake 1", True, 0.0, 200.0),
-        texts=["Hello"] * (CHECKPOINT_SAMPLES + 10),
-        saved=CHECKPOINT_SAMPLES,
-    )
-    cp = OnScreenCheckpoints(core._connect)
-    cp.save(entry.id, reading, 62.5)
-    assert reading.saved == CHECKPOINT_SAMPLES
-    assert checkpoints(core) == (0, 0)
-
 
 @pytest.mark.parametrize("corrupt", [
     "missing_front", "missing_middle", "non_positive_count", "empty_incomplete",
@@ -918,11 +903,12 @@ def test_remove_and_exclude_during_reading_same_thread_hook_clear_and_prevent_re
     media.duration = 200.0
     media.captions = (*CAPTIONS, (118, 123, "Second"))
     core.set_onscreen_subtitle_regions(a.id, [(BAND, "en")])
-    old_queue_id = core.subtitle_queue(kind=ONSCREEN_SUBTITLE)[0].id
-    region, = core.onscreen_subtitle_regions(a.id)
     seen_immediately = []
+    last_index = None
 
     def act_mid_reading(index):
+        nonlocal last_index
+        last_index = index
         if index == CHECKPOINT_SAMPLES + 10:
             assert checkpoints(core)[0] == 1
             if action == "remove":
@@ -934,18 +920,10 @@ def test_remove_and_exclude_during_reading_same_thread_hook_clear_and_prevent_re
     media.hook = act_mid_reading
     core.process_next_onscreen_subtitle()
     media.hook = None
+    assert last_index == CHECKPOINT_SAMPLES + 10
     assert seen_immediately == [(0, 0)]
     assert checkpoints(core) == (0, 0)
     assert core.subtitle_queue(kind=ONSCREEN_SUBTITLE) == ()
-
-    late = RegionReading(
-        region.id, a.id,
-        ReadingConditions("fp", 0.1, 0.75, 0.8, 0.2, "en", "fake 1", True, 0.0, 200.0),
-        texts=["Hello"] * (CHECKPOINT_SAMPLES + 20),
-        saved=0,
-    )
-    OnScreenCheckpoints(core._connect).save(old_queue_id, late, 65.0)
-    assert checkpoints(core) == (0, 0)
 
 
 @pytest.mark.parametrize("action", ["remove", "exclude"])
@@ -956,8 +934,11 @@ def test_remove_and_exclude_during_reading_from_another_thread_clear_and_prevent
     core.set_onscreen_subtitle_regions(a.id, [(BAND, "en")])
     after_first_checkpoint = Event()
     action_done = Event()
+    last_index = None
 
     def pause_after_checkpoint(index):
+        nonlocal last_index
+        last_index = index
         if index == CHECKPOINT_SAMPLES + 10:
             after_first_checkpoint.set()
             assert action_done.wait(5)
@@ -977,6 +958,43 @@ def test_remove_and_exclude_during_reading_from_another_thread_clear_and_prevent
             action_done.set()
         future.result(timeout=5)
     media.hook = None
+    assert last_index == CHECKPOINT_SAMPLES + 10
+    assert checkpoints(core) == (0, 0)
+    assert core.subtitle_queue(kind=ONSCREEN_SUBTITLE) == ()
+
+
+@pytest.mark.parametrize("action", ["remove", "exclude"])
+def test_late_save_after_remove_or_exclude_does_not_recreate_checkpoint(setup, action):
+    core, media, ocr, (a, _) = setup
+    media.captions = ((59.75, 62.0, "At checkpoint boundary"),)
+    core.set_onscreen_subtitle_regions(a.id, [(BAND, "en")])
+    entered_boundary_ocr = Event()
+    action_done = Event()
+    original_read_text = ocr.read_text
+
+    def pause_at_boundary_ocr(img, language):
+        text = original_read_text(img, language)
+        if text.strip() == "At checkpoint boundary":
+            entered_boundary_ocr.set()
+            assert action_done.wait(5)
+        return text
+
+    ocr.read_text = pause_at_boundary_ocr
+    try:
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            future = pool.submit(core.process_next_onscreen_subtitle)
+            try:
+                assert entered_boundary_ocr.wait(5)
+                if action == "remove":
+                    core.remove_from_subtitle_queue(a.id, kind=ONSCREEN_SUBTITLE)
+                else:
+                    core.exclude_video(a.id)
+                assert checkpoints(core) == (0, 0)
+            finally:
+                action_done.set()
+            future.result(timeout=5)
+    finally:
+        ocr.read_text = original_read_text
     assert checkpoints(core) == (0, 0)
     assert core.subtitle_queue(kind=ONSCREEN_SUBTITLE) == ()
 
@@ -1050,3 +1068,158 @@ def test_exclude_video_preserves_other_records_and_unknown_video_raises_without_
     core.request_onscreen_subtitle_range(subtitle.region.id, 10, 94)
     assert core.process_next_onscreen_subtitle().state == "completed"
     assert reads(media) == [(BAND, 10, 94, 0)]
+
+
+def test_exclude_forgets_deleted_failed_reading_outcome_but_keeps_finished_or_translation_outcomes(tmp_path):
+    from my_video_manager.core import AppCore
+    from my_video_manager.translation import TranslationError
+    from test_onscreen_subtitles import FakeMedia, FakeOcr, NOW
+    from test_onscreen_translation import Translator
+
+    folder = tmp_path / "영상"
+    folder.mkdir()
+    for name in ("a", "b", "c", "d"):
+        (folder / f"{name}.mkv").write_bytes(name.encode())
+    media, ocr, translator = FakeMedia(), FakeOcr(("en",)), Translator()
+    media.captions = CAPTIONS
+    core = AppCore(media=media, clock=lambda: NOW, ocr_engine=ocr, translator=translator,
+                   database=tmp_path / "data/library.sqlite3")
+    core.add_watched_folder(folder)
+    core.scan()
+    a, b, c, d = core.videos()
+
+    core.set_onscreen_subtitle_regions(a.id, [(BAND, "en")])
+    media.error_at = 300
+    assert core.process_next_onscreen_subtitle().state == "failed"
+    media.error_at = None
+    core.exclude_video(a.id)
+    assert hidden_entries(core, a.id) == []
+    assert all(item.video_id != a.id for item in core.subtitle_queue_items())
+
+    core.set_onscreen_subtitle_regions(b.id, [(BAND, "en")])
+    assert core.process_next_onscreen_subtitle().state == "completed"
+    assert core.process_next_translation().state == "completed"
+    completion = core.take_subtitle_queue_completion()
+    assert (completion.completed, completion.failed) == (1, 0)
+    assert [item.video_id for item in core.subtitle_queue_items()] == [b.id]
+
+    core.set_onscreen_subtitle_regions(c.id, [(BAND, "en")])
+    assert core.process_next_onscreen_subtitle().state == "completed"
+    assert core.process_next_translation().state == "completed"
+    core.exclude_video(c.id)
+    assert any(item.video_id == c.id and item.state == "completed" for item in core.subtitle_queue_items())
+    completion = core.take_subtitle_queue_completion()
+    assert (completion.completed, completion.failed) == (1, 0)
+
+    core.set_onscreen_subtitle_regions(d.id, [(BAND, "en")])
+    assert core.process_next_onscreen_subtitle().state == "completed"
+    translator.action = lambda *_: (_ for _ in ()).throw(TranslationError("other", "번역 실패"))
+    assert core.process_next_translation().state == "failed"
+    translator.action = None
+    core.exclude_video(d.id)
+    assert any(item.video_id == d.id and item.state == "failed" for item in core.subtitle_queue_items())
+    completion = core.take_subtitle_queue_completion()
+    assert (completion.completed, completion.failed) == (0, 1)
+
+
+@pytest.mark.parametrize("action", ["remove", "exclude"])
+def test_error_after_remove_or_exclude_during_reading_is_not_counted_as_failed(tmp_path, action):
+    from my_video_manager.core import AppCore
+    from test_onscreen_subtitles import FakeMedia, FakeOcr, NOW
+    from test_onscreen_translation import Translator
+
+    folder = tmp_path / "영상"
+    folder.mkdir()
+    for name in ("a", "b"):
+        (folder / f"{name}.mkv").write_bytes(name.encode())
+    media, ocr = FakeMedia(), FakeOcr(("en",))
+    media.captions = CAPTIONS
+    core = AppCore(media=media, clock=lambda: NOW, ocr_engine=ocr, translator=Translator(),
+                   database=tmp_path / "data/library.sqlite3")
+    core.add_watched_folder(folder)
+    core.scan()
+    a, b = core.videos()
+
+    core.set_onscreen_subtitle_regions(a.id, [(BAND, "en")])
+
+    def drop_then_fail(index):
+        if index == 10:
+            if action == "remove":
+                core.remove_from_subtitle_queue(a.id, kind=ONSCREEN_SUBTITLE)
+            else:
+                core.exclude_video(a.id)
+            raise RuntimeError("interrupted by external error")
+
+    media.hook = drop_then_fail
+    result = core.process_next_onscreen_subtitle()
+    media.hook = None
+    assert result.state != "failed"
+    assert all(item.video_id != a.id for item in core.subtitle_queue_items())
+
+    core.set_onscreen_subtitle_regions(b.id, [(BAND, "en")])
+    assert core.process_next_onscreen_subtitle().state == "completed"
+    assert core.process_next_translation().state == "completed"
+    completion = core.take_subtitle_queue_completion()
+    assert (completion.completed, completion.failed) == (1, 0)
+    assert [item.video_id for item in core.subtitle_queue_items()] == [b.id]
+
+
+def test_completed_checkpoint_regions_report_monotonic_progress_and_resumed_immediately(setup, monkeypatch):
+    core, media, ocr, (a, b) = setup
+    media.captions = CAPTIONS
+    real_merge = onscreen_subtitles.merge_samples
+
+    core.set_onscreen_subtitle_regions(a.id, [(BAND, "en"), (TOP, "en")])
+    core = interrupt(core, media, ocr, 10, region=TOP)
+    seen = []
+
+    def spy_merge(*args, **kwargs):
+        entry = core.subtitle_queue(kind=ONSCREEN_SUBTITLE)[0]
+        seen.append(("merge", entry.progress, entry.resumed))
+        return real_merge(*args, **kwargs)
+
+    region_frames = media.region_frames
+
+    def spy_frames(*args, **kwargs):
+        entry = core.subtitle_queue(kind=ONSCREEN_SUBTITLE)[0]
+        seen.append(("frames", entry.progress, entry.resumed))
+        yield from region_frames(*args, **kwargs)
+
+    monkeypatch.setattr(onscreen_subtitles, "merge_samples", spy_merge)
+    media.region_frames = spy_frames
+    try:
+        assert core.process_next_onscreen_subtitle().state == "completed"
+    finally:
+        media.region_frames = region_frames
+    assert seen == [("merge", 0.5, True), ("frames", 0.5, True), ("merge", 0.99, True)]
+
+    monkeypatch.undo()
+    core.set_onscreen_subtitle_regions(b.id, [(BAND, "en"), (TOP, "en")])
+    merges = 0
+
+    def crash_before_commit(*args, **kwargs):
+        nonlocal merges
+        merges += 1
+        if merges == 2:
+            raise KeyboardInterrupt
+        return real_merge(*args, **kwargs)
+
+    monkeypatch.setattr(onscreen_subtitles, "merge_samples", crash_before_commit)
+    with pytest.raises(KeyboardInterrupt):
+        core.process_next_onscreen_subtitle()
+    monkeypatch.undo()
+    forget(media)
+    core = reopen(core, media, ocr)
+    assert core.onscreen_subtitles(b.id) == ()
+
+    all_done_seen = []
+
+    def spy_all_done(*args, **kwargs):
+        entry = core.subtitle_queue(kind=ONSCREEN_SUBTITLE)[0]
+        all_done_seen.append((entry.progress, entry.resumed))
+        return real_merge(*args, **kwargs)
+
+    monkeypatch.setattr(onscreen_subtitles, "merge_samples", spy_all_done)
+    assert core.process_next_onscreen_subtitle().state == "completed"
+    assert reads(media) == []
+    assert all_done_seen == [(0.5, True), (0.99, True)]

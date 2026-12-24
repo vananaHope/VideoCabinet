@@ -1494,7 +1494,8 @@ class AppCore:
     def exclude_video(self, video_id: int) -> None:
         self._onscreen.cancel_reading(video_id)
         self._library.set_excluded(video_id, True)
-        self._onscreen.remove(video_id)
+        if self._onscreen.remove(video_id):
+            self._subtitle_queue.forget(video_id, kind=ONSCREEN_SUBTITLE)
 
     def restore_video(self, video_id: int) -> None:
         self._library.set_excluded(video_id, False)

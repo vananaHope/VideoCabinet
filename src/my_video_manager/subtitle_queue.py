@@ -231,12 +231,17 @@ class SubtitleQueue:
             with self._lock:
                 self._active -= 1
 
-    def hide(self, video_id, *, kind=TRANSCRIPTION):
+    def forget(self, video_id, *, kind=TRANSCRIPTION):
         key = video_id, kind
         with self._lock:
             self._outcomes.pop(key, None)
             self._completed.discard(key)
             self._notices.pop(key, None)
+
+    def hide(self, video_id, *, kind=TRANSCRIPTION):
+        key = video_id, kind
+        with self._lock:
+            self.forget(video_id, kind=kind)
             with self.order.connect() as db:
                 db.execute("INSERT OR IGNORE INTO subtitle_queue_hidden(video_id, kind) VALUES (?, ?)", key)
 

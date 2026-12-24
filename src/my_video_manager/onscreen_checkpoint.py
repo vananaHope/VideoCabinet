@@ -75,14 +75,8 @@ class OnScreenCheckpoints:
     def __init__(self, connect):
         self._connect = connect
 
-    def resume(self, region_id: int, video_id: int, conditions: ReadingConditions, *,
-               queue_id: int | None = None) -> RegionReading:
-        """조건이 모두 같고 연속적인 체크포인트가 있으면 거기까지 읽은 상태, 없으면 처음 상태.
-        queue_id를 주면 조건이 다르거나 깨진 체크포인트를 바로 지운다."""
-        return self.resume_all(queue_id, video_id, ((region_id, conditions),))[0]
-
-    def resume_all(self, queue_id: int | None, video_id: int,
-                   targets: Sequence[tuple[int, ReadingConditions]]) -> tuple[RegionReading, ...]:
+    def resume(self, queue_id: int, video_id: int,
+               targets: Sequence[tuple[int, ReadingConditions]]) -> tuple[RegionReading, ...]:
         """한 번의 읽기 스냅샷에서 이번 대상 영역 전체의 체크포인트를 대조한다.
 
         조건이 다르거나 장별 글자 연속성이 어긋난 체크포인트는 빈 상태로 돌려주고 폐기 목록에 모아,
@@ -127,7 +121,7 @@ class OnScreenCheckpoints:
                 reading.texts = texts
                 reading.completed, reading.saved = completed, len(texts)
                 readings.append(reading)
-        if stale and queue_id is not None:
+        if stale:
             self._discard(queue_id, stale)
         return tuple(readings)
 

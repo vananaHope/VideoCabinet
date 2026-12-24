@@ -641,18 +641,21 @@ class OnScreenSubtitles:
                 "SELECT * FROM subtitle_queue WHERE kind = ? ORDER BY id", (ONSCREEN_SUBTITLE,)))
         return self._order.sort(entries)
 
-    def remove(self, video_id: int) -> None:
-        """대기열에서 뺀다. 그 영상의 구간 요청과 체크포인트도 버려, 나중에 다른 이유로 다시 요청할 때 되살아나지 않는다."""
+    def remove(self, video_id: int) -> bool:
+        """대기열에서 뺀다. 그 영상의 구간 요청과 체크포인트도 버려, 나중에 다른 이유로 다시 요청할 때 되살아나지 않는다.
+        지운 대기열 행이 있으면 True를 돌려준다."""
         with self._activity:
             if self._active_video == video_id and self._active_cancellation:
                 self._active_cancellation.set()
             with self._connect() as db:
                 db.execute("BEGIN IMMEDIATE")
-                db.execute("DELETE FROM subtitle_queue WHERE video_id = ? AND kind = ?", (video_id, ONSCREEN_SUBTITLE))
+                removed = bool(db.execute("DELETE FROM subtitle_queue WHERE video_id = ? AND kind = ?",
+                                          (video_id, ONSCREEN_SUBTITLE)).rowcount)
                 db.execute("DELETE FROM onscreen_subtitle_review_ranges WHERE region_id IN "
                            "(SELECT id FROM onscreen_subtitle_regions WHERE video_id = ?)", (video_id,))
                 delete_checkpoints(db, video_id)
                 self._order.finish(db, video_id, kind=ONSCREEN_SUBTITLE)
+                return removed
 
     def retry_failed(self, queue_id: int) -> None:
         with self._connect() as db:
@@ -750,8 +753,11 @@ class OnScreenSubtitles:
                 kind = "language" if isinstance(error, OcrLanguageUnavailable) else "other"
                 detail = str(error) or type(error).__name__
                 with self._connect() as db:
-                    db.execute("UPDATE subtitle_queue SET state = 'failed', error = ? WHERE id = ?",
-                               (json.dumps({"kind": kind, "detail": detail}, ensure_ascii=False), pending.id))
+                    changed = db.execute("UPDATE subtitle_queue SET state = 'failed', error = ? WHERE id = ?",
+                                         (json.dumps({"kind": kind, "detail": detail}, ensure_ascii=False),
+                                          pending.id)).rowcount
+                if not changed:
+                    return pending
                 return OnScreenSubtitleQueueEntry(pending.id, pending.video_id, pending.requested_at, "failed",
                                                   _ERROR_MESSAGES[kind], detail, retry_guidance=RETRY_GUIDANCE)
         finally:
@@ -786,14 +792,16 @@ class OnScreenSubtitles:
             begin, finish = (0.0, duration) if whole else (interval["start"], interval["end"])
             targets.append((region.id, ReadingConditions(
                 fingerprint, *_rect_values(region.rect), region.language, engine, whole, begin, finish)))
-        readings = self._checkpoints.resume_all(pending.id, pending.video_id, targets)
+        readings = self._checkpoints.resume(pending.id, pending.video_id, targets)
         result, resumed = [], False
         for index, ((region, interval), reading) in enumerate(zip(work, readings)):
             if not self._ocr.language_available(region.language):
                 raise OcrLanguageUnavailable(region.language, self._ocr.missing_language_guidance(region.language))
             if reading.saved > 0 or reading.completed:
                 resumed = True
-            if not reading.completed:
+            if reading.completed:
+                self._progress[pending.id] = _ReadingProgress(min(0.99, (index + 1) / len(work)), resumed)
+            else:
                 self._read_region(pending.id, path, region.rect, reading, cancellation,
                                   lambda share: (index + share) / len(work), resumed=resumed)
             whole = reading.conditions.whole
