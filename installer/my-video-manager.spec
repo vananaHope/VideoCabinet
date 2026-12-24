@@ -5,6 +5,7 @@ from PyInstaller.utils.hooks import collect_data_files, copy_metadata
 
 root = Path(SPECPATH).parent
 sys.path.insert(0, str(root / 'scripts'))
+from bundle_cuda import EXCLUDED_CUDA_DLL_PREFIXES
 from bundle_qt import QT_MODULES
 
 stage = root / 'build' / 'bundle-assets'
@@ -24,8 +25,8 @@ a = Analysis([str(root / 'installer' / 'entry.py')], pathex=[str(root / 'src')],
                                                      *(f'PySide6.{name}' for name in QT_MODULES)],
              excludes=['nvidia', 'torch', 'pytest', 'tkinter', 'PyQt5', 'PyQt6'],
              hookspath=[str(root / 'installer' / 'hooks')], runtime_hooks=[], noarchive=False)
-# 네이티브 의존성 탐색이 빌드 PC의 CUDA를 발견해도 설치 파일에 섞지 않는다.
-cuda_prefixes = ('cublas', 'cudnn', 'nvblas', 'cudart', 'nvrtc', 'cusparse', 'cufft', 'curand')
+# 네이티브 의존성 탐색이 빌드 PC의 CUDA·TensorRT를 발견해도 설치 파일에 섞지 않는다.
+# 제외 접두사는 scripts/bundle_cuda.py 한 곳에서 관리한다.
 # QML 디버거·가상 키보드·Qt 이미지 PDF 판독기는 웹 셸에서 사용하지 않는다.
 # QtWebEngineCore 내부 PDF 지원은 이 별도 QtPdf 모듈과 무관하다.
 unused_qt = {'Qt6Quick3DUtils.dll', 'Qt6VirtualKeyboard.dll', 'Qt6Pdf.dll',
@@ -34,7 +35,7 @@ unused_qt = {'Qt6Quick3DUtils.dll', 'Qt6VirtualKeyboard.dll', 'Qt6Pdf.dll',
 # 런타임 지문이 달라지므로 넣지 않는다. Python은 자체 OpenSSL 1.1을, Qt는 schannel 백엔드를 쓴다.
 path_openssl = {'libssl-3-x64.dll', 'libcrypto-3-x64.dll'}
 a.binaries = [entry for entry in a.binaries
-              if not Path(entry[0]).name.lower().startswith(cuda_prefixes)
+              if not Path(entry[0]).name.lower().startswith(EXCLUDED_CUDA_DLL_PREFIXES)
               and Path(entry[0]).name not in unused_qt
               and Path(entry[0]).name.lower() not in path_openssl
               and '/qmltooling/' not in Path(entry[0]).as_posix()]

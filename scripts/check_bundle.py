@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 import subprocess
 
+from bundle_cuda import EXCLUDED_CUDA_DLL_PREFIXES
 from bundle_licenses import PYTHON_METADATA_ONLY
 from bundle_ffmpeg import EXECUTABLES, SHA256, URL, VERSION, digest
 from bundle_qt import QT_BINARIES
@@ -20,6 +21,12 @@ SOURCE_APP_ICON = Path(__file__).resolve().parents[1] / 'src' / APP_ICON
 # 알림 영역(트레이) 아이콘. 같은 스크립트의 커밋 산출물과 같아야 한다. 빠지면 숨긴 창을 다시 열 곳이 안 보인다.
 TRAY_ICON = 'my_video_manager/tray.ico'
 SOURCE_TRAY_ICON = SOURCE_APP_ICON.with_name('tray.ico')
+SOURCE_LICENSES_DIR = Path(__file__).resolve().parents[1] / 'installer' / 'licenses'
+# DirectML 1.15.4 원문 정본 SHA-256 (출처: installer/license-sources/README.md).
+DIRECTML_LICENSES = {
+    'licenses/DirectML-LICENSE.txt': 'a05138e3a085ff60a44881eedfa58dccb03ecc1d7b1f6ae888418e8c2fec4b8d',
+    'licenses/DirectML-ThirdPartyNotices.txt': '2c95795c13ff48a58b6ed916f37901c23d964b5d9d601af422f17ad2172e7950',
+}
 UNUSED_QT_PREFIXES = ("qt6quick3d", "qt63d", "qt6charts", "qt6graphs",
                       "qt6multimedia", "qt6virtualkeyboard", "qt6pdf", "qt6location")
 REQUIRED_LICENSES = (
@@ -62,6 +69,13 @@ def check_licenses(directory):
                 path = (base / record['path']).resolve()
                 if not path.is_relative_to(base.resolve()) or not path.is_file() or digest(path) != record['sha256']:
                     raise RuntimeError(f'License file missing or changed: {record["path"]}')
+    for relative, expected_sha256 in DIRECTML_LICENSES.items():
+        source = SOURCE_LICENSES_DIR / Path(relative).name
+        if not source.is_file() or digest(source) != expected_sha256:
+            raise RuntimeError(f'DirectML 라이선스 정본 해시 불일치: {source.name}')
+        bundled = directory / relative
+        if not bundled.is_file() or digest(bundled) != expected_sha256:
+            raise RuntimeError(f'DirectML 라이선스 파일 누락 또는 변조: {relative}')
 
 
 def check_onnxruntime(directory):
@@ -119,7 +133,7 @@ def check_bundle(directory: Path):
     missing += [pattern for pattern in BUNDLED_FONTS
                 if not any(path.stat().st_size for path in directory.glob(pattern))]
     cuda = [str(path.relative_to(directory)) for path in directory.rglob('*.dll')
-            if path.name.lower().startswith(('cublas', 'cudnn', 'nvblas', 'cudart', 'nvrtc', 'cusparse', 'cufft', 'curand'))]
+            if path.name.lower().startswith(EXCLUDED_CUDA_DLL_PREFIXES)]
     unnecessary = [str(path.relative_to(directory)) for path in (directory / 'PySide6').rglob('*')
                    if path.is_file() and (path.name.lower().startswith(UNUSED_QT_PREFIXES) or '.debug.' in path.name.lower() or 'qml' in path.parts
                    or (path.parent.name == 'qtwebengine_locales' and path.name not in ('ko.pak', 'en-US.pak')))]
