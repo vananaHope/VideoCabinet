@@ -424,9 +424,10 @@ def test_gpu_ranking_may_differ_only_between_scenes_with_the_same_score(check_sc
 
     assert check_script.rank_problem(cpu, matches(0.0, 40.0, 20.0), names={1: 'a.mp4'}) is None
     assert '2위' in check_script.rank_problem(cpu, matches(0.0, 60.0, 20.0), names={1: 'a.mp4'})
-    non_tie = {1: (np.array([0.0, 20.0]), np.array([0.300, 0.296], dtype=np.float32))}
-    assert '1위' in check_script.rank_problem(non_tie, matches(20.0, 0.0), names={1: 'a.mp4'})
-    assert '2위' in check_script.rank_problem(non_tie, matches(0.0), names={1: 'a.mp4'})
+    for high, low in ((0.300, 0.296), (0.3000, 0.2992)):
+        non_tie = {1: (np.array([0.0, 20.0]), np.array([high, low], dtype=np.float32))}
+        assert '1위' in check_script.rank_problem(non_tie, matches(20.0, 0.0), names={1: 'a.mp4'})
+        assert '2위' in check_script.rank_problem(non_tie, matches(0.0), names={1: 'a.mp4'})
 
 
 # --- 같은 ONNX Runtime을 쓰는 받아쓰기의 음성 구간 찾기 ---

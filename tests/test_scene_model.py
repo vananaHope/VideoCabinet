@@ -506,43 +506,44 @@ def _non_cosine_problems(problems):
 
 
 def test_compare_gpu_rejects_non_tie_rank_swap_within_and_across_videos(tmp_path, check_script):
-    _, same_video = _compare_gpu_with_scores(tmp_path, check_script, {
-        'a.mp4': [(0.0, 0.300, 0.296), (20.0, 0.296, 0.300)],
-    })
-    assert _non_cosine_problems(same_video) and not any('코사인 유사도' in p for p in same_video)
+    for high, low in ((0.300, 0.296), (0.3000, 0.2992)):
+        _, same_video = _compare_gpu_with_scores(tmp_path, check_script, {
+            'a.mp4': [(0.0, high, low), (20.0, low, high)],
+        })
+        assert _non_cosine_problems(same_video) and not any('코사인 유사도' in p for p in same_video)
 
-    _, across_videos = _compare_gpu_with_scores(tmp_path, check_script, {
-        'a.mp4': [(0.0, 0.300, 0.296)],
-        'b.mp4': [(0.0, 0.296, 0.300)],
-    })
-    assert _non_cosine_problems(across_videos) and not any('코사인 유사도' in p for p in across_videos)
+        _, across_videos = _compare_gpu_with_scores(tmp_path, check_script, {
+            'a.mp4': [(0.0, high, low)],
+            'b.mp4': [(0.0, low, high)],
+        })
+        assert _non_cosine_problems(across_videos) and not any('코사인 유사도' in p for p in across_videos)
 
 
 def test_compare_gpu_allows_true_tie_and_valid_spacing_cascade_but_rejects_skipping_better_candidate(
         tmp_path, check_script):
-    _, same_video_tie = _compare_gpu_with_scores(tmp_path, check_script, {
-        'a.mp4': [(0.0, 0.3000, 0.2998), (2.0, 0.2998, 0.3000), (20.0, 0.2500, 0.2500), (22.0, 0.2500, 0.2500)],
+    result, same_video_tie = _compare_gpu_with_scores(tmp_path, check_script, {
+        'a.mp4': [(0.0, 0.1000, 0.0999), (2.0, 0.0999, 0.1000), (20.0, 0.0900, 0.0900), (22.0, 0.0900, 0.0900)],
     })
-    assert same_video_tie == []
+    assert same_video_tie == [] and result['score_tie'] == 0.0002
 
     _, across_video_tie = _compare_gpu_with_scores(tmp_path, check_script, {
-        'a.mp4': [(0.0, 0.3000, 0.2998)],
-        'b.mp4': [(0.0, 0.2998, 0.3000)],
+        'a.mp4': [(0.0, 0.1000, 0.0999)],
+        'b.mp4': [(0.0, 0.0999, 0.1000)],
     })
     assert across_video_tie == []
 
     _, valid_cascade = _compare_gpu_with_scores(tmp_path, check_script, {
-        'a.mp4': [(0.0, 0.3000, 0.2998), (2.0, 0.2998, 0.3000), (20.0, 0.2500, 0.2500), (22.0, 0.2000, 0.2000)],
+        'a.mp4': [(0.0, 0.1000, 0.0999), (2.0, 0.0999, 0.1000), (20.0, 0.0950, 0.0950), (22.0, 0.0900, 0.0900)],
     })
     assert valid_cascade == []
 
     _, invalid_cascade = _compare_gpu_with_scores(tmp_path, check_script, {
         'a.mp4': [
-            (0.0, 0.3000, 0.2998),
-            (2.0, 0.2998, 0.3000),
-            (20.0, 0.2500, 0.2500),
-            (22.0, 0.2200, 0.2240),
-            (42.0, 0.2240, 0.2200),
+            (0.0, 0.1000, 0.0999),
+            (2.0, 0.0999, 0.1000),
+            (20.0, 0.0950, 0.0950),
+            (22.0, 0.0900, 0.0940),
+            (42.0, 0.0940, 0.0900),
         ],
     })
     assert _non_cosine_problems(invalid_cascade) and not any('코사인 유사도' in p for p in invalid_cascade)
@@ -550,12 +551,12 @@ def test_compare_gpu_allows_true_tie_and_valid_spacing_cascade_but_rejects_skipp
 
 def test_compare_gpu_checks_min_score_boundary_and_result_count_differences(tmp_path, check_script):
     _, cpu_only_near_boundary = _compare_gpu_with_scores(tmp_path, check_script, {
-        'a.mp4': [(0.0, 0.30, 0.30), (20.0, SCENE_MIN_SCORE + 0.0003, SCENE_MIN_SCORE - 0.0003)],
+        'a.mp4': [(0.0, 0.30, 0.30), (20.0, SCENE_MIN_SCORE + 0.00005, SCENE_MIN_SCORE - 0.00005)],
     })
     assert cpu_only_near_boundary == []
 
     _, gpu_only_near_boundary = _compare_gpu_with_scores(tmp_path, check_script, {
-        'a.mp4': [(0.0, 0.30, 0.30), (20.0, SCENE_MIN_SCORE - 0.0003, SCENE_MIN_SCORE + 0.0003)],
+        'a.mp4': [(0.0, 0.30, 0.30), (20.0, SCENE_MIN_SCORE - 0.00005, SCENE_MIN_SCORE + 0.00005)],
     })
     assert gpu_only_near_boundary == []
 
@@ -764,10 +765,12 @@ def test_check_records_device_transition_and_fails_compare_gpu_when_indexing_fel
     compared_switch, compared_prepares = run_check('data_switch', compare=[], indexing_devices=['gpu', 'cpu'])
     assert compared_switch['device'] == 'gpu->cpu' and compared_switch.get('devices') == ['gpu', 'cpu']
     assert compared_prepares == len(check_script.VIDEOS)
+    assert compared_switch['gpu_cpu']['skipped'] is True
     assert not compared_switch['ok'] and any('GPU' in problem for problem in compared_switch['problems'])
 
     compared_cpu, _ = run_check('data_cpu', compare=[], indexing_devices=['cpu', 'cpu'])
     assert compared_cpu['device'] == 'cpu' and compared_cpu.get('devices') == ['cpu']
+    assert compared_cpu['gpu_cpu']['skipped'] is True
     assert not compared_cpu['ok'] and any('GPU' in problem for problem in compared_cpu['problems'])
 
 
@@ -814,3 +817,156 @@ def test_check_releases_indexing_image_session_before_compare_gpu_opens_one(tmp_
     assert state['instances'][0].prepare_calls == len(check_script.VIDEOS)
     assert state['instances'][0].release_calls >= 1
     assert result['device'] == 'gpu' and result.get('devices') == ['gpu']
+
+
+def test_compare_gpu_records_same_ranking_flag_and_flags_rule_vs_product_mismatch(
+        tmp_path, monkeypatch, check_script):
+    exact_result, exact_problems = _compare_gpu_with_scores(tmp_path, check_script, {
+        'a.mp4': [(0.0, 0.30, 0.30), (20.0, 0.20, 0.20)],
+    })
+    assert exact_problems == []
+    assert exact_result['queries'] and all(entry['same_ranking'] is True for entry in exact_result['queries'])
+
+    tie_result, tie_problems = _compare_gpu_with_scores(tmp_path, check_script, {
+        'a.mp4': [(0.0, 0.1000, 0.0999), (2.0, 0.0999, 0.1000)],
+    })
+    assert tie_problems == []
+    assert tie_result['queries'] and all(entry['same_ranking'] is False for entry in tie_result['queries'])
+
+    monkeypatch.setattr(
+        SceneIndex, 'find',
+        lambda self, query, videos: (SceneMatch(1, 0.0, 0.30), SceneMatch(1, 2.0, 0.25)),
+    )
+    _, mismatch_problems = _compare_gpu_with_scores(tmp_path, check_script, {
+        'a.mp4': [(0.0, 0.30, 0.30), (2.0, 0.25, 0.25)],
+    })
+    assert any('검사 규칙이 제품의 검색과 어긋남' in problem for problem in mismatch_problems)
+
+
+def test_main_skips_compare_gpu_and_prints_json_when_gpu_always_fails(tmp_path, monkeypatch, capsys, check_script):
+    instances = []
+
+    class AlwaysFailingGpuEncoder:
+        def __init__(self, directory):
+            self.index = len(instances)
+            self.device = 'cpu'
+            instances.append(self)
+
+        def prepare_images(self, acceleration):
+            self.device = 'gpu' if acceleration == 'auto' else 'cpu'
+            return self.device
+
+        def encode_images(self, pixels):
+            if self.device == 'gpu':
+                raise SceneModelError('GPU 추론 실패')
+            return _fake_check_vectors(pixels)
+
+        def encode_text(self, text):
+            return _fake_check_text(text)
+
+        def release_images(self):
+            pass
+
+    model_dir = tmp_path / 'model'
+    model_dir.mkdir()
+    _patch_check_environment(monkeypatch, check_script, AlwaysFailingGpuEncoder)
+    monkeypatch.setattr(sys, 'argv', ['check_scene_model.py', '--model-directory', str(model_dir), '--compare-gpu'])
+
+    assert check_script.main() == 1
+    output = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
+    assert not output['ok']
+    assert output['device'] == '' and output['devices'] == []
+    assert output['gpu_cpu']['skipped'] is True
+    assert len(instances) == 1
+    assert any('GPU로 끝까지 돌지 않았습니다' in problem for problem in output['problems'])
+
+
+def test_main_records_compare_gpu_inference_error_as_problem_and_prints_json(tmp_path, monkeypatch, capsys, check_script):
+    instances = []
+
+    class CompareFailingGpuEncoder:
+        def __init__(self, directory):
+            self.index = len(instances)
+            self.device = 'cpu'
+            instances.append(self)
+
+        def prepare_images(self, acceleration):
+            self.device = 'gpu' if acceleration == 'auto' else 'cpu'
+            return self.device
+
+        def encode_images(self, pixels):
+            if self.index > 0 and self.device == 'gpu':
+                raise SceneModelError('비교 GPU 장치 제거됨')
+            return _fake_check_vectors(pixels)
+
+        def encode_text(self, text):
+            return _fake_check_text(text)
+
+        def release_images(self):
+            pass
+
+    model_dir = tmp_path / 'model'
+    model_dir.mkdir()
+    _patch_check_environment(monkeypatch, check_script, CompareFailingGpuEncoder)
+    monkeypatch.setattr(sys, 'argv', ['check_scene_model.py', '--model-directory', str(model_dir), '--compare-gpu'])
+
+    assert check_script.main() == 1
+    output = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
+    assert not output['ok']
+    assert output['device'] == 'gpu' and output['devices'] == ['gpu']
+    assert output['gpu_cpu'].get('skipped') is not True
+    assert any('비교 GPU 장치 제거됨' in problem for problem in output['problems'])
+
+
+def test_check_skips_compare_gpu_when_indexing_times_out_keeping_at_most_one_gpu_session(
+        tmp_path, monkeypatch, check_script):
+    entered, unblock = Event(), Event()
+    state = {'active_gpu': 0, 'max_gpu': 0, 'instances': []}
+
+    class SlowGpuEncoder:
+        def __init__(self, directory):
+            self.gpu_open = False
+            state['instances'].append(self)
+
+        def prepare_images(self, acceleration):
+            device = 'gpu' if acceleration == 'auto' else 'cpu'
+            if device == 'gpu' and not self.gpu_open:
+                self.gpu_open = True
+                state['active_gpu'] += 1
+                state['max_gpu'] = max(state['max_gpu'], state['active_gpu'])
+            return device
+
+        def encode_images(self, pixels):
+            entered.set()
+            unblock.wait(10)
+            return _fake_check_vectors(pixels)
+
+        def encode_text(self, text):
+            return _fake_check_text(text)
+
+        def release_images(self):
+            if self.gpu_open:
+                self.gpu_open = False
+                state['active_gpu'] -= 1
+
+    real_shutdown = SceneIndex.shutdown
+
+    def unblocking_shutdown(self, *args, **kwargs):
+        unblock.set()
+        return real_shutdown(self, *args, **kwargs)
+
+    _patch_check_environment(monkeypatch, check_script, SlowGpuEncoder)
+    monkeypatch.setattr(check_script, 'INDEX_TIMEOUT', 0.05)
+    monkeypatch.setattr(SceneIndex, 'shutdown', unblocking_shutdown)
+    try:
+        result = check_script.check(tmp_path / 'model', tmp_path / 'data', compare=[])
+    finally:
+        unblock.set()
+
+    assert entered.is_set()
+    assert not result['ok']
+    assert any('끝나지 않았습니다' in problem for problem in result['problems'])
+    assert result['gpu_cpu']['skipped'] is True
+    assert len(state['instances']) == 1
+    assert state['max_gpu'] <= 1
+    assert state['active_gpu'] == 0
