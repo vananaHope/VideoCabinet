@@ -26,13 +26,14 @@ import sys
 import tempfile
 import time
 from pathlib import Path
+from threading import Lock
 from typing import NamedTuple
 
 from my_video_manager.adapters import FFmpegMediaReader
 from my_video_manager.cuda_runtime import PreparationError
-from my_video_manager.scene_index import (SCENE_ACCELERATION_DEFAULT, SCENE_FRAME_SIZE, SCENE_MIN_SCORE, SCENE_RESULT_LIMIT,
-                                          SCENE_RESULT_SPACING, SCENE_RESULTS_PER_VIDEO, SCENE_SAMPLE_SECONDS, SCENE_SAVE_BATCH,
-                                          OnnxSceneEncoder, SceneIndex, SceneSource, SceneVideo, model_ready, prepare_model)
+from my_video_manager.scene_index import (SCENE_FRAME_SIZE, SCENE_MIN_SCORE, SCENE_RESULT_LIMIT, SCENE_RESULT_SPACING,
+                                          SCENE_RESULTS_PER_VIDEO, SCENE_SAMPLE_SECONDS, SCENE_SAVE_BATCH, OnnxSceneEncoder,
+                                          SceneIndex, SceneSource, SceneVideo, model_ready, prepare_model)
 
 class SyntheticVideo(NamedTuple):
     name: str
@@ -227,11 +228,53 @@ def rank_problem(cpu_scores, gpu_matches, *, names=None, count=SCENE_RESULT_LIMI
     return None
 
 
-def compare_gpu(model_directory, media, paths, *, encoder=OnnxSceneEncoder):
+class _RecordingEncoder:
+    """색인에서 장면을 실제로 인코딩한 장치를 순서대로(연속 중복 없이) 기록한다."""
+
+    def __init__(self, inner):
+        self._inner = inner
+        self._lock = Lock()
+        self._current = ''
+        self._devices: list[str] = []
+
+    @property
+    def devices(self) -> list[str]:
+        with self._lock:
+            return list(self._devices)
+
+    @property
+    def device(self) -> str:
+        return '->'.join(self.devices)
+
+    def prepare_images(self, acceleration):
+        device = self._inner.prepare_images(acceleration)
+        with self._lock:
+            self._current = device
+        return device
+
+    def encode_images(self, pixels):
+        vectors = self._inner.encode_images(pixels)
+        if len(vectors) > 0:
+            with self._lock:
+                if self._current and (not self._devices or self._devices[-1] != self._current):
+                    self._devices.append(self._current)
+        return vectors
+
+    def encode_text(self, text):
+        return self._inner.encode_text(text)
+
+    def release_images(self):
+        release = getattr(self._inner, 'release_images', None)
+        if release:
+            release()
+
+
+def compare_gpu(model_directory, media, paths, *, encoder=None):
     """(결과, 문제 목록). 영상마다 색인과 같은 간격으로 장면을 읽어 두 장치의 벡터와 실제 검색 결과를 견준다."""
     import numpy as np
     from threading import Event
 
+    encoder = encoder or OnnxSceneEncoder
     gpu, cpu = encoder(model_directory), encoder(model_directory)
     try:
         if gpu.prepare_images('auto') != 'gpu':
@@ -322,7 +365,7 @@ def check(model_directory, data, compare=None):
         path.parent.mkdir(parents=True, exist_ok=True)
         make_video(media.ffmpeg, path, inputs)
         videos[number] = SceneSource(path, f'check:{name}', media.read(path).duration, name)
-    encoder = OnnxSceneEncoder(model_directory)
+    encoder = _RecordingEncoder(OnnxSceneEncoder(model_directory))
     index = SceneIndex(data, media, videos.__getitem__, lambda: False, encoder=encoder,
                        ready=lambda directory: model_ready(model_directory),
                        prepare=lambda directory, cancellation, progress: download_model(model_directory, cancellation, progress),
@@ -380,12 +423,19 @@ def check(model_directory, data, compare=None):
                 entry['highest_stored_score'] = {'video': name, 'seconds': seconds, 'score': round(score, 4),
                                                  'above_min_score': score >= SCENE_MIN_SCORE}
             result['queries'].append(entry)
-        result['device'] = encoder.prepare_images(SCENE_ACCELERATION_DEFAULT)
+        devices = encoder.devices
+        result['devices'] = devices
+        result['device'] = encoder.device
         if compare is not None:
+            if devices != ['gpu']:
+                used = result['device'] or '없음'
+                problems.append(f'색인이 GPU로 끝까지 돌지 않았습니다 (사용한 장치: {used}).')
+            encoder.release_images()
             result['gpu_cpu'], found = compare_gpu(model_directory, media, [*(source.path for source in videos.values()), *compare])
             problems += found
     finally:
         index.shutdown()
+        encoder.release_images()
     result['seconds'] = round(time.perf_counter() - started, 2)
     result['problems'] = problems
     result['ok'] = not problems
