@@ -203,6 +203,46 @@ def test_failed_video_requested_again_while_the_model_unloads_is_indexed(tmp_pat
     index.shutdown()
 
 
+def test_failed_video_requested_again_while_failure_is_being_logged_is_indexed(tmp_path):
+    import logging
+    from my_video_manager import scene_index
+
+    logging_failure, resume_logging = Event(), Event()
+
+    class BlockingHandler(logging.Handler):
+        def emit(self, record):
+            if '장면 색인 실패' in record.getMessage() and not logging_failure.is_set():
+                logging_failure.set()
+                assert resume_logging.wait(10)
+
+    class Encoder(FakeEncoder):
+        broken = True
+
+        def encode_images(self, pixels):
+            if self.broken:
+                raise SceneModelError('GPU로 색인하지 못했습니다.')
+            return super().encode_images(pixels)
+
+    handler = BlockingHandler()
+    scene_index.logger.addHandler(handler)
+    encoder = Encoder()
+    index = make_index(tmp_path, FakeMedia({'a.mp4': [1, 2]}), encoder=encoder, sources={1: ('a.mp4', 4.0)})
+    try:
+        index.request([1])
+        assert logging_failure.wait(10)
+        assert [failure.video_id for failure in index.status().failures] == [1]
+        encoder.broken = False
+        index.request([1])
+        resume_logging.set()
+        assert finished(index)
+        assert index.store().progress('v1:1:a.mp4') == (4.0, True)
+        assert index.status().failures == ()
+    finally:
+        resume_logging.set()
+        scene_index.logger.removeHandler(handler)
+        index.shutdown()
+
+
 def test_video_indexed_on_one_device_is_not_indexed_again_after_the_setting_changes(tmp_path):
     media = FakeMedia({'a.mp4': [1, 2, 3]})
     sources = {1: ('a.mp4', 6.0)}
