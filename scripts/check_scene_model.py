@@ -33,7 +33,7 @@ from my_video_manager.adapters import FFmpegMediaReader
 from my_video_manager.cuda_runtime import PreparationError
 from my_video_manager.scene_index import (SCENE_FRAME_SIZE, SCENE_MIN_SCORE, SCENE_RESULT_LIMIT, SCENE_RESULT_SPACING,
                                           SCENE_RESULTS_PER_VIDEO, SCENE_SAMPLE_SECONDS, SCENE_SAVE_BATCH, OnnxSceneEncoder,
-                                          SceneIndex, SceneSource, SceneVideo, model_ready, prepare_model)
+                                          SceneIndex, SceneModelError, SceneSource, SceneVideo, model_ready, prepare_model)
 
 class SyntheticVideo(NamedTuple):
     name: str
@@ -61,9 +61,10 @@ QUERIES = (
 INDEX_TIMEOUT = 1800
 # GPU와 CPU 벡터가 같은 공간에 있다고 볼 기준(#540).
 GPU_CPU_MIN_COSINE = 0.995
-# 동점 허용치: float16 저장(768차원 단위 벡터 10만 쌍 최대 내적 오차 ~3.1e-5)과 GPU/CPU 부동소수 오차를 감안한 값.
-# 0.300/0.296(차이 0.004) 같은 의미 있는 순위 역전은 반드시 잡는다.
-GPU_CPU_SCORE_TIE = 0.001
+# 동점 허용치: float16 저장 오차(768d 10만 쌍 최대 3.1e-5, 실제 모델 CPU 2.2e-5) +
+# 이 PC 실제 GPU/CPU 장치 오차(83장면×10검색어 저장 전 최대 4.6e-7, float16 저장 뒤 최대 5.5e-6) +
+# 다른 GPU·드라이버 차이를 위한 여유를 합쳐 0.0002로 둔다.
+GPU_CPU_SCORE_TIE = 0.0002
 SEARCH_TIMEOUT = 300
 
 
@@ -273,10 +274,13 @@ def compare_gpu(model_directory, media, paths, *, encoder=None):
     encoder = encoder or OnnxSceneEncoder
     gpu, cpu = encoder(model_directory), encoder(model_directory)
     try:
-        if gpu.prepare_images('auto') != 'gpu':
-            return {}, ['GPU(DirectML)로 이미지 모델을 열지 못해 GPU와 CPU를 견주지 못했습니다.']
-        cpu.prepare_images('cpu')
-        texts = {query.text: cpu.encode_text(query.text).astype(np.float32) for query in QUERIES}
+        try:
+            if gpu.prepare_images('auto') != 'gpu':
+                return {}, ['GPU(DirectML)로 이미지 모델을 열지 못해 GPU와 CPU를 견주지 못했습니다.']
+            cpu.prepare_images('cpu')
+            texts = {query.text: cpu.encode_text(query.text).astype(np.float32) for query in QUERIES}
+        except SceneModelError as error:
+            return {}, [f'GPU/CPU 비교 모델을 준비하지 못했습니다: {error}']
         result = {'min_cosine_required': GPU_CPU_MIN_COSINE, 'score_tie': GPU_CPU_SCORE_TIE, 'videos': [], 'queries': []}
         problems = []
         text_encoder = _QueryEncoder(texts)
@@ -299,11 +303,18 @@ def compare_gpu(model_directory, media, paths, *, encoder=None):
                     frames = [image for _, image in samples]
                     pixels = np.frombuffer(b''.join(frames), dtype=np.uint8).reshape(
                         -1, SCENE_FRAME_SIZE, SCENE_FRAME_SIZE, 3)
-                    seconds_spent, vectors = {}, {}
+                    seconds_spent, vectors, failed = {}, {}, False
                     for name, device in (('gpu', gpu), ('cpu', cpu)):
                         started = time.perf_counter()
-                        vectors[name] = device.encode_images(pixels)
+                        try:
+                            vectors[name] = device.encode_images(pixels)
+                        except SceneModelError as error:
+                            problems.append(f'{path.name}: {name.upper()} 비교 추론 실패: {error}')
+                            failed = True
+                            break
                         seconds_spent[name] = round(time.perf_counter() - started, 2)
+                    if failed:
+                        continue
                     cosine = float(np.sum(vectors['gpu'] * vectors['cpu'], axis=1).min())
                     result['videos'].append({'name': path.name, 'scenes': len(frames), 'min_cosine': round(cosine, 6),
                                              'encode_seconds': seconds_spent})
@@ -324,16 +335,23 @@ def compare_gpu(model_directory, media, paths, *, encoder=None):
                         vector = texts[query.text]
                         cpu_matches = indices['cpu'].find(query.text, video_pairs)
                         gpu_matches = indices['gpu'].find(query.text, video_pairs)
+                        same_ranking = (
+                            [(match.video_id, match.seconds) for match in cpu_matches]
+                            == [(match.video_id, match.seconds) for match in gpu_matches]
+                        )
                         result['queries'].append({
                             'query': query.text,
                             'cpu_matches': len(cpu_matches),
                             'gpu_matches': len(gpu_matches),
+                            'same_ranking': same_ranking,
                         })
                         cpu_scores = {}
                         for video_id, fingerprint in video_pairs:
                             stored = indices['cpu'].store().vectors(fingerprint)
                             if stored is not None:
                                 cpu_scores[video_id] = (stored[0], stored[1].astype(np.float32) @ vector)
+                        if self_check := rank_problem(cpu_scores, cpu_matches, names=names):
+                            problems.append(f'{query.text}: 검사 규칙이 제품의 검색과 어긋남 ({self_check})')
                         if problem := rank_problem(cpu_scores, gpu_matches, names=names):
                             problems.append(f'{query.text}: {problem}')
             finally:
@@ -369,7 +387,8 @@ def check(model_directory, data, compare=None):
                        library=lambda: [SceneVideo(number, source.fingerprint, source.title) for number, source in videos.items()])
     try:
         index.request(list(videos))
-        if not wait(lambda: not index.status().running, INDEX_TIMEOUT):
+        timed_out = not wait(lambda: not index.status().running, INDEX_TIMEOUT)
+        if timed_out:
             problems.append(f'색인이 {INDEX_TIMEOUT}초 안에 끝나지 않았습니다.')
         status = index.status()
         if status.phase == 'error':
@@ -423,12 +442,20 @@ def check(model_directory, data, compare=None):
         result['devices'] = devices
         result['device'] = encoder.device
         if compare is not None:
-            if devices != ['gpu']:
+            if timed_out:
+                result['gpu_cpu'] = {
+                    'skipped': True,
+                    'reason': f'색인이 {INDEX_TIMEOUT}초 안에 끝나지 않아 GPU/CPU 비교를 건너뛰었습니다.',
+                }
+            elif devices != ['gpu']:
                 used = result['device'] or '없음'
-                problems.append(f'색인이 GPU로 끝까지 돌지 않았습니다 (사용한 장치: {used}).')
-            encoder.release_images()
-            result['gpu_cpu'], found = compare_gpu(model_directory, media, [*(source.path for source in videos.values()), *compare])
-            problems += found
+                reason = f'색인이 GPU로 끝까지 돌지 않았습니다 (사용한 장치: {used}).'
+                problems.append(reason)
+                result['gpu_cpu'] = {'skipped': True, 'reason': reason}
+            else:
+                encoder.release_images()
+                result['gpu_cpu'], found = compare_gpu(model_directory, media, [*(source.path for source in videos.values()), *compare])
+                problems += found
     finally:
         index.shutdown()
         encoder.release_images()
