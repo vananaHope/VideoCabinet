@@ -1032,7 +1032,8 @@ class SceneIndex:
             raise error_type(f'장면 한 장의 벡터가 하나가 아니거나 크기가 다릅니다: {array.shape}')
         return array[0]
 
-    def _encode_images(self, pixels, *, on_gpu: bool = False, expected_dim: int | None = None):
+    def _encode_images(self, pixels, *, on_gpu: bool = False, expected_dim: int | None = None,
+                       interrupted: Callable[[], bool] = lambda: False):
         try:
             raw = self.encoder().encode_images(pixels)
             return self._validate_image_vector(raw, expected_dim, on_gpu=on_gpu)
@@ -1040,8 +1041,12 @@ class SceneIndex:
             logger.warning('앱을 끌 때까지 장면을 CPU로 색인합니다: %s', error)
         # except를 벗어난 뒤에 연다. 안에서 열면 예외가 붙잡은 GPU 세션이 CPU 모델과 함께 메모리에 남는다.
         self._gpu_failed = True
+        if self._closed or interrupted():
+            return None
         self._set(device='cpu', gpu_failed=True)
         self.encoder().prepare_images('cpu')
+        if self._closed or interrupted():
+            return None
         return self._validate_image_vector(self.encoder().encode_images(pixels), expected_dim, on_gpu=False)
 
     def _read(self, run: _Run, source: SceneSource, start: float, store: SceneStore,
@@ -1075,7 +1080,7 @@ class SceneIndex:
             pixels = np.frombuffer(image, dtype=np.uint8).reshape(1, SCENE_FRAME_SIZE, SCENE_FRAME_SIZE, 3)
             expected_dim = len(vectors[0]) if vectors else None
             return self._encode_images(pixels, on_gpu=device == 'gpu' and not self._gpu_failed,
-                                       expected_dim=expected_dim)
+                                       expected_dim=expected_dim, interrupted=cancelled)
 
         def flush():
             nonlocal sampled
@@ -1098,7 +1103,10 @@ class SceneIndex:
                     break
                 if len(image) != frame_bytes:
                     raise RuntimeError('장면 프레임 크기가 맞지 않습니다.')
-                vectors.append(encode(image))
+                vector = encode(image)
+                if vector is None:
+                    break
+                vectors.append(vector)
                 times.append(seconds)
                 if len(times) == SCENE_SAVE_BATCH:
                     flush()
