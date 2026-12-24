@@ -25,6 +25,7 @@ def run_setup(tmp_path, *, fast=True, missing="", uv_install="present", seven_zi
     harness = tmp_path / "run.ps1"
     harness.write_text(r'''
 $ErrorActionPreference = 'Stop'
+$global:TestRoot = $PSScriptRoot
 $global:Calls = [System.Collections.Generic.List[string]]::new()
 $global:UvAvailable = 'UV_INSTALL' -eq 'present'
 $global:SevenZipAvailable = 'SEVEN_ZIP_INSTALL' -eq 'present'
@@ -47,7 +48,38 @@ function global:python {
 function global:node { $global:Calls.Add("node $args"); $global:LASTEXITCODE = 0 }
 function global:uv {
     $global:Calls.Add("uv $args")
-    $global:LASTEXITCODE = if ('UV_INSTALL' -eq 'broken') { 9 } else { 0 }
+    if ('UV_INSTALL' -eq 'broken') {
+        $global:LASTEXITCODE = 9
+        return
+    }
+    if ($args.Count -ge 2 -and $args[0] -eq 'pip' -and $args[1] -eq 'uninstall') {
+        $packages = @()
+        for ($i = 2; $i -lt $args.Count; $i++) {
+            if ($args[$i] -eq '--python') { $i++; continue }
+            $packages += ($args[$i].ToLowerInvariant() -replace '[-_.]+', '-')
+        }
+        $sitePackages = Join-Path $global:TestRoot '.venv/Lib/site-packages'
+        if ([System.IO.Directory]::Exists($sitePackages)) {
+            foreach ($dir in @(Get-ChildItem -LiteralPath $sitePackages -Filter '*.dist-info' -Directory)) {
+                $name = $null
+                $meta = Join-Path $dir.FullName 'METADATA'
+                if ([System.IO.File]::Exists($meta)) {
+                    foreach ($line in [System.IO.File]::ReadAllLines($meta, [System.Text.Encoding]::UTF8)) {
+                        if ($line -eq '') { break }
+                        if ($line -imatch '^Name\s*:\s*(.+)$') { $name = $Matches[1].Trim(); break }
+                    }
+                }
+                if (-not $name) {
+                    $name = ($dir.Name -replace '-\d.*\.dist-info$', '') -replace '\.dist-info$', ''
+                }
+                $norm = $name.ToLowerInvariant() -replace '[-_.]+', '-'
+                if ($packages -contains $norm) {
+                    Remove-Item -LiteralPath $dir.FullName -Recurse -Force -ErrorAction Stop
+                }
+            }
+        }
+    }
+    $global:LASTEXITCODE = 0
 }
 function global:npm { $global:Calls.Add("npm $args"); $global:LASTEXITCODE = 0 }
 function global:ffmpeg {}
@@ -258,6 +290,30 @@ def test_setup_parses_record_path_variants(tmp_path, record_line):
     expected = "uv pip uninstall --python .venv/Scripts/python.exe onnxruntime-windowsml onnxruntime-directml"
     assert uninstall_calls == [expected]
     assert calls.index(expected) < next(i for i, call in enumerate(calls) if call.startswith("uv sync "))
+
+
+@pytest.mark.parametrize("with_metadata", [True, False])
+def test_setup_closes_dist_info_handles_before_uninstalling(tmp_path, with_metadata):
+    record = (
+        "onnxruntime/__init__.py,sha256=abc,10\n"
+        + "".join(f"onnxruntime/extra_{i}.py,sha256=zzz,10\n" for i in range(64))
+    )
+    metadata = (
+        "Metadata-Version: 2.1\nName: onnxruntime\nVersion: 1.23.2\nSummary: test\n\nbody\n"
+        if with_metadata
+        else None
+    )
+    _install_dist(tmp_path, "onnxruntime-1.23.2", record=record, metadata=metadata)
+    _install_dist(
+        tmp_path,
+        "onnxruntime_directml-1.23.0",
+        record=record,
+        metadata="Metadata-Version: 2.1\nName: onnxruntime-directml\nVersion: 1.23.0\n",
+    )
+    result, calls, error = run_setup(tmp_path)
+    assert result.returncode == 0, (error, result.stdout, result.stderr)
+    assert not (tmp_path / ".venv/Lib/site-packages/onnxruntime-1.23.2.dist-info").exists()
+    assert not (tmp_path / ".venv/Lib/site-packages/onnxruntime_directml-1.23.0.dist-info").exists()
 
 
 @pytest.mark.parametrize("missing,message", [("7z", "7-Zip이 없습니다"), ("ffmpeg", "FFmpeg/ffprobe 확인에 실패")])
