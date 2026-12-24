@@ -295,7 +295,6 @@ try:
             # 같은 영상의 받아쓰기·화면 자막 작업이 따로 줄을 선다.
             items.insert(1, replace(items[0], state='queued', progress=0, error=None,
                                     task_label=QUEUE_KIND_LABELS[ONSCREEN_SUBTITLE], queue_kind=ONSCREEN_SUBTITLE))
-            # 이어서 읽는 행(두 자리 반올림 경계 99%)이 보통·선택 행에서 잘리거나 옆 칸을 덮지 않는지 함께 본다.
             items.insert(4, replace(items[2], state='reading', progress=0.985, error=None,
                                     task_label=QUEUE_KIND_LABELS[ONSCREEN_SUBTITLE], queue_kind=ONSCREEN_SUBTITLE,
                                     resumed=True))

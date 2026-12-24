@@ -6,7 +6,6 @@ import { selectableItem } from "@/components/ui/selectable-item"
 import type { KeyGuideRow } from "@/lib/key-guide"
 import { QueueStore } from "./queue-store"
 
-// 열 비율은 영상 3 : 상태 3 : 진행률 2 : 안내 4로 두어 긴 상태 배지(이어서 읽는 중)와 안내가 잘리지 않게 한다.
 const columns = "grid grid-cols-12 gap-3 px-3"
 const titleCol = "col-span-3 min-w-0"
 const stateCol = "col-span-3 min-w-0"

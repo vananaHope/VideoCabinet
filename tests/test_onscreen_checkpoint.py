@@ -342,7 +342,6 @@ def test_v18_library_upgrades_and_its_queued_reading_can_be_resumed(setup):
 
 @contextmanager
 def _observe_resumed(core, media):
-    """각 영역 읽기가 시작할 때(첫 장 전)와 장을 읽는 동안 대기열의 resumed 값을 모은다."""
     seen = []
     region_frames = media.region_frames
 
@@ -366,7 +365,6 @@ def _observe_resumed(core, media):
 def test_resumed_flag_reflects_checkpoint_use_across_fresh_resumed_and_mismatched_readings(setup):
     core, media, ocr, (a, _) = setup
     media.captions = CAPTIONS
-    # 처음 읽기는 중간 체크포인트를 남겨도 끝까지 resumed=False다.
     core.set_onscreen_subtitle_regions(a.id, [(BAND, "en")])
     with _observe_resumed(core, media) as seen:
         result = core.process_next_onscreen_subtitle()
@@ -374,7 +372,6 @@ def test_resumed_flag_reflects_checkpoint_use_across_fresh_resumed_and_mismatche
     assert seen == [(BAND, "start", False, False), (BAND, "end", False, False)]
     assert all(item.resumed is False for item in core.subtitle_queue_items())
 
-    # 체크포인트에서 이어 읽으면 읽는 동안 resumed=True다.
     core.set_onscreen_subtitle_regions(a.id, [(BAND, "en")])
     core = interrupt(core, media, ocr, 300)
     with _observe_resumed(core, media) as seen:
@@ -382,7 +379,6 @@ def test_resumed_flag_reflects_checkpoint_use_across_fresh_resumed_and_mismatche
     assert result.state == "completed" and result.resumed is False
     assert seen == [(BAND, "start", True, True), (BAND, "end", True, True)]
 
-    # 조건이 달라 처음부터 다시 읽으면 resumed=False다.
     core.set_onscreen_subtitle_regions(a.id, [(BAND, "en")])
     core = interrupt(core, media, ocr, 300)
     ocr.version = "fake 2"
@@ -395,7 +391,6 @@ def test_resumed_flag_reflects_checkpoint_use_across_fresh_resumed_and_mismatche
 def test_resumed_flag_in_multi_region_turns_true_only_once_a_checkpointed_region_is_reached(setup):
     core, media, ocr, (a, _) = setup
     media.captions = CAPTIONS
-    # 1) 앞 영역(BAND)은 0%부터 새로 읽고 뒤 영역(TOP)은 체크포인트가 있을 때
     read_at_once(core, ocr, a.id, [(BAND, "en"), (TOP, "en")])
     band_region, top_region = core.onscreen_subtitle_regions(a.id)
     core.request_onscreen_subtitle_range(top_region.id, 10, 94)
@@ -408,7 +403,6 @@ def test_resumed_flag_in_multi_region_turns_true_only_once_a_checkpointed_region
         (TOP, "start", True, True), (TOP, "end", True, True),
     ]
 
-    # 2) 앞 영역(BAND)이 완료 체크포인트이고 뒤 영역(TOP)은 처음 읽을 때: 뒤 영역 시작부터 resumed=True
     core.set_onscreen_subtitle_regions(a.id, [(BAND, "en"), (TOP, "en")])
     core = interrupt(core, media, ocr, 10, region=TOP)
     with _observe_resumed(core, media) as seen:
@@ -422,18 +416,15 @@ def test_resumed_flag_is_false_when_queued_failed_or_completed(setup):
     core.set_onscreen_subtitle_regions(a.id, [(BAND, "en")])
     core = interrupt(core, media, ocr, 300)
 
-    # 대기 중에는 False
     assert core.subtitle_queue(kind=ONSCREEN_SUBTITLE)[0].resumed is False
     assert core.subtitle_queue_items()[0].resumed is False
 
-    # 이어 읽다가 취소로 대기로 돌아오면 False
     media.hook = lambda index: index == SAVED + 5 and core.stop_onscreen_subtitle_processing()
     assert core.process_next_onscreen_subtitle().state == "queued"
     media.hook = None
     assert core.subtitle_queue(kind=ONSCREEN_SUBTITLE)[0].resumed is False
     assert core.subtitle_queue_items()[0].resumed is False
 
-    # 이어 읽다가 실패하면 False
     core.resume_subtitle_processing()
     media.error_at = SAVED + 5
     failed = core.process_next_onscreen_subtitle()
@@ -441,15 +432,11 @@ def test_resumed_flag_is_false_when_queued_failed_or_completed(setup):
     assert core.subtitle_queue(kind=ONSCREEN_SUBTITLE)[0].resumed is False
     assert core.subtitle_queue_items()[0].resumed is False
 
-    # 재시도해 완료되면 False
     media.error_at = None
     assert core.retry_failed_subtitles(kind=ONSCREEN_SUBTITLE).retried == 1
     completed = core.process_next_onscreen_subtitle()
     assert (completed.state, completed.resumed) == ("completed", False)
     assert all(item.resumed is False for item in core.subtitle_queue_items())
-
-
-# AC-2: 조건 불일치 즉시 폐기 (첫 60초 저장 전 DB에서 제거, 다중 영역 일괄 폐기, 일치 시 쓰기 잠금 없음)
 
 
 def _mismatch_fingerprint(core, ocr, region):
@@ -491,7 +478,6 @@ def test_mismatched_checkpoint_is_discarded_before_the_first_frame_even_if_inter
     region, = core.onscreen_subtitle_regions(a.id)
     mismatch(core, ocr, region)
 
-    # 첫 장을 읽기 직전 이미 DB에서 지워져 있고, 첫 60초 저장 전에 실패/중단해도 (0, 0)이다.
     seen_before_first_frame = []
 
     def check_then_fail(index):
@@ -508,7 +494,6 @@ def test_mismatched_checkpoint_is_discarded_before_the_first_frame_even_if_inter
     assert checkpoints(core) == (0, 0)
     assert reads(media) == [(BAND, None, None, 0)]
 
-    # 재시도하면 0%부터 새로 읽어 완료한다.
     forget(media)
     assert core.retry_failed_subtitles(kind=ONSCREEN_SUBTITLE).retried == 1
     assert core.process_next_onscreen_subtitle().state == "completed"
@@ -523,7 +508,6 @@ def test_stale_checkpoints_of_all_regions_are_discarded_before_reading_the_first
     core = interrupt(core, media, ocr, 300, region=TOP)
     assert checkpoints(core)[0] == 2
     ocr.version = "fake 2"
-    # 첫 영역의 초반(첫 60초 저장 전)에서 멈춰도 둘째 영역의 낡은 체크포인트까지 이미 사라져 있다.
     core = interrupt(core, media, ocr, 5, region=BAND)
     assert checkpoints(core) == (0, 0)
 
@@ -592,9 +576,6 @@ def test_busy_database_during_stale_discard_warns_and_continues_reading_from_zer
     assert len([record for record in caplog.records if "체크포인트" in record.getMessage()]) == 1
 
 
-# AC-5: 증분 저장 방어(헤더 삭제 시 뒤 샘플 미생성·reading.saved 불변) 및 불연속 체크포인트 즉시 폐기
-
-
 def test_incremental_save_does_not_write_orphan_samples_or_advance_saved_when_header_disappears(setup):
     core, media, ocr, (a, b) = setup
     media.duration = 200.0
@@ -620,18 +601,15 @@ def test_incremental_save_does_not_write_orphan_samples_or_advance_saved_when_he
     with pytest.raises(KeyboardInterrupt):
         core.process_next_onscreen_subtitle()
     media.hook = None
-    # 두 번째 저장 시점에 헤더가 사라져 있었으므로 뒤 샘플만 남지 않았다.
     assert observed_after_second_save == [(0, 0)]
     assert checkpoints(core) == (0, 0)
 
-    # 다시 읽으면 처음부터 읽어 한 번에 읽은 결과와 같다.
     forget(media)
     core = reopen(core, media, ocr)
     assert core.process_next_onscreen_subtitle().state == "completed"
     assert reads(media) == [(BAND, None, None, 0)]
     assert lines(core, a.id) == expected
 
-    # save()가 헤더가 없을 때 reading.saved를 바꾸지 않는지도 직접 확인한다.
     core.set_onscreen_subtitle_regions(a.id, [(BAND, "en")])
     entry, = core.subtitle_queue(kind=ONSCREEN_SUBTITLE)
     region, = core.onscreen_subtitle_regions(a.id)
@@ -677,9 +655,6 @@ def test_discontinuous_checkpoint_samples_are_discarded_immediately_and_reread_f
     assert before_first_frame == [(0, 0)]
     assert reads(media) == [(BAND, None, None, 0)]
     assert lines(core, a.id) == expected
-
-
-# AC-6: 지문 읽기 실패(OSError) 시 체크포인트 유지 및 DB busy로 첫 저장 건너뛴 뒤 복구
 
 
 def test_fingerprint_oserror_fails_with_korean_notice_and_keeps_checkpoint(setup, monkeypatch):
@@ -738,9 +713,6 @@ def test_skipping_first_checkpoint_on_busy_db_still_saves_all_frames_on_the_next
     assert lines(core, a.id) == expected
 
 
-# AC-3: 조건 변경 진입점의 즉시 폐기(REBUILD/REREAD/request_range/사각형 바뀐 MOVE) 및 다른 영역·시리즈 보존/적용
-
-
 def checkpoint_region_ids(core):
     with closing(sqlite3.connect(core.database)) as db:
         return {row[0] for row in db.execute("SELECT region_id FROM onscreen_subtitle_checkpoints")}
@@ -784,7 +756,6 @@ def test_condition_changing_entry_points_discard_region_checkpoint_immediately(s
     else:
         core.request_onscreen_subtitle_range(region.id, 10, 94)
 
-    # 요청 직후(다음 처리 전) 체크포인트가 이미 사라졌고, 처리 시 0%부터 읽는다.
     assert checkpoints(core) == (0, 0)
     forget(media)
     assert core.process_next_onscreen_subtitle().state == "completed"
@@ -829,7 +800,6 @@ def test_other_regions_checkpoint_is_preserved_when_editing_deleting_or_requesti
     read_at_once(core, ocr, a.id, [(BAND, "en")])
     core.add_onscreen_subtitle_region(a.id, TOP, "en")
     if other_action == "range":
-        # range 요청은 대기·읽는 중에는 막히므로 실패 상태로 체크포인트를 남긴다.
         media.error_at = 300
         assert core.process_next_onscreen_subtitle().state == "failed"
         media.error_at = None
@@ -882,7 +852,7 @@ def test_series_region_update_applies_checkpoint_policy_to_other_episodes(tmp_pa
 
     core.add_onscreen_subtitle_region(ep1, BAND, "en", series=True)
     assert core.process_next_onscreen_subtitle().video_id == ep1
-    core = interrupt(core, media, ocr, 300)  # ep2 읽기 도중 중단 -> ep2 체크포인트 남음
+    core = interrupt(core, media, ocr, 300)
     ep1_region, = core.onscreen_subtitle_regions(ep1)
     ep2_region, = core.onscreen_subtitle_regions(ep2)
     assert checkpoint_region_ids(core) == {ep2_region.id}
@@ -892,9 +862,6 @@ def test_series_region_update_applies_checkpoint_policy_to_other_episodes(tmp_pa
         assert checkpoint_region_ids(core) == {ep2_region.id}
     else:
         assert checkpoints(core) == (0, 0)
-
-
-# AC-4: 대기열 빼기와 영상 제외(대기·읽는 중·실패, 같은 스레드·다른 스레드 경합, 보존 항목·복원 후 재요청)
 
 
 def review_range_count(core, video_id):
@@ -939,7 +906,6 @@ def test_remove_and_exclude_discard_checkpoint_and_range_when_queued_or_failed(s
         assert hidden_entries(core, a.id) == []
         core.restore_video(a.id)
 
-    # 다시 요청하면 처음부터 읽는다.
     forget(media)
     core.request_onscreen_subtitle_range(region.id, 10, 94)
     assert core.process_next_onscreen_subtitle().state == "completed"
@@ -972,7 +938,6 @@ def test_remove_and_exclude_during_reading_same_thread_hook_clear_and_prevent_re
     assert checkpoints(core) == (0, 0)
     assert core.subtitle_queue(kind=ONSCREEN_SUBTITLE) == ()
 
-    # 작업자가 늦게 save()를 불러도 체크포인트가 다시 생기지 않는다.
     late = RegionReading(
         region.id, a.id,
         ReadingConditions("fp", 0.1, 0.75, 0.8, 0.2, "en", "fake 1", True, 0.0, 200.0),
@@ -1033,13 +998,12 @@ def test_exclude_video_preserves_other_records_and_unknown_video_raises_without_
     core.scan()
     a, b = core.videos()
 
-    # a: 화면 자막·화면 번역·검수 기록·화면 번역 대기열·받아쓰기 대기열·구간 체크포인트 모두 준비
     read_at_once(core, ocr, a.id)
     assert core.process_next_translation().state == "completed"
     subtitle, = core.onscreen_subtitles(a.id)
     core.edit_onscreen_translation_line(subtitle.lines[0].id, "고친 번역")
-    core.edit_onscreen_subtitle_line(subtitle.lines[1].id, "Edited original")  # 화면 번역 대기열 추가
-    core.request_subtitles(a.id, "en")  # 받아쓰기 대기열 추가
+    core.edit_onscreen_subtitle_line(subtitle.lines[1].id, "Edited original")
+    core.request_subtitles(a.id, "en")
     core.request_onscreen_subtitle_range(subtitle.region.id, 10, 94)
     core = AppCore(media=media, clock=lambda: NOW, ocr_engine=ocr, translator=Translator(), database=core.database)
     media.hook = crash_at(330, media=media)
@@ -1048,7 +1012,6 @@ def test_exclude_video_preserves_other_records_and_unknown_video_raises_without_
     media.hook = None
     core = AppCore(media=media, clock=lambda: NOW, ocr_engine=ocr, translator=Translator(), database=core.database)
 
-    # b에도 체크포인트를 남겨 두고 없는 영상 제외 시 무변경인지 확인
     core.set_onscreen_subtitle_regions(b.id, [(BAND, "en")])
     core.promote_subtitle(b.id, kind=ONSCREEN_SUBTITLE)
     media.hook = crash_at(300, media=media)
@@ -1075,14 +1038,12 @@ def test_exclude_video_preserves_other_records_and_unknown_video_raises_without_
     assert [e for e in core.subtitle_queue(kind=ONSCREEN_SUBTITLE) if e.video_id == a.id] == []
     assert review_range_count(core, a.id) == 0
     assert hidden_entries(core, a.id) == []
-    # 보존 대상 확인
     assert core.onscreen_subtitles(a.id) == before_subtitles
     assert core.translation(a.id, source=ONSCREEN) == before_translation
     assert core.onscreen_translation_reviewed_lines(a.id) == before_reviewed
     assert [e for e in core.translation_queue() if e.video_id == a.id and e.source == ONSCREEN] == before_tr_queue
     assert [e for e in core.subtitle_queue(kind=TRANSCRIPTION) if e.video_id == a.id] == before_speech_queue
 
-    # 복원 후 재요청하면 0%부터 읽는다.
     core.restore_video(a.id)
     core.remove_from_subtitle_queue(b.id, kind=ONSCREEN_SUBTITLE)
     forget(media)
