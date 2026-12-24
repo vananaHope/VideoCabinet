@@ -51,7 +51,7 @@ if (Test-Path '.venv/Lib/site-packages') {
             continue
         }
         $HasOnnxRuntimeInit = $false
-        foreach ($RecordLine in [System.IO.File]::ReadLines($RecordPath, [System.Text.Encoding]::UTF8)) {
+        foreach ($RecordLine in [System.IO.File]::ReadAllLines($RecordPath, [System.Text.Encoding]::UTF8)) {
             if ([string]::IsNullOrWhiteSpace($RecordLine)) {
                 continue
             }
@@ -77,7 +77,7 @@ if (Test-Path '.venv/Lib/site-packages') {
         $PackageName = $null
         $MetadataPath = Join-Path $DistInfo.FullName 'METADATA'
         if ([System.IO.File]::Exists($MetadataPath)) {
-            foreach ($MetaLine in [System.IO.File]::ReadLines($MetadataPath, [System.Text.Encoding]::UTF8)) {
+            foreach ($MetaLine in [System.IO.File]::ReadAllLines($MetadataPath, [System.Text.Encoding]::UTF8)) {
                 if ($MetaLine -eq '') {
                     break
                 }
