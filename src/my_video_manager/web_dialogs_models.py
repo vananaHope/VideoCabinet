@@ -58,11 +58,12 @@ SERIES_TITLES = {'add': '시리즈 화면 자막 영역 더하기', 'update': '�
 def review_row(line, task, providers, original_label):
     """검수 줄 한 행. 받아쓰기 자막과 화면 자막이 같은 상태 규칙(원어·원문 검수됨, 직접 수정, 줄별 번역 방식)을 쓴다."""
     from .translation_models import TRANSLATION_CHOICES
-    provider = not line.translation_reviewed and providers.get(line.original.id)
+    # 지금은 없는 방식(과거 기록)은 이름이 없어 표시하지 않는다.
+    provider = '' if line.translation_reviewed else dict(TRANSLATION_CHOICES).get(providers.get(line.original.id), '')
     status = ' · '.join(label for flag, label in (
         (line.original_reviewed, original_label),
         (line.translation_reviewed, '사용자가 고친 줄' if task.kind == 'refinement' else '직접 수정'),
-        (provider, dict(TRANSLATION_CHOICES).get(provider, ''))) if flag)
+        (provider, provider)) if flag)
     missing = '미번역' if task.kind == ONSCREEN_TRANSLATION.kind else f'미{task.label}'
     return row(line.original.id, line.original.text, line.translation if line.translation is not None else missing,
                status, line.original.start, line.original.end)
