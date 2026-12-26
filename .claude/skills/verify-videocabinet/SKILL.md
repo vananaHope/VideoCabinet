@@ -15,8 +15,9 @@ description: VideoCabinet 앱을 실제로 켜고 사용자처럼 마우스·키
 | 화면 배치를 데이터 개수별로 훑기(0개·최대·긴 글자) | `docs/verification.md`의 `check_web_*.py`를 `scripts/linux_offscreen_check.py`로 |
 | Windows 전용 pytest | PR의 **Windows tests** 체크 |
 | Windows 창 활성화, mpv 영상 창 클릭, Win32 입력 | [Windows 러너](#windows-러너의-실창-검사) |
+| 설치 파일로 설치한 앱, 완전 종료의 종료 코드와 저장, 트레이 메뉴, 덮어 설치 | Windows 러너의 [설치된 앱 검사](#설치된-앱-검사) |
 | 구독 CLI의 공식 채널 설치·버전·로그인 조회, 로그인 시작·취소, 번역 플래그 | Windows 러너에서 `scripts/check_cli_channels.py`(`REPEAT` 1, `LIMIT_SECONDS` 900). 로그인 완료와 로그인된 계정의 번역은 Rho의 PC |
-| GPU·CUDA, Windows OCR, 한국어 IME 조합, HEVC·DTS 영상, 트레이 메뉴, 탐색기 열기, 복귀 때 깜박임 | Rho의 PC. 확인하지 못했다고 보고에 적는다 |
+| GPU·CUDA, Windows OCR, 한국어 IME 조합, HEVC·DTS 영상, 작업 표시줄의 트레이 아이콘 누르기, 탐색기 열기, 복귀 때 깜박임 | Rho의 PC. 확인하지 못했다고 보고에 적는다 |
 
 ## 켜기
 
@@ -82,6 +83,17 @@ GitHub Windows 러너에는 데스크톱이 있어 `--real`·`--verify` 검사�
 
 간헐 실패는 `REPEAT`를 늘려 재현한다. 무거운 JS 계측은 타이밍을 바꿔 재현을 없애므로 실패한 순간의 상태만 남긴다.
 
+### 설치된 앱 검사
+
+`scripts/check_installed_app.py`는 설치 파일로 설치한 앱을 별도 프로세스로 켜고 Windows 마우스·키로 조작한다. 종료, 시작, 설치 구성처럼 소스 실행과 다를 수 있는 것을 바꿨을 때 쓴다. 설치 파일을 만드는 데 약 5분, 검사에 약 7분이 걸린다.
+
+1. [`installed-app-check.yml`](installed-app-check.yml)을 `.github/workflows/`에 복사하고 `BRANCH`를 작업 브랜치로 바꿔 push한다.
+2. `scenarios`는 태그 제안·되돌리기, 종료 직전에 바꾼 값, 재생 중 종료, 종료 직후 다시 켜기와 덮어 설치를 본다. 로그의 `FAIL`과 `failures=`를 읽는다.
+3. `quits`는 앱 4개를 함께 켰다 끄기를 5분 동안 되풀이한다. `QUITS` 줄의 종료 코드가 모두 `0x0`이어야 한다. 함께 켜진 앱이 트레이 메뉴를 닫아 끄지 못한 횟수는 따로 적힌다. 2026-12-26에는 v1.3.0도 687번 모두 정상 종료해, 이 반복만으로는 종료 충돌이 고쳐졌다고 말할 수 없다.
+4. 병합 전에 `.github/workflows/`의 사본을 지운다.
+
+아티팩트를 받을 수 없는 곳에서는 `scenarios`에 `--print-shots`를 붙여 스크린샷을 로그(`SHOT <이름> <base64>`)로 받는다. `scenarios`는 기본 데이터 폴더를 쓰므로 일회용 러너에서만 돌린다.
+
 ## 이 스킬 고치기
 
-이 폴더와 `scripts/drive_app.py`가 한 벌이다. 화면 이름이나 길이 바뀌면 같은 PR에서 `features/`를 고치고, `.agents/skills/verify-videocabinet/`에 그대로 복사한다(`tests/test_agent_skill_copies.py`가 확인한다).
+이 폴더와 `scripts/drive_app.py`, `scripts/check_installed_app.py`가 한 벌이다. 화면 이름이나 길이 바뀌면 같은 PR에서 `features/`를 고치고, `.agents/skills/verify-videocabinet/`에 그대로 복사한다(`tests/test_agent_skill_copies.py`가 확인한다).
