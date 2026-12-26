@@ -49,6 +49,12 @@ class ApiEndpoint:
     base_url: str  # 끝 슬래시 없는 정규화된 주소
     local: bool  # 이 PC의 loopback 서버. 평문 HTTP와 키 없는 요청을 허용한다.
 
+    @property
+    def origin(self) -> str:
+        """API 키를 나눠 쓰는 단위인 서버(scheme·host·port)."""
+        parts = urlsplit(self.base_url)
+        return f"{parts.scheme}://{parts.netloc}"
+
 
 def parse_base_url(text: str) -> ApiEndpoint:
     """해석한 부분으로 주소를 다시 만든다. 오류 문구에는 입력을 넣지 않는다(키가 섞였을 수 있다)."""
@@ -75,7 +81,8 @@ def parse_base_url(text: str) -> ApiEndpoint:
         raise ValueError("Base URL은 https://여야 합니다. http://는 localhost, 127.0.0.1, [::1]에만 쓸 수 있습니다.")
     if not any(_VERSION_SEGMENT.fullmatch(segment) for segment in segments):
         segments.append("v1")
-    netloc = host + (f":{parts.port}" if parts.port is not None else "")
+    default_port = {"http": 80, "https": 443}[parts.scheme]
+    netloc = host + (f":{parts.port}" if parts.port not in (None, default_port) else "")
     return ApiEndpoint(f"{parts.scheme}://{netloc}/" + "/".join(segments), local)
 
 
@@ -259,13 +266,17 @@ class ConnectionCheck:
 
 
 class OpenAICompatibleTranslator:
-    """키 공급자는 요청 직전마다 부르므로 키 저장·교체·삭제가 다음 요청부터 적용된다."""
+    """키 공급자는 요청 직전마다 부르므로 키 저장·교체·삭제가 다음 요청부터 적용된다.
+
+    pace는 재시도와 폴백을 포함한 번역 요청마다 키를 읽기 전에 불러 요청 간격을 둔다.
+    """
 
     def __init__(self, endpoint: ApiEndpoint, key_provider: Callable[[], ApiKey | None], *,
-                 transport: HTTPTransport | None = None, timeout: float = 180, clock=None):
+                 transport: HTTPTransport | None = None, timeout: float = 180, clock=None,
+                 pace: Callable[[Event], None] = lambda cancellation: None):
         self.endpoint, self._key_provider = endpoint, key_provider
         self._transport = transport if transport is not None else UrllibTransport()
-        self._timeout = timeout
+        self._timeout, self._pace = timeout, pace
         self._clock = clock or (lambda: datetime.now(timezone.utc))
         self._user_agent = f"VideoCabinet/{current_version()}"
         self._prompt_only_models: set[str] = set()
@@ -305,6 +316,7 @@ class OpenAICompatibleTranslator:
         payload = {"model": model, "messages": [{"role": "user", "content": prompt}], "stream": False}
         json_mode, retries = model not in self._prompt_only_models, 0
         while True:
+            self._pace(cancellation)
             response, key = self._send("POST", "/chat/completions",
                                        {**payload, "response_format": {"type": "json_object"}} if json_mode
                                        else payload, cancellation, self._timeout)

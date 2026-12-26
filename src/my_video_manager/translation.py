@@ -48,13 +48,14 @@ class TranslationError(RuntimeError):
     def __init__(self, kind: str, detail: str):
         self.kind, self.detail = kind, detail
         super().__init__({
-            "usage_limit": "구독 사용량 한도로 보류했습니다. 잠시 뒤 자동으로 재시도합니다.",
+            "usage_limit": "사용량 한도로 보류했습니다. 잠시 뒤 자동으로 재시도합니다.",
             "usage_limit_repeated": "사용량 한도가 3회 반복되어 자동 재시도를 멈췄습니다. 한도 확인 후 직접 재시도하세요.",
             "authentication": "CLI 로그인이 필요합니다.",
             "missing_cli": "CLI가 없습니다. 선택한 CLI를 설치하거나 설정을 바꾸세요.",
             "configuration": "모델을 쓸 수 없음: 모델 이름 또는 추론 강도를 확인하세요.",
             "format": "응답의 줄 ID 또는 형식이 올바르지 않습니다.",
             "timeout": "CLI 응답 시간이 초과되었습니다.",
+            "api_settings_missing": "범용 API 설정이 없습니다. 설정에서 Base URL과 모델을 저장하세요.",
             "api_key_missing": "API 키가 없습니다. 설정에서 API 키를 등록하세요.",
             "api_key_rejected": "API 키가 거부되었습니다. 키와 접근 권한을 확인하세요.",
             "api_key_storage": "저장된 API 키를 읽지 못했습니다. 키를 다시 등록하세요.",
@@ -186,11 +187,13 @@ class TranslationQueueEntry:
 
 class Translations:
     def __init__(self, connect, clock, subtitles, settings, translator, *, batch_size=None,
-                 retry_delay=timedelta(minutes=15), format_attempts=3, order=None, protected_lines=None, options=None, sources=None):
+                 retry_delay=timedelta(minutes=15), format_attempts=3, order=None, protected_lines=None, options=None, sources=None,
+                 translators=None):
         if (batch_size is not None and batch_size < 1) or format_attempts < 1 or retry_delay.total_seconds() <= 0:
             raise ValueError("번역 묶음 크기, 재시도 횟수와 보류 시간은 양수여야 합니다.")
         self._connect, self._clock = connect, clock
         self._subtitles, self._settings, self._translator = subtitles, settings, translator
+        self._translators = translators or {}  # translator 대신 쓸 번역 방식별 어댑터
         self._batch_size, self._retry_delay, self._format_attempts = batch_size, retry_delay, format_attempts
         self._processing, self._cancellation = Lock(), Event()
         self._order = order
@@ -548,6 +551,16 @@ class Translations:
         db.execute("INSERT OR IGNORE INTO translation_job_options SELECT id, ?, ? FROM translation_queue WHERE id=?",
                    (cli, json.dumps(selections), queue_id))
 
+    def _batch_ceiling(self, cli):
+        return self._batch_size or (self._options.batch_size(cli) if self._options else provider(cli).batch_size)
+
+    def forget_limits(self, cli):
+        """계정이나 서버를 바꾼 방식은 이전 한도 보류를 기다리지 않는다."""
+        with self._connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            db.execute("DELETE FROM translation_cli_backoff WHERE cli=?", (cli,))
+            db.execute("DELETE FROM translation_limit_attempts WHERE cli=?", (cli,))
+
     def ready(self, *, cli=None):
         cli = self.cli if cli is None else cli
         entries = sorted(self.queue(), key=lambda e: e.state == "held")
@@ -575,11 +588,12 @@ class Translations:
         kwargs.pop('provider', None)
         if source == ONSCREEN:
             kwargs['source'] = source
-        if self._translator is None:
+        translator = self._translators.get(cli, self._translator)
+        if translator is None:
             error = TranslationError('missing_cli', '번역 어댑터가 설정되지 않았습니다.')
             error.cli_model = selected.get('model', '')
             raise error
-        ceiling = self._batch_size or provider(cli).batch_size
+        ceiling = self._batch_ceiling(cli)
         if source == ONSCREEN:
             # 대상마다 문맥 한 줄을 배분할 수 있도록 큰 사용자 지정 묶음도 나눈다.
             ceiling = min(ceiling, ONSCREEN_CONTEXT_LIMIT)
@@ -594,8 +608,8 @@ class Translations:
             # 이번 묶음에서 이미 받은 번역은 아직 저장 전이라 문맥에 직접 채운다.
             context = tuple(replace(line, translation=accepted.get(line.id, line.translation)) for line in context)
             try:
-                return self._translator.translate(targets, language, cli=cli, cancellation=cancellation,
-                                                  context=context, glossary=glossary.entries, **kwargs)
+                return translator.translate(targets, language, cli=cli, cancellation=cancellation,
+                                            context=context, glossary=glossary.entries, **kwargs)
             except (TranslationError, TranslationCancelled):
                 raise
             except Exception as error:
@@ -622,7 +636,7 @@ class Translations:
             except TranslationError as error:
                 error.cli_model = selected.get('model', '')
                 progress.successes = 0
-                if error.kind != 'format':
+                if error.kind not in ('format', 'response_timeout'):
                     raise
                 if cancellation.is_set():
                     raise TranslationCancelled
@@ -825,7 +839,7 @@ class Translations:
                         db.execute("DELETE FROM translation_queue WHERE id = ?", (pending.id,))
                         if self._order:
                             self._order.finish(db, pending.video_id, kind=pending.queue_kind)
-                self._batch_progress[(pending.id, cli)].succeeded(self._batch_size or provider(cli).batch_size)
+                self._batch_progress[(pending.id, cli)].succeeded(self._batch_ceiling(cli))
                 with self._connect() as db:
                     self._prune_progress(db)
                 return entry

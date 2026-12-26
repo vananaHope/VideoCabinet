@@ -263,10 +263,11 @@ def test_undo_expires_with_time_or_the_next_batch(window_factory, core, library)
         assert undo(dialogs, second)['tag_undo'] is None
         assert tagged(core, tag) == before | {close.id}
         settled(dialogs)
-        dialogs.tag_undo.timer.setInterval(500)
         act(dialogs, 'attach', members=[str(closer.id)])
         third = undo_offer(dialogs)['id']
         wait_for(lambda: undo_notice(window, IN_DIALOG) is not None)
+        # 보인 뒤에 남은 시간을 줄인다. 처음부터 짧으면 느린 실행기에서 화면에 그려지기 전에 사라진다.
+        dialogs.tag_undo.timer.setInterval(50)
         wait_for(lambda: undo_notice(window, IN_DIALOG) is None)
         assert undo_offer(dialogs) is None and 'error' in undo(dialogs, third)
         assert tagged(core, tag) == before | {close.id, closer.id}

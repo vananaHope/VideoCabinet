@@ -61,6 +61,8 @@ class Server:
                 length = int(self.headers.get("Content-Length") or 0)
                 owner.requests.append((self.command, self.path, dict(self.headers), self.rfile.read(length)))
                 response = owner.responses.pop(0) if owner.responses else owner.default
+                if callable(response):
+                    response = response(owner.requests[-1])
                 if response == "hang":
                     return owner.hang(self.connection)
                 status, headers, body = response
@@ -170,6 +172,8 @@ def assert_safe(error, caplog=None):
     ("http://localhost:11434", "http://localhost:11434/v1", True),
     ("http://127.0.0.1:1234/v1", "http://127.0.0.1:1234/v1", True),
     ("http://[::1]:8080/", "http://[::1]:8080/v1", True),
+    ("https://api.example.com:443/v1", "https://api.example.com/v1", False),
+    ("http://localhost:80", "http://localhost/v1", True),
     ("https://localhost:8443", "https://localhost:8443/v1", True),
 ])
 def test_base_url_is_normalized(text, base_url, local):

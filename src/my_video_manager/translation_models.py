@@ -32,7 +32,17 @@ class TranslationProvider:
 
     @property
     def default_model(self):
-        return next(m.model_id for m in self.models if m.is_default)
+        return next((m.model_id for m in self.models if m.is_default), "")
+
+
+@dataclass(frozen=True)
+class ApiPreset:
+    """범용 API 주소를 채워 주는 프리셋. 고른 뒤 주소는 자유롭게 바꿀 수 있다."""
+
+    id: str
+    label: str
+    base_url: str
+    requires_key: bool | None  # 화면 안내용. None은 입력한 주소가 정한다.
 
 
 EXPENSIVE_EFFORTS = ("xhigh", "max")
@@ -67,6 +77,16 @@ ANTIGRAVITY_MODELS = tuple(
         ("claude-opus-5-5-low", "Claude Opus 5.5 (Low)"),
     )
 )
+API_PROVIDER = "openai_compatible"
+# 로컬 서버는 localhost가 ::1부터 시도되어 늦어지지 않게 127.0.0.1로 적는다.
+API_PRESETS = (
+    ApiPreset("openai", "OpenAI", "https://api.openai.com/v1", True),
+    ApiPreset("gemini", "Google Gemini", "https://generativelanguage.googleapis.com/v1beta/openai", True),
+    ApiPreset("openrouter", "OpenRouter", "https://openrouter.ai/api/v1", True),
+    ApiPreset("ollama", "Ollama", "http://127.0.0.1:11434/v1", False),
+    ApiPreset("lmstudio", "LM Studio", "http://127.0.0.1:1234/v1", False),
+    ApiPreset("custom", "직접 입력", "", None),
+)
 PROVIDERS = (
     TranslationProvider("codex", "Codex (CLI)", (
         TranslationModelChoice("codex", "gpt-5.6-terra", "GPT-5.6 Terra", True, reasoning_efforts=CLI_EFFORTS),
@@ -76,7 +96,10 @@ PROVIDERS = (
     ), "Claude를 고르면 자막 텍스트가 Anthropic 서버로 전송됩니다. CLI 설치와 구독 로그인이 필요합니다.", 120),
     TranslationProvider("antigravity", "Antigravity (CLI)", ANTIGRAVITY_MODELS,
         "Antigravity를 고르면 자막 텍스트가 Google Antigravity 서버로 전송됩니다. agy CLI 설치와 로그인이 필요하며 계정 요금제·과금 방식은 사용자가 확인합니다.", 120),
+    TranslationProvider(API_PROVIDER, "범용 API (OpenAI 호환)", (),
+        "범용 API를 고르면 자막 텍스트가 설정한 Base URL의 서버로 전송됩니다. 요금은 그 서버의 정책을 따릅니다.", 80),
 )
+CLI_PROVIDERS = tuple(p.id for p in PROVIDERS if p.id != API_PROVIDER)
 DEFAULT_PROVIDER = PROVIDERS[0].id
 TRANSLATION_CHOICES = tuple((p.id, p.label) for p in PROVIDERS)
 
@@ -102,7 +125,7 @@ def has_effort_suffix(model) -> bool:
 
 def model_choice(identifier, model):
     selected = provider(identifier)
-    if identifier == "antigravity" and has_effort_suffix(model):
+    if identifier == API_PROVIDER or identifier == "antigravity" and has_effort_suffix(model):
         efforts = ()
     else:
         efforts = CLI_EFFORTS
