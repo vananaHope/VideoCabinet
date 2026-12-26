@@ -6,6 +6,7 @@ from PySide6.QtWidgets import QDialog, QFileDialog, QVBoxLayout
 
 from .web_dialogs_bridge import DialogsBridge
 from .web_dialogs_models import DialogModel
+from .web_dialogs_undo import TagUndo
 from .web_json import encode
 
 
@@ -31,6 +32,7 @@ class WebDialogs(QObject):
         self.host, self.window, self.core = host, host.window, host.core
         self.bridge = DialogsBridge(self)
         self.stack = []
+        self.tag_undo = TagUndo(self)
         self.loop = None
         self.container = None
         self.result = 0
@@ -69,7 +71,7 @@ class WebDialogs(QObject):
         self.window.fullscreen_settings_shortcut.setEnabled(self.window.isFullScreen() and not self.blocks_shell_actions)
 
     def snapshot(self):
-        return {'dialog': self.stack[-1].snapshot() if self.stack else None}
+        return {'dialog': self.stack[-1].snapshot() if self.stack else None, 'tag_undo': self.tag_undo.data()}
 
     def close_expired(self, *_):
         """기대는 상태가 사라진 대화상자(재생이 끝난 뒤의 범위 고르기)를 닫는다. 위 대화상자부터 닫는다."""

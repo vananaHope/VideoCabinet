@@ -12,7 +12,8 @@ import pytest
 from PySide6.QtCore import QTimer
 from PySide6.QtTest import QTest
 
-from my_video_manager.web_dialogs_entries import TagManager
+from my_video_manager import web_dialogs_undo
+from my_video_manager.web_dialogs_entries import TagManager, TagSuggestions
 from qt_wait import wait_for
 from test_similar_videos import add_videos, axis, index, open_core, toward
 from test_web_library_page import window_factory  # noqa: F401  창 만들기는 이웃 테스트와 같다.
@@ -54,6 +55,14 @@ def act(dialogs, action, **payload):
 
 def refused(dialogs, action, **payload):
     return 'error' in json.loads(dialogs.bridge.act(state(dialogs)['id'], action, json.dumps(payload)))
+
+
+def undo_offer(dialogs):
+    return json.loads(dialogs.bridge.snapshot())['tag_undo']
+
+
+def undo(dialogs, identifier):
+    return json.loads(dialogs.bridge.undoTags(identifier))
 
 
 def js(window, source):
@@ -154,7 +163,7 @@ def test_tag_manager_opens_suggestions_and_attaches_only_the_chosen_card(window_
         assert footer_button(window, '고른') == ['고른 1편에 태그 붙이기', False]
         click_footer(window, '고른')
         wait_for(lambda: shown_ids(state(dialogs)) == [closer.id])
-        assert state(dialogs)['information'] == '1편에 태그를 붙였습니다.'
+        assert undo_offer(dialogs)['message'] == '1편에 태그를 붙였습니다.'
         assert [t.name for t in core.video_tags(close.id)] == ['바다']
         assert core.video_tags(closer.id) == ()
         data = settled(dialogs)
@@ -163,6 +172,132 @@ def test_tag_manager_opens_suggestions_and_attaches_only_the_chosen_card(window_
         assert footer_button(window, '태그 붙이기') == ['태그 붙이기', True]
         act(dialogs, 'close')
         assert state(dialogs)['kind'] == 'tag-manager'
+    opened(dialogs, lambda: TagManager(core, window).exec(), check)
+
+
+IN_DIALOG, IN_SHELL = '[data-dialog-frame]', '[aria-label="앱 안내"]'
+
+
+def undo_notice(window, place):
+    """그 자리의 되돌리기 안내 문구. 없으면 None."""
+    return js(window, f"""(document.querySelector('{place} [aria-label="태그 붙이기 되돌리기"]')?.innerText ?? null)""")
+
+
+def click_undo(window, place):
+    js(window, f"""(b => {{ b.focus(); b.click(); return true }})(document.querySelector('{place} [aria-label="태그 붙이기 되돌리기"] button'))""")
+
+
+def tagged(core, tag):
+    return {video.id for video in core.videos_for_tag(tag.id)}
+
+
+def test_undo_in_the_window_takes_back_only_that_batch(window_factory, core, library):
+    window = window_factory()
+    dialogs, tag, close, closer = window.web_host.dialogs, library['tag'], library['close'], library['closer']
+    before = tagged(core, tag)
+    core.add_video_tag(close.id, '여름')
+
+    def check():
+        settled(dialogs)
+        wait_for(lambda: len(js(window, CARDS)) == 2)
+        assert undo_notice(window, IN_DIALOG) is None
+        for count, video in enumerate((close, closer), 1):
+            js(window, f"(document.querySelector('[data-suggestion=\"{video.id}\"] [role=\"checkbox\"]').click(), true)")
+            wait_for(lambda: footer_button(window, '고른') == [f'고른 {count}편에 태그 붙이기', False])
+        click_footer(window, '고른')
+        wait_for(lambda: undo_notice(window, IN_DIALOG) is not None)
+        assert '2편에 태그를 붙였습니다.' in undo_notice(window, IN_DIALOG)
+        assert undo_notice(window, IN_SHELL) is None
+        assert tagged(core, tag) == before | {close.id, closer.id}
+        settled(dialogs)
+        click_undo(window, IN_DIALOG)
+        wait_for(lambda: undo_notice(window, IN_DIALOG) is None)
+        assert tagged(core, tag) == before
+        assert [t.name for t in core.video_tags(close.id)] == ['여름']
+        assert state(dialogs)['information'] == '2편에서 태그를 다시 뗐습니다.'
+        # 뗀 영상은 다시 후보로 나오고, 잘못 고른 것일 수 있어 꺼진 채 보인다.
+        assert shown_ids(settled(dialogs)) == [closer.id, close.id]
+        wait_for(lambda: js(window, CARDS) == [[closer.id, 'false'], [close.id, 'false']])
+    opened(dialogs, lambda: TagSuggestions(core, tag.id, window).exec(), check)
+
+
+def test_undo_stays_after_closing_the_window_and_refreshes_the_library(window_factory, core, library):
+    tag, closer = library['tag'], library['closer']
+    before = tagged(core, tag)
+    core.save_library_view_options({**core.library_view_options(), 'tags': [tag.id]})
+    window = window_factory()
+    dialogs, page = window.web_host.dialogs, window.library_page
+
+    def check():
+        settled(dialogs)
+        act(dialogs, 'attach', members=[str(closer.id)])
+    opened(dialogs, lambda: page.suggest_similar(tag.id), check)
+    assert set(page.visible_ids) == before | {closer.id}
+    wait_for(lambda: undo_notice(window, IN_SHELL) is not None)
+    assert '1편에 태그를 붙였습니다.' in undo_notice(window, IN_SHELL)
+    click_undo(window, IN_SHELL)
+    wait_for(lambda: undo_notice(window, IN_SHELL) is None)
+    assert tagged(core, tag) == before and set(page.visible_ids) == before
+    # 초점이 사라진 단추에서 body로 빠지지 않고 페이지로 돌아온다.
+    wait_for(lambda: js(window, "!!document.activeElement.closest('[data-page=\"library\"]')"))
+    wait_for(lambda: js(window, "document.querySelectorAll('#library-grid [role=gridcell]').length") == len(before))
+    wait_for(lambda: '1편에서 태그를 다시 뗐습니다.' in js(window, f"document.querySelector('{IN_SHELL}').innerText"))
+
+
+def test_undo_expires_with_time_or_the_next_batch(window_factory, core, library):
+    assert web_dialogs_undo.TAG_UNDO_MS == 8000
+    window = window_factory()
+    dialogs, tag, close, closer = window.web_host.dialogs, library['tag'], library['close'], library['closer']
+    before = tagged(core, tag)
+
+    def check():
+        settled(dialogs)
+        act(dialogs, 'attach', members=[str(close.id)])
+        first = undo_offer(dialogs)['id']
+        settled(dialogs)
+        # 다음 일괄 부착이 시작되면 앞의 것은 되돌릴 수 없고, 되돌리기는 마지막 것만 뗀다.
+        act(dialogs, 'attach', members=[str(closer.id)])
+        assert undo(dialogs, first) == {'error': '되돌릴 수 있는 시간이 지났습니다.'}
+        assert tagged(core, tag) == before | {close.id, closer.id}
+        second = undo_offer(dialogs)['id']
+        assert undo(dialogs, second)['tag_undo'] is None
+        assert tagged(core, tag) == before | {close.id}
+        settled(dialogs)
+        dialogs.tag_undo.timer.setInterval(500)
+        act(dialogs, 'attach', members=[str(closer.id)])
+        third = undo_offer(dialogs)['id']
+        wait_for(lambda: undo_notice(window, IN_DIALOG) is not None)
+        wait_for(lambda: undo_notice(window, IN_DIALOG) is None)
+        assert undo_offer(dialogs) is None and 'error' in undo(dialogs, third)
+        assert tagged(core, tag) == before | {close.id, closer.id}
+    opened(dialogs, lambda: TagSuggestions(core, tag.id, window).exec(), check)
+
+
+def test_undo_goes_away_when_the_tag_is_deleted_or_nothing_was_new(window_factory, core, library):
+    window = window_factory()
+    dialogs, tag, close, closer = window.web_host.dialogs, library['tag'], library['close'], library['closer']
+
+    def check():
+        act(dialogs, 'suggest', selected=str(tag.id))
+        settled(dialogs)
+        # 창이 보인 뒤 다른 길로 이미 붙은 영상은 이번에 붙인 것이 아니다.
+        core.add_video_tag(closer.id, tag.name)
+        act(dialogs, 'attach', members=[str(closer.id)])
+        assert undo_offer(dialogs) is None
+        assert state(dialogs)['information'] == '고른 영상에 이미 태그가 붙어 있습니다.'
+        settled(dialogs)
+        act(dialogs, 'attach', members=[str(close.id)])
+        assert undo_offer(dialogs) is not None
+        act(dialogs, 'close')
+        wait_for(lambda: undo_notice(window, IN_DIALOG) is not None)
+        # 태그와 상관없는 창(이름 변경)에는 끼어들지 않는다.
+        act(dialogs, 'rename', selected=str(tag.id))
+        wait_for(lambda: js(window, "!!document.querySelector('[data-dialog-body=\"tag-rename\"]')"))
+        assert undo_offer(dialogs) is not None and undo_notice(window, IN_DIALOG) is None
+        act(dialogs, 'close')
+        act(dialogs, 'delete', selected=str(tag.id))
+        act(dialogs, 'confirm')
+        assert undo_offer(dialogs) is None
     opened(dialogs, lambda: TagManager(core, window).exec(), check)
 
 

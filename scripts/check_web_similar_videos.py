@@ -2,7 +2,7 @@
 
 --offscreen은 1100×720에서 후보 0편·3편·20편·긴 제목·예시 부족·기다림 화면을 찍고, 창이 화면 안에 있고 단추 줄이 늘 보이며
 카드가 한 줄에 네 장이고 넘치면 카드 격자만 스크롤되는지, 처음에 체크박스가 모두 꺼져 있는지, 카드를 누르면 고른 수가
-주 단추에 보이고 붙이면 목록에서 빠지는지를 본다. 장면 벡터는 합성 값이고 DB는 임시 폴더에만 만든다.
+주 단추에 보이고 붙이면 목록에서 빠지는지, 되돌리기 안내가 생기고 사라져도 카드가 밀리지 않고 누르면 다시 나오는지를 본다. 장면 벡터는 합성 값이고 DB는 임시 폴더에만 만든다.
 Linux에서는 scripts/linux_offscreen_check.py로 띄운다.
 """
 import argparse
@@ -38,6 +38,7 @@ from my_video_manager.ui import MainWindow
 
 FRAME = '[data-dialog-frame]'
 CARDS = f'{FRAME} [data-suggestion]'
+UNDO = f"""document.querySelector('{FRAME} [aria-label="태그 붙이기 되돌리기"] button')"""
 DIMENSION = 16
 LONG_TITLE = '아주 긴 영상 제목으로 카드 한 줄 말줄임을 확인하는 VeryLongVideoTitleWithoutSpaces 2026 완결판'
 
@@ -262,8 +263,24 @@ def offscreen():
         capture('suggestions-3-attached')
         layout('3-attached', 1)
         assert '2편에 태그를 붙였습니다.' in js(f"document.querySelector('{FRAME}').innerText")
+        # 되돌리기 안내가 저절로 사라져도 고르던 카드가 포인터 아래에서 밀리지 않는다.
+        card = f"document.querySelector('{CARDS}').getBoundingClientRect().top"
+        offered = js(card)
+        dialogs.tag_undo.expire()
+        wait(lambda: not js(f'!!{UNDO}'))
+        assert js(card) == offered, (js(card), offered)
+        js(f"(document.querySelector('{CARDS}').click(), true)")
+        settle()
+        js(f"([...document.querySelectorAll('{FRAME} footer button')].find(b => b.textContent.startsWith('고른')).click(), true)")
+        wait(lambda: js(f'!!{UNDO}'))
+        js(f"({UNDO}.click(), true)")
+        wait(lambda: len(state()['suggestions']['videos']) == 1 and not state()['suggestions']['pending'])
+        settle()
+        capture('suggestions-3-undone')
+        assert layout('3-undone', 1)['checked'] == 0
     suggestions('후보 셋', three)
-    metrics['checks'].append('후보 3편: 체크박스 모두 꺼짐, 긴 제목 한 줄 말줄임, 두 장 고르면 주 단추가 2편을 셈, 붙이면 목록에서 빠지고 안내')
+    metrics['checks'].append('후보 3편: 체크박스 모두 꺼짐, 긴 제목 한 줄 말줄임, 두 장 고르면 주 단추가 2편을 셈, 붙이면 목록에서 빠지고 '
+                             '되돌리기 안내, 안내가 사라져도 카드 자리 그대로, 되돌리면 꺼진 채 다시 나옴')
 
     def twenty():
         capture('suggestions-20')
