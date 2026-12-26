@@ -245,7 +245,8 @@ def test_local_gguf_is_used_in_place(tmp_path):
 
 @pytest.mark.parametrize('name, content, kind', [
     ('missing.gguf', None, 'gguf_missing'), ('fake.gguf', b'PK\x03\x04', 'gguf_invalid'),
-    ('empty.gguf', b'', 'gguf_invalid'), ('model.bin', MODEL, 'gguf_invalid')])
+    ('empty.gguf', b'', 'gguf_invalid'), ('model.bin', MODEL, 'gguf_invalid')],
+    ids=['missing', 'not_gguf', 'empty', 'extension'])  # 내용이 이름이 되면 Windows 환경 변수 길이를 넘어 작업자가 멈춘다.
 def test_unusable_local_gguf_is_refused(tmp_path, name, content, kind):
     if content is not None:
         (tmp_path / name).write_bytes(content)
