@@ -72,6 +72,10 @@ def field_value(window, label):
     return js(window, f"{labeled(label)}.value")
 
 
+def caret(window):
+    return json.loads(js(window, "JSON.stringify([document.activeElement.selectionStart, document.activeElement.selectionEnd])"))
+
+
 def active_label(window):
     return js(window, "document.activeElement && document.activeElement.getAttribute('aria-label')")
 
@@ -239,6 +243,9 @@ def test_playback_dialog_hides_pauses_and_returns_as_it_was(window):
         focus_field(window, "원어")
         type_text(window, "ko")
         assert field_value(window, "원어") == "ko"
+        QTest.keyClick(view(window), Qt.Key.Key_Left)
+        settle(window)
+        assert caret(window) == [1, 1]
         assert QApplication.activeWindow() is container
         press_emergency(view(window))
         assert not window.isVisible() and not container.isVisible()
@@ -258,6 +265,9 @@ def test_playback_dialog_hides_pauses_and_returns_as_it_was(window):
         assert player.paused and player.played == 1
         assert_focus_returned(window, container, "원어")
         assert field_value(window, "원어") == "ko"
+        # 초점이 다른 칸을 거쳐 돌아오면 입력한 글자가 모두 선택되어 다음 글자가 덮어쓴다.
+        settle(window)
+        assert caret(window) == [1, 1]
         # 대화상자의 기존 키: Esc는 그대로 대화상자를 닫는다.
         QTest.keyClick(view(window), Qt.Key.Key_Escape)
         wait_for(lambda: not dialogs.active)
