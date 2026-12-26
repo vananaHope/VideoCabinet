@@ -31,7 +31,7 @@ python scripts/drive_app.py start      # 약 10초. 빠진 apt 패키지가 있�
 python scripts/drive_app.py doctor
 ```
 
-`start`는 영상 6개가 등록되고 썸네일까지 그려진 뒤에 돌아온다. 빈 라이브러리는 `start --empty`다. 데이터는 임시 폴더에 있고 `--run <이름>`마다 따로라서 여러 개를 함께 켤 수 있다.
+`start`는 영상 6개가 등록되고 썸네일까지 그려진 뒤에 돌아온다. 빈 라이브러리는 `start --empty`, 장면 모델 없이 만든 장면 색인까지 넣으려면 `start --scenes`다. 데이터는 임시 폴더에 있고 `--run <이름>`마다 따로라서 여러 개를 함께 켤 수 있다.
 
 코드를 고쳤으면 `stop` 뒤 다시 `start`한다. `frontend/src`를 고쳤으면 그 전에 `npm --prefix frontend run build`를 한다. 이상하면 무엇보다 `doctor`를 먼저 돌린다. 죽은 프로세스, 오래된 빌드, 켠 뒤 바뀐 코드, 앱 로그의 오류를 알려 준다.
 

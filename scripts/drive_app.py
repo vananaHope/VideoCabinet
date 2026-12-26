@@ -89,8 +89,11 @@ def make_videos(folder):
     (folder / '여행/제주 바다 산책.ko.srt').write_text(SUBTITLES, encoding='utf-8')
 
 
-def seed(data, folder):
-    """감시 폴더를 검사해 등록하고 영상 하나에 원어·번역 자막을 붙인다. 썸네일은 앱이 만든다."""
+def seed(data, folder, scenes):
+    """감시 폴더를 검사해 등록하고 영상 하나에 원어·번역 자막을 붙인다. 썸네일은 앱이 만든다.
+
+    scenes면 장면 모델 없이 만든 장면 색인도 넣는다. 맨 위 폴더가 같은 영상끼리 화면이 같다고 본다.
+    """
     from datetime import datetime, timezone
 
     from my_video_manager.adapters import FFmpegMediaReader
@@ -116,6 +119,14 @@ def seed(data, folder):
         pass
     while core.process_next_translation() is not None:
         pass
+    if scenes:
+        import numpy as np
+        store, folders = core._scenes.store(), sorted({directory.split('/')[0] for directory, *_ in VIDEOS})
+        for video in core.videos():
+            top = video.locations[0].path.relative_to(folder).parts[0]
+            vector = np.eye(768, dtype=np.float32)[folders.index(top)]
+            store.append(video.fingerprint, [0.0, 2.0], [vector, vector], 4.0)
+            store.finish(video.fingerprint, 4.0)
     core.close()
 
 
@@ -211,7 +222,7 @@ def start(run, args):
         videos.mkdir()
         if not args.empty:
             make_videos(videos)
-            seed(data, videos)
+            seed(data, videos, args.scenes)
         number = temp / 'display'
         run.spawn('xvfb', ['sh', '-c', f'exec Xvfb -displayfd 3 -screen 0 {1500 * args.scale}x{950 * args.scale}x24 '
                                        f'-nolisten tcp 3>"{number}"'])
@@ -540,6 +551,7 @@ def main():
             sub.add_argument(*flags, **options)
 
     command('start', start, (['--empty'], dict(action='store_true')),
+            (['--scenes'], dict(action='store_true', help='모델 없이 만든 장면 색인을 넣는다. 같은 맨 위 폴더의 영상끼리 닮았다')),
             (['--scale'], dict(type=int, choices=(1, 2), default=1, help='사람에게 보일 스크린샷은 2')))
     command('stop', stop)
     command('reopen', reopen)

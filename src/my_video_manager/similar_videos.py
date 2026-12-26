@@ -6,8 +6,8 @@ from typing import Iterable
 
 SIMILAR_MIN_EXAMPLES = 2
 SIMILAR_LIMIT = 20
-# 임시 값. 관리자가 실제 라이브러리에서 측정한 뒤 정한다.
-SIMILAR_MIN_SCORE = 0.85
+# 실제 장면 모델로 잰 근거는 ADR-0012에 있다. 모델이나 summarize_scenes를 바꾸면 다시 잰다.
+SIMILAR_MIN_SCORE = 0.80
 
 
 @dataclass(frozen=True)
@@ -32,23 +32,17 @@ class SimilarVideos:
     candidates: tuple[SimilarVideo, ...]
 
 
-def similarity(first, second) -> float:
-    """요약 행렬 둘(행마다 단위 벡터)의 닮음. 서로 가장 닮은 구간끼리의 코사인을 양쪽에서 평균 낸다."""
-    scores = first @ second.T
-    return float((scores.max(axis=1).mean() + scores.max(axis=0).mean()) / 2)
-
-
 def rank_similar(examples: Iterable, candidates: Iterable[tuple[int, object]]) -> list[tuple[int, float]]:
-    """(영상 ID, 점수) 목록. 점수는 예시별 닮음 가운데 높은 두 개의 평균이다. 예시는 하나 이상이어야 한다.
+    """(영상 ID, 점수) 목록. 점수는 요약 벡터 코사인 가운데 가장 닮은 예시 두 편의 평균이다. 예시는 하나 이상이어야 한다.
 
     SIMILAR_MIN_SCORE 이상만 점수 내림차순(같으면 영상 ID순)으로 SIMILAR_LIMIT개까지 둔다.
     """
-    examples = list(examples)
-    ranked = []
-    for video_id, summary in candidates:
-        best = sorted((similarity(summary, example) for example in examples), reverse=True)[:2]
-        score = sum(best) / len(best)
-        if score >= SIMILAR_MIN_SCORE:
-            ranked.append((video_id, score))
+    import numpy as np
+    candidates = list(candidates)
+    if not candidates:
+        return []
+    scores = np.stack([summary for _, summary in candidates]) @ np.stack(list(examples)).T
+    scores = np.sort(scores, axis=1)[:, -2:].mean(axis=1)
+    ranked = [(video_id, float(score)) for (video_id, _), score in zip(candidates, scores) if score >= SIMILAR_MIN_SCORE]
     ranked.sort(key=lambda item: (-item[1], item[0]))
     return ranked[:SIMILAR_LIMIT]

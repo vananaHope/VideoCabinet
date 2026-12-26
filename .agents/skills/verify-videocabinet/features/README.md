@@ -12,6 +12,7 @@ sed -n '/^```bash$/,/^```$/{/^```/d;p}' .claude/skills/verify-videocabinet/featu
 | 파일 | 기능 |
 |---|---|
 | [library.md](library.md) | 카드 선택, 제목 검색, 태그, 우클릭 메뉴 |
+| [tag-suggestions.md](tag-suggestions.md) | 비슷한 영상 제안으로 태그 한 번에 붙이기 |
 | [playback.md](playback.md) | 재생, 이동, 하이라이트, 자막 전환, 이어보기 |
 | [search.md](search.md) | 전체 검색과 장면부터 재생 |
 | [reel.md](reel.md) | 하이라이트 모아보기 |

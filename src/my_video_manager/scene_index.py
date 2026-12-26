@@ -68,7 +68,6 @@ SCENE_PAUSE_POLL = 0.5
 SCENE_VECTOR_CACHE_LIMIT_BYTES = 256 * 1024 * 1024
 # 비슷한 영상 제안이 비교하는 영상 요약. 표현(summarize_scenes)을 바꾸면 버전을 올려 저장된 요약을 다시 만든다.
 SCENE_SUMMARY_VERSION = 1
-SCENE_SUMMARY_PARTS = 8
 SCENE_SHUTDOWN_WAIT_SECONDS = 3.0
 SCENE_LOCK_WAIT_SLICE_SECONDS = 0.1
 SCENE_FAILURE_MESSAGE_LENGTH = 200
@@ -457,10 +456,9 @@ def _normalized(vectors):
 
 
 def summarize_scenes(matrix):
-    """영상의 장면 벡터(시간순 (N, D))를 시간 순서대로 최대 SCENE_SUMMARY_PARTS 구간으로 나눠 구간마다 평균 낸 (k, D) 단위 벡터."""
+    """영상의 장면 벡터((N, D))를 평균 낸 단위 벡터 하나((D,) float32)."""
     import numpy as np
-    matrix = np.asarray(matrix, dtype=np.float32)
-    return _normalized([part.mean(axis=0) for part in np.array_split(matrix, min(SCENE_SUMMARY_PARTS, len(matrix)))])
+    return _normalized([np.asarray(matrix, dtype=np.float32).mean(axis=0)])[0]
 
 
 class SceneStoreClosed(RuntimeError):
@@ -557,7 +555,7 @@ class SceneStore:
                 db.execute('CREATE TABLE IF NOT EXISTS scene_vectors (fingerprint TEXT NOT NULL, seconds REAL NOT NULL, '
                            'vector BLOB NOT NULL, PRIMARY KEY (fingerprint, seconds)) WITHOUT ROWID')
                 db.execute('CREATE TABLE IF NOT EXISTS scene_summaries (fingerprint TEXT PRIMARY KEY, '
-                           'version INTEGER NOT NULL, parts INTEGER NOT NULL, vectors BLOB NOT NULL)')
+                           'version INTEGER NOT NULL, vector BLOB NOT NULL)')
                 stale = [row[0] for row in db.execute('SELECT fingerprint FROM scene_videos WHERE model != ?',
                                                       (self.model,))]
                 for fingerprint in stale:
@@ -632,10 +630,10 @@ class SceneStore:
     def _summarize(db, fingerprint: str):
         """이 영상의 장면으로 요약을 만들어 저장하고 돌려준다. db는 쓰기 트랜잭션이다."""
         import numpy as np
-        rows = db.execute('SELECT vector FROM scene_vectors WHERE fingerprint = ? ORDER BY seconds', (fingerprint,)).fetchall()
+        rows = db.execute('SELECT vector FROM scene_vectors WHERE fingerprint = ?', (fingerprint,)).fetchall()
         summary = summarize_scenes(np.frombuffer(b''.join(row[0] for row in rows), dtype=np.float16).reshape(len(rows), -1))
-        db.execute('INSERT OR REPLACE INTO scene_summaries (fingerprint, version, parts, vectors) VALUES (?, ?, ?, ?)',
-                   (fingerprint, SCENE_SUMMARY_VERSION, len(summary), summary.tobytes()))
+        db.execute('INSERT OR REPLACE INTO scene_summaries (fingerprint, version, vector) VALUES (?, ?, ?)',
+                   (fingerprint, SCENE_SUMMARY_VERSION, summary.tobytes()))
         return summary
 
     _HAS_SCENES = 'EXISTS (SELECT 1 FROM scene_vectors WHERE scene_vectors.fingerprint = scene_videos.fingerprint)'
@@ -671,7 +669,7 @@ class SceneStore:
 
     def summaries(self, fingerprints: Iterable[str], *, progress: Callable[[int, int], None] = lambda done, total: None,
                   cancelled: Callable[[], bool] = lambda: False) -> dict:
-        """주어진 지문 가운데 색인이 끝난 영상의 요약((k, D) float32 단위 벡터).
+        """주어진 지문 가운데 색인이 끝난 영상의 요약((D,) float32 단위 벡터).
 
         요약이 없거나 버전이 다른 영상은 지금 만들어 저장한다. 그럴 영상이 있을 때만 progress(만든 수, 만들 수)를 부른다.
         cancelled()가 참이 되면 그때까지 만든 것은 저장해 두고 멈춘다. 검색용 벡터 캐시는 쓰지 않는다.
@@ -679,13 +677,13 @@ class SceneStore:
         import numpy as np
         wanted = set(fingerprints)
         found, stale = {}, []
-        for fingerprint, version, parts, vectors in self._select(
-                'SELECT v.fingerprint, s.version, s.parts, s.vectors FROM scene_videos v '
+        for fingerprint, version, vector in self._select(
+                'SELECT v.fingerprint, s.version, s.vector FROM scene_videos v '
                 'LEFT JOIN scene_summaries s ON s.fingerprint = v.fingerprint WHERE v.done = 1'):
             if fingerprint not in wanted:
                 continue
             if version == SCENE_SUMMARY_VERSION:
-                found[fingerprint] = np.frombuffer(vectors, dtype=np.float32).reshape(parts, -1)
+                found[fingerprint] = np.frombuffer(vector, dtype=np.float32)
             else:
                 stale.append(fingerprint)
         if stale:

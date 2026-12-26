@@ -121,7 +121,7 @@ def test_score_is_the_mean_of_the_two_closest_examples(core, tmp_path):
         index(core, video, [scene] * 4)
     # 예시 둘과 같고 하나와 다르면 1점이다. 세 예시 평균이었다면 컷오프 아래다.
     index(core, close, [axis(0)] * 4)
-    # 앞 절반만 예시와 같으면 행 쪽은 0.5, 열 쪽은 1이라 0.75로 컷오프 아래다.
+    # 절반만 예시와 같으면 평균 벡터의 코사인이 약 0.71이라 컷오프 아래다.
     index(core, far, [axis(0)] * 4 + [axis(3)] * 4)
     result = core.similar_videos(tag.id)
     assert ids(result) == [close.id]
