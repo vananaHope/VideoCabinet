@@ -12,11 +12,11 @@ const rows = (items: { id: string; label: string }[]) => items.map(item => ({ id
 const modelEfforts = (provider: TranslationProviderData, value: unknown, item: TranslationModelData) =>
   typeof value === 'string' && provider.effort_suffixes.some(suffix => value.toLowerCase().endsWith(`-${suffix}`)) ? [] : item.efforts
 
-export function TranslationForm({ data, api, apiCheck, clis, form, update, onCheckApi, onDeleteKey, onCli, busy }: {
+export function TranslationForm({ data, api, apiCheck, clis, form, update, onCheckApi, onDeleteKey, onCli, onCliSeen, busy }: {
   data: TranslationSettingsData; api: TranslationApiSettingsData | null; apiCheck: TranslationApiCheckData | null; clis: TranslationCliData[]
   form: Pick<DialogValues, 'choice' | 'selections' | 'api'>
   update: (patch: Partial<DialogValues>) => void; onCheckApi: () => Promise<boolean>; onDeleteKey: () => void
-  onCli: (cli: string, command: string, enabled?: boolean) => void; busy: boolean
+  onCli: (cli: string, command: string, enabled?: boolean) => void; onCliSeen: (cli: string) => void; busy: boolean
 }) {
   const selected = data.providers.find(p => p.id === form.choice)!
   const draft = form.api
@@ -31,7 +31,7 @@ export function TranslationForm({ data, api, apiCheck, clis, form, update, onChe
         <Choice label="번역 방식" rows={rows(data.providers)} value={form.choice} onChange={choice => update({ choice })} />
         {selected.notice && <Notice tone="info" role="note" clamp={false}>{selected.notice}</Notice>}
       </div>
-      {cli && <CliSetup key={cli.id} cli={cli} onCommand={(command, enabled) => onCli(cli.id, command, enabled)} />}
+      {cli && <CliSetup key={`cli-${cli.id}`} cli={cli} onSeen={() => onCliSeen(cli.id)} onCommand={(command, enabled) => onCli(cli.id, command, enabled)} />}
       {form.selections.some(s => s.provider === form.choice)
         ? <CliModelForm key={form.choice} selected={selected} form={form} update={update} />
         : api && draft && <ApiTranslationForm settings={api} check={apiCheck} draft={draft} update={patch => update({ api: { ...draft, ...patch } })} onCheck={onCheckApi} onDeleteKey={onDeleteKey} />}

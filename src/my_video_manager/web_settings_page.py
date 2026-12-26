@@ -208,7 +208,7 @@ class WebSettingsPage(WebPageController):
         self.library.scan_state_changed.connect(lambda _: self.refresh())
         self.window.translations.video_changed.connect(lambda _: self.refresh())
         self.window.updates.changed.connect(self.refresh)
-        self.window.clis.changed.connect(lambda _: self.refresh())
+        self.window.clis.changed.connect(lambda cli: cli == self.core.translation_cli and self.refresh())
         # 한도 보류/실패처럼 video_changed가 없는 결과도 활성 화면에서 갱신한다.
         self.timer = QTimer(self)
         self.timer.setInterval(1000)

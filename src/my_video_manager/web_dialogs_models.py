@@ -127,7 +127,6 @@ class DialogModel:
             self.clis = CliForm(self)
             self.values.update(choice=self.translation['provider'], selections=self.translation['selections'],
                                api=self.api.draft())
-            self.waiting = [(e.video_id, e.source) for e in self.core.translation_queue() if e.state in ('failed', 'held')]
         elif kind == 'line':
             line = context['line']
             self.values['text'] = (line.translation or '') if context['translated'] else line.original.text
@@ -568,8 +567,8 @@ class DialogModel:
                         translation_clis=self.clis.data(),
                         description='한국어 번역 방식과 모델을 고르세요. 한국어 영상의 다듬기도 같은 방식을 씁니다. 변경은 확인할 때 저장하고, '
                                     'CLI 설치·로그인·업데이트는 누르면 바로 반영합니다.')
-            if self.waiting:
-                data['description'] += f' 확인하면 실패·보류 중인 번역·다듬기·화면 번역 {len(self.waiting)}건을 저장한 묶음부터 재시도합니다. 구독 CLI는 사용량 한도 보류 시간이 남았으면 그 시각까지 기다리고, 범용 API는 바로 다시 시도합니다.'
+            if waiting := self.waiting_translations():
+                data['description'] += f' 확인하면 실패·보류 중인 번역·다듬기·화면 번역 {len(waiting)}건을 저장한 묶음부터 재시도합니다. 구독 CLI는 사용량 한도 보류 시간이 남았으면 그 시각까지 기다리고, 범용 API는 바로 다시 시도합니다.'
         if kind in ('review', 'line', 'range') and region_id is not None:
             # 화면 자막 잠금은 그 영상의 화면 자막 읽기 대기·진행이다. 화면 번역 줄 수정도 함께 막는다.
             data['locked'] = self.onscreen_locked()
@@ -634,6 +633,10 @@ class DialogModel:
             self.api.cancel()
         if self.clis is not None:
             self.clis.close()
+
+    def waiting_translations(self):
+        """확인하면 다시 시도할 작업. CLI를 설치하고 로그인하는 동안 실패한 것도 들어가게 그때그때 읽는다."""
+        return [(e.video_id, e.source) for e in self.core.translation_queue() if e.state in ('failed', 'held')]
 
     def batch_undone(self, batch):
         """일괄 태그 부착을 되돌린 뒤. 층에 있는 창마다 불린다."""
@@ -889,7 +892,7 @@ class DialogModel:
             from .translation_models import API_PROVIDER, provider
             api = self.api.parse(data.get('api')) if data['choice'] == API_PROVIDER else None
             notice = c.save_translation_settings(data['choice'], data.get('selections', self.values['selections']), api)
-            for video_id, source in self.waiting:
+            for video_id, source in self.waiting_translations():
                 try:
                     c.request_translation(video_id, source=source)
                 except ValueError:

@@ -125,8 +125,9 @@ class SubscriptionClis:
 
     def use_managed(self, cli: str, *, cancellation: Event | None = None, progress: Progress | None = None,
                     waiting: Callable[[], None] | None = None) -> None:
-        """번역이 관리형 사본을 쓰게 한다. 사본이 없으면 먼저 받는다. 실패하거나 취소하면 출처는 그대로다."""
-        if self._managed.installed(_known(cli)).active is None:
+        """번역이 관리형 사본을 쓰게 한다. 사본이 없거나 최소 버전보다 낮으면 먼저 받는다. 실패하거나 취소하면 출처는 그대로다."""
+        active = self._managed.installed(_known(cli)).active
+        if active is None or support_state(cli, active.version) == 'outdated_unsupported':
             self.install(cli, cancellation=cancellation, progress=progress, waiting=waiting)
         if self.resolve(cli).source != 'managed':
             self.set_mode(cli, 'managed')

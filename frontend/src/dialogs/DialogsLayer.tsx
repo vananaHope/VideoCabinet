@@ -155,7 +155,8 @@ function DialogBody({ bridge, data, undo, drafts }: { bridge: DialogsBridge; dat
         {data.series_note && <p className="break-words pl-6 text-label text-muted-foreground">{data.series_note}</p>}
       </div>}
       {kind === 'translation' && data.translation && <TranslationForm data={data.translation} api={data.translation_api} apiCheck={data.translation_api_check} clis={data.translation_clis} form={form} update={update}
-        onCheckApi={() => startBehind('check-api', { api: form.api })} onDeleteKey={() => void act('delete-api-key')} onCli={(cli, command, enabled) => void startBehind('cli', { cli, command, enabled })} busy={busy} />}
+        onCheckApi={() => startBehind('check-api', { api: form.api })} onDeleteKey={() => void act('delete-api-key')} onCli={(cli, command, enabled) => void startBehind('cli', { cli, command, enabled })} 
+        onCliSeen={cli => void request(reply => bridge.act(data.id, 'cli', JSON.stringify({ cli, command: 'seen' }), reply)).catch(() => {})} busy={busy} />}
       {kind === 'random-scope' && <RandomScopeForm data={data} values={form} update={update} />}
       {kind === 'segments' && <SegmentsForm data={data} values={form} update={update} />}
       {kind === 'tag-suggestions' && <SuggestionsForm data={data} values={form} update={update} onDismiss={member => act('dismiss', { member })} />}

@@ -237,6 +237,30 @@ def test_managed_copy_updates_rolls_back_and_is_removed_after_confirmation(dialo
     assert shown(dialog)['source'] == 'missing' and notice(dialog)[0] == 'success'
 
 
+def test_latest_version_notice_needs_a_known_version(dialog, account, path_dir):  # noqa: F811
+    launcher = make_fake(path_dir, 'codex')
+    press(dialog, 'refresh')
+    settle(dialog)
+    account.system = None
+    press(dialog, 'refresh')
+    settle(dialog)
+    assert (shown(dialog)['source'], notice(dialog)) == ('system', ('', ''))
+    launcher.unlink()
+    press(dialog, 'refresh')
+    settle(dialog)
+    assert (shown(dialog)['source'], notice(dialog)) == ('missing', ('', ''))
+
+
+def test_failed_version_check_is_told(dialog, account, channel):
+    account.state = 'logged_in'
+    press(dialog, 'setup')
+    settle(dialog)
+    channel.failures.update({url: UpdateCheckError('network') for url in (*channel.documents, *channel.files)})
+    press(dialog, 'refresh')
+    settle(dialog)
+    assert notice(dialog)[0] == 'warning' and '새 버전을 확인하지 못했습니다' in notice(dialog)[1]
+
+
 def test_replacing_waits_for_the_translation_queue_and_can_be_cancelled(dialog, account, channel):
     core = dialog.core  # noqa: F811
     account.state = 'logged_in'
@@ -251,12 +275,21 @@ def test_replacing_waits_for_the_translation_queue_and_can_be_cancelled(dialog, 
     assert shown(dialog)['version'] == '3.0.0'
     press(dialog, 'cancel')
     settle(dialog)
-    assert shown(dialog)['version'] == '3.0.0' and notice(dialog)[0] == 'info'
+    assert (shown(dialog)['version'], notice(dialog)) == ('3.0.0', ('info', '업데이트를 취소했습니다.'))
     press(dialog, 'install')
     wait_for(lambda: '번역이 끝나면 바꿉니다' in shown(dialog)['task']['label'])
     finish(core)
     settle(dialog)
     assert shown(dialog)['version'] == '4.0.0'
+    core.request_translation(core.videos()[0].id)
+    for command, label in (('rollback', '되돌립니다'), ('remove', '제거합니다')):
+        press(dialog, command)
+        if command == 'remove':
+            dialog.act('confirm', {})
+        wait_for(lambda: f'번역이 끝나면 {label}' in shown(dialog)['task']['label'])
+        press(dialog, 'cancel')
+        settle(dialog)
+        assert shown(dialog)['version'] == '4.0.0'
 
 
 def test_automatic_update_toggle_is_saved_right_away(dialog):
@@ -322,9 +355,52 @@ def test_work_outlives_the_dialog_and_its_result_is_shown_once(dialog, channel):
     closed = reopen(dialog)
     settle(closed)
     assert notice(closed)[0] == 'error'
-    again = reopen(closed)
+    unseen = reopen(closed)  # 다른 CLI를 고른 채 닫아 결과를 보지 못했다.
+    settle(unseen)
+    assert notice(unseen)[0] == 'error'
+    unseen.act('cli', {'cli': 'codex', 'command': 'seen'})
+    again = reopen(unseen)
     settle(again)
     assert notice(again) == ('', '')
+
+
+def test_automatic_update_failure_says_it_was_automatic(dialog, account, channel):
+    account.state = 'logged_in'
+    press(dialog, 'setup')
+    settle(dialog)
+    channel.publish('codex', '4.0.0', b'four')
+    channel.failures[next(reversed(channel.files))] = UpdateCheckError('network')
+    dialog.owner.window.clis.start('codex', 'install', automatic=True)
+    settle(dialog)
+    assert notice(dialog)[0] == 'error' and notice(dialog)[1].startswith('자동 업데이트하지 못했습니다.')
+
+
+def test_switching_replaces_a_managed_copy_that_cannot_translate(dialog, account, channel, path_dir):  # noqa: F811
+    account.state = 'logged_in'
+    channel.publish('codex', '0.1.0', b'old')
+    press(dialog, 'setup')
+    settle(dialog)
+    make_fake(path_dir, 'codex')
+    press(dialog, 'refresh')
+    settle(dialog)
+    channel.publish('codex', '4.0.0', b'four')
+    press(dialog, 'managed')
+    settle(dialog)
+    assert (shown(dialog)['source'], shown(dialog)['version'], shown(dialog)['warning']) == ('managed', '4.0.0', '')
+
+
+def test_confirming_retries_translations_that_failed_while_the_dialog_was_open(dialog, setup):  # noqa: F811
+    from my_video_manager.translation import TranslationError
+    core, _, adapter, *_ = setup  # noqa: F811
+    dialog.owner.pop = lambda **_: None
+    dialog.owner.window.statusBar = lambda: SimpleNamespace(showMessage=lambda *_: None)
+    source(core, core.videos()[0].id)
+    adapter.error = TranslationError('authentication', '로그인 필요')
+    core.process_next_translation()
+    assert [entry.state for entry in core.translation_queue()] == ['failed']
+    assert '1건을' in dialog.snapshot()['description']
+    dialog.act('save', dialog.values)
+    assert [entry.state for entry in core.translation_queue()] == ['queued']
 
 
 def test_second_command_is_refused_while_one_is_running(dialog):
@@ -367,6 +443,7 @@ def test_real_screen_installs_logs_in_and_shows_it_in_settings(window_factory, c
         # 고른 방식의 상태만 보인다.
         choose(window, '번역 방식', 'claude')
         wait_for(lambda: '설치하고 로그인' in text())
+        assert js(window, 'document.querySelectorAll("[data-cli]").length') == 1
         choose(window, '번역 방식', 'openai_compatible')
         assert not js(window, '!!document.querySelector("[data-cli]")')
         click(window, '취소')

@@ -4,7 +4,7 @@
 
 ## 하위 기능
 
-- **설치하고 로그인**은 받기, 진행률과 취소, 브라우저 로그인, 준비 완료까지 이어진다.
+- **설치하고 로그인**은 받기, 진행률과 취소, 브라우저 로그인, 준비 완료까지 이어진다. 보지 못한 결과는 창을 닫았다 열어도 남는다.
 - 앱 관리형 CLI는 새 버전 배지, **지금 업데이트**, 되돌리기, 유휴 시 자동 업데이트, 제거를 보인다. 번역 중에는 교체를 기다린다.
 - 시스템 `PATH`의 CLI는 바꾸지 않고 업데이트 안내와 **앱 관리형으로 전환**만 보인다. 최소 버전보다 낮으면 경고한다.
 - 설정의 번역 카드는 고른 CLI의 출처, 버전, 로그인 상태, 새 버전을 보인다.
@@ -35,12 +35,16 @@ d wait '내려받기를 취소했습니다.'
 for name in 'Codex (CLI)' 'Claude (CLI)' 'Antigravity (CLI)'; do
   d click '번역 방식' --role combobox
   d click "$name" --role option
+  d wait --js 'document.querySelectorAll("[data-cli]").length === 1'
   d wait '설치 안 됨'
   button '설치하고 로그인'
   d wait '브라우저에서 로그인을 마치면 여기에 바로 표시합니다.'
   d wait '로그인 필요'
+  d key Tab
+  d wait --js 'document.activeElement.textContent === "로그인 취소"'
   touch "$cli/approve"
   d wait '로그인돼 있습니다.'
+  d wait --js 'document.activeElement.textContent === "상태 새로고침"'
   d wait '앱 관리형 · 3.0.0'
 done
 d shot ready
@@ -68,8 +72,19 @@ d wait '새 버전 3.1.0'
 button '지금 업데이트'
 d wait '다 받았습니다. 진행 중인 번역이 끝나면 바꿉니다.'
 d shot waiting
+d click '번역 방식' --role combobox
+d click 'Claude (CLI)' --role option
 rm "$cli/hold"
+timeout 20 sh -c "until grep -q 'active.*3.1.0-.*previous' '$cli/../data/runtime/cli/codex/active.json'; do sleep 0.2; done"
+d key Escape
+d wait '번역 방식 / 재시도' --gone
+button '선택 / 재시도'
 d wait '3.1.0 버전으로 업데이트했습니다.'
+d key Escape
+d wait '번역 방식 / 재시도' --gone
+button '선택 / 재시도'
+d wait '앱 관리형 · 3.1.0'
+d wait '3.1.0 버전으로 업데이트했습니다.' --gone
 d sql "SELECT text FROM translation_lines" | grep -x 'CLI 3.0.0 Edited by the check'
 button '직전 버전(3.0.0)으로 되돌리기'
 d wait '3.0.0 버전으로 되돌렸습니다.'

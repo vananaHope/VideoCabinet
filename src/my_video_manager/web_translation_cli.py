@@ -11,7 +11,7 @@ from .web_translation_data import (TranslationCliActionData, TranslationCliData,
 NAMES = {'codex': 'Codex', 'claude': 'Claude', 'antigravity': 'Antigravity'}
 SOURCES = {'system': '시스템에 설치된 CLI 사용 중', 'managed': '앱 관리형', 'missing': '설치 안 됨'}
 LOGINS = {'logged_in': '로그인됨', 'logged_out': '로그인 필요', 'unknown': '로그인 확인 안 됨'}
-CANCELLED = {'rollback': '되돌리기를 취소했습니다.', 'remove': '제거를 취소했습니다.', 'managed': '전환을 취소했습니다.'}
+CANCELLED = {'install': '업데이트를 취소했습니다.', 'rollback': '되돌리기를 취소했습니다.', 'remove': '제거를 취소했습니다.', 'managed': '전환을 취소했습니다.'}
 # 화면이 바로 시작할 수 있는 작업. 제거는 확인 창을, 새로고침은 상태에 맞는 작업을 거친다.
 STARTS = ('setup', 'login', 'managed', 'system', 'install', 'rollback')
 
@@ -125,7 +125,8 @@ def _notice(cli: str, outcome: CliOutcome, status: CliStatus | None) -> Translat
     if outcome.action == 'check':
         if outcome.result.failure_reason:
             return notice('warning', '새 버전을 확인하지 못했습니다. 인터넷 연결을 확인하고 다시 시도하세요.')
-        return None if status is None or status.update.available else notice('info', '최신 버전입니다.')
+        current = status is not None and status.version and not status.update.available
+        return notice('info', '최신 버전입니다.') if current else None
     if outcome.action == 'install':
         return notice('success', f'{outcome.result.version} 버전으로 업데이트했습니다.')
     if outcome.action == 'rollback':
@@ -160,6 +161,7 @@ class CliForm:
 
     def __init__(self, model):
         self.model, self.controls = model, model.owner.window.clis
+        self.seen = {}  # 고른 CLI만 화면에 보이므로 무엇을 보았는지는 화면이 알려 준다.
         for cli in SUBSCRIPTION_CLIS:
             self.controls.start(cli, 'status')
 
@@ -171,6 +173,8 @@ class CliForm:
             raise ValueError('지원하지 않는 구독 CLI입니다.')
         if command == 'cancel':
             self.controls.cancel(cli)
+        elif command == 'seen':
+            self.seen[cli] = self.controls.outcome(cli)
         elif command == 'auto-update':
             self.controls.clis.set_auto_update(cli, enabled)
         elif command == 'guide':
@@ -197,6 +201,7 @@ class CliForm:
             raise ValueError('진행 중인 CLI 작업이 끝난 뒤 다시 시도하세요.')
 
     def close(self):
-        """보인 결과를 지운다. 닫은 뒤에 끝나는 작업의 결과는 다음에 열 때 보인다."""
-        for cli in SUBSCRIPTION_CLIS:
-            self.controls.forget_outcome(cli)
+        """보인 결과를 지운다. 보지 못한 결과와 닫은 뒤에 끝나는 작업의 결과는 다음에 열 때 보인다."""
+        for cli, outcome in self.seen.items():
+            if self.controls.outcome(cli) is outcome:
+                self.controls.forget_outcome(cli)

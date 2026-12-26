@@ -47,7 +47,7 @@ class WebDialogs(QObject):
         self.timer.timeout.connect(self.publish)
         # 대화상자 루프가 도는 동안만 확인한다. 열기 직후(루프 시작 전)에 닫아 루프가 멈추지 않게 한다.
         self.timer.timeout.connect(self.close_expired)
-        self.window.clis.changed.connect(lambda _: self.active and self.publish())
+        self.window.clis.changed.connect(self.publish_clis)
         self.window.pages.currentChanged.connect(self.sync_container)
         self.window.pages.currentChanged.connect(self.reset_web_modal)
         self.window.pages.currentChanged.connect(lambda *_: self.loop is not None and self.loop.isRunning()
@@ -62,6 +62,10 @@ class WebDialogs(QObject):
     @property
     def blocks_shell_actions(self):
         return self.active or self.web_modal
+
+    def publish_clis(self, _):
+        if self.active and self.stack[-1].kind == 'translation':
+            self.publish()
 
     def reset_web_modal(self, *_):
         self.web_modal = False

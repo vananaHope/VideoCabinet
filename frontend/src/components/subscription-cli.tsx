@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef } from 'react'
+import { useEffect, useLayoutEffect, useRef } from 'react'
 import type { TranslationCliData } from '@/bridge-types'
 import { StatusBadge } from '@/components/page-parts'
 import { Button } from '@/components/ui/button'
@@ -19,22 +19,23 @@ export const cliSource = (cli: TranslationCliData) => [cli.source_label, cli.ver
 
 /**
  * 번역 대화상자의 구독 CLI 설치·로그인·업데이트. 누를 수 있는 단추와 문구는 Python이 상태에서 정한다.
- * 작업이 시작되면 누른 단추가 사라진다. 초점은 늘 있는 새로고침 단추로 옮기고, 취소는 두 번 누름에 걸리지 않게 오른쪽 끝에 둔다.
+ * 결과를 보이면 onSeen으로 알려 닫은 뒤 다시 보이지 않게 한다.
+ * 작업이 시작되거나 끝나면 단추가 바뀐다. 초점이 있던 단추가 사라지면 늘 있는 새로고침 단추로 옮기고, 취소는 두 번 누름에 걸리지 않게 오른쪽 끝에 둔다.
  */
-export function CliSetup({ cli, onCommand }: { cli: TranslationCliData; onCommand: (command: string, enabled?: boolean) => void }) {
+export function CliSetup({ cli, onSeen, onCommand }: { cli: TranslationCliData; onSeen: () => void; onCommand: (command: string, enabled?: boolean) => void }) {
   const refresh = useRef<HTMLButtonElement>(null)
-  const pressed = useRef(false)
+  const focused = useRef<HTMLElement>(null)
   const locked = !!cli.task?.locked
   const running = cli.task && !cli.task.locked ? cli.task : null
   useLayoutEffect(() => {
-    // 초점이 있던 단추가 사라지면 초점은 body나 대화상자 자체로 간다.
-    if (!pressed.current || !refresh.current || !document.activeElement?.contains(refresh.current)) return
-    pressed.current = false
-    refresh.current.focus()
+    // 초점이 있던 단추가 사라지면 초점은 body나 대화상자 자체로 간다. 그사이 다른 칸으로 옮겼으면 그대로 둔다.
+    if (focused.current && !focused.current.isConnected && refresh.current && document.activeElement?.contains(refresh.current)) refresh.current.focus()
   })
+  const notice = cli.notice?.message
+  useEffect(() => { if (notice) onSeen() }, [notice])
   const buttons = cli.actions.map(action => <Button key={action.id} variant={action.destructive ? 'destructive-outline' : 'outline'} size="sm"
-    aria-disabled={locked || undefined} onClick={() => { if (!locked) { pressed.current = true; onCommand(action.id) } }}>{action.label}</Button>)
-  return <div className="space-y-2 border-t pt-3" role="group" aria-label="CLI 설치와 로그인" data-cli={cli.id}>
+    aria-disabled={locked || undefined} onClick={() => { if (!locked) onCommand(action.id) }}>{action.label}</Button>)
+  return <div className="space-y-2 border-t pt-3" role="group" aria-label="CLI 설치와 로그인" data-cli={cli.id} onFocus={event => { focused.current = event.target }}>
     <div className="flex items-center gap-2">
       <p className="text-body-strong">CLI</p>
       <CliBadges cli={cli} />
