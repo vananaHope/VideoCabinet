@@ -329,8 +329,10 @@ def test_dismissing_a_card_removes_it_at_once_and_it_does_not_come_back(window_f
         # 거절한 영상은 고른 수에도 들지 않고, 붙이지도 못한다.
         assert refused(dialogs, 'attach', members=[str(closer.id)])
         act(dialogs, 'close')
+        wait_for(lambda: js(window, CARDS) == [])
         act(dialogs, 'suggest', selected=str(tag.id))
         assert shown_ids(settled(dialogs)) == [close.id]
+        wait_for(lambda: js(window, CARDS) == [[close.id, 'false']])
         js(window, f"({dismiss_button(close)}.click(), true)")
         wait_for(lambda: NOT_FOUND in dialog_text(window))
         assert settled(dialogs)['suggestions']['empty'] == NOT_FOUND
