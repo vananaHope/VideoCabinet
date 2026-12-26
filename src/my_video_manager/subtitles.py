@@ -124,10 +124,11 @@ def normalize_spoken_language(language: str | None) -> str | None:
 
 
 class Subtitles:
-    def __init__(self, connect, clock, transcriber, playback_location, order):
+    def __init__(self, connect, clock, transcriber, playback_location, order, *, reserve_gpu=nullcontext):
         self._connect = connect
         self._clock = clock
         self._transcriber = transcriber
+        self._reserve_gpu = reserve_gpu
         self._playback_location = playback_location
         self._processing = Lock()
         self._cancellation = Event()
@@ -316,9 +317,10 @@ class Subtitles:
                 duration = options.get("duration", duration)
                 def report_progress(seconds):
                     self._progress[pending.id] = min(0.99, max(0, seconds / max(duration, 0.001)))
-                result = self._transcriber.transcribe(self._playback_location(pending.video_id).path,
-                                                     pending.spoken_language, cancellation=cancellation,
-                                                     progress=report_progress, **options)
+                with self._reserve_gpu():
+                    result = self._transcriber.transcribe(self._playback_location(pending.video_id).path,
+                                                         pending.spoken_language, cancellation=cancellation,
+                                                         progress=report_progress, **options)
                 if cancellation.is_set():
                     raise TranscriberCancelled
                 language = normalize_spoken_language(pending.spoken_language or result.spoken_language)

@@ -78,6 +78,7 @@ ANTIGRAVITY_MODELS = tuple(
     )
 )
 API_PROVIDER = "openai_compatible"
+GEMMA_PROVIDER = "gemma_local"
 # 로컬 서버는 localhost가 ::1부터 시도되어 늦어지지 않게 127.0.0.1로 적는다.
 API_PRESETS = (
     ApiPreset("openai", "OpenAI", "https://api.openai.com/v1", True),
@@ -98,8 +99,10 @@ PROVIDERS = (
         "Antigravity를 고르면 자막 텍스트가 Google Antigravity 서버로 전송됩니다. agy CLI 설치와 로그인이 필요하며 계정 요금제·과금 방식은 사용자가 확인합니다.", 120),
     TranslationProvider(API_PROVIDER, "범용 API (OpenAI 호환)", (),
         "범용 API를 고르면 자막 텍스트가 설정한 Base URL의 서버로 전송됩니다. 요금은 그 서버의 정책을 따릅니다.", 80),
+    TranslationProvider(GEMMA_PROVIDER, "Gemma 로컬", (),
+        "Gemma 로컬을 고르면 이 PC에서 번역하며 자막 텍스트를 밖으로 보내지 않습니다. 모델과 실행 파일을 먼저 내려받아야 합니다.", 24),
 )
-CLI_PROVIDERS = tuple(p.id for p in PROVIDERS if p.id != API_PROVIDER)
+CLI_PROVIDERS = tuple(p.id for p in PROVIDERS if p.id not in (API_PROVIDER, GEMMA_PROVIDER))
 DEFAULT_PROVIDER = PROVIDERS[0].id
 TRANSLATION_CHOICES = tuple((p.id, p.label) for p in PROVIDERS)
 
@@ -125,7 +128,7 @@ def has_effort_suffix(model) -> bool:
 
 def model_choice(identifier, model):
     selected = provider(identifier)
-    if identifier == API_PROVIDER or identifier == "antigravity" and has_effort_suffix(model):
+    if identifier not in CLI_PROVIDERS or identifier == "antigravity" and has_effort_suffix(model):
         efforts = ()
     else:
         efforts = CLI_EFFORTS

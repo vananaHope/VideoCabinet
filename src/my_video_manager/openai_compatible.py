@@ -269,14 +269,16 @@ class OpenAICompatibleTranslator:
     """키 공급자는 요청 직전마다 부르므로 키 저장·교체·삭제가 다음 요청부터 적용된다.
 
     pace는 재시도와 폴백을 포함한 번역 요청마다 키를 읽기 전에 불러 요청 간격을 둔다.
+    parameters는 번역 요청 본문에 더할 값(temperature 등)이다.
     """
 
     def __init__(self, endpoint: ApiEndpoint, key_provider: Callable[[], ApiKey | None], *,
                  transport: HTTPTransport | None = None, timeout: float = 180, clock=None,
-                 pace: Callable[[Event], None] = lambda cancellation: None):
+                 pace: Callable[[Event], None] = lambda cancellation: None,
+                 parameters: Mapping[str, object] | None = None):
         self.endpoint, self._key_provider = endpoint, key_provider
         self._transport = transport if transport is not None else UrllibTransport()
-        self._timeout, self._pace = timeout, pace
+        self._timeout, self._pace, self._parameters = timeout, pace, dict(parameters or {})
         self._clock = clock or (lambda: datetime.now(timezone.utc))
         self._user_agent = f"VideoCabinet/{current_version()}"
         self._prompt_only_models: set[str] = set()
@@ -313,7 +315,8 @@ class OpenAICompatibleTranslator:
                   + "\nOUTPUT_JSON_SCHEMA:\n" + json.dumps(translation_schema(lines), ensure_ascii=False)
                   + '\nReturn a json object only. Example: {"lines": [{"id": "target id", "text": "번역"}], '
                     '"glossary": []}.')
-        payload = {"model": model, "messages": [{"role": "user", "content": prompt}], "stream": False}
+        payload = {"model": model, "messages": [{"role": "user", "content": prompt}], "stream": False,
+                   **self._parameters}
         json_mode, retries = model not in self._prompt_only_models, 0
         while True:
             self._pace(cancellation)
