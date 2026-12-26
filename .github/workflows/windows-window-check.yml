@@ -1,0 +1,97 @@
+# 임시 워크플로 틀. .github/workflows/windows-window-check.yml로 복사하고 BRANCH와 checks만 고쳐 push한다.
+# 병합 전에 .github 쪽 사본을 지운다. 준비 단계는 windows-tests.yml에서 옮겼으므로 실패하면 그 파일과 견준다.
+name: Windows window check
+
+on:
+  push:
+    branches: [claude/project-thread-jvsgku]
+
+permissions:
+  contents: read
+
+jobs:
+  window:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    env:
+      PYTHONUTF8: '1'
+      PYTHONIOENCODING: utf-8
+      REPEAT: '1'
+      LIMIT_SECONDS: '900'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version-file: '.python-version'
+      - uses: astral-sh/setup-uv@v6
+        with:
+          version: '0.14.0'
+          enable-cache: true
+          cache-dependency-glob: uv.lock
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: 준비
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          Set-MpPreference -DisableRealtimeMonitoring $true
+          uv sync --frozen --no-python-downloads --python (python -c "import sys; print(sys.executable)") --extra dev
+          npm --prefix frontend ci --no-audit --no-fund
+          npm --prefix frontend run build
+          .venv/Scripts/python.exe scripts/install_libmpv.py
+          choco install ffmpeg -y --no-progress
+          New-Item -ItemType Directory -Force .local | Out-Null
+      - name: 화면을 1920×1080으로
+        # 기본 1024×768에서는 1100×720 창이 화면을 넘어 첫 클릭부터 빗나간다.
+        shell: python
+        run: |
+          import ctypes
+          from ctypes import wintypes
+
+          class DEVMODE(ctypes.Structure):
+              _fields_ = [('dmDeviceName', wintypes.WCHAR * 32), ('dmSpecVersion', wintypes.WORD),
+                          ('dmDriverVersion', wintypes.WORD), ('dmSize', wintypes.WORD), ('dmDriverExtra', wintypes.WORD),
+                          ('dmFields', wintypes.DWORD), ('dmUnion', ctypes.c_byte * 16), ('dmColor', ctypes.c_short),
+                          ('dmDuplex', ctypes.c_short), ('dmYResolution', ctypes.c_short), ('dmTTOption', ctypes.c_short),
+                          ('dmCollate', ctypes.c_short), ('dmFormName', wintypes.WCHAR * 32), ('dmLogPixels', wintypes.WORD),
+                          ('dmBitsPerPel', wintypes.DWORD), ('dmPelsWidth', wintypes.DWORD), ('dmPelsHeight', wintypes.DWORD),
+                          ('dmRest', wintypes.DWORD * 10)]
+
+          mode = DEVMODE(dmSize=ctypes.sizeof(DEVMODE), dmFields=0x180000, dmPelsWidth=1920, dmPelsHeight=1080)
+          result = ctypes.windll.user32.ChangeDisplaySettingsW(ctypes.byref(mode), 0)
+          size = [ctypes.windll.user32.GetSystemMetrics(index) for index in (0, 1)]
+          print(result, size)
+          assert size == [1920, 1080]
+      - name: 실창 검사
+        # 실행마다 제한 시간을 두고, 한 번이라도 실패하면 단계가 실패한다.
+        shell: pwsh
+        run: |
+          $checks = @(
+            'scripts/check_cli_channels.py'
+          )
+          $failures = 0
+          foreach ($check in $checks) {
+            foreach ($turn in 1..[int]$env:REPEAT) {
+              $run = Start-Process .venv/Scripts/python.exe $check -NoNewWindow -PassThru
+              $null = $run.Handle
+              if (-not $run.WaitForExit([int]$env:LIMIT_SECONDS * 1000)) { $run.Kill($true); $code = '시간 초과' } else { $code = $run.ExitCode }
+              if ($code -ne 0) { $failures++ }
+              "RESULT $check #$turn = $code"
+            }
+          }
+          "failures=$failures"
+          exit [int]($failures -gt 0)
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: window-check
+          path: |
+            .local/**/*.json
+            .local/**/*.png
+          include-hidden-files: true
+          if-no-files-found: ignore
+          retention-days: 7
