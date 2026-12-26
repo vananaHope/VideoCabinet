@@ -5,8 +5,7 @@
 
 앱 프로세스를 밖에서 다룬다. 조작은 Windows 마우스·키 입력이고, 화면 읽기는 `drive_app.Web`(CDP), 저장 확인은 끝난 뒤의 DB다.
 `scenarios`는 **기본 데이터 폴더(~/.my-video-manager)를 새로 만든다.** 이미 있으면 시작하지 않으므로 일회용 러너에서만 돌린다.
-`quits`는 임시 데이터로 앱 여러 개를 함께 켰다 끄기를 되풀이해 종료 코드를 센다. 겹친 창에는 OS 입력을 줄 수 없어
-이때만 CDP 마우스 입력으로 누른다.
+`quits`는 임시 데이터로 앱 여러 개를 함께 켰다 끄기를 되풀이해 종료 코드를 센다.
 """
 import argparse
 import base64
@@ -121,7 +120,7 @@ class App:
         environment = dict(os.environ)
         if watch:
             environment.update(QTWEBENGINE_REMOTE_DEBUGGING=f'127.0.0.1:{self.state["port"]}',
-                               QTWEBENGINE_CHROMIUM_FLAGS='--remote-allow-origins=* --disable-backgrounding-occluded-windows')
+                               QTWEBENGINE_CHROMIUM_FLAGS='--remote-allow-origins=*')
         self.process = subprocess.Popen([str(self.exe), *(['--data-dir', str(self.data)] if self.data else [])], env=environment)
         self.state['pids']['app'] = self.process.pid
         if watch:
@@ -180,15 +179,20 @@ class App:
         self.wait('앱을 완전히 종료할까요?')
         self.click('완전 종료', 'button')
 
-    def quit_from_tray(self, name):
-        """트레이 아이콘의 우클릭 알림을 보내 메뉴를 연 뒤, 맨 아래 항목 '완전 종료'를 키로 고른다."""
+    def tray_menu(self):
+        """트레이 아이콘을 우클릭했을 때 Windows가 보내는 알림을 보내 메뉴를 열고, 메뉴 창을 돌려준다."""
         icon = next(handle for handle, kind, *_ in windows(self.process.pid) if 'TrayIconMessageWindow' in kind)
         x, y = 1500, 800
         user32.SetCursorPos(x, y)
         before = {handle for handle, *_, shown in windows(self.process.pid) if shown}
         user32.PostMessageW(icon, 0x8000 + 101, y << 16 | x, 0x007B)
-        until(lambda: {handle for handle, *_, shown in windows(self.process.pid) if shown} - before, '트레이 메뉴', 10)
+        opened = until(lambda: {handle for handle, *_, shown in windows(self.process.pid) if shown} - before, '트레이 메뉴', 10)
         time.sleep(0.4)
+        return opened.pop()
+
+    def quit_from_tray(self, name):
+        """트레이 메뉴의 맨 아래 항목 '완전 종료'를 키로 고른다."""
+        self.tray_menu()
         key('Up')
         shot(name)
         key('Return')
@@ -573,27 +577,26 @@ def scenarios(args):
 
 # ── 종료 되풀이 ───────────────────────────────────────────────────────────────────────────────────────────
 
-def tap(web, name, role):
-    x, y = pick(web, name, role)
-    for kind in ('mousePressed', 'mouseReleased'):
-        web.call('Input.dispatchMouseEvent', type=kind, x=x, y=y, button='left', clickCount=1)
-    time.sleep(0.1)
-
-
 def quit_worker(args):
+    """켜고 트레이 메뉴로 끝내기를 되풀이한다. 창 여럿이 함께 떠 있으므로 키도 메뉴 창에 직접 보낸다."""
     app, deadline, codes = App(args.app, args.data), time.monotonic() + args.seconds, []
-    while time.monotonic() < deadline:
+    while time.monotonic() < deadline and codes[:3] != ['조작 실패'] * 3:
         try:
             app.start()
-            # 다른 창에 완전히 가려진 웹 화면은 그리기를 멈춰 입력에 답하지 않는다. 조금씩 어긋나게 놓는다.
-            user32.SetWindowPos(app.window(), None, 200 * args.number, 90 * args.number, 0, 0, 0x0001 | 0x0004 | 0x0010)
             time.sleep((len(codes) % 4) * 0.4)
-            tap(app.web, '설정', 'button')
-            until(lambda: any(node[:2] == ('button', '완전 종료') for node in app.web.nodes()), '설정', 20)
-            tap(app.web, '완전 종료', 'button')
-            app.wait('앱을 완전히 종료할까요?')
-            tap(app.web, '완전 종료', 'button')
-            codes.append(hex(app.ended(60)[0]))
+            for attempt in range(3):
+                menu = app.tray_menu()
+                for code in (KEYS['Up'], KEYS['Return']):
+                    user32.PostMessageW(menu, 0x0100, code, 1)
+                    user32.PostMessageW(menu, 0x0101, code, 0xC0000001)
+                    time.sleep(0.1)
+                try:
+                    codes.append(hex(app.ended(15)[0]))
+                    break
+                except AssertionError:
+                    # 다른 앱이 켜지며 메뉴가 닫혔으면 다시 연다.
+                    if attempt == 2:
+                        raise
         except (Exception, SystemExit) as error:
             print(f'ERROR {args.data.name} #{len(codes)}: {error!r}', flush=True)
             codes.append('조작 실패')
@@ -620,7 +623,7 @@ def quits(args):
     for number in range(args.workers):
         shutil.copytree(base / 'seed', base / f'data{number}')
         workers.append(subprocess.Popen([sys.executable, __file__, '_worker', '--app', str(args.app), '--data', str(base / f'data{number}'),
-                                         '--seconds', str(args.seconds), '--number', str(number)], stdout=subprocess.PIPE, encoding='utf-8'))
+                                         '--seconds', str(args.seconds)], stdout=subprocess.PIPE, encoding='utf-8'))
     codes = Counter()
     for worker in workers:
         for line in worker.communicate()[0].splitlines():
@@ -642,7 +645,6 @@ def main():
     parser.add_argument('--seconds', type=int, default=600)
     parser.add_argument('--workers', type=int, default=4)
     parser.add_argument('--data', type=Path)
-    parser.add_argument('--number', type=int, default=0)
     parser.add_argument('--print-shots', action='store_true', help='스크린샷을 base64로 로그에도 찍는다')
     args = parser.parse_args()
     if sys.platform != 'win32':

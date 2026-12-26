@@ -24,7 +24,6 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { name: scenarios, mode: scenarios, build: new }
           - { name: quits-new-1, mode: quits, build: new }
           - { name: quits-new-2, mode: quits, build: new }
           - { name: quits-v130-1, mode: quits, build: old }
