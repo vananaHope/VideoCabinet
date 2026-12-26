@@ -1,17 +1,27 @@
 """라이브러리 데이터·작업 컨트롤러. 웹 뷰의 소유와 탐색은 셸에 맡긴다."""
 
+from dataclasses import dataclass
+
 from PySide6.QtCore import Signal
 from .library_operations import LibraryOperations
 from .library_controls import LibraryControls
 from .web_library_data import LibraryEntryData, key_bindings_data, snapshot_data, tag_usage_data
 from .library_views import filter_chips, folder_trail, nearest_folder
 from .web_library_bridge import LibraryBridge
+from .suggestion_banner import SuggestionBanner
 from .web_json import encode
 from .web_page import WebPageController
 
 # 한 번에 담는 카드 수(#267). 큰 창의 작은 카드로 보이는 줄과 위아래 여유 줄까지 덮는다.
 # 스냅숏은 결과의 첫 화면을, 밀어 보내는 갱신은 바뀐 카드를 결과 앞쪽부터 이만큼만 담는다. 나머지는 웹이 화면을 그린 뒤 나눠 받는다.
 SCREEN_VIDEOS = 60
+
+
+@dataclass(frozen=True)
+class CurrentFolder:
+    """라이브러리에서 고른 폴더. video_ids는 하위 폴더까지 합친 영상이다."""
+    name: str
+    video_ids: set[int]
 
 
 class WebLibraryPage(LibraryOperations, WebPageController):
@@ -49,6 +59,7 @@ class WebLibraryPage(LibraryOperations, WebPageController):
         self.library_controls = LibraryControls(window)
         self.bridge = LibraryBridge(self)
         self.focus_requested = self.bridge.libraryFocusRequested
+        self.suggestion_banner = SuggestionBanner(self)
         host.register_page(self)
         window.subtitles.video_changed.connect(self.refresh_subtitle_details)
         window.translations.video_changed.connect(self.refresh_subtitle_details)
@@ -76,7 +87,7 @@ class WebLibraryPage(LibraryOperations, WebPageController):
             videos, stale = self.changed_videos(changed)
         return dict(videos=videos, staleIds=stale, videoCount=len(self.cards), tags=self.tags, scanning=self.worker is not None,
                     folders=self.index.folders if self.index else [], keyBindings=key_bindings_data(self.core.key_bindings()),
-                    preserveSelection=preserve_selection, **self.view_payload())
+                    suggestion=self.suggestion_banner.data(), preserveSelection=preserve_selection, **self.view_payload())
 
     def changed_videos(self, changed):
         # 선택한 카드와 결과 앞쪽의 카드가 먼저다. 결과 밖의 카드는 뒤로 간다.
@@ -101,6 +112,11 @@ class WebLibraryPage(LibraryOperations, WebPageController):
         return dict(visibleIds=self.visible_ids, folderCards=self.folder_cards, folderResumes=self.folder_resumes, selectedId=self.selected_id,
                     selectedFolder=self.selected_folder, options=self.options,
                     chips=filter_chips(self.options, {t['id']: t['name'] for t in self.tags}))
+
+    def current_folder(self) -> CurrentFolder | None:
+        """고른 폴더. "영상 전체"면 None이다."""
+        folder = next((node for node in self.index.folders if node['id'] == self.options['folder']), None) if self.index else None
+        return CurrentFolder(folder['name'], self.index.members[folder['id']]) if folder else None
 
     def set_view(self, options):
         previous = self.options['folder']

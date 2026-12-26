@@ -82,6 +82,12 @@ class Tags:
                     fingerprint TEXT NOT NULL,
                     PRIMARY KEY (tag_id, fingerprint)
                 ) WITHOUT ROWID;
+                -- 비슷한 영상 제안 배너를 닫을 때의 예시(내용 지문). 여기 없는 예시가 생기면 배너를 다시 띄운다.
+                CREATE TABLE IF NOT EXISTS closed_suggestion_offers (
+                    tag_id INTEGER NOT NULL REFERENCES tags(id) ON DELETE CASCADE,
+                    fingerprint TEXT NOT NULL,
+                    PRIMARY KEY (tag_id, fingerprint)
+                ) WITHOUT ROWID;
                 CREATE INDEX IF NOT EXISTS video_tags_tag ON video_tags(tag_id);
                 CREATE INDEX IF NOT EXISTS highlight_tags_tag ON highlight_tags(tag_id);
             """)
@@ -223,6 +229,19 @@ class Tags:
         with self._connect() as db:
             return {row[0] for row in db.execute(
                 "SELECT fingerprint FROM dismissed_suggestions WHERE tag_id = ?", (tag_id,))}
+
+    def close_offer(self, tag_id: int, fingerprints) -> None:
+        """배너를 닫을 때의 예시를 이 태그의 앞선 기록 대신 남긴다."""
+        with self._connect() as db:
+            self._require(db, "tags", tag_id)
+            db.execute("DELETE FROM closed_suggestion_offers WHERE tag_id = ?", (tag_id,))
+            db.executemany("INSERT INTO closed_suggestion_offers (tag_id, fingerprint) VALUES (?, ?)",
+                           ((tag_id, fingerprint) for fingerprint in fingerprints))
+
+    def closed_offer_examples(self, tag_id: int) -> set[str]:
+        with self._connect() as db:
+            return {row[0] for row in db.execute(
+                "SELECT fingerprint FROM closed_suggestion_offers WHERE tag_id = ?", (tag_id,))}
 
     def detach(self, target: str, identifier: int, tag_id: int) -> None:
         with self._connect() as db:

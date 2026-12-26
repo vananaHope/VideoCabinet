@@ -137,6 +137,7 @@ class DialogModel:
         elif kind == 'tag-suggestions':
             from .web_dialogs_suggestions import TagSuggestions
             self.suggestions = TagSuggestions(self, context['tag_id'])
+            self.banner.panel_opened(context['tag_id'])
         elif kind == 'series' and context.get('series_id') is not None:
             selected = next(s for s in self.core.series() if s.id == context['series_id'])
             self.values = values(choice=str(selected.id), name=selected.name,
@@ -621,6 +622,10 @@ class DialogModel:
                 apply(impact)
         ask(c.series_segment_impact(video_id, changes))
 
+    @property
+    def banner(self):
+        return self.owner.window.library_page.suggestion_banner
+
     def dispose(self):
         """창이 층에서 빠질 때. 뒤에서 하던 계산을 취소해 늦은 결과가 이 창을 건드리지 않게 한다."""
         if self.suggestions is not None:
@@ -701,10 +706,18 @@ class DialogModel:
         if kind == 'tags':
             highlight = ctx.get('highlight_id')
             identifier = highlight if highlight is not None else ctx['video_id']
-            if action == 'add':
-                (c.add_highlight_tag if highlight is not None else c.add_video_tag)(identifier, data['name'])
+            if action == 'add' and highlight is not None:
+                c.add_highlight_tag(identifier, data['name'])
+            elif action == 'add':
+                before = c.video_tags(identifier)
+                tag = c.add_video_tag(identifier, data['name'])
+                if tag not in before:
+                    self.banner.tag_attached(tag.id)
+            elif action == 'remove' and highlight is not None:
+                c.remove_highlight_tag(identifier, int(data['selected']))
             elif action == 'remove':
-                (c.remove_highlight_tag if highlight is not None else c.remove_video_tag)(identifier, int(data['selected']))
+                c.remove_video_tag(identifier, int(data['selected']))
+                self.banner.tag_detached(int(data['selected']))
             elif action == 'manage':
                 self.push('tag-manager')
             else:
@@ -726,6 +739,8 @@ class DialogModel:
             self.suggestions.attach(data.get('members'))
         elif kind == 'tag-suggestions' and action == 'dismiss':
             self.suggestions.dismiss(data.get('member'))
+        elif kind == 'tag-suggestions' and action == 'scope':
+            self.suggestions.set_folder_only(data.get('folder_only'))
         elif kind == 'tag-rename' and action == 'save':
             c.rename_tag(ctx['tag'].id, data['name'])
             self.owner.pop(accepted=True)

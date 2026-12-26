@@ -18,7 +18,7 @@ export function chosenSuggestions(data: DialogData, values: ChosenValues) {
  * 비슷한 영상 제안: 한 줄에 네 장인 후보 카드. 처음에는 모두 꺼진 채이고, 카드 어디를 눌러도 켜고 끈다(키보드는 카드마다 체크박스에 Tab·Space).
  * 카드의 ×는 그 영상을 이 태그의 제안에서 영구히 뺀다(제안 거절).
  */
-export function SuggestionsForm({ data, values, update, onDismiss }: { data: DialogData; values: ChosenValues; update: (patch: Partial<ChosenValues>) => void; onDismiss: (id: string) => Promise<boolean> }) {
+export function SuggestionsForm({ data, values, update, onDismiss, onFolderOnly }: { data: DialogData; values: ChosenValues; update: (patch: Partial<ChosenValues>) => void; onDismiss: (id: string) => Promise<boolean>; onFolderOnly: (on: boolean) => void }) {
   const suggestions = data.suggestions
   const list = useRef<HTMLUListElement>(null)
   const dismissed = useRef<{ id: string; next?: string } | null>(null)
@@ -43,6 +43,11 @@ export function SuggestionsForm({ data, values, update, onDismiss }: { data: Dia
       {videos.length > 0 && <p className="shrink-0 text-body-strong tabular-nums">후보 {videos.length}편 · {chosen.length}편 고름</p>}
       {suggestions.rule_note && <p className="min-w-0 truncate text-label text-muted-foreground" title={suggestions.rule_note}>{suggestions.rule_note}</p>}
       <span role="status" aria-live="polite" className="ml-auto shrink-0 text-label text-muted-foreground tabular-nums">{pending && videos.length ? progress : ''}</span>
+      {/* 라이브러리에서 폴더를 골랐을 때만 있다. 후보가 없어도 남아 있어 전체로 되돌릴 수 있다. */}
+      {suggestions.folder && <label className="flex min-w-0 shrink-0 cursor-pointer items-center gap-2 text-body" title={`${suggestions.folder} (하위 폴더 포함)`}>
+        <Checkbox checked={suggestions.folder_only} onCheckedChange={checked => onFolderOnly(checked === true)} aria-label="현재 폴더만" />현재 폴더만
+        <span className="max-w-40 truncate text-label text-muted-foreground">{suggestions.folder}</span>
+      </label>}
     </div>
     {videos.length ? <div data-suggestions className="-m-1 min-h-60 overflow-y-auto p-1">
       <ul ref={list} aria-label="비슷한 영상" className="grid grid-cols-4 gap-3">
