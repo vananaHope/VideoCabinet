@@ -309,6 +309,8 @@ def dismiss_button(video):
 def test_dismissing_a_card_removes_it_at_once_and_it_does_not_come_back(window_factory, core, library):
     window = window_factory()
     dialogs, tag, close, closer = window.web_host.dialogs, library['tag'], library['close'], library['closer']
+    # 켤 때 한 번 라이브러리 격자로 가는 초점이 창을 연 뒤에 늦게 오면 아래 초점 확인을 덮는다.
+    wait_for(lambda: js(window, "document.activeElement.id") == 'library-grid')
 
     def check():
         act(dialogs, 'suggest', selected=str(tag.id))
