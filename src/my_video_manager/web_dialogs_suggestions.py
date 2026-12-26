@@ -64,7 +64,7 @@ class _Calculation(QRunnable):
 
 
 class TagSuggestions:
-    """한 태그의 비슷한 영상 제안 상태. result는 마지막으로 받은 SimilarVideos, attached는 그 결과에서 이 창이 이미 붙이기를 마친 영상이다."""
+    """한 태그의 비슷한 영상 제안 상태. result는 마지막으로 받은 SimilarVideos, handled는 그 결과에서 이 창이 이미 붙이거나 제안 거절한 영상이다."""
 
     def __init__(self, model, tag_id):
         self.model, self.core, self.tag_id = model, model.core, tag_id
@@ -74,7 +74,7 @@ class TagSuggestions:
         self.name = tag.name
         self.rule = any(rule.tag_id == tag_id for rule in self.core.auto_subtitle_rules())
         self.result = None
-        self.attached = frozenset()
+        self.handled = frozenset()
         self.search = None
         self.progress = SEARCHING
         self.failure = ''
@@ -100,13 +100,13 @@ class TagSuggestions:
         if result is None:
             self.failure = f'비슷한 영상을 찾지 못했습니다: {message}'
         else:
-            self.result, self.attached = result, frozenset()
+            self.result, self.handled = result, frozenset()
         self.model.owner.publish()
 
     def shown(self):
         if self.result is None:
             return []
-        return [video for video in self.result.candidates if video.video_id not in self.attached]
+        return [video for video in self.result.candidates if video.video_id not in self.handled]
 
     def description(self):
         text = f'‘{self.name}’ 태그가 붙은 영상과 화면이 비슷한 영상입니다.'
@@ -125,24 +125,37 @@ class TagSuggestions:
                                videos=[suggested_video(video) for video in videos], empty=empty,
                                rule_note=RULE_NOTE if self.rule else '')
 
+    def shown_by_id(self):
+        return {str(video.video_id): video.video_id for video in self.shown()}
+
     def attach(self, members):
         """고른 영상에 태그를 붙인다. 브리지 경계라 지금 보인 후보만 받는다. 붙인 영상은 목록에서 바로 빼고,
         예시가 늘었으니 뒤에서 다시 찾는다(그동안 남은 목록은 그대로 보인다). 새로 붙은 영상은 잠시 되돌릴 수 있다."""
-        shown = {str(video.video_id): video.video_id for video in self.shown()}
+        shown = self.shown_by_id()
         if not isinstance(members, list) or not members or not all(isinstance(m, str) and m in shown for m in members):
             raise ValueError('지금 목록에 있는 영상을 하나 이상 고르세요.')
         chosen = {shown[m] for m in members}
         undo = self.model.owner.tag_undo
         undo.clear()
         attached = self.core.attach_tag_to_videos(self.tag_id, tuple(sorted(chosen)))
-        self.attached |= chosen
+        self.handled |= chosen
         if attached:
             undo.offer(self.tag_id, attached)
         self.model.information = '' if attached else '고른 영상에 이미 태그가 붙어 있습니다.'
         self.start()
 
+    def dismiss(self, member):
+        """지금 보인 후보 하나를 제안 거절한다. 바로 빼고, 빈자리에 다음 후보가 들도록 뒤에서 다시 찾는다."""
+        video_id = self.shown_by_id().get(member) if isinstance(member, str) else None
+        if video_id is None:
+            raise ValueError('지금 목록에 있는 영상만 거절할 수 있습니다.')
+        self.core.dismiss_suggestion(self.tag_id, video_id)
+        self.handled |= {video_id}
+        self.model.information = ''
+        self.start()
+
     def undone(self, batch):
         """일괄 부착을 되돌렸다. 뗀 영상을 다시 후보로 보이고, 예시가 줄었으니 뒤에서 다시 찾는다."""
         if batch.tag_id == self.tag_id:
-            self.attached -= set(batch.video_ids)
+            self.handled -= set(batch.video_ids)
             self.start()

@@ -76,6 +76,12 @@ class Tags:
                     tag_id INTEGER NOT NULL REFERENCES tags(id) ON DELETE CASCADE,
                     PRIMARY KEY (highlight_id, tag_id)
                 );
+                -- 제안 거절. 영상 번호가 아니라 내용 지문(ADR-0002)으로 남긴다.
+                CREATE TABLE IF NOT EXISTS dismissed_suggestions (
+                    tag_id INTEGER NOT NULL REFERENCES tags(id) ON DELETE CASCADE,
+                    fingerprint TEXT NOT NULL,
+                    PRIMARY KEY (tag_id, fingerprint)
+                ) WITHOUT ROWID;
                 CREATE INDEX IF NOT EXISTS video_tags_tag ON video_tags(tag_id);
                 CREATE INDEX IF NOT EXISTS highlight_tags_tag ON highlight_tags(tag_id);
             """)
@@ -171,17 +177,21 @@ class Tags:
         return {hid: tuple(tags) for hid, tags in grouped.items()}
 
     def attach(self, target: str, identifier: int, name: str) -> Tag:
+        """한 편(또는 하이라이트 하나)에 직접 붙인다. 영상이면 그 태그의 제안 거절도 같은 트랜잭션에서 푼다."""
         with self._connect() as db:
             self._require(db, f"{target}s", identifier)
             tag = self._create(db, name)
             db.execute(f"INSERT OR IGNORE INTO {target}_tags ({target}_id, tag_id) VALUES (?, ?)",
                        (identifier, tag.id))
+            if target == "video":
+                db.execute("""DELETE FROM dismissed_suggestions WHERE tag_id = ?
+                              AND fingerprint = (SELECT fingerprint FROM videos WHERE id = ?)""", (tag.id, identifier))
             return tag
 
     def attach_videos(self, tag_id: int, video_ids) -> tuple[int, ...]:
         """한 트랜잭션으로 영상들에 태그를 붙이고 이번에 새로 붙은 영상 ID만 돌려준다.
 
-        이미 붙은 영상, 없는 영상, 제외 영상은 건너뛴다.
+        이미 붙은 영상, 없는 영상, 제외 영상은 건너뛴다. 제안 거절은 건드리지 않아 detach_videos로 되돌리면 전과 같다.
         """
         added = []
         with self._connect() as db:
@@ -201,6 +211,18 @@ class Tags:
                 if db.execute("DELETE FROM video_tags WHERE video_id = ? AND tag_id = ?", (video_id, tag_id)).rowcount:
                     removed.append(video_id)
         return tuple(removed)
+
+    def dismiss_suggestion(self, tag_id: int, video_id: int) -> None:
+        with self._connect() as db:
+            self._require(db, "tags", tag_id)
+            self._require(db, "videos", video_id)
+            db.execute("""INSERT OR IGNORE INTO dismissed_suggestions (tag_id, fingerprint)
+                          SELECT ?, fingerprint FROM videos WHERE id = ?""", (tag_id, video_id))
+
+    def dismissed_fingerprints(self, tag_id: int) -> set[str]:
+        with self._connect() as db:
+            return {row[0] for row in db.execute(
+                "SELECT fingerprint FROM dismissed_suggestions WHERE tag_id = ?", (tag_id,))}
 
     def detach(self, target: str, identifier: int, tag_id: int) -> None:
         with self._connect() as db:
