@@ -1415,6 +1415,13 @@ class AppCore:
         """
         return self._tags.attach_videos(tag_id, video_ids)
 
+    def detach_tag_from_videos(self, tag_id: int, video_ids: Iterable[int]) -> tuple[int, ...]:
+        """일괄 부착을 되돌린다. attach_tag_to_videos가 돌려준 영상에서 태그를 떼고 실제로 뗀 영상 ID만 돌려준다.
+
+        그 사이 이미 뗀 영상과 지운 태그는 건너뛰어 여러 번 불러도 결과가 같다.
+        """
+        return self._tags.detach_videos(tag_id, video_ids)
+
     def highlights_for_tag(self, tag_id: int) -> tuple[Highlight, ...]:
         return self._highlights.list_by_ids(self._tags.highlight_ids(tag_id))
 

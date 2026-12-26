@@ -193,6 +193,15 @@ class Tags:
                     added.append(video_id)
         return tuple(added)
 
+    def detach_videos(self, tag_id: int, video_ids) -> tuple[int, ...]:
+        """한 트랜잭션으로 영상들에서 태그를 떼고 실제로 뗀 영상 ID만 돌려준다. 붙어 있지 않은 영상과 없는 태그는 건너뛴다."""
+        removed = []
+        with self._connect() as db:
+            for video_id in dict.fromkeys(video_ids):
+                if db.execute("DELETE FROM video_tags WHERE video_id = ? AND tag_id = ?", (video_id, tag_id)).rowcount:
+                    removed.append(video_id)
+        return tuple(removed)
+
     def detach(self, target: str, identifier: int, tag_id: int) -> None:
         with self._connect() as db:
             self._require(db, f"{target}s", identifier)

@@ -7,6 +7,7 @@
 - 장면 색인이 끝난 예시가 2편 이상이면 닮은 영상을 최대 20편 보인다.
 - 체크박스는 처음에 모두 꺼져 있다. 고른 영상에만 태그가 붙는다.
 - 붙인 영상은 목록에서 빠지고, 늘어난 예시로 다시 찾는다.
+- 붙인 직후 8초 동안 **되돌리기**로 그때 새로 붙은 태그만 뗀다. 창을 닫으면 남은 시간 동안 앱 안내에 이어서 보인다.
 - 예시가 모자라거나 닮은 영상이 없으면 까닭을 보인다.
 
 ## 들어가는 길(사용자 관점)
@@ -42,8 +43,33 @@ d key Tab space
 d wait '후보 1편 · 1편 고름'
 d click '고른 1편에 태그 붙이기' --role button
 d wait '1편에 태그를 붙였습니다.'
-d wait '비슷한 영상을 찾지 못했습니다.'
 d shot attached
+d sql "SELECT count(*) FROM video_tags" | grep -x 3
+d click '되돌리기' --role button
+d wait '1편에서 태그를 다시 뗐습니다.'
+d wait '후보 1편 · 0편 고름'
+d shot undone
+d sql "SELECT count(*) FROM video_tags" | grep -x 2
+d click 'Iceland Ring Road' --role checkbox
+d wait '후보 1편 · 1편 고름'
+d click '고른 1편에 태그 붙이기' --role button
+d wait '1편에 태그를 붙였습니다.'
+d key Escape
+d wait '표시 3개'
+d shot closed
+d click '되돌리기' --role button
+d wait '표시 2개'
+d wait --js 'document.activeElement !== document.body'
+d shot closed-undone
+d sql "SELECT count(*) FROM video_tags" | grep -x 2
+d click '비슷한 영상 제안' --role button
+d wait '후보 1편 · 0편 고름'
+d click 'Iceland Ring Road' --role checkbox
+d click '고른 1편에 태그 붙이기' --role button
+d wait '1편에 태그를 붙였습니다.'
+d wait '1편에 태그를 붙였습니다.' --gone
+d wait '비슷한 영상을 찾지 못했습니다.'
+d shot expired
 d sql "SELECT count(*) FROM video_tags JOIN videos ON videos.id = video_id WHERE title = 'Iceland Ring Road'" | grep -x 1
 d sql "SELECT count(*) FROM video_tags" | grep -x 3
 d key Escape
@@ -51,7 +77,7 @@ d wait '표시 3개'
 d stop
 ```
 
-끝 상태: `다큐` 영상은 제안에 나오지 않고, `여행` 태그가 세 영상에 붙는다.
+끝 상태: 되돌릴 때마다 `video_tags`가 3줄에서 2줄로 줄고, 마지막에는 8초가 지나 되돌리기가 사라진다. `다큐` 영상은 제안에 나오지 않고, `여행` 태그가 세 영상에 붙는다.
 
 ## 함정
 

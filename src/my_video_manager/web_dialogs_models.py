@@ -622,6 +622,12 @@ class DialogModel:
         if self.suggestions is not None:
             self.suggestions.cancel()
 
+    def batch_undone(self, batch):
+        """일괄 태그 부착을 되돌린 뒤. 층에 있는 창마다 불린다."""
+        self.tag_usage = None
+        if self.suggestions is not None:
+            self.suggestions.undone(batch)
+
     def confirm(self, message, callback, *, title='자막 검수', destructive=False):
         self.confirmation, self.pending = message, callback
         self.confirm_title, self.confirm_destructive = title, destructive
@@ -702,7 +708,10 @@ class DialogModel:
             if action == 'rename':
                 self.push('tag-rename', tag=tag)
             elif action == 'delete':
-                self.confirm(f'‘{tag.name}’ 태그를 모든 영상·하이라이트에서 삭제할까요?', lambda: c.delete_tag(tag.id), title='태그 삭제', destructive=True)
+                def delete():
+                    c.delete_tag(tag.id)
+                    self.owner.tag_undo.tag_deleted(tag.id)
+                self.confirm(f'‘{tag.name}’ 태그를 모든 영상·하이라이트에서 삭제할까요?', delete, title='태그 삭제', destructive=True)
             elif action == 'suggest':
                 self.push('tag-suggestions', tag_id=tag.id)
             else:

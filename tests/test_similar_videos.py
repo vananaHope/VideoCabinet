@@ -278,3 +278,23 @@ def test_attaching_to_many_returns_only_new_links_and_skips_others(core, tmp_pat
     # 단건 부착은 같은 규칙으로 자막 작업을 만든다.
     core.add_video_tag(single.id, tag.name)
     assert [entry.video_id for entry in core.subtitle_queue()] == [single.id]
+
+
+def test_undoing_a_batch_removes_only_its_new_links(core, tmp_path):
+    already, first, second, taken_off = add_videos(core, tmp_path, 4)
+    tag, other = core.create_tag('바다'), core.create_tag('여름')
+    core.add_video_tag(already.id, tag.name)
+    core.add_video_tag(first.id, other.name)
+    core.set_auto_subtitle_rule(tag_id=tag.id)
+    batch = core.attach_tag_to_videos(tag.id, [already.id, first.id, second.id, taken_off.id])
+    assert batch == (first.id, second.id, taken_off.id)
+    # 그 사이 사용자가 직접 뗀 영상은 다시 뗄 것이 없다.
+    core.remove_video_tag(taken_off.id, tag.id)
+    assert core.detach_tag_from_videos(tag.id, batch) == (first.id, second.id)
+    assert {video.id for video in core.videos_for_tag(tag.id)} == {already.id}
+    assert [tag.name for tag in core.video_tags(first.id)] == ['여름']
+    assert core.subtitle_queue() == ()
+    # 두 번 되돌리거나 태그가 이미 지워졌어도 그대로다.
+    assert core.detach_tag_from_videos(tag.id, batch) == ()
+    core.delete_tag(tag.id)
+    assert core.detach_tag_from_videos(tag.id, batch) == ()
