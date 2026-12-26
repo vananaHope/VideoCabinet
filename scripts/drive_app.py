@@ -154,9 +154,16 @@ class Run:
     """켜 둔 앱 하나. 상태는 `state.json`에 있고 스크린샷·로그는 같은 폴더에 남는다."""
 
     def __init__(self, name):
+        if not name or name in ('.', '..') or '/' in name or '\\' in name or Path(name).name != name:
+            fail('--run에는 경로가 아닌 폴더 이름 하나만 쓸 수 있다')
         self.name, self.out = name, RUNS / name
+        self.check_output()
         self.file = self.out / 'state.json'
         self.state = json.loads(self.file.read_text(encoding='utf-8')) if self.file.exists() else None
+
+    def check_output(self):
+        if self.out.resolve() != self.out or self.out.parent != RUNS:
+            fail('실행 결과 폴더에 심볼릭 링크나 다른 경로를 쓸 수 없다')
 
     def need(self):
         if self.state is None:
@@ -181,6 +188,13 @@ class Run:
         self.save()
 
     def close(self):
+        # state.json의 경로만 믿고 다른 실행이나 사용자 폴더를 지우지 않는다.
+        temp = Path(self.state['temp'])
+        marker = temp / '.drive-app'
+        if (temp.parent != Path(tempfile.gettempdir()) or not temp.name.startswith('mvm-drive-')
+                or temp.is_symlink() or not marker.is_file() or marker.is_symlink()
+                or marker.read_text(encoding='utf-8') != str(self.out)):
+            fail('이 실행이 만든 임시 폴더인지 확인할 수 없다')
         for label in ('second', 'app', 'openbox', 'xvfb'):
             pid = self.state['pids'].get(label)
             for number in (signal.SIGTERM, signal.SIGKILL):
@@ -190,7 +204,7 @@ class Run:
                 deadline = time.monotonic() + 5
                 while self.owned(pid) and time.monotonic() < deadline:
                     time.sleep(0.05)
-        shutil.rmtree(self.state['temp'], ignore_errors=True)
+        shutil.rmtree(temp, ignore_errors=True)
         self.file.unlink(missing_ok=True)
         self.state = None
 
@@ -228,9 +242,12 @@ def start(run, args):
         fail('패키지가 없다. 설치: apt-get update -q && apt-get install -y -q ' + ' '.join(lost))
     if not WEB.exists():
         fail('웹 빌드가 없다. 실행: (cd frontend && npm ci && npm run build)')
-    shutil.rmtree(run.out, ignore_errors=True)
+    run.check_output()
+    if run.out.exists():
+        shutil.rmtree(run.out)
     (run.out / 'shots').mkdir(parents=True)
     temp = Path(tempfile.mkdtemp(prefix='mvm-drive-'))
+    (temp / '.drive-app').write_text(str(run.out), encoding='utf-8')
     data, videos = temp / 'data', temp / '영상'
     data.mkdir()
     run.state = dict(temp=str(temp), data=str(data), videos=str(videos), port=free_port(), scale=args.scale,
