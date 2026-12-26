@@ -16,6 +16,8 @@ from my_video_manager.llama_server import (LlamaServer, LlamaServerError, LlamaS
                                            select_backend, server_command)
 from wait_helpers import CHILD_READY_TIMEOUT
 
+# Windows venv의 python.exe는 진짜 파이썬을 자식으로 띄운다. llama-server처럼 직접 띄운 프로세스가 서버가 되게 한다.
+PYTHON = getattr(sys, '_base_executable', sys.executable)
 FAKE = Path(__file__).with_name('fake_llama_server.py')
 
 
@@ -30,7 +32,7 @@ def make_server():
 
     def make(mode='ready', **options):
         server = LlamaServer(**{'start_seconds': CHILD_READY_TIMEOUT, **options},
-                             command=lambda config, port: [sys.executable, str(FAKE), str(port), mode])
+                             command=lambda config, port: [PYTHON, str(FAKE), str(port), mode])
         servers.append(server)
         return server
     yield make
