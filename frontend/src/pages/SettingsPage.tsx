@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react"
 import { connectBridge, request } from "@/bridge"
-import { appName, type SettingsBridge, type SettingsData, type ShellBridge } from "@/bridge-types"
+import { appName, type SettingsBridge, type SettingsData, type ShellBridge, type TranslationApiSettingsData } from "@/bridge-types"
 import { Button } from "@/components/ui/button"
 import { Notice, NoticeStack } from "@/components/ui/notice"
 import { ConfirmDialog, PageHeader, StatusBadge } from "@/components/page-parts"
@@ -30,6 +30,17 @@ export const keyGuide: readonly KeyGuideGroup[] = [
     { keys: ["Esc"], label: "입력 칸의 저장하지 않은 값 되돌리기 (되돌리기 단추와 같음)" },
   ] },
 ]
+
+/** 범용 API의 지금 설정. 키는 가린 값만 온다. */
+function apiRows(api: TranslationApiSettingsData): string[][] {
+  if (!api.saved) return [['서버', '저장한 설정이 없습니다. 선택 / 재시도에서 서버와 모델을 저장하세요.']]
+  const preset = api.presets.find(item => item.id === api.preset)?.label
+  return [
+    ['서버', `${preset} · ${api.base_url}`],
+    ['모델', api.model],
+    ['API 키', api.key?.server === api.server ? `저장됨 · ${api.key.masked}` : api.local ? '없음 · 로컬 서버' : api.key_error || '없음 · 번역하려면 키를 저장하세요.'],
+  ]
+}
 
 export default function SettingsPage() {
   const [bridge, setBridge] = useState<SettingsBridge | null>(null)
@@ -70,7 +81,11 @@ export default function SettingsPage() {
   }
   if (!data || !bridge || !shell) return error ? <Notice tone="error" className="m-4">{error}</Notice> : <p role="status" className="p-6">설정을 불러오는 중…</p>
   const translationProvider = data.translation.providers.find(p => p.id === data.translation.provider)!
-  const translationSelection = data.translation.selections.find(s => s.provider === data.translation.provider)!
+  const translationSelection = data.translation.selections.find(s => s.provider === data.translation.provider)
+  const translationRows = data.translationApi ? apiRows(data.translationApi) : [
+    ['모델', translationSelection?.model || '기본(CLI 기본값)'],
+    ['추론 강도', translationSelection?.effort || '기본(모델 기본값)'],
+  ]
   return <main className="flex h-full min-h-0 max-w-content flex-col gap-3 p-4" aria-label="설정">
     <PageHeader title="설정" description="키 배치와 라이브러리 설정을 한곳에서 관리합니다. Alt+S 또는 Ctrl+8로 엽니다." />
     <NoticeStack items={[error && { tone: 'error', message: error, onDismiss: () => setError('') }]} />
@@ -94,9 +109,8 @@ export default function SettingsPage() {
             control={<Button onClick={() => action('translation')}>선택 / 재시도</Button>}
             description="선택을 확인하면 실패·보류 번역을 저장한 묶음부터 재시도합니다. 사용량 한도 보류 시간이 남았다면 그 시각까지 기다립니다.">
             <dl className="space-y-1 text-body">
-              <div className="flex gap-4"><dt className="w-52 shrink-0 text-muted-foreground">방식</dt><dd>{translationProvider.label}</dd></div>
-              <div className="flex gap-4"><dt className="w-52 shrink-0 text-muted-foreground">모델</dt><dd className="min-w-0 break-all" title={translationSelection.model}>{translationSelection.model || '기본(CLI 기본값)'}</dd></div>
-              <div className="flex gap-4"><dt className="w-52 shrink-0 text-muted-foreground">추론 강도</dt><dd>{translationSelection.effort || '기본(모델 기본값)'}</dd></div>
+              {[['방식', translationProvider.label], ...translationRows].map(([label, value]) =>
+                <div key={label} className="flex gap-4"><dt className="w-52 shrink-0 text-muted-foreground">{label}</dt><dd className="min-w-0 wrap-anywhere">{value}</dd></div>)}
             </dl>
           </SettingsCard>
         </SettingsSection>

@@ -68,6 +68,8 @@ function DialogBody({ bridge, data, undo, drafts }: { bridge: DialogsBridge; dat
     }, 100)
     return () => clearTimeout(timer)
   }, [bridge, data.id, kind, form.start, form.end])
+  // 본문이 스크롤되는 창에서는 아래에 쌓인 실패 안내가 가려질 수 있어 보이는 자리로 옮긴다.
+  useEffect(() => { if (error) content.current?.querySelector('[data-slot=notice-stack]')?.scrollIntoView({ block: 'nearest' }) }, [error])
   const update = (patch: Partial<FormValues>) => setForm(previous => ({ ...previous, ...patch }))
   const act = (action: string, payload: object = {}) =>
     send(reply => bridge.act(data.id, action, JSON.stringify({ ...form, selected: currentSelected, ...payload }), reply))
@@ -79,6 +81,12 @@ function DialogBody({ bridge, data, undo, drafts }: { bridge: DialogsBridge; dat
       return true
     } catch (error) { setError(String(error)); return false }
     finally { busyRef.current = false; setBusy(false) }
+  }
+  // 연결 확인은 뒤에서 도므로 입력을 잠그지 않는다. 잠그면 누른 단추가 초점을 잃는다.
+  const checkApi = () => {
+    setError('')
+    return request(reply => bridge.act(data.id, 'check-api', JSON.stringify({ api: form.api }), reply))
+      .then(() => true, error => { setError(String(error)); return false })
   }
   const button = (label: string, action: string, disabled = false, variant: 'default' | 'outline' | 'destructive' | 'destructive-outline' = 'outline', payload: object = {}) =>
     <Button key={label} variant={variant} disabled={busy || disabled} onClick={() => void act(action, action === 'close' ? { accepted: !editable } : payload)}>{label}</Button>
@@ -146,7 +154,7 @@ function DialogBody({ bridge, data, undo, drafts }: { bridge: DialogsBridge; dat
           <span className="min-w-0 break-words">{data.series_label}</span></label>
         {data.series_note && <p className="break-words pl-6 text-label text-muted-foreground">{data.series_note}</p>}
       </div>}
-      {kind === 'translation' && data.translation && <TranslationForm data={data.translation} form={form} update={update} busy={busy} />}
+      {kind === 'translation' && data.translation && <TranslationForm data={data.translation} api={data.translation_api} apiCheck={data.translation_api_check} form={form} update={update} onCheckApi={checkApi} onDeleteKey={() => void act('delete-api-key')} busy={busy} />}
       {kind === 'random-scope' && <RandomScopeForm data={data} values={form} update={update} />}
       {kind === 'segments' && <SegmentsForm data={data} values={form} update={update} />}
       {kind === 'tag-suggestions' && <SuggestionsForm data={data} values={form} update={update} />}
