@@ -37,7 +37,7 @@ class CliInstallError(RuntimeError):
         'network': '다운로드가 끊겼습니다. 인터넷 연결을 확인하고 다시 시도하세요. '
                    '계속 실패하면 공식 설치 안내를 따라 직접 설치하세요: {guide_url}',
         'channel_unavailable': '공식 배포 채널에서 CLI를 받을 수 없습니다. 공식 설치 안내를 따라 직접 설치하세요: {guide_url}',
-        'hash_mismatch': '내려받은 CLI의 해시가 공개된 값과 다릅니다. 다시 시도하세요.',
+        'hash_mismatch': 'CLI 파일의 해시가 검증 값과 다릅니다. 다시 설치하세요.',
         'disk_full': '저장 공간이 부족합니다. 데이터 폴더의 여유 공간을 확보하세요.',
         'storage': 'CLI를 저장할 수 없습니다. 데이터 폴더의 권한을 확인하세요.',
         'no_previous': '되돌릴 이전 버전이 없습니다.',
@@ -112,11 +112,11 @@ class ManagedClis:
             raise self._http_error(error, cli) from None
         with self._exclusive(cli, cancellation) as directory:
             self._remove_leftovers(directory)
-            name = self._reusable(cli, release)
+            name = self._reusable(cli, release, cancellation)
             if name is None:
                 if shutil.disk_usage(directory).free < release.size:
                     raise CliInstallError('disk_full', spec.install_guide)
-                name = self._download(cli, release, cancellation, check_cancelled, progress)
+                name = self._download(cli, release, cancellation, check_cancelled, progress, replacing)
             current = self.installed(cli)
             old = [item.directory.name for item in (current.active, current.previous) if item]
             previous = next((item for item in old if item != name), None)
@@ -130,11 +130,14 @@ class ManagedClis:
     def rollback(self, cli: str, *, cancellation: Event | None = None,
                  replacing: Replacing = nullcontext) -> ManagedVersion:
         """네트워크 없이 active와 previous를 맞바꾼다. 다시 부르면 원래대로 돌아간다."""
+        cancellation = cancellation if cancellation is not None else Event()
         with self._exclusive(cli, cancellation) as directory:
             # 되돌릴 것이 없으면 기다리지 않고 바로 알린다. 잠금 안이라 기다리는 동안 바뀌지 않는다.
             current = self.installed(cli)
             if current.previous is None:
                 raise CliInstallError('no_previous', SUBSCRIPTION_CLIS[cli].install_guide)
+            if not self._verified(cli, current.previous, cancellation):
+                raise CliInstallError('hash_mismatch', SUBSCRIPTION_CLIS[cli].install_guide)
             with replacing():
                 self._write_pointer(directory, current.previous.directory.name,
                                     current.active.directory.name if current.active else None)
@@ -172,6 +175,8 @@ class ManagedClis:
             return None
         directory = self.root / cli / name
         try:
+            if not _plain_directory(directory):
+                return None
             ready = json.loads((directory / 'ready.json').read_text(encoding='utf-8'))
             executable = directory / ready['executable']
             if (ready['executable'] != SUBSCRIPTION_CLIS[cli].executable + '.exe'
@@ -182,20 +187,30 @@ class ManagedClis:
         except (OSError, ValueError, KeyError, TypeError):
             return None
 
-    def _reusable(self, cli: str, release: CliRelease) -> str | None:
-        """공개 해시가 같은 준비된 폴더가 있으면 그 이름. 같은 파일을 다시 받지 않는다."""
+    def _verified(self, cli: str, version: ManagedVersion, cancellation: Event,
+                  release: CliRelease | None = None) -> bool:
+        """되돌리기는 설치 때 기록한 SHA-256, 재사용은 공식 채널의 해시까지 실제 파일과 대조한다."""
+        sha256 = hashlib.sha256()
+        published = sha256 if release is None or release.algorithm == 'sha256' else hashlib.new(release.algorithm)
+        with version.executable.open('rb') as stream:
+            while chunk := stream.read(1024 * 1024):
+                self._check_cancelled(cli, cancellation)
+                sha256.update(chunk)
+                if published is not sha256:
+                    published.update(chunk)
+        self._check_cancelled(cli, cancellation)
+        return sha256.hexdigest() == version.sha256 and (release is None or published.hexdigest() == release.digest)
+
+    def _reusable(self, cli: str, release: CliRelease, cancellation: Event) -> str | None:
         for path in (self.root / cli).iterdir():
-            if self._ready(cli, path.name) is None:
+            version = self._ready(cli, path.name)
+            if version is None or version.version != release.version:
                 continue
-            try:
-                ready = json.loads((path / 'ready.json').read_text(encoding='utf-8'))
-            except (OSError, ValueError):
-                continue
-            if ready.get('algorithm') == release.algorithm and ready.get('digest') == release.digest:
+            if version.executable.stat().st_size == release.size and self._verified(cli, version, cancellation, release):
                 return path.name
         return None
 
-    def _download(self, cli, release: CliRelease, cancellation, check_cancelled, progress) -> str:
+    def _download(self, cli, release: CliRelease, cancellation, check_cancelled, progress, replacing) -> str:
         executable = SUBSCRIPTION_CLIS[cli].executable + '.exe'
         stage = self.root / cli / f'{release.version}.partial'
         sha256 = hashlib.sha256()
@@ -239,8 +254,19 @@ class ManagedClis:
             }), encoding='utf-8')
             name = f'{release.version}-{digest[:12]}'
             target = self.root / cli / name
+            if self._ready(cli, name) is not None:
+                # 같은 이름의 손상된 사본을 고친다. 사용 중이면 번역이 끝난 뒤 실행 파일만 원자 교체한다.
+                active = self.installed(cli).active
+                with replacing() if active and active.directory == target else nullcontext():
+                    check_cancelled()
+                    (stage / executable).replace(target / executable)
+                    (stage / 'ready.json').replace(target / 'ready.json')
+                stage.rmdir()
+                return name
             if target.exists():
                 # 준비된 같은 파일이면 위에서 재사용했다. 여기 있는 것은 준비되지 않은 잔여물이다.
+                if not _plain_directory(target):
+                    raise CliInstallError('storage', SUBSCRIPTION_CLIS[cli].install_guide)
                 shutil.rmtree(target)
             stage.replace(target)
             return name
