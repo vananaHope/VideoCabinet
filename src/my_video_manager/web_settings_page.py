@@ -11,6 +11,7 @@ from .app_version import current_version, RELEASES_URL
 from .key_bindings import KeyBindings, RESERVED_KEYS, check_command_key, normalize_key
 from .key_display import display_keys
 from .qt_keys import key_name
+from .translation_models import API_PROVIDER
 from .web_settings_contract import SETTINGS
 from .web_json import encode
 from .web_page import WebPageController
@@ -223,6 +224,8 @@ class WebSettingsPage(WebPageController):
                                            in self.core.recommendation_period_definitions()],
                     sceneIndexAcceleration=self.core.scene_index_acceleration(),
                     translationCli=self.core.translation_cli, translation=self.core.translation_settings(),
+                    translationApi=(self.core.translation_api_settings()
+                                    if self.core.translation_cli == API_PROVIDER else None),
                     heldTranslations=sum(entry.state == 'held' for entry in queue),
                     failedTranslations=sum(entry.state == 'failed' for entry in queue),
                     update=update_status_data(self.core, self.window.updates))

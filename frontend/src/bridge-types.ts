@@ -748,6 +748,48 @@ export interface TranslationSettingsData {
   providers: Array<TranslationProviderData>
 }
 
+export interface TranslationApiPresetData {
+  id: string
+  label: string
+  base_url: string
+  requires_key: boolean | null
+}
+
+export interface TranslationApiKeyData {
+  server: string
+  masked: string
+}
+
+export interface TranslationApiSettingsData {
+  preset: string
+  base_url: string
+  model: string
+  request_interval: number
+  batch_size: number
+  saved: boolean
+  local: boolean
+  server: string
+  key: TranslationApiKeyData | null
+  key_error: string
+  presets: Array<TranslationApiPresetData>
+}
+
+export interface TranslationApiDraftData {
+  preset: string
+  base_url: string
+  model: string
+  request_interval: string
+  batch_size: string
+  api_key: string
+}
+
+export interface TranslationApiCheckData {
+  pending: boolean
+  tone: string
+  message: string
+  models: Array<string>
+}
+
 export interface DialogRow {
   id: string
   title: string
@@ -785,6 +827,7 @@ export interface DialogValues {
   series: boolean
   segments: Array<SegmentValuesData>
   auto_skip: boolean
+  api: TranslationApiDraftData | null
 }
 
 export interface SuggestedVideoData {
@@ -822,6 +865,8 @@ export interface DialogData {
   confirm_title: string
   confirm_destructive: boolean
   translation: TranslationSettingsData | null
+  translation_api: TranslationApiSettingsData | null
+  translation_api_check: TranslationApiCheckData | null
   information: string
   task_kind: string
   task_label: string
@@ -987,6 +1032,7 @@ export interface SettingsData {
   sceneIndexAcceleration: string
   translationCli: string
   translation: TranslationSettingsData
+  translationApi: TranslationApiSettingsData | null
   heldTranslations: number
   failedTranslations: number
   update: UpdateStatusData

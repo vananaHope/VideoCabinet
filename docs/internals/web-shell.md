@@ -26,7 +26,7 @@ python $HOME/.agent-orchestra/bin/desktop_lock.py run --owner issue-232 -- .venv
 ## 웹 대화상자
 
 태그 편집·모든 태그 관리, 시리즈, 하이라이트 목록·편집,
-자막 만들기·원어 지정, 자막 검수·구간 재생성·SRT 저장, 번역 CLI 선택을 웹으로 엽니다.
+자막 만들기·원어 지정, 자막 검수·구간 재생성·SRT 저장, 번역 방식 선택(범용 API 설정 포함)을 웹으로 엽니다.
 `web_dialogs_entries.py`의 진입 어댑터는 웹 대화상자만 엽니다. 제목 변경·영상 제외도 웹에서 처리하며, 제외 목록·관심 없음 복원은 폴더 관리의 해당 구역으로 이동합니다.
 번역 CLI 선택지와 표시 이름은 `translation_cli.TRANSLATION_CLI_CHOICES`에서 읽습니다.
 

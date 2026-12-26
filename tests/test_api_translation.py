@@ -17,7 +17,6 @@ from test_onscreen_subtitles import FakeMedia, FakeOcr
 from test_onscreen_translation import read_screen
 from test_openai_compatible import KEY, completion, no_proxy_environment, second_server, server  # noqa: F401
 from test_translation import Transcriber, Translator, finish, source
-from test_translation_connection import save as save_dialog
 
 
 def targets(request):
@@ -122,7 +121,8 @@ def test_presets_save_with_their_own_address(core, preset):
         core.save_translation_api_settings(**values)
     saved = core.translation_api_settings()
     assert (saved['preset'], saved['base_url'], saved['model']) == (preset.id, preset.base_url, 'model')
-    assert saved['masked_key'] == ('****1234' if preset.requires_key else None)
+    assert saved['key'] == (dict(server=saved['server'], masked='****1234') if preset.requires_key else None)
+    assert saved['local'] is not preset.requires_key and saved['base_url'].startswith(saved['server'])
 
 
 @pytest.mark.parametrize('changes', [
@@ -162,14 +162,16 @@ def test_key_is_masked_and_never_sent_to_another_server(core, video, server, sec
     core.process_next_translation()
     assert server.requests[0][2]['Authorization'] == f'Bearer {KEY}'
     settings = core.translation_api_settings()
-    assert settings['masked_key'] == '****1234' and KEY not in json.dumps(settings)
+    first = dict(server=settings['server'], masked='****1234')
+    assert settings['key'] == first and KEY not in json.dumps(settings)
     assert not any(KEY.encode() in path.read_bytes() for path in core.database.parent.rglob('*') if path.is_file())
 
     # 새 키 없이 서버만 바꾼다. 진행 중인 작업도 옛 키를 새 서버로 보내지 않는다.
     configure(core, second_server, batch_size=1)
     core.process_next_translation()
     assert 'Authorization' not in second_server.requests[0][2]
-    assert core.translation_api_settings()['masked_key'] is None
+    settings = core.translation_api_settings()
+    assert settings['key'] == first and settings['server'] != first['server']
 
     # 원래 서버로 돌아오면 저장한 키를 다시 쓴다. 지우면 다음 요청부터 보내지 않는다.
     configure(core, server, batch_size=1)
@@ -271,10 +273,9 @@ def test_unreadable_key_blocks_remote_but_not_local_servers(core, video, server,
     core.save_translation_api_settings(preset='openai', base_url='https://api.openai.com/v1', model='m', api_key=KEY)
     core = reopen(FailingProtector())  # 데이터 폴더를 다른 Windows 사용자로 옮긴 상태
     settings = core.translation_api_settings()
-    assert settings['masked_key'] is None and '다시 등록' in settings['key_error']
+    assert settings['key'] is None and '다시 등록' in settings['key_error']
     assert core.check_translation_api().status == 'api_key_storage'
     configure(core, server)
-    assert core.translation_api_settings()['key_error'] == ''
     source(core, video)
     assert core.process_next_translation().state == 'completed'
     assert 'Authorization' not in server.requests[-1][2]
@@ -333,50 +334,77 @@ def test_connection_check_reports_missing_and_invalid_input(core):
     assert core.check_translation_api(base_url='https://example.com').status == 'api_key_missing'
 
 
-def test_dialog_offers_the_api_only_while_it_is_in_use(core, server):  # noqa: F811
-    def shown():
-        settings = core.translation_settings()
-        assert [p['id'] for p in settings['providers']] == [s['provider'] for s in settings['selections']]
-        return [p['id'] for p in settings['providers']]
+def test_choosing_the_api_saves_both_parts_or_nothing(core, server):  # noqa: F811
     clis = ['codex', 'claude', 'antigravity']
-    configure(core, server, batch_size=30)
-    assert shown() == [*clis, API_PROVIDER]
-    save_dialog(core, API_PROVIDER, 'changed-model')
-    settings = core.translation_api_settings()
-    assert (settings['model'], settings['batch_size'], core.translation_cli) == ('changed-model', 30, API_PROVIDER)
-    # 범용 API에는 기본 모델이 없어 비운 채로는 저장하지 않는다. 다른 방식으로 바꾸는 것은 막지 않는다.
-    with pytest.raises(ValueError, match='모델 ID를 입력'):
-        save_dialog(core, API_PROVIDER, '')
-    selections = core.translation_settings()['selections']
-    selections[-1]['model'] = ''
-    core.save_translation_settings('claude', selections)
-    assert shown() == clis and core.translation_api_settings() == settings
+    settings = core.translation_settings()
+    assert [p['id'] for p in settings['providers']] == [*clis, API_PROVIDER]
+    assert [s['provider'] for s in settings['selections']] == clis
+    before = core.translation_api_settings()
+    api = dict(preset='custom', base_url=server.url, model='m')
+    invalid = [{**s, 'model': 'no spaces'} for s in settings['selections']]
+    for selections, changes, message in ((settings['selections'], dict(model=''), '모델 ID를 입력'),
+                                         (invalid, {}, '모델 ID 형식')):
+        with pytest.raises(ValueError, match=message):
+            core.save_translation_settings(API_PROVIDER, selections, {**api, **changes})
+        assert (core.translation_cli, core.translation_api_settings()) == ('codex', before)
+    core.save_translation_settings(API_PROVIDER, settings['selections'], api)
+    saved = core.translation_api_settings()
+    assert (core.translation_cli, saved['model']) == (API_PROVIDER, 'm')
+    core.save_translation_settings('claude', settings['selections'])
+    assert (core.translation_cli, core.translation_api_settings()) == ('claude', saved)
 
 
-def test_background_check_reports_once_and_stops_with_the_app(qapp, core, server):  # noqa: F811
+@pytest.fixture
+def controls(qapp, core):
     from PySide6.QtWidgets import QMainWindow
     from my_video_manager.translation_controls import TranslationControls
-    from qt_wait import wait_for
     host = QMainWindow()
     host.core, host.player = core, None
     controls = TranslationControls(host)
     controls.timer.stop()
-    results, errors = [], []
-    controls.api_checked.connect(results.append)
-    controls.api_check_failed.connect(errors.append)
-    server.default = models('one')
-    assert controls.check_api(base_url=server.url) and not controls.check_api(base_url=server.url)
-    wait_for(lambda: controls.api_check is None)
-    assert [(result.status, result.models) for result in results] == [('connected', ('one',))]
-    assert controls.check_api(base_url='http://example.com')
-    wait_for(lambda: controls.api_check is None)
-    assert len(errors) == 1 and len(results) == 1
+    yield controls
+    controls.shutdown()
+    host.deleteLater()
 
+
+def test_background_check_reports_on_the_window_thread_and_drops_cancelled_results(controls, server):  # noqa: F811
+    from threading import current_thread, main_thread
+    from qt_wait import wait_for
+    results = []
+
+    def done(result, error):
+        assert current_thread() is main_thread()
+        results.append((result and result.models, error))
+    server.default = models('one')
+    controls.check_api(done, base_url=server.url)
+    wait_for(lambda: not controls.api_checks)
+    assert results == [(('one',), '')]
+    controls.check_api(done, base_url='http://example.com')
+    wait_for(lambda: not controls.api_checks)
+    assert len(results) == 2 and results[1][0] is None and 'https://여야' in results[1][1]
+
+    # 결과가 이미 도착해 전달만 남았어도 취소하면 버린다.
+    late = controls.check_api(done, base_url=server.url)
+    assert late.wait(5000)
+    late.cancel()
+    # 취소한 확인이 아직 끝나지 않았어도 새 확인을 시작한다.
     server.default = 'hang'
-    assert controls.check_api(base_url=server.url)
-    wait_for(lambda: len(server.requests) == 2)
+    stuck = controls.check_api(done, base_url=server.url)
+    wait_for(lambda: len(server.requests) == 3)
+    stuck.cancel()
+    server.default = models('two')
+    controls.check_api(done, base_url=server.url)
+    wait_for(lambda: not controls.api_checks)
+    assert results[2:] == [(('two',), '')]
+
+
+def test_running_check_stops_with_the_app(controls, server):  # noqa: F811
+    from qt_wait import wait_for
+    results = []
+    server.default = 'hang'
+    controls.check_api(lambda *result: results.append(result), base_url=server.url)
+    wait_for(lambda: len(server.requests) == 1)
     controls.shutdown()
     assert server.disconnected.wait(5)
-    wait_for(lambda: controls.api_check is None)
-    assert len(errors) == 1 and len(results) == 1
-    host.deleteLater()
+    wait_for(lambda: not controls.api_checks)
+    assert results == []
