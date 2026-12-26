@@ -2,7 +2,6 @@
 
 from dataclasses import replace
 import json
-import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -14,34 +13,14 @@ import time
 from .translation import TranslatedLine, TranslationResponse, TranslationCancelled, TranslationError, usable_translations
 from .translation_cli_diagnostic import CANDIDATE_LIMIT, capture_failure
 from .translation_cli_failure import classify_cli_failure
+from .subscription_cli import (ANTIGRAVITY_BLOCKED_ENV_NAMES, ANTIGRAVITY_BLOCKED_ENV_PREFIXES,  # noqa: F401
+                               CLI_EXECUTABLES, SHARED_BLOCKED_ENV_NAMES, cli_environment)
 from .translation_glossary import parse_glossary, prompt_glossary, GLOSSARY_LIMIT, GLOSSARY_TERM_LENGTH
 
 # 선택 화면은 이 목록을 표시한다. CLI가 늘어도 Qt/웹 화면을 고칠 필요가 없다.
 from .translation_models import TRANSLATION_CHOICES, has_effort_suffix
 
 TRANSLATION_CLI_CHOICES = TRANSLATION_CHOICES
-CLI_EXECUTABLES = {
-    "codex": "codex",
-    "claude": "claude",
-    "antigravity": "agy",
-}
-SHARED_BLOCKED_ENV_NAMES = frozenset((
-    "OPENAI_API_KEY",
-    "ANTHROPIC_API_KEY",
-))
-ANTIGRAVITY_BLOCKED_ENV_NAMES = frozenset((
-    "GEMINI_API_KEY",
-    "GOOGLE_API_KEY",
-    "AGY_ADC_AUTH",
-    "GOOGLE_APPLICATION_CREDENTIALS",
-    "GOOGLE_CLOUD_PROJECT",
-    "GOOGLE_CLOUD_QUOTA_PROJECT",
-    "GOOGLE_GEMINI_BASE_URL",
-    "CLOUD_CODE_URL",
-    "JETSKI_SERVICE_ENDPOINT_URL",
-    "JETSKI_OAUTH_TOKEN",
-))
-ANTIGRAVITY_BLOCKED_ENV_PREFIXES = ("AGY_LLM_GATEWAY_",)
 ANTIGRAVITY_SETTINGS = {
     "agentMode": "",
     "toolPermission": "strict",
@@ -339,15 +318,7 @@ class SubscriptionCLITranslator:
                 from .windows_job import WindowsJob
                 job = WindowsJob()
                 flags = subprocess.CREATE_NO_WINDOW | subprocess.BELOW_NORMAL_PRIORITY_CLASS | 0x4
-            environment = {**os.environ, "PYTHONIOENCODING": "utf-8"}
-            # 공급자별로 의도치 않은 API 키·ADC·게이트웨이 환경변수만 제거한다.
-            blocked_names = (SHARED_BLOCKED_ENV_NAMES | ANTIGRAVITY_BLOCKED_ENV_NAMES
-                             if cli == "antigravity" else SHARED_BLOCKED_ENV_NAMES)
-            blocked_prefixes = ANTIGRAVITY_BLOCKED_ENV_PREFIXES if cli == "antigravity" else ()
-            for name in list(environment):
-                upper = name.upper()
-                if upper in blocked_names or (blocked_prefixes and upper.startswith(blocked_prefixes)):
-                    environment.pop(name, None)
+            environment = cli_environment(cli)
             try:
                 process = subprocess.Popen(arguments, cwd=directory, stdin=subprocess.PIPE,
                                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
