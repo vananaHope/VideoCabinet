@@ -154,9 +154,10 @@ function DialogBody({ bridge, data, undo, drafts }: { bridge: DialogsBridge; dat
           <span className="min-w-0 break-words">{data.series_label}</span></label>
         {data.series_note && <p className="break-words pl-6 text-label text-muted-foreground">{data.series_note}</p>}
       </div>}
-      {kind === 'translation' && data.translation && <TranslationForm data={data.translation} api={data.translation_api} apiCheck={data.translation_api_check} clis={data.translation_clis} form={form} update={update}
-        onCheckApi={() => startBehind('check-api', { api: form.api })} onDeleteKey={() => void act('delete-api-key')} onCli={(cli, command, enabled) => void startBehind('cli', { cli, command, enabled })} 
-        onCliSeen={cli => void request(reply => bridge.act(data.id, 'cli', JSON.stringify({ cli, command: 'seen' }), reply)).catch(() => {})} busy={busy} />}
+      {kind === 'translation' && data.translation && <TranslationForm data={data.translation} api={data.translation_api} apiCheck={data.translation_api_check} clis={data.translation_clis} gemma={data.translation_gemma} form={form} update={update}
+        onCheckApi={() => startBehind('check-api', { api: form.api })} onDeleteKey={() => void act('delete-api-key')} onCli={(cli, command, enabled) => void startBehind('cli', { cli, command, enabled })}
+        onCliSeen={cli => void request(reply => bridge.act(data.id, 'cli', JSON.stringify({ cli, command: 'seen' }), reply)).catch(() => {})}
+        onGemma={command => command === 'seen' ? void request(reply => bridge.act(data.id, 'gemma', JSON.stringify({ command }), reply)).catch(() => {}) : void startBehind('gemma', { command, gemma: form.gemma })} busy={busy} />}
       {kind === 'random-scope' && <RandomScopeForm data={data} values={form} update={update} />}
       {kind === 'segments' && <SegmentsForm data={data} values={form} update={update} />}
       {kind === 'tag-suggestions' && <SuggestionsForm data={data} values={form} update={update} onDismiss={member => act('dismiss', { member })} onFolderOnly={folder_only => void act('scope', { folder_only })} />}

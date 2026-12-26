@@ -63,7 +63,7 @@ python scripts/drive_app.py sql 'SELECT ...'   # 앱 DB를 읽기 전용으로
 - 누르기 전, 누른 뒤, 저장된 값(`sql`이나 다시 켠 화면)을 함께 남긴다.
 - 고친 버그는 고치기 전 코드에서 같은 조작으로 실패하는 것도 남긴다.
 - 스크린샷은 직접 열어 본다. PR에 붙일 그림은 `start --scale 2`로 찍는다.
-- 자막은 데모 줄을 돌려주는 가짜 받아쓰기·번역이 미리 만든 것이다. 실제 받아쓰기·번역·장면 모델은 확인하지 않는다. 범용 API 번역은 `fake_openai_server.py`로([`features/translation.md`](features/translation.md)), 구독 CLI의 설치·로그인·번역은 앱에 넣은 가짜 배포처와 실행 파일로([`features/subscription-cli.md`](features/subscription-cli.md)) 대기열까지 지나간다.
+- 자막은 데모 줄을 돌려주는 가짜 받아쓰기·번역이 미리 만든 것이다. 실제 받아쓰기·번역·장면 모델은 확인하지 않는다. 범용 API 번역은 `fake_openai_server.py`로([`features/translation.md`](features/translation.md)), 구독 CLI의 설치·로그인·번역은 앱에 넣은 가짜 배포처와 실행 파일로([`features/subscription-cli.md`](features/subscription-cli.md)), Gemma 로컬은 가짜 배포처·장치 확인·`llama-server`로([`features/gemma-local.md`](features/gemma-local.md)) 대기열까지 지나간다.
 
 ## 끄기
 

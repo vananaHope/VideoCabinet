@@ -20,11 +20,16 @@ def unqueried_clis(core):  # noqa: F811
                            task=lambda cli: None, outcome=lambda cli: None, forget_outcome=lambda cli: None)
 
 
+def idle_gemma(core):  # noqa: F811
+    """아무 작업도 하지 않는 Gemma 로컬. 그 화면은 test_web_translation_gemma.py가 본다."""
+    return SimpleNamespace(gemma=core.gemma, detect=lambda: None, task=None, outcome=None)
+
+
 @pytest.fixture
 def dialog(core, controls):  # noqa: F811
     """웹 화면 없이 번역 대화상자 모델만 연다."""
     messages, closed = [], []
-    window = SimpleNamespace(translations=controls, clis=unqueried_clis(core),
+    window = SimpleNamespace(translations=controls, clis=unqueried_clis(core), gemma=idle_gemma(core),
                              statusBar=lambda: SimpleNamespace(showMessage=lambda *args: messages.append(args[0])))
     owner = SimpleNamespace(core=core, window=window, publish=lambda: None, pop=lambda accepted=False: closed.append(accepted))
     model = DialogModel(owner, 'translation')

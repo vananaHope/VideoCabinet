@@ -22,7 +22,7 @@ PC에 흩어진 영상 파일을 한 라이브러리로 모아 썸네일로 보�
 ## Positioning
 
 - 영상은 경로가 아니라 파일 내용으로 구별한다. 이름을 바꾸거나 옮기거나 복사해도 태그·하이라이트·자막·시청 기록이 따라간다.
-- 자막을 직접 만든다(로컬 GPU 받아쓰기 → 구독 CLI·API 번역 → 한국어 다듬기). 그래서 자막이 원래 없던 영상도 대사로 검색할 수 있다.
+- 자막을 직접 만든다(로컬 GPU 받아쓰기 → 구독 CLI·API·로컬 Gemma 번역 → 한국어 다듬기). 그래서 자막이 원래 없던 영상도 대사로 검색할 수 있다.
 - 시청을 "실제로 재생된 구간"으로 판정해 다 본 영상·보다 만 영상·틀어보기를 구별하고, 이를 추천·다음 볼 화에 쓴다.
 
 ## Operating Context
@@ -36,7 +36,7 @@ PC에 흩어진 영상 파일을 한 라이브러리로 모아 썸네일로 보�
 
 ## Capabilities and Constraints
 
-- **기능:** 감시 폴더 검사와 시리즈 자동 묶음, 태그, mpv 재생(HEVC·AC3·DTS, 이어 보기, 배속, 키 배치 변경), 지점·구간 하이라이트와 모아보기, 자동 자막과 대기열·자동 규칙, 번역(앱에서 설치·로그인하는 Codex·Claude·Antigravity CLI, 로컬 서버를 포함한 OpenAI 호환 API), 한국어 다듬기, 외부 자막(SRT·VTT·SMI), 대사 검색, 장면 검색(고른 영상만 색인), 시청 통계, ZIP 백업·복원, 트레이, 긴급 탈출(일시정지 후 창을 트레이로 숨김).
+- **기능:** 감시 폴더 검사와 시리즈 자동 묶음, 태그, mpv 재생(HEVC·AC3·DTS, 이어 보기, 배속, 키 배치 변경), 지점·구간 하이라이트와 모아보기, 자동 자막과 대기열·자동 규칙, 번역(앱에서 설치·로그인하는 Codex·Claude·Antigravity CLI, 로컬 서버를 포함한 OpenAI 호환 API, 앱이 받아 이 PC에서 돌리는 Gemma), 한국어 다듬기, 외부 자막(SRT·VTT·SMI), 대사 검색, 장면 검색(고른 영상만 색인), 시청 통계, ZIP 백업·복원, 트레이, 긴급 탈출(일시정지 후 창을 트레이로 숨김).
 - **UI 기술:** React 19 + TypeScript + Tailwind v4 + shadcn/ui(new-york) + Radix, 아이콘은 lucide.
 - **디자인 강제 장치:** `@shadcn/lint` 규칙 6개(`no-restyle`, `no-raw-colors`, `no-arbitrary-values`, `no-inline-styles`, `no-unknown-classes`, `require-static-classes`)가 모두 오류다. 색·간격·둥글기는 테마 토큰으로만 정하고, 특별한 모양은 variant를 가진 전용 컴포넌트로 만든다. 인라인 비활성 주석은 쓰지 않는다.
 - **토큰 원본:** `src/my_video_manager/web_tokens.json`. `frontend/src/tokens.css`는 `scripts/generate_web_types.py`가 생성하므로 직접 고치지 않는다.

@@ -21,6 +21,7 @@ from test_translation_connection import connected  # noqa: F401
 from test_web_dialogs import state, within
 from test_web_library_page import window_factory as base_window_factory  # noqa: F401
 from test_web_translation import capture, choose, click, core, js, loaded, window_factory  # noqa: F401
+from test_web_translation_api import idle_gemma
 from wait_helpers import CHILD_READY_TIMEOUT
 
 CLIS = tuple(SUBSCRIPTION_CLIS)
@@ -85,7 +86,7 @@ def dialog(setup, path_dir, account, channel, monkeypatch):  # noqa: F811
     controls = CliControls(host)
     opened = []
     monkeypatch.setattr(web_translation_cli.QDesktopServices, 'openUrl', lambda url: opened.append(QUrl(url).toString()) or True)
-    owner = SimpleNamespace(core=core, window=SimpleNamespace(clis=controls), publish=lambda: None)
+    owner = SimpleNamespace(core=core, window=SimpleNamespace(clis=controls, gemma=idle_gemma(core)), publish=lambda: None)
     model = DialogModel(owner, 'translation')
     model.opened = opened
     settle(model)

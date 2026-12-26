@@ -229,8 +229,7 @@ Windows Job으로 CLI 자식·손자 프로세스를 묶어 앱 종료 시 함�
 ### Gemma 로컬 번역
 
 앱이 모델과 `llama-server`(llama.cpp)를 데이터 폴더에 받아 이 PC에서 돌립니다. 설치 파일에는 넣지 않으므로 번들 크기와
-`runtime-fingerprint.json`은 그대로입니다. 번역 방식 `gemma_local`로 대기열에 연결돼 있고, 설정 화면은 아직 없습니다(#560).
-화면이 생기기 전에는 이미 고른 경우에만 번역 방식 목록에 나옵니다.
+`runtime-fingerprint.json`은 그대로입니다. 결정과 이유는 [ADR-0009](../adr/0009-local-gemma-via-managed-llama-server.md)에 있습니다.
 
 | 파일 | 맡는 일 |
 |---|---|
@@ -239,6 +238,8 @@ Windows Job으로 CLI 자식·손자 프로세스를 묶어 앱 종료 시 함�
 | `llama_server.py` | 장치 고르기와 `llama-server` 프로세스의 수명 |
 | `vulkan_probe.py` | 자식 프로세스에서 Vulkan 1.2 이상 GPU가 있는지 확인(`--probe-vulkan`) |
 | `gemma_translation.py` | 코어의 `gemma`. 설정·받은 파일·서버를 묶고 대기열의 묶음을 범용 API 번역기로 서버에 보냄 |
+| `gemma_controls.py` | 받기·지우기·장치 확인을 데몬 스레드에서 한 번에 하나씩 돌리고 진행률(0.1초 간격)과 결과를 화면에 알림 |
+| `web_translation_gemma.py`, `GemmaTranslationForm.tsx` | 번역 대화상자의 Gemma 로컬과 설정 카드의 요약. 문구는 Python이 정함 |
 | `translation_options.py`의 `GemmaSettings` | 저장 값 `translation.gemma`의 검사와 읽기. 읽을 수 없으면 기본값 |
 
 | 받는 파일 | 크기 | 라이선스 |

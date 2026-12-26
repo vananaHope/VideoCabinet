@@ -92,7 +92,7 @@
 3. **폴더 관리(Ctrl+7) → 감시 폴더 추가**로 영상 폴더를 등록합니다.
 
 - **처음 자동 자막을 만들 때** CUDA 라이브러리와 Whisper large-v3-turbo 모델(합계 약 2.9 GB)을 내려받습니다. NVIDIA GPU와 드라이버가 필요합니다.
-- **번역**은 두 가지 가운데 하나를 준비합니다(설정 → 번역). Codex·Claude·Antigravity 구독이 있으면 앱에서 CLI를 설치하고 브라우저로 로그인합니다(이미 설치해 쓰는 CLI는 그대로 씁니다). 아니면 OpenAI·Google Gemini·OpenRouter의 API 키나 이 PC의 Ollama·LM Studio 서버를 범용 API로 연결합니다.
+- **번역**은 세 가지 가운데 하나를 준비합니다(설정 → 번역). Codex·Claude·Antigravity 구독이 있으면 앱에서 CLI를 설치하고 브라우저로 로그인합니다(이미 설치해 쓰는 CLI는 그대로 씁니다). OpenAI·Google Gemini·OpenRouter의 API 키나 이 PC의 Ollama·LM Studio 서버가 있으면 범용 API로 연결합니다. 둘 다 없으면 앱에서 Gemma 모델(5.2~14.4 GB)을 받아 이 PC에서 번역합니다.
 - 코드 서명을 하지 않아 SmartScreen 경고가 뜰 수 있습니다. Release의 `.sha256`으로 파일을 검증할 수 있습니다.
 - 업데이트나 제거 전에는 트레이에서 **완전 종료**하세요. 새 버전을 덮어 설치해도 데이터는 남습니다.
 - 같은 버전이나 더 높은 버전이 설치된 PC에서 설치 파일을 다시 실행하면 **재설치(복구)·제거·취소**를 고릅니다.
