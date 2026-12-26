@@ -41,6 +41,9 @@ my_video_manager = ["web_tokens.json", "app.ico", "tray.ico", "web/*", "web/asse
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 empty_parameter_set_mark = "fail_at_collect"
+markers = [
+    "frontend_tools: frontend/node_modules의 도구를 Node로 돌리는 테스트. CI에서는 조각이 아니라 Linux 작업이 돌린다.",
+]
 
 [tool.uv]
 # check_bundle.py(PyAV 17.1.0/FFmpeg 8.1.1)·bundle_licenses.py(tokenizers 0.23.3)와

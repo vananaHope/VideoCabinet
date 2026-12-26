@@ -54,7 +54,8 @@ def _iter_steps(doc: dict):
     for job_id, job in (doc.get('jobs') or {}).items():
         if isinstance(job, dict):
             for step in job.get('steps', ()):
-                yield (job_id, step)
+                for inner in step.get('parallel', (step,)):
+                    yield (job_id, inner)
 
 
 def _strip_pwsh_comments(script: str) -> str:

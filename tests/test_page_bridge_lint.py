@@ -6,6 +6,7 @@ import subprocess
 
 import pytest
 
+pytestmark = pytest.mark.frontend_tools
 ROOT = Path(__file__).resolve().parents[1]
 FRONTEND = ROOT / "frontend"
 RULE = "local/page-bridge-channels"

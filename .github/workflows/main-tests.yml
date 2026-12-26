@@ -1,0 +1,42 @@
+# main에 올라온 코드를 Windows tests로 검사한다. 파일이 하나도 다르지 않은 코드가 PR에서 이미 통과했으면 다시 돌리지 않는다.
+# squash 병합 결과는 PR 검사가 본 병합 결과와 트리 해시가 같다. 그 사이 main이 앞서 나갔으면 해시가 달라 전체를 돌린다.
+name: Main tests
+
+on:
+  push:
+    branches: [main]
+    paths-ignore:
+      - 'docs/**'
+      - '**/*.md'
+      - 'LICENSE*'
+      - '.github/ISSUE_TEMPLATE/**'
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  already-tested:
+    name: 같은 코드의 PR 검사 찾기
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      run: ${{ steps.find.outputs.run }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: 찾기
+        id: find
+        env:
+          GH_TOKEN: ${{ github.token }}
+          # windows-tests.yml의 캐시 key와 같아야 한다.
+          CACHE_KEY: windows-test-tools-${{ hashFiles('.python-version', 'scripts/install_libmpv.py', 'scripts/bundle_ffmpeg.py') }}
+        run: python3 scripts/find_tested_run.py >> "$GITHUB_OUTPUT"
+
+  windows-tests:
+    name: Windows tests
+    needs: already-tested
+    if: needs.already-tested.outputs.run == ''
+    uses: ./.github/workflows/windows-tests.yml

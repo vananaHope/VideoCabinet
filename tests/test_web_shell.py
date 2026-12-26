@@ -324,6 +324,7 @@ def test_web_library_playback_restores_filter_and_selection(window_factory, core
     assert window.web_host.active_tab == 'library'
 
 
+@pytest.mark.frontend_tools
 @pytest.mark.parametrize('contract', CONTRACTS, ids=lambda contract: contract.name)
 def test_public_javascript_wrapper_hides_qobject_methods_and_signal_emit(contract):
     import shutil

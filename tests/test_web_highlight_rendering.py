@@ -5,6 +5,8 @@ import subprocess
 
 import pytest
 
+pytestmark = pytest.mark.frontend_tools
+
 
 def check_rendering(scenario):
     root = Path(__file__).resolve().parents[1]

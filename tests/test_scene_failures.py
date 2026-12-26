@@ -541,8 +541,8 @@ def test_scenes_saved_while_the_library_is_being_read_for_pruning_are_kept(tmp_p
     index = make_index(tmp_path, media, encoder=encoder, sources={1: ('a.mp4', 4.0)}, known=known)
     index.store().append('v1:gone', [0.0], np.eye(1, 8), sampled_until=2.0)
     index.request([1])
-    assert wait_until(lambda: encoder.released == 1)
-    assert index.indexed() == {'v1:1:a.mp4', 'v1:registered-meanwhile'}
+    # 정리는 인코더를 놓은 뒤에 이어지므로 놓은 것만 보고 읽으면 정리 전 상태를 볼 수 있다.
+    assert wait_until(lambda: index.indexed() == {'v1:1:a.mp4', 'v1:registered-meanwhile'})
     index.shutdown()
 
 

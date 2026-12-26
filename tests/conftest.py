@@ -166,7 +166,7 @@ def pytest_ignore_collect(collection_path, config):
 
 
 def pytest_collection_modifyitems(config, items):
-    """여러 조각이 나눠 맡은 파일에서 이 조각의 테스트만 남긴다."""
+    """여러 조각이 나눠 맡은 파일에서 이 조각의 테스트만 남긴다. frontend_tools 테스트는 조각이 아니라 CI의 Linux 작업이 돌린다."""
     # 테스트가 띄우는 하위 pytest(단일 nodeid 실행)가 조각 설정을 물려받아 모두 제외되지 않게 지운다.
     os.environ.pop('MVM_TEST_SHARD', None)
     shard = config.stash[SHARD]
@@ -174,6 +174,8 @@ def pytest_collection_modifyitems(config, items):
         return
     keep, seen = set(), Counter()
     for item in sorted(items, key=lambda item: item.nodeid):
+        if item.get_closest_marker('frontend_tools'):
+            continue
         name = item.path.name
         if shard.keeps(name, seen[name]):
             keep.add(item)
