@@ -1,0 +1,33 @@
+name: Windows window check
+on:
+  push:
+    branches: [claude/project-thread-p723l7]
+permissions:
+  contents: read
+jobs:
+  window:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    env:
+      PYTHONUTF8: '1'
+      PYTHONIOENCODING: utf-8
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version-file: '.python-version'
+      - uses: astral-sh/setup-uv@v6
+        with:
+          version: '0.14.0'
+          enable-cache: true
+          cache-dependency-glob: uv.lock
+      - name: 준비
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          Set-MpPreference -DisableRealtimeMonitoring $true
+          uv sync --frozen --no-python-downloads --python (python -c "import sys; print(sys.executable)") --extra dev
+      - name: 조사
+        shell: pwsh
+        run: .venv/Scripts/python.exe scripts/probe_login.py
