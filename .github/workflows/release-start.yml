@@ -5,7 +5,8 @@ name: Start release
 on:
   push:
     branches: [main]
-    paths: [pyproject.toml]
+    # 글에 빠진 것이 있어 멈췄으면 글을 고친 PR을 병합할 때 다시 시작한다. 이미 나온 버전의 글을 고칠 때는 아무 일도 하지 않는다.
+    paths: [pyproject.toml, 'docs/releases/**']
 
 concurrency:
   group: release-start

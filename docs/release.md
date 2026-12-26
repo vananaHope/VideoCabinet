@@ -123,14 +123,15 @@ GPLv3 원문은 FFmpeg와 독립적인 `licenses/GPL-3.0.txt`에도 있습니다
 
 1. **버전을 올린 PR 병합**
    - `uv version X.Y.Z --no-sync`로 `pyproject.toml`과 `uv.lock`을 함께 올려 PR로 병합합니다. 새 기능이 있으면 가운데 자리를, 수정만 있으면 끝자리를 올립니다.
+   - 같은 PR에 `docs/releases/vX.Y.Z.md`로 [릴리스 글](#릴리스-글-쓰기)을 넣습니다. 글이 없거나 이번 버전에 든 PR이 빠졌으면(버전 PR을 쓴 뒤 다른 PR이 먼저 병합된 경우) 태그를 만들기 전에 멈춥니다. 이때는 글만 고친 PR을 병합하면 다시 시작합니다.
    - 치명적인 문제(앱이 켜지지 않음, 데이터가 사라짐, 업데이트가 되지 않음)가 열려 있으면 올리지 말고 먼저 알립니다. 사소한 미확인 항목은 이슈에 남기고 진행합니다.
 2. **태그와 실행은 자동**
    - `.github/workflows/release-start.yml`이 `scripts/start_release.py`로 병합 커밋에 annotated 태그 `vX.Y.Z`를 만들고 그 태그에서 `release.yml`을 실행합니다. 버전이 그대로인 `pyproject.toml` 변경에는 아무것도 하지 않습니다.
-   - 중간에 실패했으면 그 실행을 다시 돌립니다. 태그가 이미 있으면 실행 요청만 합니다. `vX.Y.Z` 태그를 직접 푸시해도 `release.yml`이 실행됩니다.
+   - 러너나 네트워크 문제로 실패했으면 그 실행을 다시 돌립니다. 태그가 이미 있으면 실행 요청만 합니다. `vX.Y.Z` 태그를 직접 푸시해도 `release.yml`이 실행됩니다.
 3. **자동 검증·빌드** (시크릿과 쓰기 권한 없음)
    - **`preflight · frontend`**: 태그와 `pyproject.toml` 버전 일치, 대상 커밋이 `origin/main`의 조상인지, 같은 태그의 Release가 없는지(명시적 HTTP 404만 인정), `frontend/` `lint`·`typecheck`를 검사합니다.
    - **`Windows tests`**: 같은 코드(git 트리)가 PR에서 이미 통과했으면 건너뛰고, 기록이 없거나 확실하지 않으면 전체를 돌립니다. 판단은 `Main tests`와 같은 `scripts/find_tested_run.py`가 합니다.
-   - **`설치 파일 빌드 · 검증`**: `scripts/build.ps1`로 전체 설치 파일을 만들고 `tests/test_patch_installer.py` 실설치·패치·거부 회귀를 **건너뜀 0건(`check-junit-no-skips`)** 기준으로 확인합니다. 이전 정식 Release와 런타임 지문이 같을 때만 패치를 추가로 만듭니다. 결과는 `release-build-<version>` Artifact(35일 보관)로 올리고, 마지막으로 공개한 버전 뒤의 커밋으로 만든 릴리스 노트를 실행 요약에 적습니다.
+   - **`설치 파일 빌드 · 검증`**: `scripts/build.ps1`로 전체 설치 파일을 만들고 `tests/test_patch_installer.py` 실설치·패치·거부 회귀를 **건너뜀 0건(`check-junit-no-skips`)** 기준으로 확인합니다. 이전 정식 Release와 런타임 지문이 같을 때만 패치를 추가로 만듭니다. 결과는 `release-build-<version>` Artifact(35일 보관)로 올리고, `docs/releases/vX.Y.Z.md`에 파일 크기와 해시를 채운 릴리스 글을 실행 요약에 적습니다. 승인하기 전에 거기서 글을 볼 수 있습니다.
    - **`설치된 앱 검사`**: 위 Artifact의 설치 파일을 러너에 설치해 `windows-app-check.yml`로 조작합니다. 지난 버전에서 올렸을 때 라이브러리가 남는지, 켜기·태그·재생·종료·덮어 설치가 되는지 봅니다. 드라이런에서도 돕니다.
 4. **승인 한 번으로 서명·공개**
    - 앞 단계가 모두 통과하면 **`승인 · 서명 · 공개`**가 `release` Environment의 승인을 기다립니다. 실행 화면에서 **Review deployments → `release` → Approve and deploy**를 누릅니다. 공개하지 않으려면 **Reject**를 누릅니다.
@@ -143,6 +144,22 @@ GPLv3 원문은 FFmpeg와 독립적인 `licenses/GPL-3.0.txt`에도 있습니다
 - 러너나 네트워크 문제면 실패한 job만 다시 돌립니다.
 - 코드를 고쳐야 하면 이미 있는 태그를 옮기지 말고 고친 뒤 다음 버전으로 올립니다.
 - 초안까지 만들고 멈췄으면 그 초안을 지우고 `승인 · 서명 · 공개`만 다시 돌립니다. 첨부가 빠졌을 수 있으니 초안을 직접 공개하지 않습니다.
+
+### 릴리스 글 쓰기
+
+릴리스 글은 매번 이전 버전과 같은 형식으로 씁니다. 커밋 제목을 늘어놓지 않고, 앱을 쓰는 사람이 무엇을 할 수 있게 됐는지 적습니다.
+
+1. 먼저 [공개한 릴리스](https://github.com/vananaHope/VideoCabinet/releases)에서 최근 두세 개의 글을 읽습니다. 형식과 말투는 그 글이 기준입니다. 그 글로도 정하기 애매하면 [stablyai/orca의 릴리스](https://github.com/stablyai/orca/releases)를 참고합니다.
+2. [`docs/releases/TEMPLATE.md`](releases/TEMPLATE.md)를 `docs/releases/vX.Y.Z.md`로 복사해 채웁니다.
+   - 내용은 이전 태그 뒤에 병합된 PR 본문과 `git diff <이전 태그> -- docs/user-guide.md`에서 확인합니다. 잰 값이 있으면 잰 조건과 함께 적습니다.
+   - 이전 버전에 없던 기능을 고친 것은 "버그 수정"에 넣지 않습니다. 사용자는 그 버그를 본 적이 없습니다.
+   - 달라지는 기존 동작, 없어진 기능, 아직 실제로 확인하지 못한 것은 **알아 둘 점**에 적습니다.
+   - `What's Changed`에는 버전을 올린 PR을 뺀 모든 PR을 묶음별로 적습니다.
+   - `{{install}}`(설치 방법과 파일 크기), `{{checksums}}`(SHA-256), `{{release_prep}}`(버전 PR과 Full Changelog)은 그대로 둡니다. 빌드한 뒤 `scripts/release_notes.py`가 채웁니다. 경량 패치가 있는지도 이때 정해지므로 `{{install}}` 문장을 직접 쓰지 않습니다.
+   - `v<이전 버전>`에서 런타임이 바뀐 것을 알면 v1.3.0처럼 **경량 패치가 없는 이유**를 적습니다. 승인하기 전에 실행 요약에서 실제 결과와 맞는지 봅니다.
+3. 병합하기 전에 별도 세션이 글의 사실을 PR과 대조합니다.
+
+공개한 뒤 글을 고칠 때는 이 파일과 GitHub Release를 함께 고칩니다. 태그와 첨부 파일은 바꾸지 않습니다.
 
 ### GitHub `release` Environment 및 Secrets 1회 수동 등록
 
@@ -237,14 +254,14 @@ Release에서 읽습니다. 태그는 `vX.Y.Z`여야 하며 새 버전 이상이
 설치 파일 체크섬·`update-manifest.json`·Ed25519 서명을 생성합니다.
 이전 Release나 매니페스트가 없으면 첫 릴리스로 취급해 `patch = null`입니다.
 런타임 지문이 달라져도 패치를 만들거나 업로드하지 않습니다(남아 있는 옛 패치 파일도 제외).
-전체 설치만 가능한 경우 노트에 "이번 버전은 전체 설치 파일로 한 번 설치해야 합니다"를 넣습니다.
+전체 설치만 가능한 경우 노트에 전체 설치 파일로 한 번 설치해야 한다고 적습니다.
 특히 v0.4.1 이전 설치본에는 지문 파일이 없으므로 전체 설치를 한 번 거쳐야 합니다.
 #140에서 `cryptography`를 번들에 포함하는 변경도 실제 지문 비교가 자동으로 감지합니다.
 
 모든 파일 생성·서명이 성공하면 `v<version>` 태그와 main을 `origin`에 atomic push하고,
 `gh release create`는 push한 그 태그로 Release를 만들며(`--target main`은 태그가 없는 저장소를 지정했을 때만 쓰임)
 전체 설치 파일·체크섬·매니페스트·서명과 해당하는 패치를 게시합니다.
-노트는 현재 main에 포함된 가장 높은 버전 태그 이후의 커밋 제목입니다(태그가 없으면 전체).
+노트는 `docs/releases/v<version>.md`의 [릴리스 글](#릴리스-글-쓰기)입니다. 파일이 없으면 현재 main에 포함된 가장 높은 버전 태그 이후의 커밋 제목을 씁니다(태그가 없으면 전체).
 설치 파일은 `dist/installer/VideoCabinet-Setup-<version>.exe`, 체크섬은 그 옆의 `.exe.sha256`입니다.
 패치는 `dist/installer/VideoCabinet-Patch-<version>.exe`, 메타데이터는
 `dist/installer/<version>/update-manifest.json`과 `update-manifest.json.sig`에 보존합니다.

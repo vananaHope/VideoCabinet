@@ -17,6 +17,7 @@ if str(ROOT / 'src') not in sys.path:
 
 from bundle_fingerprint import file_sha256, verify_bundle_fingerprint
 from my_video_manager.app_version import RELEASE_REPOSITORY
+import release_notes
 
 MANIFEST_FILENAME = 'update-manifest.json'
 # GitHub Actions actions/setup-python@v5가 설치하는 공식 python.org Windows 배포본 빌드 시그니처.
@@ -280,7 +281,25 @@ def collect_release_subjects(version: str, *, repo: Path | None = None, ref: str
         raise ValueError(f'Failed to read git commit subjects: {result.stderr.strip()}')
     subjects = [line for line in result.stdout.splitlines() if line]
     subjects.extend(item for item in extra_subjects if item)
-    return {'previous_tag': previous_tag, 'range': git_range, 'subjects': subjects}
+    # 버전을 올린 뒤 글만 고친 커밋이 따라올 수 있어, 마지막 커밋이 아니라 버전 줄을 바꾼 커밋을 찾는다.
+    bump = _git(['-c', 'i18n.logOutputEncoding=utf-8', 'log', '-1', '--format=%s', '-G^version = ', git_range,
+                 '--', 'pyproject.toml'], repo=repo, run=run)
+    if bump.returncode:
+        raise ValueError(f'Failed to find the version commit: {bump.stderr.strip()}')
+    return {'previous_tag': previous_tag, 'range': git_range, 'subjects': subjects,
+            'version_subject': bump.stdout.strip() or None}
+
+
+def check_release_notes(repository: str, version: str, *, api=gh_api) -> None:
+    """docs/releases의 글이 없거나 마지막 공개 버전 뒤의 PR이 빠졌으면 ValueError."""
+    path = release_notes.notes_path(version)
+    if not path.is_file():
+        raise ValueError(f'{path}가 없습니다. docs/release.md의 "릴리스 글 쓰기"를 보고 쓰세요.')
+    latest = api(f'repos/{repository}/releases/latest', optional=True)
+    collected = collect_release_subjects(version, previous_tag=json.loads(latest)['tag_name'] if latest else None)
+    changes = [subject for subject in collected['subjects'] if subject != collected['version_subject']]
+    if found := release_notes.problems(path.read_text(encoding='utf-8'), changes):
+        raise ValueError(f'{path}: ' + ', '.join(found))
 
 
 def format_release_notes(subjects: Sequence[str], *, patch_available: bool | None) -> dict:
@@ -448,6 +467,8 @@ def main(argv: list[str] | None = None) -> int:
     notes.add_argument('--previous-tag', help='마지막으로 공개한 태그. 생략하면 가장 높은 이전 버전 태그')
     notes.add_argument('--extra-subject', action='append', default=[])
     notes.add_argument('--output', type=Path)
+    notes.add_argument('--setup', type=Path, help='docs/releases의 글에 크기와 해시를 채울 전체 설치 파일')
+    notes.add_argument('--patch', type=Path, help='함께 공개할 경량 패치')
     patch_group = notes.add_mutually_exclusive_group()
     patch_group.add_argument('--patch-available', action='store_true')
     patch_group.add_argument('--full-install-only', action='store_true')
@@ -511,6 +532,12 @@ def main(argv: list[str] | None = None) -> int:
             collected = collect_release_subjects(args.version, ref=args.ref, extra_subjects=args.extra_subject,
                                                  previous_tag=args.previous_tag)
             formatted = format_release_notes(collected['subjects'], patch_available=patch_state)
+            written = release_notes.notes_path(args.version)
+            # 글이 없으면(버전 PR 전의 드라이런, 비상 로컬 발행) 커밋 제목을 그대로 쓴다. 실제 릴리스는 check_release_notes가 먼저 막는다.
+            if args.setup is not None and written.is_file() and collected['previous_tag']:
+                formatted['notes'] = release_notes.render(
+                    written.read_text(encoding='utf-8'), version=args.version, previous_tag=collected['previous_tag'],
+                    version_subject=collected['version_subject'], setup=args.setup, patch=args.patch)
             result = {**collected, **formatted}
             if args.output is not None:
                 args.output.parent.mkdir(parents=True, exist_ok=True)
@@ -522,6 +549,8 @@ def main(argv: list[str] | None = None) -> int:
                 dry_run=args.dry_run, input_version=args.input_version, skip_tests=args.skip_tests,
                 repository=args.repository, pyproject=args.pyproject, base_ref=args.base_ref,
             )
+            if result['mode'] == 'release':
+                check_release_notes(args.repository, result['version'])
         elif args.command == 'check-python-version':
             result = check_python_version(args.python_version_file, allow_non_ci_build=args.allow_non_ci_build)
         elif args.command == 'check-junit-no-skips':

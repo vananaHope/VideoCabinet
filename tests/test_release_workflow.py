@@ -718,7 +718,7 @@ def test_workflow_security_and_gate_validators_catch_regressions(mutation):
 
 def test_release_start_can_see_tags_and_dispatch_from_main():
     start = _load_yaml(ROOT / '.github/workflows/release-start.yml')
-    assert (start.get('on') or start.get(True)) == {'push': {'branches': ['main'], 'paths': ['pyproject.toml']}}
+    assert (start.get('on') or start.get(True)) == {'push': {'branches': ['main'], 'paths': ['pyproject.toml', 'docs/releases/**']}}
     job, = start['jobs'].values()
     assert job['permissions'] == {'contents': 'write', 'actions': 'write'}
     checkout = next(s for s in job['steps'] if str(s.get('uses', '')).startswith('actions/checkout@'))

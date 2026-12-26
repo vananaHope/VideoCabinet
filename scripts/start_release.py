@@ -1,4 +1,5 @@
 """release-start.yml용. pyproject.toml의 버전이 새 버전이면 지금 커밋에 태그를 만들고 release.yml을 실행한다.
+docs/releases/vX.Y.Z.md에 릴리스 글이 없거나 빠진 것이 있으면 태그를 만들기 전에 멈춘다.
 
 중간에 멈춘 실행을 다시 돌려도 된다. 이미 있는 태그와 Release를 보고 남은 일만 한다.
 """
@@ -6,7 +7,8 @@ import json
 import subprocess
 import sys
 
-from release_metadata import RELEASE_REPOSITORY, check_release_absent, gh_api, pyproject_version, version_tuple
+from release_metadata import (RELEASE_REPOSITORY, check_release_absent, check_release_notes, gh_api,
+                              pyproject_version, version_tuple)
 
 
 def gh_post(endpoint, payload):
@@ -44,6 +46,7 @@ def start_release(version, *, repository=RELEASE_REPOSITORY, api=gh_api, post=gh
     else:
         if versions and target < max(versions):
             raise ValueError(f'{version}은 이미 나온 {".".join(map(str, max(versions)))}보다 낮습니다.')
+        check_release_notes(repository, version, api=api)
         created = post(f'repos/{repository}/git/tags',
                        {'tag': tag, 'message': f'버전 {version} 릴리스', 'object': head, 'type': 'commit'})
         post(f'repos/{repository}/git/refs', {'ref': f'refs/tags/{tag}', 'sha': created['sha']})
