@@ -351,7 +351,7 @@ jobs:
             --repo "github.com/$($env:RELEASE_REPOSITORY)" `
             --draft `
             --verify-tag `
-            --title "$($env:RELEASE_TAG) 릴리스" `
+            --title $env:RELEASE_TAG `
             --notes-file "$Stage/release-notes-$($env:RELEASE_VERSION).md"
           if ($LASTEXITCODE -ne 0) {
               throw "Draft Release 생성 실패 ($LASTEXITCODE)"

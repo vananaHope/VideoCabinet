@@ -319,10 +319,10 @@ try {
         Get-Metadata $ManifestArguments | Out-Null
         if (Get-Git @('status', '--porcelain', '--untracked-files=all')) { throw '빌드가 추적 대상 파일을 변경했습니다. 발행을 중단합니다.' }
         Get-Metadata @('checksum', '--file', $Installer, '--output', $Checksum) | Out-Null
-        # 6. 이전 태그 이후 커밋 제목으로 노트를 만든 뒤 4~5단계에 사용한다.
+        # 6. docs/releases의 글에 크기와 해시를 채운다. 글이 없으면 이전 태그 이후 커밋 제목을 쓴다.
         $NotesPath = Join-Path (Split-Path $Installer) "release-notes-$Version.md"
-        $NotesArguments = @('notes', '--version', $Version, '--output', $NotesPath)
-        $NotesArguments += if ($Plan.patch_available) { '--patch-available' } else { '--full-install-only' }
+        $NotesArguments = @('notes', '--version', $Version, '--output', $NotesPath, '--setup', $Installer)
+        $NotesArguments += if ($Plan.patch_available) { @('--patch-available', '--patch', $PatchInstaller) } else { '--full-install-only' }
         Get-Metadata $NotesArguments | Out-Null
         # 4. 원격 main이 바뀌면 non-fast-forward/atomic push가 전체를 거부한다. 강제 push하지 않는다.
         Get-Git @('tag', '-a', $Tag, '-m', "버전 $Version 릴리스") | Write-Host
@@ -331,7 +331,7 @@ try {
         Get-Git @('push', '--atomic', 'origin', 'HEAD:refs/heads/main', "refs/tags/$Tag") | Write-Host
         $PushConfirmed = $true
         # 5. Release 저장소에 태그가 있으면 그 태그로, 없으면 그 저장소 main에 같은 이름의 태그를 만들며 게시한다.
-        & gh release create $Tag @Assets --repo "github.com/$Repository" --target main --title "$Tag 릴리스" --notes-file $NotesPath
+        & gh release create $Tag @Assets --repo "github.com/$Repository" --target main --title $Tag --notes-file $NotesPath
         if ($LASTEXITCODE -ne 0) { throw 'Release 생성에 실패했습니다. 원격 태그와 자산 상태를 확인하세요. 자동 덮어쓰기는 하지 않습니다.' }
         Write-Host "릴리스 완료: $Tag"
 
@@ -351,7 +351,7 @@ try {
             Write-Warning "Release 확인: gh release view $Tag --repo github.com/$Repository"
             Write-Warning "origin의 main/태그가 이번 커밋($VersionCommit)을 가리키고 Release 저장소에 Release가 없으면 실행:"
             $AssetArguments = ($Assets | ForEach-Object { "'" + $_.Replace("'", "''") + "'" }) -join ' '
-            Write-Warning "gh release create $Tag $AssetArguments --repo github.com/$Repository --target main --title '$Tag 릴리스' --notes-file '$NotesPath'"
+            Write-Warning "gh release create $Tag $AssetArguments --repo github.com/$Repository --target main --title '$Tag' --notes-file '$NotesPath'"
             Write-Warning "Release가 이미 있으면 다음 목록 중 누락 자산만 골라 추가: gh release upload $Tag $AssetArguments --repo github.com/$Repository"
         } else {
             try {

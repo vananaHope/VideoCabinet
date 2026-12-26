@@ -103,6 +103,7 @@ runs:
       env:
         RELEASE_VERSION: ${{ inputs.version }}
         PATCH_AVAILABLE: ${{ steps.patch.outputs.patch_available }}
+        PATCH_PATH: ${{ steps.patch.outputs.patch_path }}
         PREVIOUS_TAG: ${{ inputs.previous_tag }}
       run: |
         $ErrorActionPreference = 'Stop'
@@ -112,8 +113,8 @@ runs:
         $FingerprintPath = 'dist/my-video-manager/runtime-fingerprint.json'
         .venv/Scripts/python.exe -X utf8 scripts/release_metadata.py checksum --file $Installer --output $Checksum | Out-Null
         if ($LASTEXITCODE -ne 0) { throw "체크섬 생성 실패 ($LASTEXITCODE)" }
-        $NotesArgs = @('scripts/release_metadata.py', 'notes', '--version', $env:RELEASE_VERSION, '--output', $NotesPath)
-        $NotesArgs += if ($env:PATCH_AVAILABLE -eq 'true') { '--patch-available' } else { '--full-install-only' }
+        $NotesArgs = @('scripts/release_metadata.py', 'notes', '--version', $env:RELEASE_VERSION, '--output', $NotesPath, '--setup', $Installer)
+        $NotesArgs += if ($env:PATCH_AVAILABLE -eq 'true') { @('--patch-available', '--patch', $env:PATCH_PATH) } else { '--full-install-only' }
         # 태그만 만들고 공개하지 못한 버전의 변경도 빠지지 않게 마지막으로 공개한 태그부터 적는다.
         if ($env:PREVIOUS_TAG) { $NotesArgs += @('--previous-tag', $env:PREVIOUS_TAG) }
         .venv/Scripts/python.exe -X utf8 @NotesArgs | Out-Null

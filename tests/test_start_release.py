@@ -22,8 +22,15 @@ def repo(tmp_path, monkeypatch):
         subprocess.run(['git', '-c', 'user.name=t', '-c', 'user.email=t@example.invalid', *arguments],
                        check=True, capture_output=True)
 
-    def commit():
-        git('commit', '--allow-empty', '-m', 'c')
+    notes = tmp_path / 'docs/releases/v1.4.0.md'
+    notes.parent.mkdir(parents=True)
+    notes.write_bytes((Path(__file__).resolve().parents[1] / 'docs/releases/v1.4.0.md').read_bytes())
+
+    def commit(subject='c', version=None):
+        if version:
+            Path('pyproject.toml').write_text(f'[project]\nversion = "{version}"\n', encoding='utf-8')
+            git('add', 'pyproject.toml')
+        git('commit', '--allow-empty', '-m', subject)
         return subprocess.run(['git', 'rev-parse', 'HEAD'], check=True, capture_output=True, text=True).stdout.strip()
 
     git('init')
@@ -39,7 +46,7 @@ class GitHub:
         self.posts = []
 
     def api(self, endpoint, *, optional=False, paginate=False):
-        return self.releases if paginate else None if optional else b'{}'
+        return self.releases if paginate else None
 
     def post(self, endpoint, payload):
         self.posts.append((endpoint.removeprefix(f'repos/{REPOSITORY}/'), payload))
@@ -95,3 +102,27 @@ def test_lower_version_is_refused_before_tagging(tool, repo):
     with pytest.raises(ValueError):
         start(tool, '1.2.9', github)
     assert github.posts == []
+
+
+@pytest.mark.parametrize('spoil', [
+    lambda path, commit: path.unlink(),
+    lambda path, commit: path.write_text('- 커밋 제목', encoding='utf-8'),
+    lambda path, commit: commit('글에 없는 변경 (#9999)'),
+])
+def test_missing_or_incomplete_release_notes_stop_before_tagging(tool, repo, spoil):
+    repo[1]()
+    spoil(Path('docs/releases/v1.4.0.md'), repo[1])
+    github = GitHub()
+    with pytest.raises(ValueError, match='v1.4.0.md'):
+        start(tool, '1.4.0', github)
+    assert github.posts == []
+
+
+def test_notes_fixed_after_the_version_commit_start_the_release(tool, repo):
+    """버전 PR은 글에 없어도 된다. 그 번호는 공개할 때 채운다."""
+    commit = repo[1]
+    commit('버전을 1.4.0으로 올림 (#9998)', version='1.4.0')
+    head, github = commit('릴리스 글 보완'), GitHub()
+    start(tool, '1.4.0', github)
+    assert github.posts[0][1]['object'] == head
+    assert github.posts[-1] == DISPATCH
