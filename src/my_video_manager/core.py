@@ -623,11 +623,17 @@ class AppCore:
     def translation_settings(self):
         return self._translation_options.snapshot()
 
-    def save_translation_settings(self, provider, selections):
-        return self._translation_options.save(provider, selections)
+    def save_translation_settings(self, provider, selections, api=None):
+        """번역 방식과 구독 CLI별 모델을 저장하고 안내를 돌려준다. api는 함께 저장할 범용 API 설정
+        (save_translation_api_settings의 인자)이다. 어느 한쪽이라도 입력이 잘못되면 아무것도 저장하지 않는다."""
+        changes, notice = self._translation_options.parse(provider, selections)
+        if api is not None:
+            self.save_translation_api_settings(**api)
+        self._translation_options.store(changes)
+        return notice
 
     def translation_api_settings(self) -> dict:
-        """범용 API 번역의 저장한 설정과 프리셋. API 키는 가린 값만 있다."""
+        """범용 API 번역의 저장한 설정과 프리셋. API 키는 가린 값과 그 키를 쓰는 서버만 있다."""
         return self._api_translation.snapshot()
 
     def save_translation_api_settings(self, *, preset: str, base_url: str, model: str, request_interval: float = 0,

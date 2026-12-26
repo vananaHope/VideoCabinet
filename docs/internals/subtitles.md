@@ -206,10 +206,9 @@ Windows Job으로 CLI 자식·손자 프로세스를 묶어 앱 종료 시 함�
 
 ### 범용 API 번역
 
-`openai_compatible` 방식은 구독 CLI와 같은 대기열·묶음 복구·줄별 방식 기록을 씁니다. 설정은 코어의
-`save_translation_api_settings`로 저장하며, 주소와 키를 입력할 화면은 아직 없습니다(#556). 그래서 번역 대화상자는
-범용 API를 이미 쓰고 있을 때만 방식 목록에 보입니다. `api_translation.py`가 설정·키·어댑터를 묶고,
-`openai_compatible.py`가 HTTP를, `api_key_store.py`가 키 파일을 맡습니다.
+`openai_compatible` 방식은 구독 CLI와 같은 대기열·묶음 복구·줄별 방식 기록을 씁니다. `api_translation.py`가 설정·키·어댑터를
+묶고, `openai_compatible.py`가 HTTP를, `api_key_store.py`가 키 파일을, `web_dialogs_api.py`가 번역 대화상자의 입력과 연결 확인을
+맡습니다. 결정의 근거는 [ADR-0008](../adr/0008-generic-openai-compatible-api-translation.md)에 있습니다.
 
 - 프리셋, Base URL, 모델, 요청 간격, 묶음 크기는 `translation.api` 설정 하나에 JSON으로 저장합니다. 읽을 수 없는 값이면
   설정이 없는 것으로 보고 다른 서버로 대신하지 않습니다.
@@ -220,8 +219,12 @@ Windows Job으로 CLI 자식·손자 프로세스를 묶어 앱 종료 시 함�
 - 요청 최소 간격은 요청을 시작한 때부터 잽니다. 재시도와 `response_format` 폴백도 요청으로 셉니다. 연결 확인에는 적용하지 않습니다.
 - `format` 오류와 함께 `response_timeout`도 묶음을 줄여 다시 시도합니다. 재시도 뒤에도 남은 429는 CLI 한도처럼 보류하고,
   설정을 저장하면 보류 시각과 횟수를 지웁니다.
-- 연결 확인은 `check_translation_api`가 모델 목록으로 합니다. 화면은 `TranslationControls.check_api`로 뒤에서 부르고
-  `api_checked`·`api_check_failed`로 받습니다.
+- 번역 대화상자는 `save_translation_settings(provider, selections, api)`로 방식과 범용 API 설정을 함께 저장합니다. 둘 다 검사한
+  뒤에 저장하므로 한쪽 입력이 잘못되면 아무것도 바뀌지 않습니다. 범용 API를 고르지 않고 확인하면 입력하던 API 설정은 버립니다.
+- 저장한 키는 가린 값과 서버만 화면으로 갑니다. 새로 입력한 키는 대화상자 모델에 남기지 않고 코어에 바로 넘깁니다.
+- 연결 확인은 `check_translation_api`가 모델 목록으로 합니다. 화면은 `TranslationControls.check_api`로 뒤에서 부릅니다. 확인마다
+  작업자가 따로 있어, 새로 확인하거나 창을 닫으면 앞의 확인을 취소하고 늦게 온 결과를 버립니다. 화면은 확인한 주소·키와 지금
+  입력이 같을 때만 결과를 보입니다.
 
 ### CLI 찾기와 관리형 설치
 
