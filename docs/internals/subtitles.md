@@ -226,6 +226,42 @@ Windows Job으로 CLI 자식·손자 프로세스를 묶어 앱 종료 시 함�
   작업자가 따로 있어, 새로 확인하거나 창을 닫으면 앞의 확인을 취소하고 늦게 온 결과를 버립니다. 화면은 확인한 주소·키와 지금
   입력이 같을 때만 결과를 보입니다.
 
+### Gemma 로컬 실행기
+
+앱이 모델과 `llama-server`(llama.cpp)를 데이터 폴더에 받아 이 PC에서 돌립니다. 설치 파일에는 넣지 않으므로 번들 크기와
+`runtime-fingerprint.json`은 그대로입니다. 아직 번역 방식에 연결하지 않았습니다(#559, 화면은 #560).
+
+| 파일 | 맡는 일 |
+|---|---|
+| `runtime_assets.py` | 런타임 `LLAMA_RUNTIMES`(CUDA·Vulkan·CPU)와 모델 `GEMMA_PRESETS`의 고정 URL·SHA-256·크기 |
+| `gemma_assets.py` | `<data_dir>/runtime/llama/<backend>-<sha256>/`, `<data_dir>/models/gemma/<preset>-<revision>/`의 받기·찾기·지우기, 로컬 `.gguf` 확인 |
+| `llama_server.py` | 장치 고르기와 `llama-server` 프로세스의 수명 |
+| `vulkan_probe.py` | 자식 프로세스에서 Vulkan 1.2 이상 GPU가 있는지 확인(`--probe-vulkan`) |
+
+| 받는 파일 | 크기 | 라이선스 |
+|---|---|---|
+| `llama-server` CUDA 12.4 (CUDA 라이브러리 포함) | 784 MB | MIT, NVIDIA CUDA EULA |
+| `llama-server` Vulkan / CPU | 31 MB / 28 MB | MIT |
+| 경량 Gemma 4 E4B QAT Q4_0 | 5.2 GB | Apache-2.0 |
+| 균형 Gemma 4 12B QAT Q4_0 | 7.0 GB | Apache-2.0 |
+| 고품질 Gemma 4 26B A4B QAT Q4_0 | 14.4 GB | Apache-2.0 |
+
+고정값은 2026-12-26에 llama.cpp의 GitHub 릴리스 `b13718`과 Hugging Face `google/` 저장소의 파일 정보에서 옮겼습니다. 실제
+`llama-server`와 모델은 아직 돌려 보지 않았습니다. 권장 메모리(`vram_gb`·`ram_gb`)는 파일 크기에서 어림한 값입니다. 고정값을 올릴 때는
+`server_command`의 옵션이 그 빌드에도 있는지 확인합니다.
+
+**받기** 자막 기능 준비와 같은 `cuda_runtime.prepare_group`을 씁니다. `.partial` 폴더에 받아 SHA-256을 확인한 뒤 `ready.json`과
+함께 폴더째 바꿉니다. 실패하거나 취소하면 `.partial`을 지우고, 이어받지 않고 처음부터 다시 받습니다. 고정값을 바꾼 앱은 새 폴더에
+받은 뒤에 옛 폴더를 지웁니다. 지울 때는 `ready.json`부터 지워, 쓰는 중인 파일 때문에 다 지우지 못해도 준비된 것으로 읽지 않습니다.
+
+**서버** `LlamaServer.using(설정, 취소)` 블록 안에서만 씁니다. 설정(실행 파일·모델·장치·문맥 크기)이 같으면 켜 둔 서버를 다시
+쓰고, 다르면 끄고 새로 켭니다. 블록을 나간 뒤 3분 동안 다시 쓰지 않으면 끕니다. `stop()`은 어느 스레드에서 불러도 쓰던 요청까지
+끊고 프로세스가 끝난 뒤 돌아옵니다. 앱을 끝낼 때는 취소 이벤트를 먼저 켜고 `stop()`을 부릅니다. 순서를 바꾸면 번역 스레드가
+그사이 서버를 다시 켤 수 있습니다. Windows에서는 `WindowsJob`에 묶어 앱이 강제 종료돼도 서버가 남지 않습니다.
+
+**장치** `auto`는 CUDA, Vulkan, CPU 순서로 쓸 수 있는 첫 장치를 고릅니다. 탐지는 드라이버 오류가 앱을 끝내지 않도록 자식
+프로세스에서 합니다.
+
 ### CLI 찾기와 관리형 설치
 
 저장한 출처가 없으면 `auto`라 `PATH`의 CLI를 먼저 씁니다. 결정은 [ADR-0010](../adr/0010-managed-subscription-cli-install-login-update.md)에 있습니다.

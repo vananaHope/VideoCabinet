@@ -85,6 +85,10 @@ def _report(progress: Progress | None, cancellation: Event, phase, asset, comple
     _check_cancel(cancellation)
 
 
+def _is_dll(name: str) -> bool:
+    return name.endswith(".dll")
+
+
 class RuntimeDownloadAdapter:
     """다운로드·검증·DLL 추출의 주입 지점. 네트워크 무응답 제한 시간은 10초다."""
 
@@ -128,17 +132,18 @@ class RuntimeDownloadAdapter:
             raise PreparationError("hash_mismatch", asset.name)
 
     def extract(self, asset: DownloadAsset, wheel: Path, target: Path,
-                cancellation: Event, progress: Progress | None):
+                cancellation: Event, progress: Progress | None, *, wanted: Callable[[str], bool] = _is_dll):
+        """wanted가 고른 파일만 하위 폴더 없이 target에 푼다. wanted는 소문자로 바꾼 압축 안 경로를 받는다."""
         try:
             with zipfile.ZipFile(wheel) as archive:
-                dlls = [entry for entry in archive.infolist() if entry.filename.lower().endswith(".dll")]
-                if not dlls:
+                entries = [entry for entry in archive.infolist() if wanted(entry.filename.lower())]
+                if not entries:
                     raise PreparationError("invalid_archive", asset.name)
-                self.require_space(target, sum(entry.file_size for entry in dlls))
+                self.require_space(target, sum(entry.file_size for entry in entries))
                 names = set()
-                for entry in dlls:
+                for entry in entries:
                     path = PurePosixPath(entry.filename)
-                    # 휠 경로를 extractall에 넘기지 않는다. DLL basename만 사용한다.
+                    # 압축 안 경로를 extractall에 넘기지 않는다. 파일 이름만 사용한다.
                     if path.is_absolute() or ".." in path.parts or "\\" in entry.filename or ":" in entry.filename:
                         raise PreparationError("invalid_archive", entry.filename)
                     if path.name.lower() in names:
@@ -162,9 +167,21 @@ class RuntimeDownloadAdapter:
 def cuda_gpu_available(*, command: tuple[str, ...] | None = None, timeout: float = 15,
                        cancellation: Event | None = None) -> bool:
     """네이티브 CUDA 탐지는 별도 프로세스에서만 실행한다."""
-    if command is None:
-        from .transcription import child_command
-        command = (*child_command(), "--probe-cuda")
+    return _probe_device(command or _probe_command("--probe-cuda"), timeout, cancellation)
+
+
+def vulkan_gpu_available(*, command: tuple[str, ...] | None = None, timeout: float = 15,
+                         cancellation: Event | None = None) -> bool:
+    """그래픽 드라이버의 Vulkan 탐지도 별도 프로세스에서만 실행한다."""
+    return _probe_device(command or _probe_command("--probe-vulkan"), timeout, cancellation)
+
+
+def _probe_command(option: str) -> tuple[str, ...]:
+    from .transcription import child_command
+    return (*child_command(), option)
+
+
+def _probe_device(command: tuple[str, ...], timeout: float, cancellation: Event | None) -> bool:
     cancellation = cancellation if cancellation is not None else Event()
     _check_cancel(cancellation)
     job, process = None, None
@@ -209,14 +226,14 @@ def cuda_gpu_available(*, command: tuple[str, ...] | None = None, timeout: float
             process.stderr.close()
 
 
-def _manifest(assets):
+def group_manifest(assets):
     return {asset.name: asset.sha256 for asset in assets}
 
 
-def _is_ready(target: Path, assets) -> bool:
+def group_ready(target: Path, assets) -> bool:
     try:
         manifest = json.loads((target / "ready.json").read_text(encoding="utf-8"))
-        return (manifest["assets"] == _manifest(assets) and bool(manifest["files"])
+        return (manifest["assets"] == group_manifest(assets) and bool(manifest["files"])
                 and all(Path(name).name == name and (target / name).is_file()
                         and (target / name).stat().st_size == size
                         for name, size in manifest["files"].items()))
@@ -224,10 +241,48 @@ def _is_ready(target: Path, assets) -> bool:
         return False
 
 
+def prepare_group(adapter: RuntimeDownloadAdapter, target: Path, assets, cancellation: Event,
+                  progress: Progress | None, *, extract=None) -> Path:
+    """assets를 `<target>.partial`에 받아 검증한 뒤 ready.json과 함께 폴더째 target으로 바꾼다.
+
+    extract가 있으면 받은 파일 대신 그것이 압축에서 푼 파일만 남긴다. 실패하면 `.partial`이 남는다.
+    """
+    stage = target.with_name(target.name + ".partial")
+    # 완료 표시가 없는 파일을 재사용하지 않는다.
+    if stage.exists():
+        shutil.rmtree(stage)
+    if group_ready(target, assets):
+        for asset in assets:
+            _report(progress, cancellation, "reuse", asset.name, 1, 1)
+        return target
+    stage.mkdir(parents=True)
+    for asset in assets:
+        _check_cancel(cancellation)
+        adapter.require_space(stage, asset.size)
+        partial = stage / (asset.name + ".part")
+        adapter.download(asset, partial, cancellation, progress)
+        adapter.verify(asset, partial, cancellation, progress)
+        _check_cancel(cancellation)
+        if extract:
+            extract(asset, partial, stage, cancellation, progress)
+            partial.unlink()
+        else:
+            partial.replace(stage / asset.name)
+    _check_cancel(cancellation)
+    files = {path.name: path.stat().st_size for path in stage.iterdir() if path.is_file()}
+    if not files:
+        raise PreparationError("invalid_archive", str(target))
+    (stage / "ready.json").write_text(json.dumps({"assets": group_manifest(assets), "files": files}), encoding="utf-8")
+    if target.exists():
+        shutil.rmtree(target)
+    stage.replace(target)
+    return target
+
+
 def cuda_runtime_directories(data_directory: Path) -> tuple[Path, ...]:
     root = Path(data_directory) / "runtime/cuda"
     return tuple(root / asset.sha256 for asset in CUDA_WHEELS
-                 if _is_ready(root / asset.sha256, (asset,)))
+                 if group_ready(root / asset.sha256, (asset,)))
 
 
 @dataclass(frozen=True)
@@ -236,7 +291,7 @@ class PreparedSubtitles:
     model_directory: Path
 
 
-def _plain_directory(path: Path) -> bool:
+def plain_directory(path: Path) -> bool:
     info = path.lstat()
     return (stat.S_ISDIR(info.st_mode) and not stat.S_ISLNK(info.st_mode)
             and not getattr(info, 'st_file_attributes', 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT)
@@ -312,8 +367,11 @@ class SubtitlePreparation:
             previous = PreparationHistory(self.data_directory).read()
             if previous and previous['kind'] != 'ready':
                 return previous
+            models = self.data_directory / 'models'
+            # models 아래의 다른 모델(장면 검색, Gemma)이 받던 폴더는 자막 기능 준비와 상관없다.
             if previous is None and (any((self.data_directory / 'runtime/cuda').glob('*.partial'))
-                                     or any((self.data_directory / 'models').rglob('*.partial'))):
+                                     or any(models.glob('large-v3*.partial'))
+                                     or any(models.glob('large-v3*/*.partial'))):
                 return dict(kind='interrupted', message=PreparationError.MESSAGES['interrupted'], detail='')
             return dict(kind='idle', message='', detail='')
         return dict(kind='ready', message='', detail='')
@@ -336,8 +394,9 @@ class SubtitlePreparation:
             if not available:
                 raise PreparationError("gpu_unavailable")
             with _directory_lock(self.data_directory, cancellation):
-                directories = tuple(self._prepare_group(
-                    self.data_directory / "runtime/cuda" / asset.sha256, (asset,), True, cancellation, progress)
+                directories = tuple(prepare_group(
+                    self.adapter, self.data_directory / "runtime/cuda" / asset.sha256, (asset,), cancellation, progress,
+                    extract=self.adapter.extract)
                     for asset in self.cuda_assets)
                 model = self._prepare_model(cancellation, progress)
             _report(progress, cancellation, "ready", "subtitles", 1, 1)
@@ -351,9 +410,9 @@ class SubtitlePreparation:
     def prepared(self) -> PreparedSubtitles:
         """이미 검증·게시된 결과만 읽는다. 탐지·다운로드·해시 검증·쓰기는 하지 않는다."""
         directories = tuple(self.data_directory / "runtime/cuda" / asset.sha256 for asset in self.cuda_assets)
-        if all(_is_ready(path, (asset,)) for path, asset in zip(directories, self.cuda_assets)):
+        if all(group_ready(path, (asset,)) for path, asset in zip(directories, self.cuda_assets)):
             for model in self._model_directories():
-                if _is_ready(model, self.model_assets):
+                if group_ready(model, self.model_assets):
                     return PreparedSubtitles(directories, model)
         raise PreparationError("preparation_required")
 
@@ -381,7 +440,7 @@ class SubtitlePreparation:
             self.prepared()
             models = self.data_directory / 'models'
             # models 자체가 정션인 경우에도 외부 저장소를 따라 들어가지 않는다.
-            if not _plain_directory(models) or models.resolve().parent != self.data_directory:
+            if not plain_directory(models) or models.resolve().parent != self.data_directory:
                 log_notice(self.data_directory, 'cleanup',
                            f'models 폴더가 링크이거나 데이터 폴더 밖을 가리켜 이전 모델 정리를 건너뜁니다: {models}')
                 return
@@ -393,7 +452,7 @@ class SubtitlePreparation:
                 if not legacy:
                     continue
                 try:
-                    if (target.parent == models and _plain_directory(target)
+                    if (target.parent == models and plain_directory(target)
                             and target.resolve().parent == models):
                         # Python 3.8+ rmtree는 하위 symlink/Windows junction을 따라가지 않는다.
                         shutil.rmtree(target)
@@ -409,9 +468,9 @@ class SubtitlePreparation:
         stage = target.with_name(target.name + ".partial")
         if stage.exists():
             shutil.rmtree(stage)
-        if _is_ready(target, self.model_assets):
-            return self._prepare_group(target, self.model_assets, False, cancellation, progress)
-        if _is_ready(cached, self.model_assets):
+        if group_ready(target, self.model_assets):
+            return prepare_group(self.adapter, target, self.model_assets, cancellation, progress)
+        if group_ready(cached, self.model_assets):
             for asset in self.model_assets:
                 _report(progress, cancellation, "reuse", asset.name, 1, 1)
             return cached
@@ -426,7 +485,7 @@ class SubtitlePreparation:
                 # 다른 작업이 쓰는 HF 캐시는 지우지 않고 앱 전용 폴더에 새로 받는다.
             else:
                 _check_cancel(cancellation)
-                manifest = {"assets": _manifest(self.model_assets),
+                manifest = {"assets": group_manifest(self.model_assets),
                             "files": {asset.name: asset.size for asset in self.model_assets}}
                 partial = cached / "ready.json.part"
                 partial.write_text(json.dumps(manifest), encoding="utf-8")
@@ -434,36 +493,4 @@ class SubtitlePreparation:
                 for asset in self.model_assets:
                     _report(progress, cancellation, "reuse", asset.name, 1, 1)
                 return cached
-        return self._prepare_group(target, self.model_assets, False, cancellation, progress)
-
-    def _prepare_group(self, target, assets, extract, cancellation, progress):
-        stage = target.with_name(target.name + ".partial")
-        # 완료 표시가 없는 파일을 재사용하지 않는다. 실패 시 그대로 두고 재시도 때 정리한다.
-        if stage.exists():
-            shutil.rmtree(stage)
-        if _is_ready(target, assets):
-            for asset in assets:
-                _report(progress, cancellation, "reuse", asset.name, 1, 1)
-            return target
-        stage.mkdir(parents=True)
-        for asset in assets:
-            _check_cancel(cancellation)
-            self.adapter.require_space(stage, asset.size)
-            partial = stage / (asset.name + ".part")
-            self.adapter.download(asset, partial, cancellation, progress)
-            self.adapter.verify(asset, partial, cancellation, progress)
-            _check_cancel(cancellation)
-            if extract:
-                self.adapter.extract(asset, partial, stage, cancellation, progress)
-                partial.unlink()
-            else:
-                partial.replace(stage / asset.name)
-        _check_cancel(cancellation)
-        files = {path.name: path.stat().st_size for path in stage.iterdir() if path.is_file()}
-        if not files:
-            raise PreparationError("invalid_archive", str(target))
-        (stage / "ready.json").write_text(json.dumps({"assets": _manifest(assets), "files": files}), encoding="utf-8")
-        if target.exists():
-            shutil.rmtree(target)
-        stage.replace(target)
-        return target
+        return prepare_group(self.adapter, target, self.model_assets, cancellation, progress)

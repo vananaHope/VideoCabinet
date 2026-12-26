@@ -296,6 +296,10 @@ def main(arguments=None):
         if arguments == ["--probe-cuda"]:
             print(json.dumps({"available": probe_cuda_device()}))
             return 0
+        if arguments == ["--probe-vulkan"]:
+            from .vulkan_probe import probe_vulkan_device
+            print(json.dumps({"available": probe_vulkan_device()}))
+            return 0
         transcript = transcribe_on_gpu(Path(arguments[0]), Path(arguments[1]),
                                        None if arguments[2] == "auto" else arguments[2], progress=report_progress,
                                        start=float(arguments[3]) if len(arguments) > 3 else 0,
