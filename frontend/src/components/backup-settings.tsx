@@ -66,7 +66,7 @@ export function BackupSettings({ bridge, active }: { bridge: SettingsBridge; act
   }
   if (!data) return error ? <Notice hidden={!active} tone="error">{error}</Notice> : <p hidden={!active} role="status">백업 정보를 불러오는 중…</p>
   const busy = data.busy || sending
-  return <SettingsSection ref={section} hidden={!active} aria-label="백업 설정" className="mb-4" title="백업" description="라이브러리 기록과 설정을 보관합니다. 영상 파일·받아쓰기 모델·구독 키는 포함하지 않습니다.">
+  return <SettingsSection ref={section} hidden={!active} aria-label="백업 설정" className="mb-4" title="백업" description="라이브러리 기록과 설정을 보관합니다. 영상 파일·받아쓰기 모델은 포함하지 않습니다.">
     {/* 진행 중·실패·완료 안내를 한곳에 쌓는다. 실패와 완료는 닫을 수 있고, 진행 중 안내는 작업이 끝나면 사라진다. */}
     <NoticeStack items={[
       data.busy && { tone: 'info', message: operations[data.operation as BackupAction] || '처리 중…' },

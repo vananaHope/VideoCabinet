@@ -2,7 +2,7 @@
 
 화면 언어는 Windows 표시 언어와 상관없이 한국어여야 하므로, 검사는 영어(미국) QLocale에서 시작한다.
 --offscreen은 1100×720으로 라이브러리 카드·상세 정보·필터 칩과 날짜 입력 칸·모아보기·통계(30일, 해가 바뀌는 365일,
-축 눈금과 툴팁)·설정의 백업·업데이트·번역 정책을 찍고, 보이는 글자에 `2026-10-21`이나 `오후 3:04` 모양이 없는지 본다.
+축 눈금과 툴팁)·설정의 백업·업데이트를 찍고, 보이는 글자에 `2026-10-21`이나 `오후 3:04` 모양이 없는지 본다.
 --videos 0은 날짜가 하나도 없는 빈 화면을 찍는다.
 --verify는 데스크톱 잠금 안의 실창에서 날짜 입력 칸에 연·월·일 순서로 타자해 값이 그대로 들어가는지 본다.
 DB와 파일은 임시 폴더에만 만든다.
@@ -259,9 +259,9 @@ def check_library():
         result = json.loads(page.bridge.select(expected['ids'][index]))
         assert 'error' not in result, result
         page.selection_changed()
-        line = lambda: js("[...document.querySelectorAll('#detail-scroll p')].map(p => p.textContent).find(t => t.startsWith('수정한 날짜')) ?? null")
-        want = f"수정한 날짜: {expected['modified'][index] or '알 수 없음'}"
-        wait(lambda: line() == want, message=f'{want} != {line()}')
+        line = lambda: js("[...document.querySelectorAll('#detail-scroll dt')].find(e => e.textContent === '수정한 날짜')?.nextSibling.textContent ?? null")
+        want = expected['modified'][index] or '알 수 없음'
+        wait(lambda: line() == want, message=f'수정한 날짜: {want} != {line()}')
         capture(f'detail-{name}')
         no_old_shapes(f'detail-{name}')
     metrics['checks'].append('카드 마지막 시청(날짜·기록 없음), 상세 수정한 날짜(오늘·모름·지난해)')
@@ -325,7 +325,7 @@ def check_statistics():
              and js(f"document.querySelector('nav[aria-label=\"통계 기간\"] button[data-tab=\"{days}\"]').getAttribute('aria-current') === 'page'"))
         settle(400)
         start, end = local(now).date() - timedelta(days=days - 1), local(now).date()
-        status = js("document.querySelector('main[aria-label=통계] [role=status]').textContent")
+        status = js("document.querySelector('main[aria-label=통계] p[title]').textContent")
         assert status.startswith(f'{shown_date(start)} ~ {shown_date(end)}'), status
         ticks = texts("[role=figure][aria-label^='일별'] .recharts-xAxis-tick-labels .recharts-cartesian-axis-tick-value")
         assert ticks and all(re.fullmatch(r'\d{2}\. \d{2}\.', t) for t in ticks), ticks

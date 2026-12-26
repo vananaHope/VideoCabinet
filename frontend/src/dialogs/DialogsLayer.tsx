@@ -149,17 +149,15 @@ function DialogBody({ bridge, data, drafts }: { bridge: DialogsBridge; data: Dia
           <span className="min-w-0 break-words">{data.series_label}</span></label>
         {data.series_note && <p className="break-words pl-6 text-label text-muted-foreground">{data.series_note}</p>}
       </div>}
-      {kind === 'translation' && data.translation && <TranslationForm data={data.translation} form={form} update={update} act={act} busy={busy}
-        request={{ pending: data.network_busy, information: data.information, warning: data.warning }} />}
+      {kind === 'translation' && data.translation && <TranslationForm data={data.translation} form={form} update={update} busy={busy} />}
       {kind === 'random-scope' && <RandomScopeForm data={data} values={form} update={update} />}
       {kind === 'segments' && <SegmentsForm data={data} values={form} update={update} />}
       {kind === 'video-rename' && <Input aria-label="영상 제목" value={form.name} onChange={event => update({ name: event.target.value })} />}
-      {/* 대화상자 안내는 입력 아래 한곳에 쌓는다: 요청 실패(오류) → 확인할 점(경고) → 결과·설명(정보). 대화상자가 스크롤되므로 접지 않는다.
-          번역 설정의 경고·정보는 키 확인·목록 조회 결과뿐이라 키 입력 아래에 보인다. */}
+      {/* 대화상자 안내는 입력 아래 한곳에 쌓는다: 요청 실패(오류) → 확인할 점(경고) → 결과·설명(정보). 대화상자가 스크롤되므로 접지 않는다. */}
       <NoticeStack className="shrink-0" clamp={false} items={[
         error && { tone: 'error', message: error, onDismiss: () => setError('') },
-        kind !== 'translation' && data.warning && { tone: 'warning', message: data.warning },
-        kind !== 'translation' && information && { tone: 'info', message: information },
+        data.warning && { tone: 'warning', message: data.warning },
+        information && { tone: 'info', message: information },
       ]} />
     </div>
     {/* 선택한 행에 대한 작업은 왼쪽, 대화상자를 끝내는 닫기·취소 → 주 작업은 오른쪽 끝에 둔다. 순서는 그대로다. */}
@@ -174,7 +172,7 @@ function DialogBody({ bridge, data, drafts }: { bridge: DialogsBridge; data: Dia
       {button(editable ? '취소' : '닫기', 'close')}
       {movable ? <>{button('다시 읽기', 'save', false, 'outline', { mode: 'reread' })}{button('자리만 바꾸기', 'save', false, 'default', { mode: 'move' })}</>
         : editable && button(kind === 'range' ? '다시 생성' : kind === 'subtitles' ? '자막 만들기' : kind === 'onscreen-region' ? '화면 자막 만들기' : kind === 'translation' || kind === 'random-scope' ? '확인' : '저장', 'save',
-          data.locked || data.network_busy || kind === 'range' && !!data.warning || kind === 'random-scope' && !randomScopeReady(data, form) || kind === 'onscreen-region' && !form.choice, kind === 'range' ? 'destructive' : 'default')}
+          data.locked || kind === 'range' && !!data.warning || kind === 'random-scope' && !randomScopeReady(data, form) || kind === 'onscreen-region' && !form.choice, kind === 'range' ? 'destructive' : 'default')}
     </DialogFooter>
     {data.keep_reviewed && <ConfirmDialog open onOpenChange={open => { if (!open) void act('cancel-confirm') }} title={data.confirm_title} description={data.confirmation}
       confirmLabel={`새 원어로 다시 ${data.task_label}`} cancelLabel="사용자 수정본 유지" onCancel={() => void act('keep-reviewed')}

@@ -61,7 +61,7 @@ export function DialogList({ label, rows, selected, onSelect, onActivate, review
         className={listRow({ selected: selected === row.id, layout: 'stacked' })} onClick={() => { onSelect(row.id); ref.current?.focus(); if (clickActivates) onActivate?.(row.id) }}
         onDoubleClick={() => { if (!clickActivates) onActivate?.(row.id) }}>
         {review ? <div className="grid grid-cols-2 gap-3">
-          <span className="col-span-2 font-mono text-label tabular-nums">{row.start.toFixed(3)}–{row.end?.toFixed(3)}초 · {row.status}</span>
+          <span className="col-span-2 font-mono text-label tabular-nums">{row.start.toFixed(3)}–{row.end?.toFixed(3)}초{row.status && ` · ${row.status}`}</span>
           <p className="whitespace-pre-wrap break-words">{row.title}</p><p className="whitespace-pre-wrap break-words text-muted-foreground">{row.detail}</p>
         </div> : <><p className={highlights ? highlightTime({ range: row.end !== null }) : 'break-words'}>{row.title}</p>
           {row.detail && <p className={detail({ highlights })} title={row.detail}>{row.detail}</p>}

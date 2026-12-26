@@ -97,8 +97,6 @@ export default function SettingsPage() {
               <div className="flex gap-4"><dt className="w-52 shrink-0 text-muted-foreground">방식</dt><dd>{translationProvider.label}</dd></div>
               <div className="flex gap-4"><dt className="w-52 shrink-0 text-muted-foreground">모델</dt><dd className="min-w-0 break-all" title={translationSelection.model}>{translationSelection.model || '기본(CLI 기본값)'}</dd></div>
               <div className="flex gap-4"><dt className="w-52 shrink-0 text-muted-foreground">추론 강도</dt><dd>{translationSelection.effort || '기본(모델 기본값)'}</dd></div>
-              <div className="flex gap-4"><dt className="w-52 shrink-0 text-muted-foreground">OpenCode Go 키</dt><dd>{data.translation.key_masked ? `등록됨 (${data.translation.key_masked})` : '없음'}</dd></div>
-              <div className="flex gap-4"><dt className="w-52 shrink-0 text-muted-foreground">실패하면 OpenCode Go로 이어서</dt><dd>{data.translation.fallback ? '켬' : '끔'}</dd></div>
             </dl>
           </SettingsCard>
         </SettingsSection>

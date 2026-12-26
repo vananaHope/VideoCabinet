@@ -283,7 +283,7 @@ try:
             def item(i, source):
                 state = states[i % len(states)]
                 kind = ONSCREEN_SUBTITLE if state in ('reading', 'translating', 'held', 'completed', 'failed') else TRANSCRIPTION
-                message = ('OpenCode Go로 이어서 화면 번역 · 선택한 보류 재시도를 눌러 주세요. ' * 8 if state == 'held' else None)
+                message = ('구독 사용량 한도로 화면 번역을 보류했습니다 · 선택한 보류 재시도를 눌러 주세요. ' * 8 if state == 'held' else None)
                 task_label = '화면 번역' if kind == ONSCREEN_SUBTITLE and state != 'reading' else QUEUE_KIND_LABELS[kind]
                 return SubtitleQueueItem(source.video_id, source.title, state, (i % len(states)) / (len(states) - 1),
                                          message, task_label, queue_kind=kind)

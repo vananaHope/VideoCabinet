@@ -324,18 +324,21 @@ def test_past_opencode_go_lines_show_no_provider_label_in_review(window_factory,
     from my_video_manager.web_dialogs_entries import ReviewDialog
     core = connected[0]
     video = core.videos()[0]
-    manual, past, *rest = source(core, video.id).lines
+    manual, past, checked, *rest = source(core, video.id).lines
+    core.edit_transcript_line(video.id, checked.id, 'Edited line')
     finish(core)
     core.edit_translation_line(video.id, manual.id, '직접 고친 번역')
     with closing(sqlite3.connect(core.database)) as db, db:
-        db.execute("UPDATE translation_line_providers SET provider='opencode_go' WHERE line_id=?", (past.id,))
+        db.execute("UPDATE translation_line_providers SET provider='opencode_go' WHERE line_id IN (?, ?)", (past.id, checked.id))
     window = window_factory()
     window.resize(1100, 720)
     dialogs = window.web_host.dialogs
     def check():
         wait_for(lambda: js(window, '!!document.querySelector("[role=dialog]")'))
         status = {row['id']: row['status'] for row in state(dialogs)['rows']}
-        assert status == {manual.id: '직접 수정', past.id: '', **{line.id: 'Codex (CLI)' for line in rest}}
+        assert status == {manual.id: '직접 수정', past.id: '', checked.id: '원어 검수됨', **{line.id: 'Codex (CLI)' for line in rest}}
+        text = js(window, 'document.querySelector("[role=dialog]").textContent')
+        assert '1.000–2.000초Line 1' in text and '3.000–4.000초 · Codex (CLI)' in text
         capture(window, 'review-past-provider')
     within(lambda: ReviewDialog(core, video.id, window.review_jump, window.review_changed, window).exec(), dialogs, check)
 
