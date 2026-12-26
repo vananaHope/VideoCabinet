@@ -4,6 +4,7 @@
 
     offline          있으면 배포처에 연결되지 않는다
     mode             다음에 켜는 서버의 동작(tests/fake_llama_server.py 참고). 처음에는 ready다
+    pick             있으면 파일 고르기 창 대신 이 파일에 적힌 경로를 고른 것으로 한다
     requests.jsonl   서버가 받은 번역 요청
 """
 import hashlib
@@ -26,7 +27,7 @@ runpy.run_path({server!r}, run_name='__main__')
 
 def install(folder: Path):
     """앱을 켜기 전에 부른다."""
-    from my_video_manager import core, gemma_translation
+    from my_video_manager import core, gemma_translation, web_dialogs_host
     from my_video_manager.cuda_runtime import PreparationError, RuntimeDownloadAdapter, _report
     from my_video_manager.gemma_assets import GemmaAssets
     from my_video_manager.runtime_assets import GEMMA_PRESETS, LLAMA_RUNTIMES, DownloadAsset, GemmaPreset, LlamaRuntime
@@ -68,6 +69,12 @@ def install(folder: Path):
     presets = tuple(GemmaPreset(item.id, item.label, asset(item.model.name, b'GGUF' + bytes(6_000_000 + 2_000_000 * index)),
                                 item.revision, item.vram_gb, item.ram_gb) for index, item in enumerate(GEMMA_PRESETS))
     core.GemmaAssets = lambda directory: GemmaAssets(directory, adapter=Adapter(), runtimes=runtimes, presets=presets)
+    choose_file = web_dialogs_host.QFileDialog.getOpenFileName
+
+    def picked(*arguments, **options):
+        pick = folder / 'pick'
+        return (pick.read_text().strip(), '') if pick.exists() else choose_file(*arguments, **options)
+    web_dialogs_host.QFileDialog.getOpenFileName = picked
     # 장치는 이 PC와 상관없이 CUDA로 보이게 한다.
     original = gemma_translation.GemmaTranslation.__init__
 

@@ -99,7 +99,24 @@ test -z "$(server)"
 d click '모델' --role combobox
 d click '내 모델 파일 (.gguf)' --role option
 d wait '실행 파일 준비됨'
+printf 'GGUF' >"$gemma/mine.gguf"
+echo "$gemma/mine.gguf" >"$gemma/pick"
+button '파일 고르기…'
+d wait --js 'document.querySelector("[aria-label=\"모델 파일 경로\"]").value.endsWith("mine.gguf")'
+d click '모델' --role combobox
+d click '경량 (Gemma 4 E4B)' --role option
+d click '번역 방식' --role combobox
+d click 'Codex (CLI)' --role option
+d wait 'Gemma 모델과 장치' --gone
+d click '번역 방식' --role combobox
+d click 'Gemma 로컬' --role option
+d wait '모델 내려받기'
+sleep 1  # 고른 파일이 다시 적용되지 않는지 본다.
+d wait '모델 내려받기'
+d click '모델' --role combobox
+d click '내 모델 파일 (.gguf)' --role option
 d click '모델 파일 경로' --role textbox
+d key ctrl+a
 d type '/no/such/model.gguf'
 button '확인'
 d wait '모델 파일이 없습니다.'
@@ -115,5 +132,5 @@ d stop
 
 ## 함정
 
-- **파일 고르기…**는 Qt 파일 창을 연다. `tree`에 보이지 않으므로 경로 칸에 직접 넣는다. 고른 경로가 칸에 들어가는 것은 `tests/test_web_translation_gemma.py`가 본다.
+- **파일 고르기…**의 Qt 파일 창은 `tree`에 보이지 않는다. `$gemma/pick`에 경로를 적으면 창을 열지 않고 그 파일을 고른 것이 된다.
 - 실제 `llama-server`, 모델, GPU는 쓰지 않는다. 실제 번역 품질, 속도, 받아쓰기와 GPU를 번갈아 쓰는 것은 Rho의 PC가 본다.

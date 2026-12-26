@@ -292,7 +292,7 @@ def test_saved_provider_is_shown_in_status_bar_and_settings(window_factory, conn
     def check():
         loaded(window)
         assert [p['id'] for p in state(dialogs)['translation']['providers']] == [
-            'codex', 'claude', 'antigravity', 'openai_compatible']
+            'codex', 'claude', 'antigravity', 'openai_compatible', 'gemma_local']
         choose(window, '번역 방식', 'claude')
         click(window, '확인')
     within(window.translations.settings, dialogs, check)

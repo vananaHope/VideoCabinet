@@ -337,7 +337,7 @@ def test_connection_check_reports_missing_and_invalid_input(core):
 def test_choosing_the_api_saves_both_parts_or_nothing(core, server):  # noqa: F811
     clis = ['codex', 'claude', 'antigravity']
     settings = core.translation_settings()
-    assert [p['id'] for p in settings['providers']] == [*clis, API_PROVIDER]
+    assert [p['id'] for p in settings['providers']] == [*clis, API_PROVIDER, 'gemma_local']
     assert [s['provider'] for s in settings['selections']] == clis
     before = core.translation_api_settings()
     api = dict(preset='custom', base_url=server.url, model='m')

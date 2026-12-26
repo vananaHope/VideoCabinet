@@ -248,6 +248,13 @@ def test_real_screen_downloads_picks_a_file_and_saves(window_factory, core, chan
         wait_for(lambda: value('모델 파일 경로') == str(model))
         assert value('Temperature') == '0.7'
         capture(window, 'gemma-file')
+        # 고른 파일은 한 번만 적용한다. 다른 방식에 다녀와도 그 뒤에 고른 모델이 남는다.
+        choose(window, '모델', 'light')
+        choose(window, '번역 방식', 'codex')
+        choose(window, '번역 방식', GEMMA_PROVIDER)
+        assert not js(window, '!!document.querySelector(\'[aria-label="모델 파일 경로"]\')')
+        choose(window, '모델', 'file')
+        assert value('모델 파일 경로') == str(model)
         click(window, '확인')
     within(window.translations.settings, window.web_host.dialogs, check)
     saved = core.gemma.snapshot()

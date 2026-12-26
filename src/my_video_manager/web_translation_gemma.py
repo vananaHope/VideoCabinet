@@ -137,6 +137,9 @@ class GemmaForm:
         if command == 'seen':
             self.seen = self.controls.outcome
             return
+        if command == 'picked':
+            self.picked = ''  # 화면이 입력에 옮겼다.
+            return
         if command == 'pick':
             self.picked = ''
             self.model.owner.pick_model(self._picked)

@@ -30,7 +30,11 @@ export function GemmaTranslationForm({ gemma, draft, update, onCommand }: {
     // 받기를 누르면 그 단추가 취소로 바뀐다. 사라진 단추의 초점은 늘 있는 장치 칸으로 옮긴다. 취소로 옮기면 Enter를 이어 눌렀을 때 바로 취소된다.
     if (focused.current && !focused.current.isConnected && document.activeElement?.contains(files.current)) files.current?.querySelector<HTMLElement>('[role=combobox][aria-label="장치"]')?.focus()
   })
-  useEffect(() => { if (picked) update({ model: 'file', path: picked }) }, [picked])
+  useEffect(() => {
+    if (!picked) return
+    update({ model: 'file', path: picked })
+    onCommand('picked') // 한 번만 쓴다. 남겨 두면 다른 방식에 다녀올 때 그 뒤에 고른 모델을 덮는다.
+  }, [picked])
   const message = notice?.message
   useEffect(() => { if (message) onCommand('seen') }, [message])
   const size = missing.reduce((sum, item) => sum + item.size, 0)
