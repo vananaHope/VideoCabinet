@@ -1,0 +1,95 @@
+# 임시: tmp installed build가 만든 설치 파일을 설치해 실제 창에서 확인한다. 병합하지 않는다.
+name: tmp installed check
+on:
+  push:
+    branches: [claude/project-thread-jyjtc3]
+    paths: ['.github/workflows/tmp-installed-check.yml', 'scripts/check_installed_app.py']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  built:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - run: gh run watch 51906457031 --repo $GITHUB_REPOSITORY --exit-status --interval 15 > /dev/null
+        env:
+          GH_TOKEN: ${{ github.token }}
+  check:
+    needs: built
+    name: ${{ matrix.name }}
+    runs-on: windows-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: scenarios, mode: scenarios, build: new }
+          - { name: quits-new-1, mode: quits, build: new }
+          - { name: quits-new-2, mode: quits, build: new }
+          - { name: quits-v130-1, mode: quits, build: old }
+          - { name: quits-v130-2, mode: quits, build: old }
+    env:
+      PYTHONUTF8: '1'
+      PYTHONIOENCODING: utf-8
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version-file: '.python-version' }
+      - uses: astral-sh/setup-uv@v6
+        with: { version: '0.14.0', enable-cache: true, cache-dependency-glob: uv.lock }
+      - name: 준비
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          Set-MpPreference -DisableRealtimeMonitoring $true
+          uv sync --frozen --no-python-downloads --python (python -c "import sys; print(sys.executable)") --extra dev
+          New-Item -ItemType Directory -Force setup, .local | Out-Null
+          if ('${{ matrix.build }}' -eq 'new') {
+            gh run download 51906457031 --repo $env:GITHUB_REPOSITORY --name installer --dir setup
+          } else {
+            gh release download v1.3.0 --repo $env:GITHUB_REPOSITORY --pattern 'VideoCabinet-Setup-1.3.0.exe' --dir setup
+            git fetch -q --depth 1 origin tag v1.3.0
+            git worktree add -q ../old v1.3.0
+            "PYTHONPATH=$((Resolve-Path ../old/src).Path)" >> $env:GITHUB_ENV
+          }
+          $setup = (Get-ChildItem setup/*.exe).FullName
+          Get-FileHash $setup | Format-List
+          $p = Start-Process $setup '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART' -Wait -PassThru
+          if ($p.ExitCode) { throw "설치 실패 $($p.ExitCode)" }
+          $app = "$env:LOCALAPPDATA\Programs\MyVideoManager"
+          Get-Item "$app\my-video-manager.exe"
+          "APP=$app" >> $env:GITHUB_ENV
+          "SETUP=$setup" >> $env:GITHUB_ENV
+      - name: 화면을 1920×1080으로
+        # 기본 1024×768에서는 1100×720 창이 화면을 넘어 첫 클릭부터 빗나간다.
+        shell: python
+        run: |
+          import ctypes
+          from ctypes import wintypes
+
+          class DEVMODE(ctypes.Structure):
+              _fields_ = [('dmDeviceName', wintypes.WCHAR * 32), ('dmSpecVersion', wintypes.WORD),
+                          ('dmDriverVersion', wintypes.WORD), ('dmSize', wintypes.WORD), ('dmDriverExtra', wintypes.WORD),
+                          ('dmFields', wintypes.DWORD), ('dmUnion', ctypes.c_byte * 16), ('dmColor', ctypes.c_short),
+                          ('dmDuplex', ctypes.c_short), ('dmYResolution', ctypes.c_short), ('dmTTOption', ctypes.c_short),
+                          ('dmCollate', ctypes.c_short), ('dmFormName', wintypes.WCHAR * 32), ('dmLogPixels', wintypes.WORD),
+                          ('dmBitsPerPel', wintypes.DWORD), ('dmPelsWidth', wintypes.DWORD), ('dmPelsHeight', wintypes.DWORD),
+                          ('dmRest', wintypes.DWORD * 10)]
+
+          mode = DEVMODE(dmSize=ctypes.sizeof(DEVMODE), dmFields=0x180000, dmPelsWidth=1920, dmPelsHeight=1080)
+          result = ctypes.windll.user32.ChangeDisplaySettingsW(ctypes.byref(mode), 0)
+          size = [ctypes.windll.user32.GetSystemMetrics(index) for index in (0, 1)]
+          print(result, size)
+          assert size == [1920, 1080]
+      - name: 확인
+        shell: pwsh
+        run: |
+          if ('${{ matrix.mode }}' -eq 'scenarios') {
+            .venv/Scripts/python.exe scripts/check_installed_app.py scenarios --app $env:APP --setup $env:SETUP --print-shots
+          } else {
+            .venv/Scripts/python.exe scripts/check_installed_app.py quits --app $env:APP --seconds 300 --workers 4
+          }
+          exit $LASTEXITCODE
