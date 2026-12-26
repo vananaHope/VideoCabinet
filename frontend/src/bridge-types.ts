@@ -251,6 +251,12 @@ export interface LibraryKeyBindingsData {
   highlightGuidance: string
 }
 
+export interface SuggestionOfferData {
+  tag: number
+  name: string
+  count: number
+}
+
 export interface LibraryData {
   generation: number
   videos: Array<VideoData>
@@ -268,6 +274,7 @@ export interface LibraryData {
   folders: Array<LibraryFolder>
   chips: Array<LibraryChip>
   keyBindings: LibraryKeyBindingsData
+  suggestion: SuggestionOfferData | null
 }
 
 export interface LibraryVideosData {
@@ -315,6 +322,7 @@ export interface LibraryBridge {
   playHighlight: (videoId: number, highlightId: number, reply: Reply) => void
   editHighlight: (videoId: number, highlightId: number, reply: Reply) => void
   suggestSimilar: (tag: number, reply: Reply) => void
+  closeSuggestion: (tag: number, reply: Reply) => void
   randomPlay: (reply: Reply) => void
   randomPlayAll: (reply: Reply) => void
   randomTagCandidates: (reply: Reply) => void
@@ -325,6 +333,7 @@ export interface LibraryBridge {
   libraryFocusRequested: Signal<string>
   libraryError: Signal<string>
   libraryKeyBindingsChanged: Signal<string>
+  librarySuggestionChanged: Signal<string>
 }
 export function publicLibraryBridge(raw: LibraryBridge): LibraryBridge {
   return Object.freeze({
@@ -345,6 +354,7 @@ export function publicLibraryBridge(raw: LibraryBridge): LibraryBridge {
     playHighlight: raw.playHighlight.bind(raw),
     editHighlight: raw.editHighlight.bind(raw),
     suggestSimilar: raw.suggestSimilar.bind(raw),
+    closeSuggestion: raw.closeSuggestion.bind(raw),
     randomPlay: raw.randomPlay.bind(raw),
     randomPlayAll: raw.randomPlayAll.bind(raw),
     randomTagCandidates: raw.randomTagCandidates.bind(raw),
@@ -355,6 +365,7 @@ export function publicLibraryBridge(raw: LibraryBridge): LibraryBridge {
     libraryFocusRequested: Object.freeze({ connect: raw.libraryFocusRequested.connect.bind(raw.libraryFocusRequested), disconnect: raw.libraryFocusRequested.disconnect.bind(raw.libraryFocusRequested) }),
     libraryError: Object.freeze({ connect: raw.libraryError.connect.bind(raw.libraryError), disconnect: raw.libraryError.disconnect.bind(raw.libraryError) }),
     libraryKeyBindingsChanged: Object.freeze({ connect: raw.libraryKeyBindingsChanged.connect.bind(raw.libraryKeyBindingsChanged), disconnect: raw.libraryKeyBindingsChanged.disconnect.bind(raw.libraryKeyBindingsChanged) }),
+    librarySuggestionChanged: Object.freeze({ connect: raw.librarySuggestionChanged.connect.bind(raw.librarySuggestionChanged), disconnect: raw.librarySuggestionChanged.disconnect.bind(raw.librarySuggestionChanged) }),
   })
 }
 
@@ -844,6 +855,8 @@ export interface SuggestionsData {
   videos: Array<SuggestedVideoData>
   empty: string
   rule_note: string
+  folder: string
+  folder_only: boolean
 }
 
 export interface DialogData {

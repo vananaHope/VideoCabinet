@@ -97,6 +97,13 @@ class LibraryKeyBindingsData(TypedDict):
     highlightGuidance: str
 
 
+class SuggestionOfferData(TypedDict):
+    """비슷한 영상 제안 배너. count는 제안 창에 보일 후보 수다."""
+    tag: int
+    name: str
+    count: int
+
+
 class LibraryData(GenerationData):
     # 카드 데이터는 일부만 담는다(#267). 스냅숏은 첫 화면의 카드, 밀어 보내는 갱신은 웹에 아직 알리지 않은 바뀐 카드다.
     # 나머지는 웹이 화면을 그린 뒤 videos 슬롯으로 나눠 받는다. staleIds는 바뀌었지만 담지 못한 카드로, 웹이 다시 받는다.
@@ -117,6 +124,8 @@ class LibraryData(GenerationData):
     folders: list[LibraryFolder]
     chips: list[LibraryChip]
     keyBindings: LibraryKeyBindingsData
+    # 비슷한 영상 제안 배너. 알릴 것이 없으면 None이고, 뒤에서 찾은 결과는 librarySuggestionChanged로 따로 온다.
+    suggestion: SuggestionOfferData | None
 
 
 class LibraryVideosData(GenerationData):

@@ -3,6 +3,7 @@
 from PySide6.QtCore import QObject, QTimer
 import json
 from pathlib import Path
+import sqlite3
 
 from .web_library_data import details_data, highlights_data, tag_candidates_data
 from .web_library_contract import FOLDER_ACTIONS, MENU_ACTIONS, SCAN_LOCKED_ACTIONS, LIBRARY
@@ -17,6 +18,7 @@ class LibraryBridge(QObject):
     libraryFocusRequested = LIBRARY.signal('libraryFocusRequested')
     libraryError = LIBRARY.signal('libraryError')
     libraryKeyBindingsChanged = LIBRARY.signal('libraryKeyBindingsChanged')
+    librarySuggestionChanged = LIBRARY.signal('librarySuggestionChanged')
 
     def __init__(self, page):
         super().__init__(page)
@@ -118,6 +120,14 @@ class LibraryBridge(QObject):
             return encode({'error': '진행 중인 작업이 끝난 뒤 다시 시도하세요.'})
         self.busy = True
         QTimer.singleShot(0, lambda: self.perform_suggestions(tag_id))
+        return encode({'ok': True})
+
+    @LIBRARY.slot('closeSuggestion')
+    def closeSuggestion(self, tag_id):
+        try:
+            self.page.suggestion_banner.close(tag_id)
+        except (ValueError, OSError, sqlite3.Error) as error:
+            return encode({'error': str(error)})
         return encode({'ok': True})
 
     def perform_suggestions(self, tag_id):

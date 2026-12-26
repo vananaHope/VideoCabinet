@@ -164,12 +164,20 @@ CPU에서도 추론이 실패하면 저장하지 않고 그 영상을 실패로 
 한 편씩 붙이는 `add_video_tag`는 같은 트랜잭션에서 그 태그의 거절을 지웁니다. 일괄 부착과 되돌리기는 거절을 만들지도 풀지도 않습니다.
 창은 지금 보인 후보만 붙이므로 거절한 영상이 일괄 부착에 들어올 길은 없습니다. 거절한 뒤에는 빈자리에 다음 후보가 들도록 다시 찾습니다.
 
+라이브러리의 배너는 `suggestion_banner.SuggestionBanner`가 맡습니다. 태그 편집에서 영상에 태그를 새로 붙이면 태그 번호를 적어 두고, 대화상자를 닫은 뒤의
+라이브러리 갱신(`refreshed`)에서 한 번만 `AppCore.suggestion_offer`로 찾습니다. 여러 태그를 붙였으면 나중에 붙인 것부터 보고 처음으로 알릴 만한 하나만 보입니다.
+보이는 배너도 라이브러리를 갱신할 때마다 다시 세고, 그 태그의 제안 창을 열면 거둡니다. 일괄 부착은 배너를 부르지 않습니다. 결과는 `LibraryData.suggestion`과 `librarySuggestionChanged`로 갑니다.
+배너를 닫으면 그때의 예시를 `closed_suggestion_offers(tag_id, fingerprint)`에 남기고, 지금 예시가 모두 거기 있으면 다시 알리지 않습니다. 이 표도 `Tags`가 만들며 DB 버전은 올리지 않습니다.
+
+`similar_videos`는 점수 기준을 넘은 영상을 모두(`matches`) 돌려주고 20편으로 자르는 것은 `SimilarVideos.candidates`입니다. 창의 "현재 폴더만"은 `candidates(그 폴더의 영상)`이라 다시 찾지 않고 바로 바뀌며,
+전체에서 20편 밖이던 영상도 그 폴더 안에서는 나올 수 있습니다. 폴더는 `WebLibraryPage.current_folder`에서 읽습니다.
+
 예시와 후보는 색인이 끝난(`done = 1`) 영상뿐이고, 제외 영상과 그 태그에서 제안 거절한 영상은 빠지며 파일 없음 영상은 남습니다. 예시가 `SIMILAR_MIN_EXAMPLES`(2)편보다
 적으면 후보를 내지 않습니다. 후보의 점수는 가장 닮은 예시 두 편과의 코사인 평균이고, `SIMILAR_MIN_SCORE` 이상만
 `SIMILAR_LIMIT`(20)편까지 냅니다.
 
 `AppCore.attach_tag_to_videos`는 한 트랜잭션으로 태그를 붙이고 새로 붙은 영상 ID만 돌려줍니다. 한 편씩 붙이는 `add_video_tag`와 달리
-자동 자막 규칙을 부르지 않습니다. 창(`web_dialogs_suggestions`)은 찾기를 `QThreadPool`에서 돌려 화면 스레드에서 장면 DB를 읽지 않습니다.
+자동 자막 규칙을 부르지 않습니다. 창(`web_dialogs_suggestions`)과 배너는 찾기를 `QThreadPool`에서 돌려(`suggestion_search`) 화면 스레드에서 장면 DB를 읽지 않습니다.
 창을 닫거나 앱을 끄면 찾기를 취소하고, 앱은 라이브러리 DB를 닫기 전에 `MainWindow.wait_for_database_workers`에서 그 작업을 기다립니다.
 
 ### 장면 찾기

@@ -780,6 +780,7 @@ class MainWindow(QMainWindow):
         self.clis.wait_for_workers()
         # 아래 waitForDone이 오래 걸리지 않게 대화상자의 계산을 먼저 취소한다.
         self.web_host.dialogs.cancel_work()
+        self.library_page.suggestion_banner.cancel()
         QThreadPool.globalInstance().waitForDone()
 
     def closeEvent(self, event):
