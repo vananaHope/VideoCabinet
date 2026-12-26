@@ -233,6 +233,16 @@ def test_login_never_restarts_a_signed_in_cli(setup, path_dir, fake_login, monke
     assert not fake.started() and (fake.home / 'signed-in').exists()
 
 
+def test_login_asks_again_when_the_state_is_unknown(setup, path_dir, fake_login, monkeypatch):  # noqa: F811
+    from my_video_manager import cli_manager
+    core, *_ = setup
+    fake = fake_login()
+    monkeypatch.setenv('PATH', str(fake.home))
+    answers = ['unknown', 'logged_in']
+    monkeypatch.setattr(cli_manager, 'detect_login', lambda resolved: answers.pop(0))
+    assert core.subscription_clis.login('codex').outcome == 'already' and not fake.started()
+
+
 def test_status_uses_no_network(setup, path_dir):  # noqa: F811
     core, *_ = setup
     make_fake(path_dir, 'codex', stdout='codex-cli 0.128.0')

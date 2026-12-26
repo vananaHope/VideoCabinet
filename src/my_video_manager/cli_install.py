@@ -16,7 +16,7 @@ from pathlib import Path
 import re
 import shutil
 import stat
-from threading import Event
+from threading import Event, Lock
 from typing import Callable
 from uuid import uuid4
 
@@ -74,6 +74,8 @@ class ManagedClis:
     def __init__(self, data_directory: Path, *, http: ReleaseHttp | None = None):
         self.root = Path(data_directory).resolve() / 'runtime/cli'
         self._http = http if http is not None else CliReleaseHttp()
+        # Windows에서는 다른 스레드가 읽느라 연 기록을 바꾸거나 지울 수 없다.
+        self._pointer = Lock()
 
     def executable(self, cli: str) -> Path | None:
         active = self.installed(cli).active
@@ -83,7 +85,9 @@ class ManagedClis:
         """네트워크와 쓰기 없이 기록만 읽는다. 깨진 기록과 준비되지 않은 폴더는 없는 것으로 본다."""
         directory = self.root / cli
         try:
-            pointer = json.loads((directory / 'active.json').read_text(encoding='utf-8'))
+            with self._pointer:
+                text = (directory / 'active.json').read_text(encoding='utf-8')
+            pointer = json.loads(text)
             names = (pointer['active'], pointer['previous'])
         except (OSError, ValueError, KeyError, TypeError):
             return ManagedCli(None, None)
@@ -138,11 +142,13 @@ class ManagedClis:
 
     def remove(self, cli: str, *, cancellation: Event | None = None, replacing: Replacing = nullcontext) -> None:
         """관리형 사본을 모두 지운다. 없으면 그대로 끝난다. CLI의 로그인 정보는 건드리지 않는다."""
-        with self._exclusive(cli, cancellation) as directory, replacing():
-            # 기록부터 지운다. 폴더를 다 지우지 못해도 더는 쓰지 않고 다음 설치가 남은 것을 정리한다.
-            (directory / 'active.json').unlink(missing_ok=True)
-            self._remove_leftovers(directory)
-            self._remove_unused(directory, set())
+        with self._exclusive(cli, cancellation) as directory:
+            with replacing() if self.installed(cli).active else nullcontext():
+                # 기록부터 지운다. 폴더를 다 지우지 못해도 더는 쓰지 않고 다음 설치가 남은 것을 정리한다.
+                with self._pointer:
+                    (directory / 'active.json').unlink(missing_ok=True)
+                self._remove_leftovers(directory)
+                self._remove_unused(directory, set())
 
     @staticmethod
     def _check_cancelled(cli: str, cancellation: Event):
@@ -249,7 +255,8 @@ class ManagedClis:
                 json.dump({'active': active, 'previous': previous}, output)
                 output.flush()
                 os.fsync(output.fileno())
-            os.replace(temporary, directory / 'active.json')
+            with self._pointer:
+                os.replace(temporary, directory / 'active.json')
         except BaseException:
             temporary.unlink(missing_ok=True)
             raise

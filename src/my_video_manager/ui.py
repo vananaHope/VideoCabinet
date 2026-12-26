@@ -74,7 +74,7 @@ class MainWindow(QMainWindow):
         from .update_controls import UpdateControls
         self.updates = UpdateControls(self, **(update_check_options or {}))
         from .cli_controls import CliControls
-        self.clis = CliControls(self)
+        self.clis = CliControls(self, startup_delay_ms=self.updates.startup_delay_ms)
         self.setWindowTitle(DISPLAY_NAME)
         self.resize(1100, 720)
         self.pages = QStackedWidget()

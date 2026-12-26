@@ -411,6 +411,6 @@ def test_remove_deletes_every_version_and_can_repeat(cli, tmp_path):
         managed.install(cli)
     managed.remove(cli)
     assert entries(tmp_path, cli) == [] and managed.executable(cli) is None
-    managed.remove(cli)
+    managed.remove(cli, replacing=lambda: pytest.fail('지울 사본이 없는데 기다렸다'))
     assert managed.install(cli).version == '2.0.0'
     assert managed.installed(cli).previous is None

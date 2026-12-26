@@ -136,7 +136,10 @@ class SubscriptionClis:
         resolved = self.resolve(cli)
         if resolved.path is None:
             return CliLogin('missing_cli', 'unknown')
-        if detect_login(resolved) == 'logged_in':
+        state = detect_login(resolved)
+        if state == 'unknown':
+            state = detect_login(resolved)  # 느린 첫 실행의 시간 초과를 로그아웃으로 보지 않게 한 번 더 묻는다.
+        if state == 'logged_in':
             # codex login은 시작하자마자 저장된 로그인을 지운다. 취소하면 로그아웃된 채로 남으므로 시작하지 않는다.
             return CliLogin('already', 'logged_in')
         outcome = run_login(resolved, cancellation if cancellation is not None else Event(), on_url=on_url)
