@@ -141,9 +141,15 @@ def test_real_translation_layout_and_keyboard(window_factory, connected, provide
         assert reset['button'] <= reset['select'] and reset['grid'] - reset['last'] < 1, reset
         capture(window, f'{provider}-long-{long_model}')
         view = window.web_host.view.focusProxy() or window.web_host.view
-        QTest.keyClick(view, Qt.Key.Key_Tab)
-        wait_for(lambda: js(window, 'document.activeElement.getAttribute("aria-label")') == '모델 목록')
-        assert js(window, 'document.activeElement.getAttribute("aria-label")') == '모델 목록'
+        # 번역 방식과 모델 사이에는 CLI 설치·로그인 단추가 있고, 개수는 그 PC의 CLI 상태에 따라 다르다.
+        focused = '(e => e.getAttribute("aria-label") || (e.closest("[data-cli]") ? "CLI " + e.textContent : e.tagName))(document.activeElement)'
+        for _ in range(10):
+            before = js(window, focused)
+            QTest.keyClick(view, Qt.Key.Key_Tab)
+            wait_for(lambda: js(window, focused) != before)
+            if not js(window, focused).startswith('CLI '):
+                break
+        assert before.startswith('CLI ') and js(window, focused) == '모델 목록'
         QTest.keyClick(view, Qt.Key.Key_Tab)
         wait_for(lambda: js(window, 'document.activeElement.getAttribute("aria-label")') == '모델 직접 입력')
         assert js(window, 'document.activeElement.getAttribute("aria-label")') == '모델 직접 입력'

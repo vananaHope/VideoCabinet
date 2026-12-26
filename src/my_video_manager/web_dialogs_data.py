@@ -2,7 +2,7 @@
 from typing import TypedDict
 from .web_library_data import TagCandidatesData, TagUsageData, thumbnail_url
 from .web_translation_data import (TranslationApiCheckData, TranslationApiDraftData, TranslationApiSettingsData,
-                                   TranslationSelectionData, TranslationSettingsData)
+                                   TranslationCliData, TranslationSelectionData, TranslationSettingsData)
 
 
 class DialogRow(TypedDict):
@@ -98,6 +98,8 @@ class DialogData(TypedDict):
     translation_api: TranslationApiSettingsData | None
     # 이 창에서 연결을 확인한 적이 없으면 None이다.
     translation_api_check: TranslationApiCheckData | None
+    # 번역 대화상자의 구독 CLI마다 하나. 다른 창에서는 비어 있다.
+    translation_clis: list[TranslationCliData]
     information: str
     task_kind: str
     task_label: str

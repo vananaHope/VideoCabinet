@@ -205,6 +205,7 @@ def test_held_retry_and_translation_dialog_preserve_source(queue_page, screen):
     from test_translation import source
     from test_translation_connection import save
     from test_onscreen_translation import read_screen
+    from test_web_translation_api import unqueried_clis
     core, media, adapter, _, clock, _ = screen
     from datetime import timedelta
     queue_page.core = core
@@ -227,7 +228,7 @@ def test_held_retry_and_translation_dialog_preserve_source(queue_page, screen):
     assert all(e.state == 'held' for e in core.translation_queue())
     closed = []
     bar = QStatusBar()
-    owner = SimpleNamespace(core=core, window=SimpleNamespace(statusBar=lambda: bar),
+    owner = SimpleNamespace(core=core, window=SimpleNamespace(statusBar=lambda: bar, clis=unqueried_clis(core)),
                             pop=lambda **kw: closed.append(kw))
     model = DialogModel(owner, 'translation')
     model.act('save', model.values)

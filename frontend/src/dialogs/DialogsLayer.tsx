@@ -82,10 +82,10 @@ function DialogBody({ bridge, data, undo, drafts }: { bridge: DialogsBridge; dat
     } catch (error) { setError(String(error)); return false }
     finally { busyRef.current = false; setBusy(false) }
   }
-  // 연결 확인은 뒤에서 도므로 입력을 잠그지 않는다. 잠그면 누른 단추가 초점을 잃는다.
-  const checkApi = () => {
+  // 연결 확인과 CLI 작업은 뒤에서 도므로 입력을 잠그지 않는다. 잠그면 누른 단추가 초점을 잃는다.
+  const startBehind = (action: string, payload: object) => {
     setError('')
-    return request(reply => bridge.act(data.id, 'check-api', JSON.stringify({ api: form.api }), reply))
+    return request(reply => bridge.act(data.id, action, JSON.stringify(payload), reply))
       .then(() => true, error => { setError(String(error)); return false })
   }
   const button = (label: string, action: string, disabled = false, variant: 'default' | 'outline' | 'destructive' | 'destructive-outline' = 'outline', payload: object = {}) =>
@@ -154,7 +154,8 @@ function DialogBody({ bridge, data, undo, drafts }: { bridge: DialogsBridge; dat
           <span className="min-w-0 break-words">{data.series_label}</span></label>
         {data.series_note && <p className="break-words pl-6 text-label text-muted-foreground">{data.series_note}</p>}
       </div>}
-      {kind === 'translation' && data.translation && <TranslationForm data={data.translation} api={data.translation_api} apiCheck={data.translation_api_check} form={form} update={update} onCheckApi={checkApi} onDeleteKey={() => void act('delete-api-key')} busy={busy} />}
+      {kind === 'translation' && data.translation && <TranslationForm data={data.translation} api={data.translation_api} apiCheck={data.translation_api_check} clis={data.translation_clis} form={form} update={update}
+        onCheckApi={() => startBehind('check-api', { api: form.api })} onDeleteKey={() => void act('delete-api-key')} onCli={(cli, command, enabled) => void startBehind('cli', { cli, command, enabled })} busy={busy} />}
       {kind === 'random-scope' && <RandomScopeForm data={data} values={form} update={update} />}
       {kind === 'segments' && <SegmentsForm data={data} values={form} update={update} />}
       {kind === 'tag-suggestions' && <SuggestionsForm data={data} values={form} update={update} onDismiss={member => act('dismiss', { member })} />}

@@ -2,7 +2,7 @@
 from typing import TypedDict
 
 from .web_contract_types import GenerationData
-from .web_translation_data import TranslationApiSettingsData, TranslationSettingsData
+from .web_translation_data import TranslationApiSettingsData, TranslationCliData, TranslationSettingsData
 from .web_update_data import UpdateStatusData
 
 
@@ -40,6 +40,8 @@ class SettingsData(GenerationData):
     translation: TranslationSettingsData
     # 범용 API를 고른 동안만 있다.
     translationApi: TranslationApiSettingsData | None
+    # 구독 CLI를 고른 동안만 있다.
+    translationCliStatus: TranslationCliData | None
     heldTranslations: int
     failedTranslations: int
     update: UpdateStatusData

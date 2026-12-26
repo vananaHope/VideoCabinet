@@ -110,6 +110,7 @@ class DialogModel:
         self.series_mode = RegionEdit.REBUILD
         self.suggestions = None
         self.api = None
+        self.clis = None
         if kind == 'highlight':
             h, duration = context['highlight'], context['duration']
             self.values = values(start=initial_time_input(h.start, duration),
@@ -120,8 +121,10 @@ class DialogModel:
             self.values['choice'] = transcript.spoken_language if transcript and transcript.language_specified else '자동 감지'
         elif kind == 'translation':
             from .web_dialogs_api import ApiForm
+            from .web_translation_cli import CliForm
             self.translation = self.core.translation_settings()
             self.api = ApiForm(self)
+            self.clis = CliForm(self)
             self.values.update(choice=self.translation['provider'], selections=self.translation['selections'],
                                api=self.api.draft())
             self.waiting = [(e.video_id, e.source) for e in self.core.translation_queue() if e.state in ('failed', 'held')]
@@ -428,7 +431,7 @@ class DialogModel:
                     subtitle_label=task.subtitle_label if task else '', short_label=task.short_label if task else '',
                     keep_reviewed=self.keep_pending is not None, id=self.identifier, kind=kind, title=TITLES[kind], description='', rows=[], tags=[], tag_candidates=[], available=[], exports=[],
                     choices=[], values=self.values.copy(), maximum=0.0, locked=False, warning='',
-                    confirmation=self.confirmation, confirm_title=self.confirm_title, confirm_destructive=self.confirm_destructive, translation=None, translation_api=None, translation_api_check=None, information=self.information,
+                    confirmation=self.confirmation, confirm_title=self.confirm_title, confirm_destructive=self.confirm_destructive, translation=None, translation_api=None, translation_api_check=None, translation_clis=[], information=self.information,
                     series_label='', series_note='', series_information='', series_move_information='',
                     move_language='', move_information='', segments=[], position=0.0, auto_skip_label='',
                     auto_skip_note='', suggestions=None)
@@ -562,7 +565,9 @@ class DialogModel:
         elif kind == 'translation':
             data.update(choices=[row(p['id'], p['label']) for p in self.translation['providers']],
                         translation=self.translation, translation_api=self.api.settings, translation_api_check=self.api.checked,
-                        description='한국어 번역 방식과 모델을 고르세요. 한국어 영상의 다듬기도 같은 방식을 씁니다. 변경은 확인할 때 저장됩니다.')
+                        translation_clis=self.clis.data(),
+                        description='한국어 번역 방식과 모델을 고르세요. 한국어 영상의 다듬기도 같은 방식을 씁니다. 변경은 확인할 때 저장하고, '
+                                    'CLI 설치·로그인·업데이트는 누르면 바로 반영합니다.')
             if self.waiting:
                 data['description'] += f' 확인하면 실패·보류 중인 번역·다듬기·화면 번역 {len(self.waiting)}건을 저장한 묶음부터 재시도합니다. 구독 CLI는 사용량 한도 보류 시간이 남았으면 그 시각까지 기다리고, 범용 API는 바로 다시 시도합니다.'
         if kind in ('review', 'line', 'range') and region_id is not None:
@@ -627,6 +632,8 @@ class DialogModel:
             self.suggestions.cancel()
         if self.api is not None:
             self.api.cancel()
+        if self.clis is not None:
+            self.clis.close()
 
     def batch_undone(self, batch):
         """일괄 태그 부착을 되돌린 뒤. 층에 있는 창마다 불린다."""
@@ -891,6 +898,8 @@ class DialogModel:
             self.owner.pop(accepted=True)
         elif kind == 'translation' and action == 'check-api':
             self.api.check(data.get('api'))
+        elif kind == 'translation' and action == 'cli':
+            self.clis.act(data.get('cli'), data.get('command'), data.get('enabled'))
         elif kind == 'translation' and action == 'delete-api-key':
             self.confirm('저장한 API 키를 지울까요?\n바로 지워지며, 이 창을 취소해도 돌아오지 않습니다.', self.api.delete_key,
                          title='API 키 지우기', destructive=True)

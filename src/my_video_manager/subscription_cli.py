@@ -56,6 +56,8 @@ class SubscriptionCli:
     update_command: str
     # 앱이 관리하는 사본이 스스로 갱신하지 않게 한다. 시스템 설치본에는 넣지 않는다.
     self_update_off: dict[str, str] = field(default_factory=dict)
+    # 로그인 중 출력하는 주소를 열어도 로그인이 끝나는지. 아니면 코드를 CLI에 붙여 넣어야 한다.
+    login_url_finishes: bool = True
     # 로그인이 없을 때 번역 호출이 오류로 끝나지 않고 로그인을 기다린다.
     waits_for_login: bool = False
 
@@ -66,7 +68,7 @@ SUBSCRIPTION_CLIS: dict[str, SubscriptionCli] = {cli.id: cli for cli in (
     SubscriptionCli('claude', 'claude', '2.1.259', ('auth', 'status'), ('auth', 'login'),
                     _read_claude_login,
                     'https://code.claude.com/docs/en/setup', 'claude update',
-                    {'DISABLE_AUTOUPDATER': '1'}),
+                    {'DISABLE_AUTOUPDATER': '1'}, login_url_finishes=False),
     SubscriptionCli('antigravity', 'agy', '1.5.23', ('login', '--status'), ('login',),
                     _read_antigravity_login,
                     'https://antigravity.google/docs/cli/install', 'agy update',
