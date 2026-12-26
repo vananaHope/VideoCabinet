@@ -5,7 +5,7 @@ from PySide6.QtCore import QThread, QUrl, Signal
 from PySide6.QtGui import QDesktopServices, QGuiApplication
 from PySide6.QtWidgets import QFileDialog, QMessageBox
 from .library import ScanIssue
-from .web_dialogs_entries import TagEditor, TagManager
+from .web_dialogs_entries import TagEditor, TagManager, TagSuggestions
 
 
 @dataclass(frozen=True)
@@ -55,6 +55,10 @@ class LibraryOperations:
 
     def manage_tags(self):
         TagManager(self.core, self).exec()
+        self.refresh()
+
+    def suggest_similar(self, tag_id):
+        TagSuggestions(self.core, tag_id, self).exec()
         self.refresh()
 
     def request_subtitles(self):

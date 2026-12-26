@@ -774,6 +774,8 @@ class MainWindow(QMainWindow):
         from PySide6.QtCore import QThreadPool
         self.web_host.controllers["search"].preparation.shutdown()
         self.updates.wait_for_check()
+        # 열린 대화상자의 계산(비슷한 영상 찾기)은 기다리지 않고 취소한다.
+        self.web_host.dialogs.cancel_work()
         QThreadPool.globalInstance().waitForDone()
 
     def closeEvent(self, event):

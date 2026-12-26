@@ -102,6 +102,7 @@ class WebDialogs(QObject):
             return self.result
         finally:
             self.timer.stop()
+            self.cancel_work()
             self.stack.clear()
             self.moving = False
             try:
@@ -179,10 +180,15 @@ class WebDialogs(QObject):
             self.container.resize(max(1, min(width, self.window.width())), max(1, min(height, self.window.height())))
             self.container.move(self.window.frameGeometry().center() - self.container.rect().center())
 
+    def cancel_work(self):
+        """열린 창들이 뒤에서 하던 계산(비슷한 영상 찾기)을 취소한다. 종료가 작업자를 기다리기 전에도 부른다."""
+        for frame in self.stack:
+            frame.dispose()
+
     def pop(self, accepted=False):
         if not self.stack:
             return
-        self.stack.pop()
+        self.stack.pop().dispose()
         if self.stack:
             self.publish()
             return

@@ -710,7 +710,8 @@ export default function LibraryPage() {
       <VideoFoldersDialog choice={folderChoice} onChoose={showVideoIn} onClose={() => setFolderChoice(null)} />
     </div>
     {/* 칩 줄은 칩이 없거나 첫 데이터 전에도 같은 높이를 차지해 아래 목록이 밀리지 않는다. */}
-    <LibraryFilterChips options={options} chips={data?.chips ?? entry?.chips ?? []} onChange={filter} pending={viewPending} />
+    <LibraryFilterChips options={options} chips={data?.chips ?? entry?.chips ?? []} onChange={filter} pending={viewPending}
+      onSuggest={data ? tag => { if (bridge) request(reply => bridge.suggestSimilar(tag, reply)).catch(showError) } : undefined} />
     {/* 폴더 위치 줄은 폴더를 고르지 않아도, 패널을 닫아도, 첫 데이터 전에도 같은 높이를 차지해 아래 목록이 밀리지 않는다. */}
     <FolderLocation trail={trail} folders={folders} disabled={!data} canBack={backTarget >= 0} canForward={forwardTarget >= 0}
       onBack={() => travel(backTarget)} onForward={() => travel(forwardTarget)} onNavigate={navigate}
