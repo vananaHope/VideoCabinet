@@ -1,0 +1,280 @@
+import math
+import sqlite3
+
+import numpy as np
+import pytest
+
+from my_video_manager.core import AppCore
+from my_video_manager.similar_videos import SIMILAR_LIMIT, SIMILAR_MIN_SCORE
+from test_library import NOW, Media, video_file
+from test_subtitles import FakeTranscriber
+
+DIMENSION = 8
+
+
+def toward(score: float, axis: int = 1):
+    """첫 축과의 코사인이 score인 단위 벡터."""
+    vector = np.zeros(DIMENSION, dtype=np.float32)
+    vector[0], vector[axis] = score, math.sqrt(max(0.0, 1 - score * score))
+    return vector
+
+
+def axis(index: int):
+    return toward(1.0) if index == 0 else np.eye(DIMENSION, dtype=np.float32)[index]
+
+
+def open_core(tmp_path):
+    return AppCore(media=Media(), clock=lambda: NOW, database=tmp_path / 'data/library.sqlite3',
+                   transcriber=FakeTranscriber())
+
+
+def add_videos(core, tmp_path, count):
+    for number in range(count):
+        core.add_file(video_file(tmp_path / 'videos', f'{number:02}.mkv', f'video {number}'.encode()))
+    return sorted(core.videos(), key=lambda video: video.title)
+
+
+def index(core, video, scenes, *, finish=True):
+    """장면 벡터를 저장하고 끝까지 색인했다고 적는다. finish가 거짓이면 색인 도중으로 둔다."""
+    store = core._scenes.store()
+    store.append(video.fingerprint, [2.0 * number for number in range(len(scenes))], scenes, 2.0 * len(scenes))
+    if finish:
+        assert store.finish(video.fingerprint, 2.0 * len(scenes))
+
+
+def scene_database(tmp_path):
+    return tmp_path / 'data/scene_index.sqlite'
+
+
+def summary_rows(tmp_path):
+    with sqlite3.connect(scene_database(tmp_path)) as db:
+        return dict(db.execute('SELECT fingerprint, version FROM scene_summaries'))
+
+
+def ids(result):
+    return [candidate.video_id for candidate in result.candidates]
+
+
+@pytest.fixture
+def core(tmp_path):
+    core = open_core(tmp_path)
+    yield core
+    core.close()
+
+
+def test_needs_two_finished_examples_before_suggesting(core, tmp_path):
+    first, second, candidate = add_videos(core, tmp_path, 3)
+    tag = core.create_tag('바다')
+    for video in (first, second):
+        core.add_video_tag(video.id, tag.name)
+    index(core, first, [axis(0)] * 4)
+    index(core, second, [axis(0)] * 4, finish=False)
+    index(core, candidate, [axis(0)] * 4)
+    result = core.similar_videos(tag.id)
+    assert (result.tag_id, result.examples, result.indexed, result.candidates) == (tag.id, 1, 2, ())
+    core._scenes.store().finish(second.fingerprint, 8.0)
+    result = core.similar_videos(tag.id)
+    assert (result.examples, result.indexed, ids(result)) == (2, 3, [candidate.id])
+    suggested, = result.candidates
+    assert (suggested.title, suggested.duration, suggested.thumbnail, suggested.missing) == (
+        candidate.title, candidate.duration, candidate.thumbnail, False)
+    assert suggested.score == pytest.approx(1.0)
+
+
+def test_unknown_tag_is_an_error(core):
+    with pytest.raises(ValueError):
+        core.similar_videos(999)
+    with pytest.raises(ValueError):
+        core.attach_tag_to_videos(999, [])
+
+
+def test_keeps_the_best_twenty_above_the_cutoff_in_score_order(core, tmp_path):
+    videos = add_videos(core, tmp_path, 2 + SIMILAR_LIMIT + 4)
+    examples, candidates = videos[:2], videos[2:]
+    tag = core.create_tag('바다')
+    for video in examples:
+        core.add_video_tag(video.id, tag.name)
+        index(core, video, [axis(0)] * 3)
+    # 앞에서 셋째·넷째는 같은 점수이고, 마지막 둘은 컷오프 바로 아래와 바로 위다.
+    scores = [0.985 if number in (2, 3) else 0.99 - number * 0.003 for number in range(len(candidates) - 2)]
+    scores = dict(zip((video.id for video in candidates), scores + [SIMILAR_MIN_SCORE - 0.01, SIMILAR_MIN_SCORE + 0.001]))
+    for video in candidates:
+        index(core, video, [toward(scores[video.id])] * 3)
+    below = candidates[-2]
+    result = core.similar_videos(tag.id)
+    expected = sorted((video_id for video_id, score in scores.items() if score >= SIMILAR_MIN_SCORE),
+                      key=lambda video_id: (-round(scores[video_id], 6), video_id))[:SIMILAR_LIMIT]
+    assert ids(result) == expected and len(expected) == SIMILAR_LIMIT
+    assert below.id not in ids(result)
+    assert [candidate.score for candidate in result.candidates] == pytest.approx(
+        [scores[video_id] for video_id in expected], abs=1e-3)
+    tied = [candidates[2].id, candidates[3].id]
+    assert ids(result)[2:4] == sorted(tied)
+    assert result.indexed == len(videos)
+
+
+def test_score_is_the_mean_of_the_two_closest_examples(core, tmp_path):
+    *examples, close, far = add_videos(core, tmp_path, 5)
+    tag = core.create_tag('바다')
+    for video, scene in zip(examples, (axis(0), axis(0), axis(2))):
+        core.add_video_tag(video.id, tag.name)
+        index(core, video, [scene] * 4)
+    # 예시 둘과 같고 하나와 다르면 1점이다. 세 예시 평균이었다면 컷오프 아래다.
+    index(core, close, [axis(0)] * 4)
+    # 절반만 예시와 같으면 평균 벡터의 코사인이 약 0.71이라 컷오프 아래다.
+    index(core, far, [axis(0)] * 4 + [axis(3)] * 4)
+    result = core.similar_videos(tag.id)
+    assert ids(result) == [close.id]
+    assert result.candidates[0].score == pytest.approx(1.0)
+
+
+def test_partial_unindexed_and_excluded_videos_are_left_out_but_missing_files_stay(core, tmp_path):
+    first, second, excluded_example, partial, unindexed, excluded, missing = add_videos(core, tmp_path, 7)
+    tag = core.create_tag('바다')
+    for video in (first, second, excluded_example):
+        core.add_video_tag(video.id, tag.name)
+    for video in (first, second, excluded_example, excluded, missing):
+        index(core, video, [axis(0)] * 4)
+    index(core, partial, [axis(0)] * 4, finish=False)
+    core.exclude_video(excluded_example.id)
+    core.exclude_video(excluded.id)
+    missing.locations[0].path.unlink()
+    core.scan()
+    reports = []
+    result = core.similar_videos(tag.id, progress=lambda *report: reports.append(report))
+    assert (result.examples, result.indexed, ids(result)) == (2, 3, [missing.id])
+    assert reports == []
+    assert result.candidates[0].missing
+
+
+def test_finishing_an_index_saves_the_summary_and_forgetting_scenes_removes_it(core, tmp_path):
+    first, second, third = add_videos(core, tmp_path, 3)
+    for video in (first, second, third):
+        index(core, video, [axis(0)] * 4)
+    assert summary_rows(tmp_path) == {video.fingerprint: 1 for video in (first, second, third)}
+    tag = core.create_tag('바다')
+    for video in (first, second):
+        core.add_video_tag(video.id, tag.name)
+    reports = []
+    assert ids(core.similar_videos(tag.id, progress=lambda *report: reports.append(report))) == [third.id]
+    assert reports == []
+    core._scenes.store().forget([third.fingerprint])
+    assert third.fingerprint not in summary_rows(tmp_path)
+    core._scenes.store().append(second.fingerprint, [100.0], [axis(1)], 102.0)
+    assert set(summary_rows(tmp_path)) == {first.fingerprint}
+
+
+@pytest.mark.parametrize('damage', [
+    # 요약 표가 생기기 전 스키마로 만든 파일
+    'DROP TABLE scene_summaries',
+    'UPDATE scene_summaries SET version = version + 1',
+])
+def test_summaries_missing_from_an_older_database_are_made_once(tmp_path, damage):
+    core = open_core(tmp_path)
+    videos = add_videos(core, tmp_path, 4)
+    tag = core.create_tag('바다')
+    for video in videos[:2]:
+        core.add_video_tag(video.id, tag.name)
+    scenes = [[axis(0)] * 4, [axis(0)] * 4, [toward(0.95)] * 4, [axis(5)] * 4]
+    for video, vectors in zip(videos, scenes):
+        index(core, video, vectors)
+    expected = core.similar_videos(tag.id)
+    core.close()
+    with sqlite3.connect(scene_database(tmp_path)) as db:
+        db.execute(damage)
+    core = open_core(tmp_path)
+    try:
+        reports = []
+        assert core.similar_videos(tag.id, progress=lambda *report: reports.append(report)) == expected
+        assert reports == [(0, 4), (1, 4), (2, 4), (3, 4), (4, 4)]
+        assert summary_rows(tmp_path) == {video.fingerprint: 1 for video in videos}
+        reports.clear()
+        assert core.similar_videos(tag.id, progress=lambda *report: reports.append(report)) == expected
+        assert reports == []
+    finally:
+        core.close()
+
+
+def test_a_backfill_cancelled_midway_keeps_what_it_made_and_resumes(tmp_path):
+    core = open_core(tmp_path)
+    videos = add_videos(core, tmp_path, 4)
+    tag = core.create_tag('바다')
+    for video in videos[:2]:
+        core.add_video_tag(video.id, tag.name)
+    for video in videos:
+        index(core, video, [axis(0)] * 4)
+    expected = core.similar_videos(tag.id)
+    core.close()
+    with sqlite3.connect(scene_database(tmp_path)) as db:
+        db.execute('DELETE FROM scene_summaries')
+    core = open_core(tmp_path)
+    try:
+        reports = []
+        result = core.similar_videos(tag.id, progress=lambda *report: reports.append(report),
+                                     cancelled=lambda: len(reports) > 1)
+        assert result is None and reports == [(0, 4), (1, 4)]
+        assert len(summary_rows(tmp_path)) == 1
+        reports.clear()
+        assert core.similar_videos(tag.id, progress=lambda *report: reports.append(report)) == expected
+        assert reports == [(0, 3), (1, 3), (2, 3), (3, 3)]
+    finally:
+        core.close()
+
+
+def test_backfill_leaves_the_search_vector_cache_alone(tmp_path):
+    core = open_core(tmp_path)
+    videos = add_videos(core, tmp_path, 3)
+    for video in videos:
+        index(core, video, [axis(0)] * 4)
+    core.close()
+    with sqlite3.connect(scene_database(tmp_path)) as db:
+        db.execute('DELETE FROM scene_summaries')
+    core = open_core(tmp_path)
+    try:
+        store = core._scenes.store()
+        cached = store.vectors(videos[0].fingerprint)
+        before = store.cached_bytes
+        tag = core.create_tag('바다')
+        core.add_video_tag(videos[0].id, tag.name)
+        core.add_video_tag(videos[1].id, tag.name)
+        assert ids(core.similar_videos(tag.id)) == [videos[2].id]
+        assert len(summary_rows(tmp_path)) == 3
+        assert store.cached_bytes == before
+        assert store.vectors(videos[0].fingerprint) is cached
+    finally:
+        core.close()
+
+
+def test_no_scene_database_is_not_created(core, tmp_path):
+    first, second = add_videos(core, tmp_path, 2)
+    tag = core.create_tag('바다')
+    core.add_video_tag(first.id, tag.name)
+    result = core.similar_videos(tag.id)
+    assert (result.examples, result.indexed, result.candidates) == (0, 0, ())
+    assert not scene_database(tmp_path).exists()
+
+
+def test_attaching_to_many_returns_only_new_links_and_skips_others(core, tmp_path):
+    attached, fresh, other, excluded, single = add_videos(core, tmp_path, 5)
+    tag = core.create_tag('바다')
+    core.add_video_tag(attached.id, tag.name)
+    core.set_auto_subtitle_rule(tag_id=tag.id, spoken_language='en')
+    assert [entry.video_id for entry in core.subtitle_queue()] == []
+    core.exclude_video(excluded.id)
+    core.switch_to(fresh.id)
+    core.playback.report(20)
+    core.execute_highlight_command(core.command_for_key('Insert'))
+    highlight, = core.highlights(fresh.id)
+    core.add_highlight_tag(highlight.id, '하이라이트')
+    locations = core.video(fresh.id).locations
+    assert core.attach_tag_to_videos(tag.id, [attached.id, fresh.id, 999, excluded.id, other.id, fresh.id]) == (
+        fresh.id, other.id)
+    assert core.subtitle_queue() == ()
+    assert {video.id for video in core.videos_for_tag(tag.id)} == {attached.id, fresh.id, other.id}
+    assert tag.id not in {tag.id for tag in core.video_tags(excluded.id)}
+    assert [tag.name for tag in core.highlight_tags(highlight.id)] == ['하이라이트']
+    assert core.video(fresh.id).locations == locations
+    assert core.attach_tag_to_videos(tag.id, [fresh.id]) == ()
+    # 단건 부착은 같은 규칙으로 자막 작업을 만든다.
+    core.add_video_tag(single.id, tag.name)
+    assert [entry.video_id for entry in core.subtitle_queue()] == [single.id]

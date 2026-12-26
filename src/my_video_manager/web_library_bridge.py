@@ -110,6 +110,27 @@ class LibraryBridge(QObject):
         QTimer.singleShot(0, lambda: self.perform(action, video_id))
         return encode({'ok': True})
 
+    @LIBRARY.slot('suggestSimilar')
+    def suggestSimilar(self, tag_id):
+        if not any(tag.id == tag_id for tag in self.page.core.tags()):
+            return encode({'error': '없는 태그입니다.'})
+        if self.busy:
+            return encode({'error': '진행 중인 작업이 끝난 뒤 다시 시도하세요.'})
+        self.busy = True
+        QTimer.singleShot(0, lambda: self.perform_suggestions(tag_id))
+        return encode({'ok': True})
+
+    def perform_suggestions(self, tag_id):
+        page = self.page
+        try:
+            page.suggest_similar(tag_id)
+        except (ValueError, OSError, RuntimeError) as error:
+            self.libraryError.emit(str(error))
+        finally:
+            self.busy = False
+            if page.is_active():
+                page.focus_content()
+
     @LIBRARY.slot('videoFolders')
     def videoFolders(self, video_id):
         # "폴더에서 보기"가 갈 곳. 고르는 것은 웹이 한다(하나면 바로 가고 여럿이면 묻는다).

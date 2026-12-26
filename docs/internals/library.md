@@ -146,6 +146,25 @@ CPU에서도 추론이 실패하면 저장하지 않고 그 영상을 실패로 
 지문을 한 번의 조회로 읽으므로, 그 사이 등록하거나 제외를 되돌린 영상의 장면은 지우지 않습니다.
 파일 없음·제외 상태의 영상은 되돌릴 수 있으므로 지우지 않습니다.
 
+### 비슷한 영상 제안
+
+`AppCore.similar_videos(tag_id)`는 태그가 붙은 영상(예시)과 화면이 닮은, 그 태그가 없는 영상을 점수 순으로 돌려줍니다.
+영상마다 요약 벡터 하나를 견줍니다([ADR-0012](../adr/0012-video-summary-vector-for-similar-videos.md)). 요약은 장면 벡터를 평균 내
+길이 1로 맞춘 것이고, `scene_index.sqlite`의 `scene_summaries`에 지문과 표현 버전(`SCENE_SUMMARY_VERSION`)으로 저장합니다.
+`SceneStore.finish`가 색인을 끝냈다고 적는 트랜잭션에서 함께 저장하고, 장면을 더하거나 지우면 요약도 지웁니다.
+요약이 없거나 버전이 다른 영상은 `SceneStore.summaries`가 처음 찾을 때 영상마다 한 트랜잭션으로 만듭니다. 도중에 창을 닫으면
+만든 것은 남고 다음에 이어서 만듭니다. 이때 장면 검색의 벡터 캐시는 쓰지 않습니다.
+
+예시와 후보는 색인이 끝난(`done = 1`) 영상뿐이고, 제외 영상은 빠지며 파일 없음 영상은 남습니다. 예시가 `SIMILAR_MIN_EXAMPLES`(2)편보다
+적으면 후보를 내지 않습니다. 후보의 점수는 가장 닮은 예시 두 편과의 코사인 평균이고, `SIMILAR_MIN_SCORE` 이상만
+`SIMILAR_LIMIT`(20)편까지 냅니다.
+
+`AppCore.attach_tag_to_videos`는 한 트랜잭션으로 태그를 붙이고 새로 붙은 영상 ID만 돌려줍니다. 한 편씩 붙이는 `add_video_tag`와 달리
+자동 자막 규칙을 부르지 않습니다. 창(`web_dialogs_suggestions`)은 찾기를 `QThreadPool`에서 돌려 화면 스레드에서 장면 DB를 읽지 않습니다.
+창을 닫거나 앱을 끄면 찾기를 취소하고, 앱은 라이브러리 DB를 닫기 전에 `MainWindow.wait_for_database_workers`에서 그 작업을 기다립니다.
+
+### 장면 찾기
+
 장면 찾기는 `SceneIndex.search(query)`가 뒤 작업자(`scene-search`)에 맡기고 `search_state()`로 읽습니다. 가장 새 검색어만
 찾고, 더 새 요청이 온 검색어는 검색어 모델을 열거나 검색어를 추론하기 전에 그만두며 그 결과도 버립니다.
 검색어 모델을 열기 직전의 모델 파일 확인이 끝난 뒤에도 교체됐는지(빈 검색어로 바뀐 것과 종료 포함) 다시 봅니다.

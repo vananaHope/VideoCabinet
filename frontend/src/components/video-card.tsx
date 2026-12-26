@@ -31,7 +31,7 @@ export function ViewingBadge({ video }: { video: VideoData }) {
 const thumbnailVariants = cva("relative flex w-full shrink-0 items-center justify-center overflow-hidden bg-muted", {
   variants: { variant: { default: "aspect-video", card: "aspect-video", medium: "aspect-video", large: "aspect-video", detail: "h-20 rounded-sm" } }, defaultVariants: { variant: "default" },
 })
-export function Thumbnail({ video, variant }: { video: VideoData } & VariantProps<typeof thumbnailVariants>) {
+export function Thumbnail({ video, variant }: { video: Pick<VideoData, "thumbnail"> } & VariantProps<typeof thumbnailVariants>) {
   return <div className={thumbnailVariants({ variant })}>
     <Film aria-hidden="true" className="absolute size-8 text-muted-foreground" />
     {video.thumbnail && <img className="relative size-full object-cover" src={video.thumbnail} alt="" loading="lazy" onError={e => { e.currentTarget.hidden = true }} />}

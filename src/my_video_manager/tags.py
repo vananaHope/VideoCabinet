@@ -178,6 +178,21 @@ class Tags:
                        (identifier, tag.id))
             return tag
 
+    def attach_videos(self, tag_id: int, video_ids) -> tuple[int, ...]:
+        """한 트랜잭션으로 영상들에 태그를 붙이고 이번에 새로 붙은 영상 ID만 돌려준다.
+
+        이미 붙은 영상, 없는 영상, 제외 영상은 건너뛴다.
+        """
+        added = []
+        with self._connect() as db:
+            self._require(db, "tags", tag_id)
+            for video_id in dict.fromkeys(video_ids):
+                if db.execute("""INSERT OR IGNORE INTO video_tags (video_id, tag_id)
+                                 SELECT id, ? FROM videos WHERE id = ? AND excluded = 0""",
+                              (tag_id, video_id)).rowcount:
+                    added.append(video_id)
+        return tuple(added)
+
     def detach(self, target: str, identifier: int, tag_id: int) -> None:
         with self._connect() as db:
             self._require(db, f"{target}s", identifier)

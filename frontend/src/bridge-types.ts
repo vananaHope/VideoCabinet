@@ -314,6 +314,7 @@ export interface LibraryBridge {
   highlights: (videoId: number, reply: Reply) => void
   playHighlight: (videoId: number, highlightId: number, reply: Reply) => void
   editHighlight: (videoId: number, highlightId: number, reply: Reply) => void
+  suggestSimilar: (tag: number, reply: Reply) => void
   randomPlay: (reply: Reply) => void
   randomPlayAll: (reply: Reply) => void
   randomTagCandidates: (reply: Reply) => void
@@ -343,6 +344,7 @@ export function publicLibraryBridge(raw: LibraryBridge): LibraryBridge {
     highlights: raw.highlights.bind(raw),
     playHighlight: raw.playHighlight.bind(raw),
     editHighlight: raw.editHighlight.bind(raw),
+    suggestSimilar: raw.suggestSimilar.bind(raw),
     randomPlay: raw.randomPlay.bind(raw),
     randomPlayAll: raw.randomPlayAll.bind(raw),
     randomTagCandidates: raw.randomTagCandidates.bind(raw),
@@ -785,6 +787,22 @@ export interface DialogValues {
   auto_skip: boolean
 }
 
+export interface SuggestedVideoData {
+  id: string
+  title: string
+  duration: number
+  thumbnail: string | null
+  missing: boolean
+}
+
+export interface SuggestionsData {
+  pending: boolean
+  progress: string
+  videos: Array<SuggestedVideoData>
+  empty: string
+  rule_note: string
+}
+
 export interface DialogData {
   id: string
   kind: string
@@ -820,6 +838,7 @@ export interface DialogData {
   position: number
   auto_skip_label: string
   auto_skip_note: string
+  suggestions: SuggestionsData | null
 }
 
 export interface DialogSnapshot {

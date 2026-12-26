@@ -139,6 +139,14 @@ class VideoFoldersData(TypedDict):
     folders: list[LibraryFolder]
 
 
+def thumbnail_url(video_id, thumbnail) -> str | None:
+    """영상 썸네일의 웹 주소. 썸네일이 없으면 None이다. thumbnail_video_id가 이 주소만 받는다."""
+    if not thumbnail:
+        return None
+    # 숫자 host는 Chromium이 IP로 정규화하므로 고정 host 아래에 ID를 둔다.
+    return f"mvm-thumb://video/{video_id}" + ('?v=640' if thumbnail.name.endswith('.640.jpg') else '')
+
+
 def snapshot_data(snapshot, subtitled_ids=frozenset()) -> list[VideoData]:
     series = {vid: f"{s.name} · {i + 1}/{len(s.video_ids)}"
               for s in snapshot.series for i, vid in enumerate(s.video_ids)}
@@ -149,8 +157,7 @@ def snapshot_data(snapshot, subtitled_ids=frozenset()) -> list[VideoData]:
         modified = video.modified_at
         result.append(VideoData(
             id=video.id, title=video.title, duration=video.duration,
-            # 숫자 host는 Chromium이 IP로 정규화하므로 고정 host 아래에 ID를 둔다.
-            thumbnail=(f"mvm-thumb://video/{video.id}" + ('?v=640' if video.thumbnail.name.endswith('.640.jpg') else '')) if video.thumbnail else None,
+            thumbnail=thumbnail_url(video.id, video.thumbnail),
             missing=video.missing, locationCount=len(video.locations),
             finished=status.finished, abandoned=status.abandoned, favorite=status.favorite,
             resumePoint=status.resume_point, stoppedPercent=status.stopped_percent,

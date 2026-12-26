@@ -66,6 +66,8 @@ SCENE_PAD_TOKEN = '<pad>'
 SCENE_PAUSE_POLL = 0.5
 
 SCENE_VECTOR_CACHE_LIMIT_BYTES = 256 * 1024 * 1024
+# 비슷한 영상 제안이 비교하는 영상 요약. 표현(summarize_scenes)을 바꾸면 버전을 올려 저장된 요약을 다시 만든다.
+SCENE_SUMMARY_VERSION = 1
 SCENE_SHUTDOWN_WAIT_SECONDS = 3.0
 SCENE_LOCK_WAIT_SLICE_SECONDS = 0.1
 SCENE_FAILURE_MESSAGE_LENGTH = 200
@@ -453,6 +455,12 @@ def _normalized(vectors):
     return vectors / np.maximum(norms, 1e-12)
 
 
+def summarize_scenes(matrix):
+    """영상의 장면 벡터((N, D))를 평균 낸 단위 벡터 하나((D,) float32)."""
+    import numpy as np
+    return _normalized([np.asarray(matrix, dtype=np.float32).mean(axis=0)])[0]
+
+
 class SceneStoreClosed(RuntimeError):
     def __init__(self):
         super().__init__('장면 저장소를 닫았습니다.')
@@ -546,6 +554,8 @@ class SceneStore:
                            'sampled_until REAL NOT NULL, done INTEGER NOT NULL)')
                 db.execute('CREATE TABLE IF NOT EXISTS scene_vectors (fingerprint TEXT NOT NULL, seconds REAL NOT NULL, '
                            'vector BLOB NOT NULL, PRIMARY KEY (fingerprint, seconds)) WITHOUT ROWID')
+                db.execute('CREATE TABLE IF NOT EXISTS scene_summaries (fingerprint TEXT PRIMARY KEY, '
+                           'version INTEGER NOT NULL, vector BLOB NOT NULL)')
                 stale = [row[0] for row in db.execute('SELECT fingerprint FROM scene_videos WHERE model != ?',
                                                       (self.model,))]
                 for fingerprint in stale:
@@ -613,7 +623,18 @@ class SceneStore:
     @staticmethod
     def _forget(db, fingerprint: str) -> None:
         db.execute('DELETE FROM scene_vectors WHERE fingerprint = ?', (fingerprint,))
+        db.execute('DELETE FROM scene_summaries WHERE fingerprint = ?', (fingerprint,))
         db.execute('DELETE FROM scene_videos WHERE fingerprint = ?', (fingerprint,))
+
+    @staticmethod
+    def _summarize(db, fingerprint: str):
+        """이 영상의 장면으로 요약을 만들어 저장하고 돌려준다. db는 쓰기 트랜잭션이다."""
+        import numpy as np
+        rows = db.execute('SELECT vector FROM scene_vectors WHERE fingerprint = ?', (fingerprint,)).fetchall()
+        summary = summarize_scenes(np.frombuffer(b''.join(row[0] for row in rows), dtype=np.float16).reshape(len(rows), -1))
+        db.execute('INSERT OR REPLACE INTO scene_summaries (fingerprint, version, vector) VALUES (?, ?, ?)',
+                   (fingerprint, SCENE_SUMMARY_VERSION, summary.tobytes()))
+        return summary
 
     _HAS_SCENES = 'EXISTS (SELECT 1 FROM scene_vectors WHERE scene_vectors.fingerprint = scene_videos.fingerprint)'
 
@@ -629,20 +650,53 @@ class SceneStore:
                 for seconds, vector in zip(times, vectors)]
         with self._db(write=True) as db:
             db.executemany('INSERT OR REPLACE INTO scene_vectors (fingerprint, seconds, vector) VALUES (?, ?, ?)', rows)
+            db.execute('DELETE FROM scene_summaries WHERE fingerprint = ?', (fingerprint,))
             db.execute('INSERT INTO scene_videos (fingerprint, model, sampled_until, done) VALUES (?, ?, ?, 0) '
                        'ON CONFLICT(fingerprint) DO UPDATE SET sampled_until = excluded.sampled_until',
                        (fingerprint, self.model, sampled_until))
         self._invalidate(fingerprint)
 
     def finish(self, fingerprint: str, sampled_until: float) -> bool:
-        """끝까지 색인했다고 적는다. 장면이 하나도 없으면 적지 않고 False를 돌려준다."""
+        """끝까지 색인했다고 적고 같은 트랜잭션에서 영상 요약을 저장한다. 장면이 하나도 없으면 적지 않고 False를 돌려준다."""
         with self._db(write=True) as db:
             if db.execute('SELECT 1 FROM scene_vectors WHERE fingerprint = ? LIMIT 1', (fingerprint,)).fetchone() is None:
                 return False
             db.execute('UPDATE scene_videos SET done = 1, sampled_until = ? WHERE fingerprint = ?',
                        (sampled_until, fingerprint))
+            self._summarize(db, fingerprint)
         self._invalidate(fingerprint)
         return True
+
+    def summaries(self, fingerprints: Iterable[str], *, progress: Callable[[int, int], None] = lambda done, total: None,
+                  cancelled: Callable[[], bool] = lambda: False) -> dict:
+        """주어진 지문 가운데 색인이 끝난 영상의 요약((D,) float32 단위 벡터).
+
+        요약이 없거나 버전이 다른 영상은 지금 만들어 저장한다. 그럴 영상이 있을 때만 progress(만든 수, 만들 수)를 부른다.
+        cancelled()가 참이 되면 그때까지 만든 것은 저장해 두고 멈춘다. 검색용 벡터 캐시는 쓰지 않는다.
+        """
+        import numpy as np
+        wanted = set(fingerprints)
+        found, stale = {}, []
+        for fingerprint, version, vector in self._select(
+                'SELECT v.fingerprint, s.version, s.vector FROM scene_videos v '
+                'LEFT JOIN scene_summaries s ON s.fingerprint = v.fingerprint WHERE v.done = 1'):
+            if fingerprint not in wanted:
+                continue
+            if version == SCENE_SUMMARY_VERSION:
+                found[fingerprint] = np.frombuffer(vector, dtype=np.float32)
+            else:
+                stale.append(fingerprint)
+        if stale:
+            progress(0, len(stale))
+        for done, fingerprint in enumerate(sorted(stale), 1):
+            if cancelled():
+                break
+            with self._db(write=True) as db:
+                # 읽은 뒤 장면을 지웠거나 색인을 다시 시작했으면 만들지 않는다.
+                if db.execute('SELECT 1 FROM scene_videos WHERE fingerprint = ? AND done = 1', (fingerprint,)).fetchone():
+                    found[fingerprint] = self._summarize(db, fingerprint)
+            progress(done, len(stale))
+        return found
 
     def indexed(self) -> set[str]:
         """장면이 하나라도 있는 영상 지문. 색인 도중인 영상도 들어간다."""
@@ -835,6 +889,13 @@ class SceneIndex:
         if not self._store_path.exists():
             return set()
         return self.store().indexed()
+
+    def summaries(self, fingerprints: Iterable[str], *, progress: Callable[[int, int], None] = lambda done, total: None,
+                  cancelled: Callable[[], bool] = lambda: False) -> dict:
+        """SceneStore.summaries. 저장소를 아직 만든 적이 없으면 만들지 않고 빈 사전이다."""
+        if not self._store_path.exists():
+            return {}
+        return self.store().summaries(fingerprints, progress=progress, cancelled=cancelled)
 
     def prune(self) -> int:
         """known()에 없는 지문의 장면을 지운다. 지운 영상 수를 돌려준다.

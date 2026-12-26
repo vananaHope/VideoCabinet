@@ -1,6 +1,6 @@
 """대화상자에 필요한 값만 전달하는 웹 계약. 도메인 객체는 노출하지 않는다."""
 from typing import TypedDict
-from .web_library_data import TagCandidatesData, TagUsageData
+from .web_library_data import TagCandidatesData, TagUsageData, thumbnail_url
 from .web_translation_data import TranslationSettingsData, TranslationSelectionData
 
 
@@ -33,6 +33,25 @@ class SegmentRowData(TypedDict):
     series_end: str
     # 기록을 지우고 따를 구간이 있을 때(시리즈에 속하거나 챕터 구간이 있음) 되돌리기 단추 이름. 없으면 빈 문자열이다.
     follow_label: str
+
+
+class SuggestedVideoData(TypedDict):
+    """비슷한 영상 제안의 후보 한 편. thumbnail은 라이브러리 카드와 같은 썸네일 주소다."""
+    id: str
+    title: str
+    duration: float
+    thumbnail: str | None
+    missing: bool
+
+
+class SuggestionsData(TypedDict):
+    """비슷한 영상 제안. pending이면 뒤에서 찾는 중이고 progress가 그 문구다(찾는 동안 videos는 지난 결과에서 붙인 영상만 뺀 목록).
+    empty는 지난 결과에 보일 후보가 없을 때의 안내(예시 부족·후보 없음), rule_note는 그 태그에 자동 자막 규칙이 있을 때의 한 줄이다."""
+    pending: bool
+    progress: str
+    videos: list[SuggestedVideoData]
+    empty: str
+    rule_note: str
 
 
 class DialogValues(TypedDict):
@@ -98,6 +117,8 @@ class DialogData(TypedDict):
     # 오프닝·엔딩 구간 표시 창의 자동 건너뛰기 선택지 이름(적용 범위 포함)과 그 아래 안내.
     auto_skip_label: str
     auto_skip_note: str
+    # 비슷한 영상 제안 창에만 있다.
+    suggestions: SuggestionsData | None
 
 
 class DialogSnapshot(TypedDict):
@@ -106,6 +127,11 @@ class DialogSnapshot(TypedDict):
 
 def row(identifier, title, detail='', status='', start=0, end=None):
     return dict(id=str(identifier), title=title, detail=detail, status=status, start=start, end=end)
+
+
+def suggested_video(video) -> SuggestedVideoData:
+    return SuggestedVideoData(id=str(video.video_id), title=video.title, duration=video.duration,
+                              thumbnail=thumbnail_url(video.video_id, video.thumbnail), missing=video.missing)
 
 
 def values(**updates):
