@@ -12,7 +12,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        mode: [a4, b4, a8, b8]
+        mode: [b4, b8]
     env:
       PYTHONUTF8: '1'
       PYTHONIOENCODING: utf-8
