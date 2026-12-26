@@ -71,7 +71,7 @@ function chipText({ label, range }: LibraryChip) {
  * 칩이 많으면 이 한 줄 안에서 가로로 넘긴다. 바꾼 조건의 결과를 오래 기다리면 줄 끝에 공용 기다림 표시를 둔다(칩은 그대로 둔다).
  */
 export function LibraryFilterChips({ chips, options, onChange, onSuggest, pending = false }: { chips: LibraryChip[]; options: LibraryViewOptions; onChange: Change; onSuggest?: (tag: number) => void; pending?: boolean }) {
-  return <div aria-label="적용한 검색 조건" className="flex h-8 shrink-0 items-start gap-2 overflow-x-auto overflow-y-hidden px-0.5 pt-0.5">
+  return <div aria-label="적용한 검색 조건" className="flex h-8 min-w-0 flex-1 items-start gap-2 overflow-x-auto overflow-y-hidden px-0.5 pt-0.5">
     {chips.map(chip => { const text = chipText(chip); return <Chip key={chip.key} asChild interactive><button type="button" title={text} aria-label={`${text} 지우기`} onClick={() => onChange(chip.reset)}><span className="max-w-60 truncate">{text}</span><X /></button></Chip> })}
     {chips.length > 0 && <Chip asChild interactive><button type="button" onClick={() => onChange(clearLibraryFilters(options))}>모두 지우기</button></Chip>}
     {onSuggest && options.tags.length === 1 && <Chip asChild interactive><button type="button" onClick={() => onSuggest(options.tags[0])}><Sparkles aria-hidden="true" />비슷한 영상 제안</button></Chip>}

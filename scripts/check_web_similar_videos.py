@@ -1,9 +1,10 @@
-"""#535~#537: 비슷한 영상 제안 창의 화면 검사.
+"""#535~#538: 비슷한 영상 제안 창과 배너의 화면 검사.
 
 --offscreen은 1100×720에서 후보 0편·3편·20편·긴 제목·예시 부족·기다림 화면을 찍고, 창이 화면 안에 있고 단추 줄이 늘 보이며
 카드가 한 줄에 네 장이고 넘치면 카드 격자만 스크롤되는지, 처음에 체크박스가 모두 꺼져 있는지, 카드를 누르면 고른 수가
 주 단추에 보이고 붙이면 목록에서 빠지는지, 되돌리기 안내가 생기고 사라져도 카드가 밀리지 않고 누르면 다시 나오는지, ×를 마우스로 두 번 눌러도 한 편만 거절하고
-빈자리에 다음 후보가 들며 초점이 다음 카드로 가는지를 본다. 장면 벡터는 합성 값이고 DB는 임시 폴더에만 만든다.
+빈자리에 다음 후보가 들며 초점이 다음 카드로 가는지, "현재 폴더만"이 후보를 바로 좁히고 되돌리는지, 태그 편집에서 붙인 뒤의 배너가
+칩이 많고 태그 이름이 길어도 칩 줄 높이 안에 한 줄로 남아 격자를 밀지 않는지를 본다. 장면 벡터는 합성 값이고 DB는 임시 폴더에만 만든다.
 Linux에서는 scripts/linux_offscreen_check.py로 띄운다.
 """
 import argparse
@@ -35,6 +36,7 @@ from my_video_manager.web_thumbnail import register_thumbnail_scheme
 register_thumbnail_scheme()
 from my_video_manager.core import AppCore, MediaInfo
 from my_video_manager.similar_videos import SIMILAR_LIMIT
+from my_video_manager.tags import tag_name_key
 from my_video_manager.ui import MainWindow
 
 FRAME = '[data-dialog-frame]'
@@ -43,6 +45,7 @@ UNDO = f"""document.querySelector('{FRAME} [aria-label="태그 붙이기 되돌�
 DISMISS = f'{FRAME} [aria-label$="제안 거절"]'
 FIRST = f"document.querySelector('{CARDS}').dataset.suggestion"
 DIMENSION = 16
+LONG_TAG = '아주 긴 태그 이름으로 배너 한 줄 말줄임을 확인하는 VeryLongTagName 완결'
 LONG_TITLE = '아주 긴 영상 제목으로 카드 한 줄 말줄임을 확인하는 VeryLongVideoTitleWithoutSpaces 2026 완결판'
 
 
@@ -81,6 +84,7 @@ SCENARIOS = (
     ('후보 셋', 2, 2, 0, (0.99, 0.96, 0.93)),
     ('후보 스물', 3, 2, 0, tuple(0.995 - 0.004 * i for i in range(SIMILAR_LIMIT + 4))),
     ('예시 부족', 4, 1, 3, (0.99,)),
+    (LONG_TAG, 5, 1, 0, (0.99, 0.98, 0.97)),
 )
 tags, plans, number = {}, [], 0
 with closing(sqlite3.connect(core.database)) as db, db:
@@ -103,7 +107,7 @@ with closing(sqlite3.connect(core.database)) as db, db:
             plans.append((fingerprint, scenes))
 
     for name, axis, examples, unindexed, scores in SCENARIOS:
-        tag = tags[name] = db.execute('INSERT INTO tags(name, name_key) VALUES (?, ?)', (name, name)).lastrowid
+        tag = tags[name] = db.execute('INSERT INTO tags(name, name_key) VALUES (?, ?)', (name, tag_name_key(name))).lastrowid
         for i in range(examples + unindexed):
             video(f'{name} 예시 {i + 1}', [vector(axis, 1.0, axis)] * 3, tag, indexed=i < examples)
         for i, score in enumerate(scores):
@@ -187,6 +191,11 @@ def layout(name, cards):
 
 def suggestions(tag, scenario, *, ready=True):
     """태그의 제안 창을 열고 scenario를 실행한다. 창은 끝에서 닫는다."""
+    dialog(lambda: dialogs.run('tag-suggestions', tag_id=tags[tag]), scenario, ready=ready)
+
+
+def dialog(start, scenario, *, ready=False):
+    """start로 대화상자를 열고 scenario를 실행한다. 대화상자는 끝에서 모두 닫는다."""
     failures = []
 
     def run():
@@ -202,7 +211,7 @@ def suggestions(tag, scenario, *, ready=True):
             while dialogs.active:
                 dialogs.pop()
     QTimer.singleShot(0, run)
-    dialogs.run('tag-suggestions', tag_id=tags[tag])
+    start()
     settle()
     if failures:
         raise failures[0]
@@ -353,10 +362,70 @@ def offscreen():
     metrics['checks'].append('기다림: 처음 한 번 장면 요약을 만드는 중 진행 문구, 같은 자리')
 
 
+FOLDER_ONLY = f"""document.querySelector('{FRAME} [aria-label="현재 폴더만"]')"""
+BANNER = '[aria-label="비슷한 영상 제안 알림"]'
+
+
+def folder_and_banner():
+    page = window.library_page
+    core.set_auto_subtitle_rule(tag_id=tags['후보 스물'])
+    # 시작 검사는 실제 파일이 없는 위치를 모두 지운다. 검사가 끝난 뒤 처음처럼 일곱 편에 한 편만 빼고 다시 둔다.
+    wait(lambda: window.worker is None and not window._startup_scan_timer.isActive())
+    with closing(sqlite3.connect(core.database)) as db, db:
+        db.execute("INSERT OR IGNORE INTO locations(path, video_id) SELECT ? || '/' || id || '.mp4', id FROM videos WHERE id % 7", (str(root),))
+    page.refresh()
+    page.set_view({**page.options, 'tags': [], 'folder': next(node['id'] for node in page.index.folders if node['name'] == root.name)})
+    page.publish_library()
+
+    def folder():
+        assert not js(f"{FOLDER_ONLY}.getAttribute('aria-checked') === 'true'")
+        everywhere = [video['id'] for video in state()['suggestions']['videos']]
+        assert any(video['missing'] for video in state()['suggestions']['videos'])
+        js(f'({FOLDER_ONLY}.click(), true)')
+        wait(lambda: state()['suggestions']['folder_only'])
+        settle()
+        capture('suggestions-folder-only')
+        assert not any(video['missing'] for video in state()['suggestions']['videos'])
+        layout('folder-only', len(state()['suggestions']['videos']))
+        js(f'({FOLDER_ONLY}.click(), true)')
+        wait(lambda: [video['id'] for video in state()['suggestions']['videos']] == everywhere)
+    suggestions('후보 스물', folder)
+    metrics['checks'].append('현재 폴더만: 켜면 그 폴더에 없는 후보(파일 없음)가 빠지고 끄면 전체로 돌아옴, 처음에는 꺼짐')
+
+    page.set_view({**page.options, 'folder': '', 'viewing': 'unwatched', 'added_preset': '30', 'modified_preset': '30', 'viewed_preset': '30',
+                   'tags': [tags[LONG_TAG]]})
+    page.set_view({**page.options, 'tags': []})
+    page.publish_library()
+    settle()
+    grid = "document.getElementById('library-grid').getBoundingClientRect().top"
+    before = js(grid)
+    page.selected_id = next(video.id for video in core.videos() if video.title == f'{LONG_TAG} 후보 01')
+
+    def attach():
+        identifier = state()['id']
+        assert 'error' not in json.loads(dialogs.bridge.act(identifier, 'add', json.dumps({'name': LONG_TAG})))
+    dialog(page.edit_video_tags, attach)
+    wait(lambda: js(f"!!document.querySelector('{BANNER}')"))
+    settle()
+    capture('library-banner')
+    measured = js(f"""(() => {{
+      const banner = document.querySelector('{BANNER}'), b = banner.getBoundingClientRect(), row = document.querySelector('{CHIP_ROW}').getBoundingClientRect()
+      const [name, rest] = banner.querySelectorAll('p > span')
+      return {{ top: b.top, bottom: b.bottom, left: b.left, right: b.right, rowTop: row.top, rowBottom: row.bottom, rowRight: row.right, innerWidth,
+        nameCut: name.scrollWidth > name.clientWidth, restCut: rest.scrollWidth > rest.clientWidth, text: rest.textContent }} }})()""")
+    metrics['layouts']['banner'] = measured
+    assert js(grid) == before, (js(grid), before)
+    assert measured['rowTop'] <= measured['top'] and measured['bottom'] <= measured['rowBottom'], measured
+    assert measured['rowRight'] <= measured['left'] and measured['right'] <= measured['innerWidth'], measured
+    assert not measured['restCut'] and measured['text'] == ' 태그와 비슷한 영상 2편 제안', measured
+    metrics['checks'].append('배너: 칩 줄 높이 안의 한 줄, 격자 자리 그대로, 긴 태그 이름만 줄고 편수는 다 보임')
+
+
 try:
     wait(lambda: js("!!document.getElementById('library-grid')"))
     settle()
     offscreen()
+    folder_and_banner()
     metrics['result'] = 'passed'
 except Exception as error:
     metrics['result'] = 'failed'

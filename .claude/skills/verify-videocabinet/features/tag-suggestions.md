@@ -9,11 +9,13 @@
 - 붙인 영상은 목록에서 빠지고, 늘어난 예시로 다시 찾는다.
 - 붙인 직후 8초 동안 **되돌리기**로 그때 새로 붙은 태그만 뗀다. 창을 닫으면 남은 시간 동안 앱 안내에 이어서 보인다.
 - 카드의 **×**(제안 거절)는 그 영상을 이 태그의 제안에서 영구히 뺀다. 파일을 옮기거나 앱을 다시 켜도 남고, 그 태그를 직접 붙이면 풀린다.
+- 영상에 태그를 직접 붙여 제안할 영상이 생기면 라이브러리 칩 줄 오른쪽에 배너 한 줄이 뜬다. **보기**는 제안 창을 열고, **×**는 그 태그에 새 예시가 생길 때까지 배너를 막는다(다시 켜도 유지).
+- 라이브러리에서 폴더를 골랐으면 창의 **현재 폴더만**이 후보를 그 폴더와 하위 폴더로 좁힌다.
 - 예시가 모자라거나 닮은 영상이 없으면 까닭을 보인다.
 
 ## 들어가는 길(사용자 관점)
 
-라이브러리에서 태그 조건을 하나만 걸면 조건 칩 줄 끝에 **비슷한 영상 제안**이 나온다. **태그 편집** → **모든 태그 관리**에서 태그를 고른 뒤 같은 이름의 단추를 눌러도 열린다.
+라이브러리에서 태그 조건을 하나만 걸면 조건 칩 줄 끝에 **비슷한 영상 제안**이 나온다. **태그 편집** → **모든 태그 관리**에서 태그를 고른 뒤 같은 이름의 단추를 눌러도 열린다. 태그를 붙인 뒤 뜨는 배너의 **보기**로도 열린다.
 
 ## drive_app으로 조작하기
 
@@ -137,6 +139,77 @@ d stop
 ```
 
 끝 상태: 거절하면 `dismissed_suggestions`에 한 줄이 생기고, 이름을 바꾸고 다시 켜도 제안이 비어 있다. 태그를 직접 붙이면 그 줄이 사라지고, 다시 떼면 후보로 돌아온다.
+
+### 배너와 현재 폴더만
+
+새로 켠 앱에서 한다. `다큐`의 세 영상도 서로 같으므로 태그 둘로 배너를 두 번 본다.
+
+```bash
+d() { python scripts/drive_app.py --run suggestion-banner "$@"; }
+open_tags() { d click "$1" --role gridcell; d click '태그 편집' --role button; d wait '영상 태그'; }
+attach() { open_tags "$1"; d type "$2"; d key Return; d wait '붙은 태그 · 1'; d key Escape; d wait '영상 태그' --gone; }
+detach() { open_tags "$1"; d click '선택한 태그 떼기' --role button; d wait '붙은 태그 · 0'; d key Escape; d wait '영상 태그' --gone; }
+no_banner() { sleep 2; d wait --js '!document.querySelector("[aria-label=\"비슷한 영상 제안 알림\"]")'; }
+d start --scenes
+attach '알프스 트레킹' '여행'
+no_banner
+attach '제주 바다 산책' '여행'
+d wait '태그와 비슷한 영상 1편 제안'
+d shot banner
+d click '보기' --role button
+d wait '후보 1편 · 0편 고름'
+d shot banner-opened
+d key Escape
+no_banner
+
+attach '심해의 빛 1화' '심해'
+attach '심해의 빛 2화' '심해'
+d wait '태그와 비슷한 영상 1편 제안'
+d click '비슷한 영상 제안 알림 닫기' --role button
+no_banner
+d wait --js 'document.activeElement !== document.body'
+d sql "SELECT count(*) FROM closed_suggestion_offers" | grep -x 2
+d key ctrl+8
+d click '완전 종료' --role button
+d wait '앱을 완전히 종료할까요?'
+d click '완전 종료' --role button
+sleep 3
+d reopen
+d wait '표시 6개'
+detach '심해의 빛 2화'
+attach '심해의 빛 2화' '심해'
+no_banner
+d shot closed-stays-closed
+detach '심해의 빛 1화'
+attach '심해의 빛 3화' '심해'
+d wait '태그와 비슷한 영상 1편 제안'
+d shot back-with-a-new-example
+
+d click '폴더 패널' --role button
+d click '다큐' --role treeitem
+d wait '표시 3개'
+d click '필터' --role button
+d click '여행 2' --role option
+d key Escape
+d click '비슷한 영상 제안' --role button
+d wait '후보 1편 · 0편 고름'
+d click '현재 폴더만' --role checkbox
+d wait '‘다큐’ 폴더에는 없습니다.'
+d shot folder-only-empty
+d click '현재 폴더만' --role checkbox
+d wait '후보 1편 · 0편 고름'
+d key Escape
+d click '여행' --role treeitem
+d click '비슷한 영상 제안' --role button
+d wait '후보 1편 · 0편 고름'
+d click '현재 폴더만' --role checkbox
+d wait --js 'document.querySelector("[aria-label=\"현재 폴더만\"]").getAttribute("aria-checked") === "true"'
+d wait '후보 1편 · 0편 고름'
+d shot folder-only-subfolder
+d stop
+```
+
+끝 상태: 첫 태그에는 배너가 없고 두 번째에 뜬다. 닫은 배너는 다시 켜고 같은 영상을 뗐다 붙여도 안 뜨고, 새 영상(`심해의 빛 3화`)에 붙이면 뜬다. `다큐`에서는 `여행` 후보가 없고, `여행`에서는 하위 폴더 `해외`의 `Iceland Ring Road`가 나온다.
 
 ## 함정
 
