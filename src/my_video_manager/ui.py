@@ -1,12 +1,14 @@
 """화면은 입력을 코어에 전달하고 결과를 표시한다."""
 
 from dataclasses import dataclass
+import time
 import weakref
 
 from PySide6.QtCore import QEvent, QObject, Qt, QTimer, Signal
 from PySide6.QtGui import QGuiApplication, QImage, QShortcut
 from PySide6.QtWidgets import QApplication, QMainWindow, QMenu, QMessageBox, QStackedWidget, QWidget, QVBoxLayout
 
+from . import playback_timing
 from .adapters import MpvPlayer
 from .app_version import DISPLAY_NAME
 from .core import AppCore, Command, CommandType
@@ -353,6 +355,7 @@ class MainWindow(QMainWindow):
     def play_video(self, video_id, *, start=None, random_scope=None, new_playback=False):
         if self.tray.quitting:
             return
+        requested = time.perf_counter()
         page = self.logical_page()
         from_list = page is not self.playback_page
         if from_list:
@@ -363,6 +366,7 @@ class MainWindow(QMainWindow):
         self.web_host.cancel_return()
         try:
             self.stop_player()
+            playback_timing.requested(requested)
             begins_playback = from_list or new_playback or self.core.playback.session is None
             source = self.playback_list if begins_playback or random_scope is not None else None
             self.load_player(video_id, self.core.switch_to(

@@ -15,6 +15,7 @@ import time
 from threading import Event, Lock, Thread
 import unicodedata
 
+from . import playback_timing
 from .audio import AudioTrack
 from .core import Command, CommandType, MediaInfo, playback_speed
 from .media import parse_ffprobe_result
@@ -533,6 +534,7 @@ class MpvPlayer:
             with self._callback_lock:
                 if self._closing or self._awaiting_seek:
                     return
+                playback_timing.shown()
                 position = self._player.time_pos
                 if position is not None:
                     if self._initial_start is not None:

@@ -118,7 +118,14 @@ Qt는 주 창이 숨거나 최소화된 동안에도 모달 열림·닫힘을 �
 PR마다 **Windows tests**(`.github/workflows/windows-tests.yml`, 전체 pytest)와 **Frontend checks**(`.github/workflows/frontend.yml`)가 돕니다. 필수 체크는 아닙니다.
 `main` push에서는 **Main tests**(`.github/workflows/main-tests.yml`)가 먼저 PR의 Windows tests 기록을 찾습니다. 파일이 하나도 다르지 않은 코드(같은 git 트리)가 PR에서 이미 통과했으면 거기서 끝나고, 아니면 Windows tests 전체를 돌립니다. PR 검사 뒤에 `main`이 앞서 나간 채 병합하면 트리가 달라지므로 전체가 돕니다. 릴리스도 같은 방법으로 찾아, 이미 통과한 코드면 다시 돌리지 않습니다.
 Windows tests와 Main tests는 `docs/**`, `**/*.md`, `LICENSE*`, `.github/ISSUE_TEMPLATE/**`만 바뀐 변경에서는 돌지 않고, Frontend checks는 `frontend/`나 그 워크플로가 바뀐 변경에서만 돕니다. 그래서 문서만 고친 PR에는 테스트 결과가 없습니다.
-실창 검사(`MVM_REAL_WINDOW_TESTS`)와 CUDA는 러너에서 확인할 수 없어 로컬 Windows에서 확인합니다.
+실창 검사(`MVM_REAL_WINDOW_TESTS`)와 CUDA는 이 테스트에 넣지 않습니다.
+
+오래 걸리는 검사는 PR을 기다리게 하지 않도록 따로 돕니다.
+
+- **Windows app check**(`.github/workflows/windows-app-check.yml`)는 설치 파일을 만들어 설치한 앱을 실제 창에서 조작합니다. 배포 중인 버전에서 올렸을 때 라이브러리가 남는지, 태그·재생·종료·덮어 설치가 되는지 봅니다. 매일 한국 시각 04:17에 `main`에서 돕니다. 다른 워크플로가 `installer_artifact`로 설치 파일 아티팩트 이름을 주고 부르면 빌드를 건너뛰고 그 파일을 검사합니다.
+- **Live services check**(`.github/workflows/live-services-check.yml`)는 매주 월요일 새벽에 구독 CLI의 공식 배포처에서 실제로 설치해 보고, 실제 Ollama 서버로 자막을 번역합니다. 로그인 정보와 API 키는 쓰지 않습니다.
+
+둘 다 Actions 화면의 **Run workflow**로도 돌릴 수 있습니다. 무엇을 보는지와 작업 브랜치에서 돌리는 법은 `.claude/skills/verify-videocabinet/SKILL.md`에 있습니다.
 
 Windows tests는 테스트를 16개 조각으로 나눠 동시에 돌립니다. 한 조각은 로컬에서도 같은 `MVM_TEST_SHARD=i/n`(예: `3/16`) 값으로 재현할 수 있습니다.
 `tests/shards.py`가 파일 단위로 조각을 정하고, `tests/shard_weights.json`에 적힌 파일별 시간은 조각을 고르게 나누는 데만 씁니다. 기록에 없는 새 파일도 반드시 한 조각에 들어갑니다. 조각마다 걸리는 시간이 크게 벌어지면 기록을 새로 만듭니다.
@@ -160,6 +167,8 @@ Linux에서도 폴더 순회 순서는 `tests/conftest.py`의 대체 픽스처(`
 
 앱은 켤 때마다 같은 시각을 `logs/app.log`에 "시작 단계 시간" 한 줄로 남기므로(`startup_timing.py`), 설치판과 실제
 라이브러리의 수치는 앱을 켠 뒤 그 줄을 읽으면 됩니다.
+
+영상을 고른 때부터 첫 화면까지는 재생할 때마다 같은 로그에 "재생 시작 시간" 한 줄로 남습니다(`playback_timing.py`, #492). 파일 이름과 위치는 적지 않습니다.
 
 `tests/test_work_budgets.py`는 같은 조작의 작업량 예산입니다. 시간 대신 새로 연 DB 연결 수, 시청 표에서 읽은 행 수,
 다시 훑은 시청 기록 수, 다시 만든 영상 객체를 세고, 영상이나 시청 기록이 10배로 늘어도 그대로인지 확인합니다.
