@@ -167,7 +167,11 @@ class WebDialogs(QObject):
     def show_container(self):
         """옮겨 띄운 대화상자를 창 위에 보인다. 창이 숨어 있으면 감춘 채 둔다."""
         if self.container and self.window.isVisible():
+            # QDialog는 보일 때 자기 초점 위젯에 Tab으로 들어온 초점 이벤트를 보낸다. 웹 뷰가 받으면 Tab 이동으로 여겨
+            # 입력하던 칸의 초점을 문서의 첫 칸으로 옮긴다. 보이는 동안만 대화상자가 초점 위젯이 되어 대신 받는다.
+            self.container.setFocus()
             self.container.show()
+            self.host.view.setFocus()
             self.container.raise_()
             self.container.activateWindow()
 
