@@ -121,8 +121,16 @@ class DialogData(TypedDict):
     suggestions: SuggestionsData | None
 
 
+class TagUndoData(TypedDict):
+    """방금 한 일괄 태그 부착의 되돌리기 안내. 되돌릴 수 있는 동안만 있다."""
+    id: str
+    message: str
+
+
 class DialogSnapshot(TypedDict):
     dialog: DialogData | None
+    # 대화상자가 열려 있으면 그 안에, 없으면 셸 안내에 보인다.
+    tag_undo: TagUndoData | None
 
 
 def row(identifier, title, detail='', status='', start=0, end=None):

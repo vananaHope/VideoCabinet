@@ -841,8 +841,14 @@ export interface DialogData {
   suggestions: SuggestionsData | null
 }
 
+export interface TagUndoData {
+  id: string
+  message: string
+}
+
 export interface DialogSnapshot {
   dialog: DialogData | null
+  tag_undo: TagUndoData | null
 }
 
 export interface DialogsBridge {
@@ -850,6 +856,7 @@ export interface DialogsBridge {
   modalState: (open: number, reply: Reply) => void
   contentSize: (id: string, width: number, height: number, reply: Reply) => void
   act: (id: string, action: string, payload: string, reply: Reply) => void
+  undoTags: (id: string, reply: Reply) => void
   dialogsChanged: Signal<string>
 }
 export function publicDialogsBridge(raw: DialogsBridge): DialogsBridge {
@@ -858,6 +865,7 @@ export function publicDialogsBridge(raw: DialogsBridge): DialogsBridge {
     modalState: raw.modalState.bind(raw),
     contentSize: raw.contentSize.bind(raw),
     act: raw.act.bind(raw),
+    undoTags: raw.undoTags.bind(raw),
     dialogsChanged: Object.freeze({ connect: raw.dialogsChanged.connect.bind(raw.dialogsChanged), disconnect: raw.dialogsChanged.disconnect.bind(raw.dialogsChanged) }),
   })
 }

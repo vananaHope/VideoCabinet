@@ -43,3 +43,11 @@ class DialogsBridge(QObject):
             return encode(self.dialogs.snapshot())
         except Exception as error:
             return encode({'error': str(error)})
+
+    @DIALOGS.slot('undoTags')
+    def undoTags(self, identifier):
+        try:
+            self.dialogs.tag_undo.undo(identifier)
+            return encode(self.dialogs.snapshot())
+        except Exception as error:
+            return encode({'error': str(error)})

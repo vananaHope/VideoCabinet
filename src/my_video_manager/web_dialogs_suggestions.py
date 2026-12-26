@@ -127,12 +127,22 @@ class TagSuggestions:
 
     def attach(self, members):
         """고른 영상에 태그를 붙인다. 브리지 경계라 지금 보인 후보만 받는다. 붙인 영상은 목록에서 바로 빼고,
-        예시가 늘었으니 뒤에서 다시 찾는다(그동안 남은 목록은 그대로 보인다)."""
+        예시가 늘었으니 뒤에서 다시 찾는다(그동안 남은 목록은 그대로 보인다). 새로 붙은 영상은 잠시 되돌릴 수 있다."""
         shown = {str(video.video_id): video.video_id for video in self.shown()}
         if not isinstance(members, list) or not members or not all(isinstance(m, str) and m in shown for m in members):
             raise ValueError('지금 목록에 있는 영상을 하나 이상 고르세요.')
         chosen = {shown[m] for m in members}
+        undo = self.model.owner.tag_undo
+        undo.clear()
         attached = self.core.attach_tag_to_videos(self.tag_id, tuple(sorted(chosen)))
         self.attached |= chosen
-        self.model.information = f'{len(attached)}편에 태그를 붙였습니다.'
+        if attached:
+            undo.offer(self.tag_id, attached)
+        self.model.information = '' if attached else '고른 영상에 이미 태그가 붙어 있습니다.'
         self.start()
+
+    def undone(self, batch):
+        """일괄 부착을 되돌렸다. 뗀 영상을 다시 후보로 보이고, 예시가 줄었으니 뒤에서 다시 찾는다."""
+        if batch.tag_id == self.tag_id:
+            self.attached -= set(batch.video_ids)
+            self.start()

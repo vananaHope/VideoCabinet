@@ -1,7 +1,7 @@
 import { cva } from 'class-variance-authority'
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
-import { connectBridge, request } from '@/bridge'
-import type { DialogData, DialogSnapshot, DialogsBridge, DialogValues } from '@/bridge-types'
+import { request } from '@/bridge'
+import type { DialogData, DialogSnapshot, DialogsBridge, DialogValues, TagUndoData } from '@/bridge-types'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
 import { DialogFooter } from '@/components/ui/dialog'
@@ -9,11 +9,13 @@ import { Input } from '@/components/ui/input'
 import { NoticeStack } from '@/components/ui/notice'
 import { ConfirmDialog } from '@/components/page-parts'
 import { TagPicker } from '@/components/tag-picker'
+import { TagUndoNotice } from '@/components/tag-undo-notice'
 import { Choice, DialogFrame, DialogList, TextArea } from './dialog-parts'
 import { TranslationForm } from './TranslationForm'
 import { RandomScopeForm, randomScopeReady } from './RandomScopeForm'
 import { SegmentsForm } from './SegmentsForm'
 import { chosenSuggestions, SuggestionsForm } from './SuggestionsForm'
+import { useDialogs } from './use-dialogs'
 
 type FormValues = Omit<DialogValues, 'start' | 'end'> & { start: number | string; end: number | string }
 type Draft = { form: FormValues; selected: string; member: string; available: string; scroll: number[] }
@@ -23,27 +25,13 @@ type Draft = { form: FormValues; selected: string; member: string; available: st
 const body = cva('flex min-h-0 flex-col gap-4', { variants: { scroll: { true: '-m-1 overflow-y-auto p-1', false: '' } } })
 
 export default function DialogsLayer() {
-  const [bridge, setBridge] = useState<DialogsBridge | null>(null)
-  const [state, setState] = useState<DialogSnapshot>({ dialog: null })
+  const { bridge, state } = useDialogs()
   const drafts = useRef(new Map<string, Draft>())
   useEffect(() => { if (!state.dialog) drafts.current.clear() }, [state.dialog])
-  useEffect(() => {
-    let live = true
-    let disconnect = () => {}
-    connectBridge().then(async ({ dialogs }) => {
-      if (!live) return
-      const changed = (json: string) => setState(JSON.parse(json))
-      dialogs.dialogsChanged.connect(changed)
-      disconnect = () => dialogs.dialogsChanged.disconnect(changed)
-      const initial = await request<DialogSnapshot>(reply => dialogs.snapshot(reply))
-      if (live) { setBridge(dialogs); setState(initial) }
-    })
-    return () => { live = false; disconnect() }
-  }, [])
-  return bridge && state.dialog ? <DialogBody key={state.dialog.id} bridge={bridge} data={state.dialog} drafts={drafts.current} /> : null
+  return bridge && state.dialog ? <DialogBody key={state.dialog.id} bridge={bridge} data={state.dialog} undo={state.tag_undo} drafts={drafts.current} /> : null
 }
 
-function DialogBody({ bridge, data, drafts }: { bridge: DialogsBridge; data: DialogData; drafts: Map<string, Draft> }) {
+function DialogBody({ bridge, data, undo, drafts }: { bridge: DialogsBridge; data: DialogData; undo: TagUndoData | null; drafts: Map<string, Draft> }) {
   const onSize = useCallback((width: number, height: number) => { void request(reply => bridge.contentSize(data.id, width, height, reply)) }, [bridge, data.id])
   const saved = drafts.get(data.id)
   const [form, setForm] = useState<FormValues>(saved?.form ?? data.values)
@@ -81,11 +69,13 @@ function DialogBody({ bridge, data, drafts }: { bridge: DialogsBridge; data: Dia
     return () => clearTimeout(timer)
   }, [bridge, data.id, kind, form.start, form.end])
   const update = (patch: Partial<FormValues>) => setForm(previous => ({ ...previous, ...patch }))
-  async function act(action: string, payload: object = {}) {
+  const act = (action: string, payload: object = {}) =>
+    send(reply => bridge.act(data.id, action, JSON.stringify({ ...form, selected: currentSelected, ...payload }), reply))
+  async function send(call: Parameters<typeof request<DialogSnapshot>>[0]) {
     if (busyRef.current) return false
     busyRef.current = true; setBusy(true); setError('')
     try {
-      await request<DialogSnapshot>(reply => bridge.act(data.id, action, JSON.stringify({ ...form, selected: currentSelected, ...payload }), reply))
+      await request<DialogSnapshot>(call)
       return true
     } catch (error) { setError(String(error)); return false }
     finally { busyRef.current = false; setBusy(false) }
@@ -104,6 +94,11 @@ function DialogBody({ bridge, data, drafts }: { bridge: DialogsBridge; data: Dia
     const next = [...form.members]; [next[index], next[target]] = [next[target], next[index]]; update({ members: next })
   }
   const suggested = kind === 'tag-suggestions' ? chosenSuggestions(data, form) : []
+  // 붙인 영상은 고른 목록에서도 뺀다. 되돌려 다시 후보로 나오면 꺼진 채 보인다.
+  async function attach() {
+    if (await act('attach', { members: suggested })) setForm(previous => ({ ...previous, members: previous.members.filter(id => !suggested.includes(id)) }))
+  }
+  const undoNotice = undo && <TagUndoNotice undo={undo} compact={kind === 'tag-suggestions'} onUndo={() => void send(reply => bridge.undoTags(undo.id, reply))} />
   // 확인 창만 있는 대화상자: 영상 제외, 화면 자막 영역 지우기, 장면 색인 만들기.
   if (kind === 'video-exclude' || kind === 'onscreen-region-delete' || kind === 'scene-index') return <ConfirmDialog open onOpenChange={open => { if (!open) void act('cancel-confirm') }}
     title={data.confirm_title} description={data.confirmation} confirmLabel={kind === 'onscreen-region-delete' ? '영역 지우기' : kind === 'scene-index' ? '색인 시작' : undefined}
@@ -162,6 +157,7 @@ function DialogBody({ bridge, data, drafts }: { bridge: DialogsBridge; data: Dia
         data.warning && { tone: 'warning', message: data.warning },
         information && { tone: 'info', message: information },
       ]} />
+      {kind !== 'tag-suggestions' && undoNotice}
     </div>
     {/* 선택한 행에 대한 작업은 왼쪽, 대화상자를 끝내는 닫기·취소 → 주 작업은 오른쪽 끝에 둔다. 순서는 그대로다. */}
     <DialogFooter start={kind === 'tags' ? <>{button('선택한 태그 떼기', 'remove', !currentSelected)}{button('모든 태그 관리', 'manage')}</>
@@ -171,9 +167,11 @@ function DialogBody({ bridge, data, drafts }: { bridge: DialogsBridge; data: Dia
       : kind === 'review' ? <>{data.task_kind === 'refinement' && button(data.task_label, 'refine', data.locked)}{button('원어 줄 수정', 'edit-original', disabledEdit, 'default')}{button(`${data.short_label} 줄 수정`, 'edit-translation', disabledEdit)}{button('구간 다시 생성', 'range', data.locked)}{button('전체 다시 생성', 'regenerate', false, 'destructive')}{button('원어 SRT 저장', 'export-original', !data.rows.length)}{button(`${data.short_label} SRT 저장`, 'export-translation', !data.rows.length)}{data.exports.map(row => button(row.title, row.id))}</>
       : movable ? more ? button('처음부터 다시 만들기', 'save', false, 'destructive-outline', { mode: 'rebuild' })
         : <Button key="more" variant="outline" disabled={busy} onClick={() => setMore(true)}>더 보기</Button>
+      // 카드를 고르는 동안 생기고 사라져도 카드가 밀리지 않게 단추 줄에 둔다.
+      : kind === 'tag-suggestions' ? undoNotice
       : undefined}>
       {button(editable ? '취소' : '닫기', 'close')}
-      {kind === 'tag-suggestions' && button(suggested.length ? `고른 ${suggested.length}편에 태그 붙이기` : '태그 붙이기', 'attach', !suggested.length, 'default', { members: suggested })}
+      {kind === 'tag-suggestions' && <Button disabled={busy || !suggested.length} onClick={() => void attach()}>{suggested.length ? `고른 ${suggested.length}편에 태그 붙이기` : '태그 붙이기'}</Button>}
       {movable ? <>{button('다시 읽기', 'save', false, 'outline', { mode: 'reread' })}{button('자리만 바꾸기', 'save', false, 'default', { mode: 'move' })}</>
         : editable && button(kind === 'range' ? '다시 생성' : kind === 'subtitles' ? '자막 만들기' : kind === 'onscreen-region' ? '화면 자막 만들기' : kind === 'translation' || kind === 'random-scope' ? '확인' : '저장', 'save',
           data.locked || kind === 'range' && !!data.warning || kind === 'random-scope' && !randomScopeReady(data, form) || kind === 'onscreen-region' && !form.choice, kind === 'range' ? 'destructive' : 'default')}
