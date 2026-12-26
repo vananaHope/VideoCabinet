@@ -36,6 +36,10 @@ from .translation import (Translator, Translations, Translation, TranslationQueu
 from .subtitle_queue_kind import ONSCREEN_SUBTITLE, TRANSCRIPTION, queue_task_key
 from .onscreen_subtitles import (OcrEngine, OnScreenRegionChanged, OnScreenSubtitle, OnScreenSubtitleQueueEntry,
                                  OnScreenSubtitleRegion, OnScreenSubtitles, RegionEdit, RegionOrigin, RegionRect)
+from .translation_models import API_PROVIDER, provider
+from .api_key_store import ApiKeyStore
+from .api_translation import ApiTranslation
+from .openai_compatible import ConnectionCheck
 from .translation_source import ONSCREEN, TRANSCRIPT, TranslationSources
 from .onscreen_translation import OnScreenTranslationSource
 from .onscreen_series import OnScreenSeriesImpact, OnScreenSeriesRegions
@@ -206,6 +210,7 @@ class AppCore:
         random_choice: Callable[[tuple[int, ...]], int] | None = None,
         ocr_engine: OcrEngine | None = None,
         scene_encoder: SceneEncoder | None = None,
+        api_keys: ApiKeyStore | None = None,
     ):
         self.database = (Path(database) if database is not None else default_data_directory() / "library.sqlite3").resolve()
         self.database.parent.mkdir(parents=True, exist_ok=True)
@@ -270,11 +275,14 @@ class AppCore:
             self._translation_sources.register(ONSCREEN, self._onscreen_translation.lines, queue_kind=ONSCREEN_SUBTITLE,
                                                protected_lines=self._onscreen_translation.protected_lines)
             from .translation_options import TranslationOptions
+            self._api_translation = ApiTranslation(self.settings, self._connect,
+                                                   api_keys or ApiKeyStore(self.database.parent))
             self._translation_options = TranslationOptions(self.settings, self._connect)
             self._translations = Translations(self._connect, clock, self._subtitles, self.settings, translator,
                                               batch_size=translation_batch_size, order=self._queue_order,
                                               protected_lines=self._review.protected_lines, options=self._translation_options,
-                                              sources=self._translation_sources)
+                                              sources=self._translation_sources,
+                                              translators={API_PROVIDER: self._api_translation})
             self._onscreen.translations = self._translations
             self._translations.enqueue_onscreen()
             self._review.translations = self._translations
@@ -617,6 +625,32 @@ class AppCore:
 
     def save_translation_settings(self, provider, selections):
         return self._translation_options.save(provider, selections)
+
+    def translation_api_settings(self) -> dict:
+        """범용 API 번역의 저장한 설정과 프리셋. API 키는 가린 값만 있다."""
+        return self._api_translation.snapshot()
+
+    def save_translation_api_settings(self, *, preset: str, base_url: str, model: str, request_interval: float = 0,
+                                      batch_size: int = provider(API_PROVIDER).batch_size, api_key: str = '') -> None:
+        """검증한 설정과 새 키를 함께 저장한다. 번역 방식 선택은 바꾸지 않는다. 키를 비우면 이 서버의 저장한 키를 쓴다.
+
+        입력이 잘못되면 ValueError, 키를 암호화하거나 읽지 못하면 ApiKeyStoreError다.
+        """
+        self._api_translation.save(preset=preset, base_url=base_url, model=model, request_interval=request_interval,
+                                   batch_size=batch_size, api_key=api_key)
+        self._translations.forget_limits(API_PROVIDER)
+
+    def delete_translation_api_key(self) -> None:
+        self._api_translation.delete_key()
+
+    def check_translation_api(self, *, base_url: str | None = None, api_key: str = '',
+                              cancellation=None) -> ConnectionCheck:
+        """서버의 모델 목록으로 연결을 확인한다. 최대 30초 걸리므로 작업자 스레드에서 부른다.
+
+        status는 connected(models에 목록), api_key_rejected, models_unsupported(목록이 없거나 주소가 틀림)와
+        그 밖의 오류 종류다. 주소나 키를 넘기면 저장하지 않고 그 값으로 확인한다.
+        """
+        return self._api_translation.check(base_url=base_url, api_key=api_key, cancellation=cancellation)
 
     def translation_line_providers(self, video_id, *, source=TRANSCRIPT):
         return self._translations.line_providers(video_id, source=source)

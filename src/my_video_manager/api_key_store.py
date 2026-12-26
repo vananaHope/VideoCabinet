@@ -91,6 +91,7 @@ class WindowsDPAPI:
 class ApiKeyStore:
     """데이터 폴더 하나에 API 키 하나. 파일에는 암호문만 쓰고 평문으로 폴백하지 않는다.
 
+    키를 저장한 서버(origin)를 같은 암호문에 넣는다. 주소가 바뀌면 키가 없는 것으로 읽어 다른 서버로 보내지 않는다.
     Windows 밖에서도 파일 없는 조회와 삭제는 된다.
     """
 
@@ -103,12 +104,12 @@ class ApiKeyStore:
             self._protector = WindowsDPAPI()
         return self._protector
 
-    def save(self, key: ApiKey | str) -> None:
+    def save(self, key: ApiKey | str, origin: str) -> None:
         key = key if isinstance(key, ApiKey) else ApiKey(key)
         temporary = self.path.with_name(f".api-key-{uuid4().hex}.tmp")
         failed = False
         try:
-            encrypted = self._dpapi().protect(key.reveal().encode("ascii"))
+            encrypted = self._dpapi().protect(f"{origin}\n{key.reveal()}".encode("ascii"))
             self.path.parent.mkdir(parents=True, exist_ok=True)
             with temporary.open("xb") as stream:
                 stream.write(encrypted)
@@ -125,18 +126,18 @@ class ApiKeyStore:
         if failed:
             raise ApiKeyStoreError("API 키를 암호화해 저장하지 못했습니다.")
 
-    def read(self) -> ApiKey | None:
+    def read(self, origin: str) -> ApiKey | None:
         value = None
         try:
             encrypted = self.path.read_bytes()
-            value = self._dpapi().unprotect(encrypted).decode("ascii")
+            saved_origin, value = self._dpapi().unprotect(encrypted).decode("ascii").split("\n")
         except FileNotFoundError:
             return None
         except Exception:
             pass
         if value is None:
             raise ApiKeyStoreError("저장된 API 키를 읽지 못했습니다. 키를 다시 등록하세요.")
-        return ApiKey(value)
+        return ApiKey(value) if saved_origin == origin else None
 
     def delete(self) -> None:
         failed = False
@@ -147,6 +148,6 @@ class ApiKeyStore:
         if failed:
             raise ApiKeyStoreError("저장된 API 키를 지우지 못했습니다.")
 
-    def masked(self) -> str | None:
-        key = self.read()
+    def masked(self, origin: str) -> str | None:
+        key = self.read(origin)
         return key.masked() if key is not None else None
