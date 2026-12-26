@@ -204,6 +204,43 @@ Vertex AI 등 Google 관련 환경변수를 그대로 유지하며, `antigravity
 임시 폴더이며 실행 후 정리합니다(강제 종료 때 남은 임시 폴더는 삭제해도 됩니다).
 Windows Job으로 CLI 자식·손자 프로세스를 묶어 앱 종료 시 함께 종료합니다.
 
+### CLI 찾기와 관리형 설치
+
+아직 화면과 번역기에 연결하지 않았습니다. 번역기는 지금도 `PATH`의 CLI만 씁니다.
+`subscription_cli.py`가 CLI별 고정 정보와 찾기·버전·로그인 조회를, `cli_releases.py`가 공식 채널 형식을,
+`cli_install.py`가 `<data_dir>/runtime/cli/`를, `cli_update_check.py`가 `translation.cli_update.<id>` 설정을 맡습니다.
+
+| 모드 | 찾는 순서 |
+|---|---|
+| `auto` | 시스템 `PATH` → 앱 관리형 |
+| `managed` | 앱 관리형 → 시스템 `PATH` |
+| `system` | 시스템 `PATH`만 |
+
+최소 버전은 번역기가 넘기는 플래그를 모두 받는 첫 버전입니다. `codex` 0.129.0(0.128.0은 `--disable hooks`에
+`Unknown feature flag: hooks`), `claude` 2.1.259(2.1.258은 `unknown option '--permission-prompts'`),
+`agy` 1.5.23(실측한 가장 이른 버전, 1.2.1에는 `--settings`가 없음). 로그인은 `codex login status`,
+`claude auth status`(JSON `loggedIn`), `agy login --status`로 읽고, `agy` 1.5.28 미만처럼 하위 명령이 없으면 알 수 없음입니다.
+
+| CLI | 채널 | 공개 해시 |
+|---|---|---|
+| `codex` | GitHub `openai/codex` 최신 릴리스의 `codex-x86_64-pc-windows-msvc.exe` 자산 | 자산 `digest`의 SHA-256 |
+| `claude` | `downloads.claude.ai/claude-code-releases/latest` → `<version>/manifest.json`의 `win32-x64` | SHA-256 |
+| `agy` | 자동 갱신기 매니페스트 `manifests/windows_amd64.json` (크기는 HEAD의 Content-Length) | SHA-512 |
+
+`antigravity.google/api/releases.json`은 실제 배포보다 늦어(그 파일의 최신은 1.5.30, 배포 채널은 1.6.4) 쓰지 않습니다.
+버전 확인과 설치가 같은 매니페스트를 읽습니다. 공개 해시로 무결성을 확인하고, 폴더 이름과 기록에 쓰는
+SHA-256은 받으면서 함께 계산합니다.
+
+폴더는 `<cli>/<version>-<sha256[:12]>/{<실행 파일>.exe, ready.json}`이고 `<cli>/active.json`이
+`active`와 `previous` 폴더를 가리킵니다. 받는 중인 파일은 `<version>.partial/`에 두고, 해시가 맞을 때만
+이름을 바꾼 뒤 `active.json`을 임시 파일·fsync·교체로 바꿉니다. 실패·취소하면 `.partial`만 지웁니다.
+업데이트하면 직전 버전 하나를 `previous`로 남기고 더 오래된 폴더를 지웁니다(지우지 못해도 다음 설치에서 다시 지움).
+되돌리기는 네트워크 없이 두 포인터를 맞바꿉니다. 관리형 사본은 `DISABLE_AUTOUPDATER=1`,
+`AGY_CLI_DISABLE_AUTO_UPDATE=true`로 스스로 갱신하지 않게 실행합니다. 시스템 설치본은 바꾸지 않고
+`codex update` 같은 직접 업데이트 명령과 설치 안내만 돌려줍니다.
+최신 버전 확인은 정상·영구 실패 24시간, 일시 실패(network·timeout·5xx) 3시간 동안 다시 하지 않습니다.
+실제 채널 확인은 Windows에서 `scripts/check_cli_channels.py`로 합니다(약 1.1 GB를 임시 폴더에 받음).
+
 ### 구독 CLI 실패 표본 수집
 
 1. PowerShell에서 실패 시각(분 단위)과 공급자를 지정해 마지막 표본 하나를 읽습니다. `--data-dir`을 바꿨다면 그 폴더의 `logs/app.log`를 사용합니다. 로그가 교체됐으면 `app.log.1`, `app.log.2`도 확인합니다.

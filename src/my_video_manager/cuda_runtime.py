@@ -1,7 +1,6 @@
 """화면과 독립된 자막 기능 준비. 작업자 스레드에서 호출하고 Event로 취소한다."""
 
 from dataclasses import dataclass, replace
-from contextlib import contextmanager
 import errno
 import hashlib
 import http.client
@@ -17,6 +16,7 @@ from typing import Callable
 import urllib.request
 import zipfile
 
+from .file_lock import exclusive_file_lock
 from .runtime_assets import (CUDA_WHEELS, WHISPER_FILES, WHISPER_MODEL, WHISPER_REPOSITORY,
                              WHISPER_REVISION, DownloadAsset)
 from .subtitle_preparation_state import safe_detail, log_failure, log_notice
@@ -58,37 +58,10 @@ _preparation_lock = Lock()
 _CHUNK = 1024 * 1024
 
 
-@contextmanager
 def _directory_lock(directory: Path, cancellation: Event):
     """앱과 받아쓰기 자식이 같은 임시 폴더를 동시에 정리하지 않도록 잠근다."""
-    directory.mkdir(parents=True, exist_ok=True)
-    with (directory / ".subtitle-preparation.lock").open("a+b") as lock:
-        if lock.tell() == 0:
-            lock.write(b"\0")
-            lock.flush()
-        while True:
-            _check_cancel(cancellation)
-            lock.seek(0)
-            try:
-                if sys.platform == "win32":
-                    import msvcrt
-                    msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
-                else:
-                    import fcntl
-                    fcntl.flock(lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-                break
-            except OSError as error:
-                if error.errno not in (errno.EACCES, errno.EAGAIN, errno.EDEADLK):
-                    raise
-                cancellation.wait(0.1)
-        try:
-            yield
-        finally:
-            lock.seek(0)
-            if sys.platform == "win32":
-                msvcrt.locking(lock.fileno(), msvcrt.LK_UNLCK, 1)
-            else:
-                fcntl.flock(lock.fileno(), fcntl.LOCK_UN)
+    return exclusive_file_lock(directory / ".subtitle-preparation.lock", cancellation,
+                               lambda: _check_cancel(cancellation))
 
 
 class PreparationCancellation(Event):
