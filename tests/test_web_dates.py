@@ -1,5 +1,9 @@
 """#232: 화면의 날짜 모양은 공용 모듈 한 곳에서 만들고 컴퓨터 시간대를 따른다."""
+import pytest
+
 from test_web_highlight_rendering import check_rendering
+
+pytestmark = pytest.mark.frontend_tools
 
 
 def test_date_formats_follow_computer_time_zone():

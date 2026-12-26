@@ -45,6 +45,6 @@ if sys.argv[1:] == ['--check-bundle-imports']:
     print('bundle-imports-ok')
     raise SystemExit(0)
 
-from my_video_manager.__main__ import main
+from my_video_manager.__main__ import run
 
-raise SystemExit(main())
+run()

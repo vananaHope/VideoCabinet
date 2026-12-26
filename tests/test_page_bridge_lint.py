@@ -1,11 +1,12 @@
 """frontend/eslint.config.mjs의 local/page-bridge-channels 규칙: 페이지는 자기 채널과 shell 브리지만 쓴다."""
 import json
 from pathlib import Path
-import shutil
 import subprocess
 
+from node_tools import require_node_tools
 import pytest
 
+pytestmark = pytest.mark.frontend_tools
 ROOT = Path(__file__).resolve().parents[1]
 FRONTEND = ROOT / "frontend"
 RULE = "local/page-bridge-channels"
@@ -62,11 +63,9 @@ ALLOWED = {
 
 
 def run_eslint(snippets):
-    node = shutil.which("node")
-    if node is None or not (FRONTEND / "node_modules" / "eslint").exists():
-        pytest.skip("node와 frontend/node_modules가 필요하다(npm --prefix frontend ci).")
+    require_node_tools()
     cases = [{"file": "src/pages/SearchPage.tsx", "code": code} for code in snippets]
-    result = subprocess.run([node, str(ROOT / "tests" / "eslint_snippets.mjs"), str(FRONTEND)],
+    result = subprocess.run(["node", str(ROOT / "tests" / "eslint_snippets.mjs"), str(FRONTEND)],
                             input=json.dumps(cases), capture_output=True, text=True, encoding="utf-8", check=False)
     assert result.returncode == 0, result.stderr
     return json.loads(result.stdout)
