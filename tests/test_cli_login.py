@@ -134,6 +134,13 @@ def test_login_reports_the_url_and_finishes_while_the_browser_stays_open(cli, fa
     assert process_alive(pids['browser'])
 
 
+def test_a_login_cancelled_before_it_starts_never_runs_the_cli(fake_login, monkeypatch):
+    fake, cancellation = fake_login(), Event()
+    cancellation.set()
+    monkeypatch.setattr(cli_login.subprocess, 'Popen', lambda *args, **options: pytest.fail('CLI를 실행했습니다.'))
+    assert run_login(fake.resolved, cancellation) == 'cancelled'
+
+
 @pytest.mark.parametrize('cli', CLIS)
 def test_cancel_stops_the_cli_behind_its_launcher_but_not_the_browser(cli, fake_login):
     fake, cancellation = fake_login(cli), Event()

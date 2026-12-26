@@ -43,8 +43,8 @@ class CliStatus:
 
 @dataclass(frozen=True)
 class CliLogin:
-    # already: 이미 로그인돼 있어 새로 시작하지 않았다.
-    outcome: LoginOutcome | Literal['already', 'missing_cli']
+    # already: 이미 로그인돼 있어 새로 시작하지 않았다. unverified: 로그인 상태를 확인하지 못해 시작하지 않았다.
+    outcome: LoginOutcome | Literal['already', 'unverified', 'missing_cli']
     state: LoginState
 
 
@@ -139,9 +139,9 @@ class SubscriptionClis:
         state = detect_login(resolved)
         if state == 'unknown':
             state = detect_login(resolved)  # 느린 첫 실행의 시간 초과를 로그아웃으로 보지 않게 한 번 더 묻는다.
-        if state == 'logged_in':
-            # codex login은 시작하자마자 저장된 로그인을 지운다. 취소하면 로그아웃된 채로 남으므로 시작하지 않는다.
-            return CliLogin('already', 'logged_in')
+        # codex login은 시작하자마자 저장된 로그인을 지운다. 취소하면 로그아웃된 채로 남으므로 로그아웃이 확인될 때만 시작한다.
+        if state != 'logged_out':
+            return CliLogin('already' if state == 'logged_in' else 'unverified', state)
         outcome = run_login(resolved, cancellation if cancellation is not None else Event(), on_url=on_url)
         return CliLogin(outcome, detect_login(resolved))
 

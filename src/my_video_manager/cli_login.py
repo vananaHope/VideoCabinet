@@ -23,6 +23,8 @@ def run_login(resolved: ResolvedCli, cancellation: Event, *, on_url: Callable[[s
     브라우저는 CLI의 자식으로 뜰 수 있다. 그래서 WindowsJob에 넣지 않고, 취소하면 CLI와 그 런처만 끝낸다.
     on_url은 CLI가 출력한 로그인 주소를 한 번 받는다. 브라우저가 열리지 않았을 때 쓸 주소다. 다른 스레드에서 부른다.
     """
+    if cancellation.is_set():
+        return 'cancelled'  # 로그인 상태를 조회하는 동안 취소했다. 시작하면 브라우저가 열린다.
     cli = SUBSCRIPTION_CLIS[resolved.cli]
     flags = subprocess.CREATE_NO_WINDOW if sys.platform == 'win32' else 0
     try:
