@@ -70,6 +70,8 @@ def test_key_and_button_seek_to_the_segment_end_and_show_status(window, method):
     page = window.playback_page
     mark(window, OPENING, 10, 40)
     play_to(window, 20)
+    # 가짜 플레이어는 넘어간 위치를 스스로 보고하지 않는다. 위치 타이머가 단언 전에 돌면 옛 위치로 단추를 다시 보인다.
+    window.position_timer.stop()
     if method == "key":
         key(window, Qt.Key.Key_S)
     else:

@@ -428,6 +428,9 @@ def test_real_screen_installs_logs_in_and_shows_it_in_settings(window_factory, c
         loaded(window)
         wait_for(lambda: '설치 안 됨' in text())
         capture(window, 'cli-missing')
+        # JS click은 초점을 옮기지 않고, 활성 창이 아니면 focus()도 초점 이벤트를 내지 않는다. 사용자가 누를 때처럼 둘 다 준다.
+        js(window, '''(button => {button.focus(); button.dispatchEvent(new FocusEvent('focusin', {bubbles: true}))})(
+            [...document.querySelectorAll('[data-cli] button')].find(e => e.textContent === '설치하고 로그인'))''')
         click(window, '설치하고 로그인')
         wait_for(paused.is_set)
         wait_for(lambda: '내려받는 중' in text())
