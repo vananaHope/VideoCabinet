@@ -121,7 +121,7 @@ class App:
         environment = dict(os.environ)
         if watch:
             environment.update(QTWEBENGINE_REMOTE_DEBUGGING=f'127.0.0.1:{self.state["port"]}',
-                               QTWEBENGINE_CHROMIUM_FLAGS='--remote-allow-origins=*')
+                               QTWEBENGINE_CHROMIUM_FLAGS='--remote-allow-origins=* --disable-backgrounding-occluded-windows')
         self.process = subprocess.Popen([str(self.exe), *(['--data-dir', str(self.data)] if self.data else [])], env=environment)
         self.state['pids']['app'] = self.process.pid
         if watch:
@@ -315,6 +315,7 @@ def tags(folder, data):
 
     attach(app)
     key('Escape')
+    app.wait_js('!document.querySelector("[data-dialog-frame]")')
     app.wait('표시 3개')
     shot('closed', app)
     app.click('되돌리기', 'button')
@@ -429,7 +430,8 @@ def quit_while_playing(folder, data, turns):
         app.click('제주 바다 산책', 'gridcell')
         key('Return')
         until(lambda: rows(data, 'SELECT count(*) FROM viewings')[0][0] > before, '재생 시작', 20)
-        time.sleep(3)
+        # 첫 번째는 '보다 만'으로 세는 5%(4.5초)를 넘기고, 나머지는 잠깐 틀어본 채로 끝낸다.
+        time.sleep(3 if turn else 7)
         key('Insert')
         time.sleep(0.4)
         if turn == 0:
@@ -583,6 +585,8 @@ def quit_worker(args):
     while time.monotonic() < deadline:
         try:
             app.start()
+            # 다른 창에 완전히 가려진 웹 화면은 그리기를 멈춰 입력에 답하지 않는다. 조금씩 어긋나게 놓는다.
+            user32.SetWindowPos(app.window(), None, 200 * args.number, 90 * args.number, 0, 0, 0x0001 | 0x0004 | 0x0010)
             time.sleep((len(codes) % 4) * 0.4)
             tap(app.web, '설정', 'button')
             until(lambda: any(node[:2] == ('button', '완전 종료') for node in app.web.nodes()), '설정', 20)
@@ -616,7 +620,7 @@ def quits(args):
     for number in range(args.workers):
         shutil.copytree(base / 'seed', base / f'data{number}')
         workers.append(subprocess.Popen([sys.executable, __file__, '_worker', '--app', str(args.app), '--data', str(base / f'data{number}'),
-                                         '--seconds', str(args.seconds)], stdout=subprocess.PIPE, encoding='utf-8'))
+                                         '--seconds', str(args.seconds), '--number', str(number)], stdout=subprocess.PIPE, encoding='utf-8'))
     codes = Counter()
     for worker in workers:
         for line in worker.communicate()[0].splitlines():
@@ -638,6 +642,7 @@ def main():
     parser.add_argument('--seconds', type=int, default=600)
     parser.add_argument('--workers', type=int, default=4)
     parser.add_argument('--data', type=Path)
+    parser.add_argument('--number', type=int, default=0)
     parser.add_argument('--print-shots', action='store_true', help='스크린샷을 base64로 로그에도 찍는다')
     args = parser.parse_args()
     if sys.platform != 'win32':
