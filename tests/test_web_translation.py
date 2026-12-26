@@ -336,6 +336,8 @@ def test_past_opencode_go_lines_show_no_provider_label_in_review(window_factory,
         wait_for(lambda: js(window, '!!document.querySelector("[role=dialog]")'))
         status = {row['id']: row['status'] for row in state(dialogs)['rows']}
         assert status == {manual.id: '직접 수정', past.id: '', **{line.id: 'Codex (CLI)' for line in rest}}
+        text = js(window, 'document.querySelector("[role=dialog]").textContent')
+        assert '1.000–2.000초Line 1' in text and '2.000–3.000초 · Codex (CLI)' in text
         capture(window, 'review-past-provider')
     within(lambda: ReviewDialog(core, video.id, window.review_jump, window.review_changed, window).exec(), dialogs, check)
 

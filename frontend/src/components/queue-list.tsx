@@ -21,7 +21,7 @@ const trackClass = "h-2 min-w-0 flex-1 rounded-full border border-border bg-back
 const fillClass = cva("", { variants: { state: { completed: "fill-status-success", failed: "fill-destructive", held: "fill-status-warning", active: "fill-primary" } } })
 const fills = { completed: "completed", failed: "failed", held: "held" } as const
 const badges = { completed: "success", failed: "destructive", transcribing: "info", reading: "info", translating: "info", held: "highlight", queued: "muted" } as const
-// 행 안내의 위계: 실패 사유는 오류, 보류 사유는 경고, 그 밖의 안내(말소리 없음·이어받기 등)는 정보다.
+// 행 안내의 위계: 실패 사유는 오류, 보류 사유는 경고, 그 밖의 안내(말소리 없음 등)는 정보다.
 const tones = { failed: "error", held: "warning" } as const
 
 const QueueRow = memo(function QueueRow({ store, id, selected, onSelect }: { store: QueueStore; id: string; selected: boolean; onSelect: (id: string) => void }) {

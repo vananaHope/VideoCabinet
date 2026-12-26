@@ -13,7 +13,6 @@ from .translation_kind import ONSCREEN_TRANSLATION
 from .translation_source import ONSCREEN, TRANSCRIPT
 from .web_dialogs_data import row, values
 from .web_library_data import tag_candidates_data, tag_usage_data
-from .web_translation_data import translation_settings_data
 
 
 TITLES = {
@@ -116,9 +115,8 @@ class DialogModel:
             transcript = self.core.transcript(context['video_id'])
             self.values['choice'] = transcript.spoken_language if transcript and transcript.language_specified else '자동 감지'
         elif kind == 'translation':
-            self.translation = translation_settings_data(self.core)
-            self.values.update(choice=self.translation['provider'], selections=self.translation['selections'],
-                               fallback=self.translation['fallback'])
+            self.translation = self.core.translation_settings()
+            self.values.update(choice=self.translation['provider'], selections=self.translation['selections'])
             self.waiting = [(e.video_id, e.source) for e in self.core.translation_queue() if e.state in ('failed', 'held')]
         elif kind == 'line':
             line = context['line']
@@ -420,7 +418,7 @@ class DialogModel:
                     subtitle_label=task.subtitle_label if task else '', short_label=task.short_label if task else '',
                     keep_reviewed=self.keep_pending is not None, id=self.identifier, kind=kind, title=TITLES[kind], description='', rows=[], tags=[], tag_candidates=[], available=[], exports=[],
                     choices=[], values=self.values.copy(), maximum=0.0, locked=False, warning='',
-                    confirmation=self.confirmation, confirm_title=self.confirm_title, confirm_destructive=self.confirm_destructive, translation=None, network_busy=False, information=self.information,
+                    confirmation=self.confirmation, confirm_title=self.confirm_title, confirm_destructive=self.confirm_destructive, translation=None, information=self.information,
                     series_label='', series_note='', series_information='', series_move_information='',
                     move_language='', move_information='', segments=[], position=0.0, auto_skip_label='',
                     auto_skip_note='')
@@ -550,8 +548,8 @@ class DialogModel:
                              else '원어 줄 수정' if region_id is None else '원문 줄 수정')
         elif kind == 'translation':
             data.update(choices=[row(p['id'], p['label']) for p in self.translation['providers']],
-                        translation=self.translation, network_busy=False,
-                        description='한국어 번역 방식과 모델을 고르세요. 한국어 영상의 다듬기도 같은 방식을 씁니다. 키·설정 변경은 확인할 때 저장됩니다.')
+                        translation=self.translation,
+                        description='한국어 번역 방식과 모델을 고르세요. 한국어 영상의 다듬기도 같은 방식을 씁니다. 변경은 확인할 때 저장됩니다.')
             if self.waiting:
                 data['description'] += f' 확인하면 실패·보류 중인 번역·다듬기·화면 번역 {len(self.waiting)}건을 저장한 묶음부터 재시도합니다. 선택한 방식의 사용량 한도 보류 시간이 남았으면 그 시각까지 기다립니다.'
         if kind in ('review', 'line', 'range') and region_id is not None:
@@ -845,8 +843,6 @@ class DialogModel:
                 self.owner.pop(accepted=True)
             else:
                 raise ValueError('지원하지 않는 구간 작업입니다.')
-        elif kind == 'translation' and action in ('check-key', 'load-models'):
-            raise ValueError('OpenCode Go 번역은 더 이상 지원하지 않습니다.')
         elif kind == 'translation' and action == 'save':
             notice = c.save_translation_settings(data['choice'], data.get('selections', self.values['selections']))
             for video_id, source in self.waiting:

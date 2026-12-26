@@ -725,12 +725,6 @@ export interface TranslationModelData {
   id: string
   label: string
   efforts: Array<string>
-  policy: string
-  valid_until: string | null
-  policy_warning: string
-  warning: boolean
-  training_warning: boolean
-  expired_warning: boolean
 }
 
 export interface TranslationProviderData {
@@ -741,7 +735,6 @@ export interface TranslationProviderData {
   models: Array<TranslationModelData>
   custom_efforts: Array<string>
   effort_suffixes: Array<string>
-  cli_default: boolean
   unknown_model: TranslationModelData
   expensive_efforts: Array<string>
   effort_notice: string
@@ -751,10 +744,6 @@ export interface TranslationSettingsData {
   provider: string
   selections: Array<TranslationSelectionData>
   providers: Array<TranslationProviderData>
-  key_masked: string
-  key_error: string
-  fallback: boolean
-  fallback_notice: string
 }
 
 export interface DialogRow {
@@ -791,9 +780,6 @@ export interface DialogValues {
   choice: string
   members: Array<string>
   selections: Array<TranslationSelectionData>
-  fallback: boolean
-  key_action: string
-  key: string
   series: boolean
   segments: Array<SegmentValuesData>
   auto_skip: boolean
@@ -818,7 +804,6 @@ export interface DialogData {
   confirm_title: string
   confirm_destructive: boolean
   translation: TranslationSettingsData | null
-  network_busy: boolean
   information: string
   task_kind: string
   task_label: string

@@ -44,9 +44,6 @@ class DialogValues(TypedDict):
     choice: str
     members: list[str]
     selections: list[TranslationSelectionData]
-    fallback: bool
-    key_action: str
-    key: str
     # 화면 자막 영역의 "시리즈 전체에 적용" 선택지. 오프닝·엔딩 구간 표시 창에서는 적용 범위(켜면 시리즈 전체)다.
     series: bool
     # 오프닝·엔딩 구간 표시 창의 종류별 시작·끝과 자동 건너뛰기(시리즈에 속한 화는 시리즈 설정, 밖이면 영상 설정).
@@ -76,7 +73,6 @@ class DialogData(TypedDict):
     confirm_title: str
     confirm_destructive: bool
     translation: TranslationSettingsData | None
-    network_busy: bool
     information: str
     task_kind: str
     task_label: str
@@ -113,5 +109,5 @@ def row(identifier, title, detail='', status='', start=0, end=None):
 
 
 def values(**updates):
-    return {**dict(name='', text='', start=0.0, end=0.0, range=False, choice='', members=[], selections=[], fallback=False, key_action="keep", key="", series=False,
+    return {**dict(name='', text='', start=0.0, end=0.0, range=False, choice='', members=[], selections=[], series=False,
                  segments=[], auto_skip=False), **updates}
