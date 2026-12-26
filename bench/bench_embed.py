@@ -1,5 +1,5 @@
 """임시: 위키미디어 공용의 영상을 태그처럼 묶어 실제 SigLIP2 장면 벡터를 만든다. 병합 전에 지운다."""
-import json, subprocess, sys, time, urllib.parse, urllib.request
+import base64, json, subprocess, sys, time, urllib.parse, urllib.request
 from pathlib import Path
 import numpy as np
 import onnxruntime
@@ -49,3 +49,9 @@ for title, duration, url in videos():
     except Exception as error:
         print('skip', title, error, flush=True)
 np.savez_compressed(f'emb-{TAG}.npz', titles=json.dumps(titles), **{k.replace('/', '__'): v for k, v in out.items()})
+
+# 아티팩트를 받을 수 없는 환경에서도 읽게, 전체 평균과 16구간 평균을 로그로 낸다.
+for key, v in out.items():
+    v = v.astype(np.float32)
+    rows = np.stack([v.mean(0)] + [part.mean(0) for part in np.array_split(v, min(16, len(v)))])
+    print('EMB', key, len(rows), base64.b64encode(rows.astype(np.float16).tobytes()).decode(), flush=True)

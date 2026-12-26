@@ -3,6 +3,7 @@ on:
   push:
     branches: [claude/project-thread-ts0c59]
     paths: ['bench/**', '.github/workflows/bench-tmp.yml']
+concurrency: {group: bench-tmp, cancel-in-progress: true}
 permissions:
   contents: read
 jobs:
