@@ -52,7 +52,7 @@ def summary_rows(tmp_path):
 
 
 def ids(result):
-    return [candidate.video_id for candidate in result.candidates]
+    return [candidate.video_id for candidate in result.candidates()]
 
 
 @pytest.fixture
@@ -71,11 +71,11 @@ def test_needs_two_finished_examples_before_suggesting(core, tmp_path):
     index(core, second, [axis(0)] * 4, finish=False)
     index(core, candidate, [axis(0)] * 4)
     result = core.similar_videos(tag.id)
-    assert (result.tag_id, result.examples, result.indexed, result.candidates) == (tag.id, 1, 2, ())
+    assert (result.tag_id, len(result.examples), result.indexed, result.candidates()) == (tag.id, 1, 2, ())
     core._scenes.store().finish(second.fingerprint, 8.0)
     result = core.similar_videos(tag.id)
-    assert (result.examples, result.indexed, ids(result)) == (2, 3, [candidate.id])
-    suggested, = result.candidates
+    assert (len(result.examples), result.indexed, ids(result)) == (2, 3, [candidate.id])
+    suggested, = result.candidates()
     assert (suggested.title, suggested.duration, suggested.thumbnail, suggested.missing) == (
         candidate.title, candidate.duration, candidate.thumbnail, False)
     assert suggested.score == pytest.approx(1.0)
@@ -106,7 +106,7 @@ def test_keeps_the_best_twenty_above_the_cutoff_in_score_order(core, tmp_path):
                       key=lambda video_id: (-round(scores[video_id], 6), video_id))[:SIMILAR_LIMIT]
     assert ids(result) == expected and len(expected) == SIMILAR_LIMIT
     assert below.id not in ids(result)
-    assert [candidate.score for candidate in result.candidates] == pytest.approx(
+    assert [candidate.score for candidate in result.candidates()] == pytest.approx(
         [scores[video_id] for video_id in expected], abs=1e-3)
     tied = [candidates[2].id, candidates[3].id]
     assert ids(result)[2:4] == sorted(tied)
@@ -125,7 +125,7 @@ def test_score_is_the_mean_of_the_two_closest_examples(core, tmp_path):
     index(core, far, [axis(0)] * 4 + [axis(3)] * 4)
     result = core.similar_videos(tag.id)
     assert ids(result) == [close.id]
-    assert result.candidates[0].score == pytest.approx(1.0)
+    assert result.candidates()[0].score == pytest.approx(1.0)
 
 
 def test_partial_unindexed_and_excluded_videos_are_left_out_but_missing_files_stay(core, tmp_path):
@@ -142,9 +142,9 @@ def test_partial_unindexed_and_excluded_videos_are_left_out_but_missing_files_st
     core.scan()
     reports = []
     result = core.similar_videos(tag.id, progress=lambda *report: reports.append(report))
-    assert (result.examples, result.indexed, ids(result)) == (2, 3, [missing.id])
+    assert (len(result.examples), result.indexed, ids(result)) == (2, 3, [missing.id])
     assert reports == []
-    assert result.candidates[0].missing
+    assert result.candidates()[0].missing
 
 
 def test_finishing_an_index_saves_the_summary_and_forgetting_scenes_removes_it(core, tmp_path):
@@ -250,7 +250,7 @@ def test_no_scene_database_is_not_created(core, tmp_path):
     tag = core.create_tag('바다')
     core.add_video_tag(first.id, tag.name)
     result = core.similar_videos(tag.id)
-    assert (result.examples, result.indexed, result.candidates) == (0, 0, ())
+    assert (len(result.examples), result.indexed, result.candidates()) == (0, 0, ())
     assert not scene_database(tmp_path).exists()
 
 
@@ -390,3 +390,84 @@ def test_dismissing_an_unknown_tag_or_video_is_an_error(core, tmp_path):
         core.dismiss_suggestion(999, video.id)
     with pytest.raises(ValueError):
         core.dismiss_suggestion(tag.id, 999)
+
+
+def offered(core, *tags):
+    offer = core.suggestion_offer([tag.id for tag in tags])
+    return offer and (offer.tag.name, offer.count)
+
+
+def test_an_offer_needs_two_finished_examples_and_a_candidate_left(core, tmp_path):
+    first, second, close, far = add_videos(core, tmp_path, 4)
+    tag = core.add_video_tag(first.id, '바다')
+    for video in (first, close):
+        index(core, video, [axis(0)] * 3)
+    index(core, second, [axis(0)] * 3, finish=False)
+    index(core, far, [axis(3)] * 3)
+    assert offered(core, tag) is None
+    core.add_video_tag(second.id, tag.name)
+    assert offered(core, tag) is None
+    core._scenes.store().finish(second.fingerprint, 6.0)
+    assert offered(core, tag) == ('바다', 1)
+    core.dismiss_suggestion(tag.id, close.id)
+    assert offered(core, tag) is None
+
+
+def test_the_first_tag_worth_offering_wins(core, tmp_path):
+    (sea, summer), _ = suggested_library(core, tmp_path, 2, ('바다', '여름'))
+    empty = core.create_tag('빈 태그')
+    gone = core.create_tag('지운 태그')
+    core.delete_tag(gone.id)
+    assert offered(core, gone, empty, summer, sea) == ('여름', 2)
+    assert offered(core, sea, summer) == ('바다', 2)
+    core.close_suggestion_offer(core.suggestion_offer([sea.id]))
+    assert offered(core, sea, summer) == ('여름', 2)
+    assert offered(core, empty) is None and core.suggestion_offer([]) is None
+
+
+def test_a_closed_offer_comes_back_only_with_a_new_example(core, tmp_path):
+    (tag,), candidates = suggested_library(core, tmp_path, 3)
+    example = core.videos_for_tag(tag.id)[0]
+    core.close_suggestion_offer(core.suggestion_offer([tag.id]))
+    core.close()
+    core = open_core(tmp_path)
+    try:
+        assert offered(core, tag) is None
+        # 뗐다가 다시 붙인 예시와 색인하지 않은 영상은 새 예시가 아니다.
+        core.remove_video_tag(example.id, tag.id)
+        core.add_video_tag(example.id, tag.name)
+        unindexed = add_videos(core, tmp_path, 6)[-1]
+        core.add_video_tag(unindexed.id, tag.name)
+        assert offered(core, tag) is None
+        # 닫아도 직접 여는 제안은 그대로다.
+        assert len(core.similar_videos(tag.id).candidates()) == 3
+        core.add_video_tag(candidates[0].id, tag.name)
+        assert offered(core, tag) == ('바다', 2)
+        # 예시 수가 닫을 때와 같아도 다른 영상이면 새 예시다.
+        core.remove_video_tag(example.id, tag.id)
+        assert offered(core, tag) == ('바다', 3)
+    finally:
+        core.close()
+
+
+def test_a_reused_tag_number_does_not_inherit_a_closed_offer(core, tmp_path):
+    (tag,), _ = suggested_library(core, tmp_path, 1)
+    examples = [video.id for video in core.videos_for_tag(tag.id)]
+    offer = core.suggestion_offer([tag.id])
+    core.close_suggestion_offer(offer)
+    core.delete_tag(tag.id)
+    with pytest.raises(ValueError):
+        core.close_suggestion_offer(offer)
+    again = core.create_tag('산')
+    assert again.id == tag.id
+    core.attach_tag_to_videos(again.id, examples)
+    assert offered(core, again) == ('산', 1)
+
+
+def test_a_scope_picks_its_own_best_twenty(core, tmp_path):
+    (tag,), candidates = suggested_library(core, tmp_path, SIMILAR_LIMIT + 3)
+    result = core.similar_videos(tag.id)
+    inside = {video.id for video in candidates[2:]}
+    # 전체에서 20편 밖이던 영상도 좁힌 범위에서는 순위에 든다.
+    assert [video.video_id for video in result.candidates(inside)] == [video.id for video in candidates[2:SIMILAR_LIMIT + 2]]
+    assert result.candidates(set()) == ()

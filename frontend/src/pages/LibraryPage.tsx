@@ -13,9 +13,10 @@ import type { HighlightSnapshot } from "@/components/highlight-panel"
 import { DetailPanel } from "@/components/detail-panel"
 import { RandomPlayButton } from "@/components/random-play-button"
 import { RandomTagDialog } from "@/components/random-tag-dialog"
+import { SuggestionBanner } from "@/components/suggestion-banner"
 import { VideoFoldersDialog, type VideoFoldersChoice } from "@/components/video-folders-dialog"
 import { connectBridge, getSnapshot, getDetails, request, type LibraryBridge, type Action } from "@/bridge"
-import { folderGroups, libraryViewDefaults, type LibraryData, type LibraryEntryData, type LibraryFolderAction, type LibraryVideosData, type DetailsData, type HighlightData, type LibraryKeyBindingsData, type LibraryViewOptions, type TagCandidatesData, type VideoData, type VideoFoldersData } from "@/bridge-types"
+import { folderGroups, libraryViewDefaults, type LibraryData, type LibraryEntryData, type LibraryFolderAction, type LibraryVideosData, type DetailsData, type HighlightData, type LibraryKeyBindingsData, type SuggestionOfferData, type LibraryViewOptions, type TagCandidatesData, type VideoData, type VideoFoldersData } from "@/bridge-types"
 import type { KeyGuideGroup } from "@/lib/key-guide"
 import { useLayoutChange } from "@/lib/layout-change"
 import { useGenerationGuard } from "@/lib/generation"
@@ -233,6 +234,7 @@ export default function LibraryPage() {
       }
       const detailsChanged = () => setDetailRevision(n => n + 1)
       const keyBindingsChanged = (json: string) => { const keyBindings: LibraryKeyBindingsData = JSON.parse(json); setData(previous => previous && { ...previous, keyBindings }) }
+      const suggestionChanged = (json: string) => { const suggestion: SuggestionOfferData | null = JSON.parse(json); setData(previous => previous && { ...previous, suggestion }) }
       const shellChanged = (json: string) => {
         if (JSON.parse(json).tab !== 'library' && !savedScroll.current) {
           layoutPaused.current = true
@@ -267,8 +269,9 @@ export default function LibraryPage() {
       api.libraryFocusRequested.connect(focus)
       api.libraryError.connect(showError)
       api.libraryKeyBindingsChanged.connect(keyBindingsChanged)
+      api.librarySuggestionChanged.connect(suggestionChanged)
       shell.shellChanged.connect(shellChanged)
-      disconnect = () => { api.thumbnailsChanged.disconnect(thumbnailsChanged); api.libraryChanged.disconnect(changed); api.libraryDetailsChanged.disconnect(detailsChanged); api.libraryFocusRequested.disconnect(focus); api.libraryError.disconnect(showError); api.libraryKeyBindingsChanged.disconnect(keyBindingsChanged); shell.shellChanged.disconnect(shellChanged) }
+      disconnect = () => { api.thumbnailsChanged.disconnect(thumbnailsChanged); api.libraryChanged.disconnect(changed); api.libraryDetailsChanged.disconnect(detailsChanged); api.libraryFocusRequested.disconnect(focus); api.libraryError.disconnect(showError); api.libraryKeyBindingsChanged.disconnect(keyBindingsChanged); api.librarySuggestionChanged.disconnect(suggestionChanged); shell.shellChanged.disconnect(shellChanged) }
       // 첫 스냅숏이 실패해도 뒤에 libraryChanged로 온 데이터를 조작할 수 있게 브리지를 먼저 잡는다.
       setBridge(api)
       const initial = await getSnapshot(api)
@@ -676,6 +679,12 @@ export default function LibraryPage() {
       showError(error)
     })
   }
+  function suggestSimilar(tag: number) {
+    if (bridge) request(reply => bridge.suggestSimilar(tag, reply)).catch(showError)
+  }
+  function closeSuggestion(tag: number) {
+    if (bridge) request(reply => bridge.closeSuggestion(tag, reply)).catch(showError)
+  }
   return <main aria-label="라이브러리" ref={page} className="flex h-full flex-col gap-2 p-2" onMouseDown={pageMouseDown} onMouseUp={pageMouseUp}>
     {/* 툴바는 첫 데이터 전에도 같은 자리에 그리고, 데이터가 올 때까지 누를 수 없다.
         테두리 조작은 검색·보기 선택·필터·무작위 재생만 두고, 폴더 패널과 정렬 방향은 테두리 없는 아이콘 단추다. */}
@@ -710,8 +719,10 @@ export default function LibraryPage() {
       <VideoFoldersDialog choice={folderChoice} onChoose={showVideoIn} onClose={() => setFolderChoice(null)} />
     </div>
     {/* 칩 줄은 칩이 없거나 첫 데이터 전에도 같은 높이를 차지해 아래 목록이 밀리지 않는다. */}
-    <LibraryFilterChips options={options} chips={data?.chips ?? entry?.chips ?? []} onChange={filter} pending={viewPending}
-      onSuggest={data ? tag => { if (bridge) request(reply => bridge.suggestSimilar(tag, reply)).catch(showError) } : undefined} />
+    <div className="flex shrink-0 gap-2">
+      <LibraryFilterChips options={options} chips={data?.chips ?? entry?.chips ?? []} onChange={filter} pending={viewPending} onSuggest={data ? suggestSimilar : undefined} />
+      {data?.suggestion && <SuggestionBanner key={data.suggestion.tag} offer={data.suggestion} onOpen={() => suggestSimilar(data.suggestion!.tag)} onClose={() => closeSuggestion(data.suggestion!.tag)} />}
+    </div>
     {/* 폴더 위치 줄은 폴더를 고르지 않아도, 패널을 닫아도, 첫 데이터 전에도 같은 높이를 차지해 아래 목록이 밀리지 않는다. */}
     <FolderLocation trail={trail} folders={folders} disabled={!data} canBack={backTarget >= 0} canForward={forwardTarget >= 0}
       onBack={() => travel(backTarget)} onForward={() => travel(forwardTarget)} onNavigate={navigate}

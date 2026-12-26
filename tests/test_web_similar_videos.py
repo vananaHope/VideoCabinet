@@ -15,6 +15,7 @@ from PySide6.QtTest import QTest
 from my_video_manager import web_dialogs_undo
 from my_video_manager.web_dialogs_entries import TagManager, TagSuggestions
 from qt_wait import wait_for
+from test_library import video_file
 from test_similar_videos import add_videos, axis, index, open_core, toward
 from test_web_library_page import window_factory  # noqa: F401  창 만들기는 이웃 테스트와 같다.
 
@@ -488,3 +489,206 @@ def test_search_failure_is_shown_as_a_warning(window_factory, core, library, mon
         assert data['warning'] == '비슷한 영상을 찾지 못했습니다: 장면 색인 파일을 읽지 못했습니다'
         wait_for(lambda: '장면 색인 파일을 읽지 못했습니다' in dialog_text(window))
     opened(dialogs, lambda: TagManager(core, window).exec(), check)
+
+
+BANNER = '[data-page="library"] [aria-label="비슷한 영상 제안 알림"]'
+
+
+def banner(window):
+    """라이브러리에 보이는 배너 문구. 없으면 None."""
+    return js(window, f"(document.querySelector('{BANNER} p')?.textContent ?? null)")
+
+
+def click_banner(window, label):
+    js(window, f"""(b => {{ b.focus(); b.click(); return true }})([...document.querySelectorAll('{BANNER} button')]
+        .find(b => (b.getAttribute('aria-label') ?? b.textContent) === {json.dumps(label, ensure_ascii=False)}))""")
+
+
+CLOSE_BANNER = '비슷한 영상 제안 알림 닫기'
+
+
+def edit_tags(window, video, *steps):
+    """라이브러리에서 영상을 골라 태그 편집을 열고 steps((작업, 입력) 쌍)를 한 뒤 닫는다."""
+    dialogs, page = window.web_host.dialogs, window.library_page
+    page.selected_id = video.id
+
+    def run():
+        for action, payload in steps:
+            act(dialogs, action, **payload)
+    opened(dialogs, page.edit_video_tags, run)
+    wait_for(lambda: page.suggestion_banner.search is None)
+
+
+@pytest.fixture
+def half_tagged(core, tmp_path):
+    """장면 색인이 끝난 닮은 영상 넷과 닮지 않은 하나. 첫 영상에만 바다가 붙어 있다."""
+    *alike, far = add_videos(core, tmp_path, 5)
+    for video, score in zip(alike, (1.0, 0.99, 0.98, 0.97)):
+        index(core, video, [toward(score)] * 3)
+    index(core, far, [axis(3)] * 3)
+    return core.add_video_tag(alike[0].id, '바다'), alike, far
+
+
+def test_the_second_example_brings_a_quiet_banner_that_opens_the_window(window_factory, core, half_tagged):
+    tag, (_, second, *left), far = half_tagged
+    window = window_factory()
+    dialogs, page = window.web_host.dialogs, window.library_page
+    wait_for(lambda: js(window, "document.querySelectorAll('#library-grid [role=gridcell]').length") == 5)
+    place = "(r => [r.top, r.height])(document.getElementById('library-grid').getBoundingClientRect())"
+    before = js(window, place)
+    edit_tags(window, far, ('add', dict(name='하늘')))
+    assert banner(window) is None and json.loads(page.bridge.snapshot())['suggestion'] is None
+    edit_tags(window, second, ('add', dict(name='바다')))
+    wait_for(lambda: banner(window) == '#바다 태그와 비슷한 영상 2편 제안')
+    # 생겨도 격자는 밀리지 않고, 웹이 다시 읽어도 남는다.
+    assert js(window, place) == before
+    assert json.loads(page.bridge.snapshot())['suggestion'] == dict(tag=tag.id, name='바다', count=2)
+    seen = []
+
+    def check():
+        seen.append((state(dialogs)['kind'], shown_ids(settled(dialogs))))
+    opened(dialogs, lambda: click_banner(window, '보기'), check)
+    assert seen == [('tag-suggestions', [video.id for video in left])]
+    # 열어 봤으니 거둔다. 닫은 것은 아니라 태그를 또 붙이면 다시 알린다.
+    wait_for(lambda: banner(window) is None)
+    edit_tags(window, left[0], ('add', dict(name='바다')))
+    wait_for(lambda: banner(window) == '#바다 태그와 비슷한 영상 1편 제안')
+
+
+def test_no_banner_without_candidates_or_a_new_attachment(window_factory, core, half_tagged):
+    tag, (first, second, *_), far = half_tagged
+    window = window_factory()
+    page = window.library_page
+    # 떼어 낸 태그와 이미 붙은 태그는 붙인 것이 아니다.
+    core.add_video_tag(second.id, tag.name)
+    page.refresh()
+    edit_tags(window, second, ('add', dict(name='바다')))
+    assert page.suggestion_banner.offer is None
+    edit_tags(window, far, ('add', dict(name='바다')), ('remove', dict(selected=str(tag.id))))
+    assert page.suggestion_banner.offer is None
+    # 남은 영상과 닮지 않은 예시 둘이라 후보가 없다.
+    core.add_video_tag(far.id, '따로')
+    edit_tags(window, first, ('add', dict(name='따로')))
+    assert page.suggestion_banner.offer is None and banner(window) is None
+
+
+def test_a_closed_banner_stays_away_until_a_new_example(window_factory, core, half_tagged):
+    tag, (first, second, third, fourth), _ = half_tagged
+    window = window_factory()
+    dialogs, page = window.web_host.dialogs, window.library_page
+    edit_tags(window, second, ('add', dict(name='바다')))
+    wait_for(lambda: banner(window) is not None)
+    click_banner(window, CLOSE_BANNER)
+    wait_for(lambda: banner(window) is None)
+    # 초점이 사라진 단추에서 body로 빠지지 않고 페이지로 돌아온다.
+    wait_for(lambda: js(window, "!!document.activeElement.closest('[data-page=\"library\"]')"))
+    edit_tags(window, second, ('remove', dict(selected=str(tag.id))))
+    edit_tags(window, second, ('add', dict(name='바다')))
+    assert page.suggestion_banner.offer is None
+    # 직접 여는 길은 그대로다.
+    seen = []
+    opened(dialogs, lambda: page.suggest_similar(tag.id), lambda: seen.extend(shown_ids(settled(dialogs))))
+    assert seen == [third.id, fourth.id]
+    edit_tags(window, third, ('add', dict(name='바다')))
+    wait_for(lambda: banner(window) == '#바다 태그와 비슷한 영상 1편 제안')
+    # 늦게 온 닫기나 다른 태그의 닫기는 지금 배너를 닫지 않는다.
+    assert json.loads(page.bridge.closeSuggestion(tag.id + 1)) == {'ok': True}
+    assert page.suggestion_banner.offer is not None
+
+
+def test_a_shown_banner_follows_later_changes(window_factory, core, half_tagged):
+    tag, (_, second, third, fourth), _ = half_tagged
+    window = window_factory()
+    page = window.library_page
+    edit_tags(window, second, ('add', dict(name='바다')))
+    wait_for(lambda: banner(window) == '#바다 태그와 비슷한 영상 2편 제안')
+    core.exclude_video(third.id)
+    core.rename_tag(tag.id, '동해')
+    page.refresh()
+    wait_for(lambda: banner(window) == '#동해 태그와 비슷한 영상 1편 제안')
+    core.delete_tag(tag.id)
+    page.refresh()
+    wait_for(lambda: banner(window) is None)
+
+
+def test_the_last_attached_tag_is_offered_first(window_factory, core, half_tagged):
+    _, (first, second, *_), _ = half_tagged
+    core.add_video_tag(first.id, '여름')
+    window = window_factory()
+    edit_tags(window, second, ('add', dict(name='바다')), ('add', dict(name='여름')), ('add', dict(name='처음')))
+    wait_for(lambda: banner(window) == '#여름 태그와 비슷한 영상 2편 제안')
+
+
+def test_quitting_while_the_banner_is_searching_cancels_it(window_factory, core, half_tagged, monkeypatch):
+    _, (_, second, *_), _ = half_tagged
+    window = window_factory()
+    dialogs, page, held = window.web_host.dialogs, window.library_page, Held()
+    monkeypatch.setattr(core, 'suggestion_offer', lambda tags, *, cancelled: held(tags, progress=lambda *_: None, cancelled=cancelled))
+    page.selected_id = second.id
+    opened(dialogs, page.edit_video_tags, lambda: act(dialogs, 'add', name='바다'))
+    started = time.monotonic()
+    window.wait_for_database_workers()
+    assert held.cancelled_seen.is_set() and time.monotonic() - started < 10
+
+
+FOLDER_ONLY = 'document.querySelector(\'[data-dialog-frame] [role="checkbox"][aria-label="현재 폴더만"]\')'
+
+
+def test_current_folder_only_narrows_the_candidates_and_back(window_factory, core, tmp_path):
+    root = tmp_path / '영상'
+    places = {'예시1': '', '예시2': '', '바깥': '', '안': '여행', '깊은 곳': '여행/제주', '빈 곳': '기타'}
+    for name, folder in places.items():
+        video_file(root / folder, f'{name}.mkv', name.encode())
+    core.add_watched_folder(root)
+    core.scan()
+    videos = {video.title: video for video in core.videos()}
+    assert set(videos) == set(places)
+    for name, scene in (('예시1', axis(0)), ('예시2', axis(0)), ('바깥', toward(0.99)), ('안', toward(0.97)),
+                        ('깊은 곳', toward(0.98)), ('빈 곳', axis(3))):
+        index(core, videos[name], [scene] * 3)
+    tag = core.create_tag('바다')
+    core.attach_tag_to_videos(tag.id, [videos['예시1'].id, videos['예시2'].id])
+    everywhere = [videos[name].id for name in ('바깥', '깊은 곳', '안')]
+    inside = everywhere[1:]
+    window = window_factory()
+    dialogs, page = window.web_host.dialogs, window.library_page
+    folders = {node['name']: node['id'] for node in page.index.folders}
+
+    def whole_library():
+        assert shown_ids(settled(dialogs)) == everywhere
+        wait_for(lambda: len(js(window, CARDS)) == 3)
+        assert js(window, f'{FOLDER_ONLY} === null')
+    opened(dialogs, lambda: page.suggest_similar(tag.id), whole_library)
+
+    page.set_view({**page.options, 'folder': folders['여행']})
+
+    def travel():
+        data = settled(dialogs)
+        assert shown_ids(data) == everywhere
+        assert (data['suggestions']['folder'], data['suggestions']['folder_only']) == ('여행', False)
+        wait_for(lambda: len(js(window, CARDS)) == 3)
+        js(window, f"(document.querySelector('[data-suggestion=\"{videos['바깥'].id}\"] [role=\"checkbox\"]').click(), true)")
+        js(window, f'({FOLDER_ONLY}.click(), true)')
+        wait_for(lambda: js(window, CARDS) == [[vid, 'false'] for vid in inside])
+        assert '후보 2편 · 0편 고름' in dialog_text(window)
+        # 좁힌 동안 가려진 영상은 붙이지 못하고, 붙인 뒤 다시 찾아도 좁힌 채다.
+        assert refused(dialogs, 'attach', members=[str(videos['바깥'].id)])
+        act(dialogs, 'attach', members=[str(videos['안'].id)])
+        assert shown_ids(settled(dialogs)) == [videos['깊은 곳'].id]
+        wait_for(lambda: len(js(window, CARDS)) == 1)
+        js(window, f'({FOLDER_ONLY}.click(), true)')
+        wait_for(lambda: js(window, CARDS) == [[videos['바깥'].id, 'true'], [videos['깊은 곳'].id, 'false']])
+        assert refused(dialogs, 'scope', folder_only='true')
+    opened(dialogs, lambda: page.suggest_similar(tag.id), travel)
+
+    page.set_view({**page.options, 'folder': folders['기타']})
+
+    def other():
+        settled(dialogs)
+        data = act(dialogs, 'scope', folder_only=True)
+        assert data['suggestions']['videos'] == []
+        assert data['suggestions']['empty'] == '‘기타’ 폴더에는 없습니다. ‘현재 폴더만’을 끄면 라이브러리 전체에서 찾은 2편이 보입니다.'
+        wait_for(lambda: '‘기타’ 폴더에는 없습니다.' in dialog_text(window))
+        js(window, f'({FOLDER_ONLY}.click(), true)')
+        wait_for(lambda: len(js(window, CARDS)) == 2)
+    opened(dialogs, lambda: page.suggest_similar(tag.id), other)
