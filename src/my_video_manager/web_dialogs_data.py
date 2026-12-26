@@ -46,7 +46,7 @@ class SuggestedVideoData(TypedDict):
 
 
 class SuggestionsData(TypedDict):
-    """비슷한 영상 제안. pending이면 뒤에서 찾는 중이고 progress가 그 문구다(찾는 동안 videos는 지난 결과에서 붙인 영상만 뺀 목록).
+    """비슷한 영상 제안. pending이면 뒤에서 찾는 중이고 progress가 그 문구다(찾는 동안 videos는 지난 결과에서 붙이거나 거절한 영상만 뺀 목록).
     empty는 지난 결과에 보일 후보가 없을 때의 안내(예시 부족·후보 없음), rule_note는 그 태그에 자동 자막 규칙이 있을 때의 한 줄이다."""
     pending: bool
     progress: str

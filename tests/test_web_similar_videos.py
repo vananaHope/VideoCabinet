@@ -302,6 +302,62 @@ def test_undo_goes_away_when_the_tag_is_deleted_or_nothing_was_new(window_factor
     opened(dialogs, lambda: TagManager(core, window).exec(), check)
 
 
+def dismiss_button(video):
+    return f"""document.querySelector('button[aria-label={json.dumps(video.title + ' 제안 거절', ensure_ascii=False)}]')"""
+
+
+def test_dismissing_a_card_removes_it_at_once_and_it_does_not_come_back(window_factory, core, library):
+    window = window_factory()
+    dialogs, tag, close, closer = window.web_host.dialogs, library['tag'], library['close'], library['closer']
+    # 켤 때 한 번 라이브러리 격자로 가는 초점이 창을 연 뒤에 늦게 오면 아래 초점 확인을 덮는다.
+    wait_for(lambda: js(window, "document.activeElement.id") == 'library-grid')
+
+    def check():
+        act(dialogs, 'suggest', selected=str(tag.id))
+        settled(dialogs)
+        wait_for(lambda: len(js(window, CARDS)) == 2)
+        # 브리지 경계: 보이지 않은 영상과 문자열이 아닌 ID는 거절하지 못한다.
+        assert refused(dialogs, 'dismiss', member=str(library['far'].id))
+        assert refused(dialogs, 'dismiss', member=close.id)
+        assert refused(dialogs, 'dismiss')
+        # 두 번 누름의 뒤쪽 누름은 그 자리로 밀려온 다음 카드를 거절하지 않는다.
+        js(window, f"""({dismiss_button(closer)}.dispatchEvent(new MouseEvent('click', {{ bubbles: true, detail: 2 }})), true)""")
+        js(window, f"(b => {{ b.focus(); b.click(); return true }})({dismiss_button(closer)})")
+        wait_for(lambda: js(window, CARDS) == [[close.id, 'false']])
+        # 초점은 다음 카드의 체크박스로 간다.
+        wait_for(lambda: js(window, "document.activeElement.getAttribute('aria-label')") == close.title)
+        assert core.video_tags(closer.id) == () and not core.video(closer.id).excluded
+        assert shown_ids(settled(dialogs)) == [close.id]
+        # 거절한 영상은 고른 수에도 들지 않고, 붙이지도 못한다.
+        assert refused(dialogs, 'attach', members=[str(closer.id)])
+        act(dialogs, 'close')
+        wait_for(lambda: js(window, CARDS) == [])
+        act(dialogs, 'suggest', selected=str(tag.id))
+        assert shown_ids(settled(dialogs)) == [close.id]
+        wait_for(lambda: js(window, CARDS) == [[close.id, 'false']])
+        js(window, f"({dismiss_button(close)}.click(), true)")
+        wait_for(lambda: NOT_FOUND in dialog_text(window))
+        assert settled(dialogs)['suggestions']['empty'] == NOT_FOUND
+    opened(dialogs, lambda: TagManager(core, window).exec(), check)
+
+
+def test_undoing_a_batch_does_not_bring_back_a_dismissed_card(window_factory, core, library):
+    window = window_factory()
+    dialogs, tag, close, closer = window.web_host.dialogs, library['tag'], library['close'], library['closer']
+
+    def check():
+        settled(dialogs)
+        act(dialogs, 'attach', members=[str(close.id)])
+        offer = undo_offer(dialogs)['id']
+        # 다시 찾기가 끝나기 전에 거절해도, 늦게 온 결과가 그 영상을 되살리지 않는다.
+        assert [v['id'] for v in act(dialogs, 'dismiss', member=str(closer.id))['suggestions']['videos']] == []
+        assert undo_offer(dialogs)['id'] == offer
+        assert shown_ids(settled(dialogs)) == []
+        assert 'error' not in undo(dialogs, offer)
+        assert shown_ids(settled(dialogs)) == [close.id]
+    opened(dialogs, lambda: TagSuggestions(core, tag.id, window).exec(), check)
+
+
 def test_library_chip_opens_suggestions_for_the_one_tag_condition(window_factory, core, library):
     tag, closer = library['tag'], library['closer']
     core.set_auto_subtitle_rule(tag_id=tag.id)

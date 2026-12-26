@@ -298,3 +298,95 @@ def test_undoing_a_batch_removes_only_its_new_links(core, tmp_path):
     assert core.detach_tag_from_videos(tag.id, batch) == ()
     core.delete_tag(tag.id)
     assert core.detach_tag_from_videos(tag.id, batch) == ()
+
+
+def suggested_library(core, tmp_path, candidates, tag_names=('바다',)):
+    """태그마다 예시가 되는 두 편과 그와 닮은 후보. 후보의 점수는 앞에서부터 높다."""
+    first, second, *rest = add_videos(core, tmp_path, 2 + candidates)
+    tags = [core.create_tag(name) for name in tag_names]
+    for video in (first, second):
+        index(core, video, [axis(0)] * 3)
+        for tag in tags:
+            core.add_video_tag(video.id, tag.name)
+    for number, video in enumerate(rest):
+        index(core, video, [toward(0.99 - number * 0.003)] * 3)
+    return tags, rest
+
+
+def test_a_dismissed_video_stays_out_of_that_tag_only(tmp_path):
+    core = open_core(tmp_path)
+    (sea, summer), (close, far) = suggested_library(core, tmp_path, 2, ('바다', '여름'))
+    before = core.video(close.id)
+    core.dismiss_suggestion(sea.id, close.id)
+    core.dismiss_suggestion(sea.id, close.id)
+    assert ids(core.similar_videos(sea.id)) == [far.id]
+    assert ids(core.similar_videos(summer.id)) == [close.id, far.id]
+    # 제안에서만 빠진다. 제외 상태·위치·태그와 디스크의 파일은 그대로다.
+    assert core.video(close.id) == before and not before.excluded
+    assert before.locations[0].path.is_file()
+    assert core.video_tags(close.id) == ()
+    core.close()
+    core = open_core(tmp_path)
+    try:
+        assert ids(core.similar_videos(sea.id)) == [far.id]
+    finally:
+        core.close()
+
+
+def test_a_dismissal_follows_the_content_to_a_new_name_and_place(core, tmp_path):
+    (tag,), (close, far) = suggested_library(core, tmp_path, 2)
+    core.dismiss_suggestion(tag.id, close.id)
+    old = close.locations[0].path
+    new = tmp_path / 'moved' / '다른 이름.mkv'
+    new.parent.mkdir()
+    old.rename(new)
+    core.add_file(new)
+    core.scan()
+    assert [location.path for location in core.video(close.id).locations] == [new]
+    assert ids(core.similar_videos(tag.id)) == [far.id]
+
+
+def test_attaching_the_tag_by_hand_clears_only_its_own_dismissal(core, tmp_path):
+    (sea, summer), (close, far) = suggested_library(core, tmp_path, 2, ('바다', '여름'))
+    for tag in (sea, summer):
+        core.dismiss_suggestion(tag.id, close.id)
+    core.dismiss_suggestion(sea.id, far.id)
+    core.add_video_tag(close.id, ' 바다 ')
+    core.remove_video_tag(close.id, sea.id)
+    assert ids(core.similar_videos(sea.id)) == [close.id]
+    assert ids(core.similar_videos(summer.id)) == [far.id]
+
+
+def test_a_batch_and_its_undo_leave_dismissals_alone(core, tmp_path):
+    (tag,), (dismissed, chosen, other) = suggested_library(core, tmp_path, 3)
+    core.dismiss_suggestion(tag.id, dismissed.id)
+    core.detach_tag_from_videos(tag.id, core.attach_tag_to_videos(tag.id, [chosen.id]))
+    assert ids(core.similar_videos(tag.id)) == [chosen.id, other.id]
+
+
+def test_dismissing_makes_room_for_the_next_best_video(core, tmp_path):
+    (tag,), candidates = suggested_library(core, tmp_path, SIMILAR_LIMIT + 1)
+    assert ids(core.similar_videos(tag.id)) == [video.id for video in candidates[:-1]]
+    core.dismiss_suggestion(tag.id, candidates[0].id)
+    assert ids(core.similar_videos(tag.id)) == [video.id for video in candidates[1:]]
+
+
+def test_deleting_a_tag_forgets_its_dismissals(core, tmp_path):
+    (tag,), (close,) = suggested_library(core, tmp_path, 1)
+    examples = [video.id for video in core.videos_for_tag(tag.id)]
+    core.dismiss_suggestion(tag.id, close.id)
+    core.delete_tag(tag.id)
+    again = core.create_tag('산')
+    # 지운 태그의 번호를 새 태그가 다시 쓴다.
+    assert again.id == tag.id
+    core.attach_tag_to_videos(again.id, examples)
+    assert ids(core.similar_videos(again.id)) == [close.id]
+
+
+def test_dismissing_an_unknown_tag_or_video_is_an_error(core, tmp_path):
+    video, = add_videos(core, tmp_path, 1)
+    tag = core.create_tag('바다')
+    with pytest.raises(ValueError):
+        core.dismiss_suggestion(999, video.id)
+    with pytest.raises(ValueError):
+        core.dismiss_suggestion(tag.id, 999)

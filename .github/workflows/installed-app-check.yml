@@ -1,65 +1,74 @@
-# 임시: tmp installed build가 만든 설치 파일을 설치해 실제 창에서 확인한다. 병합하지 않는다.
-name: tmp installed check
+# 임시 워크플로 틀. .github/workflows/installed-app-check.yml로 복사하고 BRANCH만 고쳐 push한다.
+# 병합 전에 .github 쪽 사본을 지운다. 빌드 단계는 release.yml의 드라이런과 같은 액션을 쓴다.
+name: Installed app check
+
 on:
   push:
     branches: [claude/project-thread-jyjtc3]
-    paths: ['.github/workflows/tmp-installed-check.yml', 'scripts/check_installed_app.py']
+
 permissions:
   contents: read
-  actions: read
+
+env:
+  PYTHONUTF8: '1'
+  PYTHONIOENCODING: utf-8
+
 jobs:
-  built:
-    runs-on: ubuntu-latest
-    timeout-minutes: 40
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 45
     steps:
-      - run: gh run watch 51906457031 --repo $GITHUB_REPOSITORY --exit-status --interval 15 > /dev/null
-        env:
-          GH_TOKEN: ${{ github.token }}
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - id: setup
+        uses: ./.github/actions/setup-windows-build
+      - name: 설치 파일 빌드
+        shell: pwsh
+        run: scripts/build.ps1 -InnoCompiler '${{ steps.setup.outputs.inno_compiler }}'
+      - uses: actions/upload-artifact@v4
+        with:
+          name: installer
+          path: dist/installer/VideoCabinet-Setup-*.exe
+          compression-level: 0
+          retention-days: 1
+          if-no-files-found: error
+
   check:
-    needs: built
-    name: ${{ matrix.name }}
+    needs: build
+    name: ${{ matrix.mode }}
     runs-on: windows-latest
     timeout-minutes: 25
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - { name: quits-new-1, mode: quits, build: new }
-          - { name: quits-new-2, mode: quits, build: new }
-    env:
-      PYTHONUTF8: '1'
-      PYTHONIOENCODING: utf-8
-      GH_TOKEN: ${{ github.token }}
+        mode: [scenarios, quits]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
-        with: { python-version-file: '.python-version' }
+        with:
+          python-version-file: '.python-version'
       - uses: astral-sh/setup-uv@v6
-        with: { version: '0.14.0', enable-cache: true, cache-dependency-glob: uv.lock }
-      - name: 준비
+        with:
+          version: '0.14.0'
+          enable-cache: true
+          cache-dependency-glob: uv.lock
+      - uses: actions/download-artifact@v4
+        with:
+          name: installer
+          path: setup
+      - name: 준비와 설치
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
           $PSNativeCommandUseErrorActionPreference = $true
           Set-MpPreference -DisableRealtimeMonitoring $true
           uv sync --frozen --no-python-downloads --python (python -c "import sys; print(sys.executable)") --extra dev
-          New-Item -ItemType Directory -Force setup, .local | Out-Null
-          if ('${{ matrix.build }}' -eq 'new') {
-            gh run download 51906457031 --repo $env:GITHUB_REPOSITORY --name installer --dir setup
-          } else {
-            gh release download v1.3.0 --repo $env:GITHUB_REPOSITORY --pattern 'VideoCabinet-Setup-1.3.0.exe' --dir setup
-            git fetch -q --depth 1 origin tag v1.3.0
-            git worktree add -q ../old v1.3.0
-            "PYTHONPATH=$((Resolve-Path ../old/src).Path)" >> $env:GITHUB_ENV
-          }
           $setup = (Get-ChildItem setup/*.exe).FullName
-          Get-FileHash $setup | Format-List
-          $p = Start-Process $setup '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART' -Wait -PassThru
-          if ($p.ExitCode) { throw "설치 실패 $($p.ExitCode)" }
-          $app = "$env:LOCALAPPDATA\Programs\MyVideoManager"
-          Get-Item "$app\my-video-manager.exe"
-          "APP=$app" >> $env:GITHUB_ENV
+          $run = Start-Process $setup '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART' -Wait -PassThru
+          if ($run.ExitCode) { throw "설치 실패 $($run.ExitCode)" }
           "SETUP=$setup" >> $env:GITHUB_ENV
+          "APP=$env:LOCALAPPDATA\Programs\MyVideoManager" >> $env:GITHUB_ENV
       - name: 화면을 1920×1080으로
         # 기본 1024×768에서는 1100×720 창이 화면을 넘어 첫 클릭부터 빗나간다.
         shell: python
@@ -87,6 +96,14 @@ jobs:
           if ('${{ matrix.mode }}' -eq 'scenarios') {
             .venv/Scripts/python.exe scripts/check_installed_app.py scenarios --app $env:APP --setup $env:SETUP --print-shots
           } else {
-            .venv/Scripts/python.exe scripts/check_installed_app.py quits --app $env:APP --seconds 200 --workers 6
+            .venv/Scripts/python.exe scripts/check_installed_app.py quits --app $env:APP --seconds 300
           }
           exit $LASTEXITCODE
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: installed-${{ matrix.mode }}
+          path: .local/installed/
+          include-hidden-files: true
+          if-no-files-found: ignore
+          retention-days: 7

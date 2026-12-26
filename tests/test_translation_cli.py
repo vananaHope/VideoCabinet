@@ -481,7 +481,7 @@ def test_antigravity_missing_structured_output_fails_with_format_error(setup, tm
 
 def test_antigravity_executable_lookup_uses_agy_name(tmp_path, monkeypatch):
     looked_up = []
-    monkeypatch.setattr("my_video_manager.translation_cli.shutil.which", lambda name: (looked_up.append(name), None)[1])
+    monkeypatch.setattr("my_video_manager.subscription_cli.shutil.which", lambda name: (looked_up.append(name), None)[1])
     translator = SubscriptionCLITranslator(tmp_path)
     with pytest.raises(TranslationError) as error:
         translator.translate(LINES, "en", cli="antigravity")

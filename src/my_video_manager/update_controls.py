@@ -55,6 +55,7 @@ class UpdateControls(QObject):
         self._signals.finished.connect(self._finished, Qt.ConnectionType.QueuedConnection)
         self._startup = QTimer(self)
         self._startup.setSingleShot(True)
+        self.startup_delay_ms = startup_delay_ms
         self._startup.setInterval(startup_delay_ms)
         self._startup.timeout.connect(self.check_on_startup)
 

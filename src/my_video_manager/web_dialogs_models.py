@@ -724,6 +724,8 @@ class DialogModel:
                 raise ValueError('지원하지 않는 태그 작업입니다.')
         elif kind == 'tag-suggestions' and action == 'attach':
             self.suggestions.attach(data.get('members'))
+        elif kind == 'tag-suggestions' and action == 'dismiss':
+            self.suggestions.dismiss(data.get('member'))
         elif kind == 'tag-rename' and action == 'save':
             c.rename_tag(ctx['tag'].id, data['name'])
             self.owner.pop(accepted=True)

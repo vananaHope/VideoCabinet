@@ -242,6 +242,7 @@ class TrayControls(QObject):
             # 새 업데이트 확인을 막고 진행 중인 확인을 취소한다. aboutToQuit은 DB를 닫기 전에 그 작업자를
             # 짧은 상한까지만 기다린다(UpdateControls.wait_for_check).
             window.updates.shutdown()
+            window.clis.shutdown()
             window.resolutions.shutdown()
             window.thumbnails.shutdown()
             self.timer.stop()

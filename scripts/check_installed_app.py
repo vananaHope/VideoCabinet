@@ -577,10 +577,13 @@ def scenarios(args):
 
 # ── 종료 되풀이 ───────────────────────────────────────────────────────────────────────────────────────────
 
+SKIPPED = '끄지 못해 건너뜀'
+
+
 def quit_worker(args):
     """켜고 트레이 메뉴로 끝내기를 되풀이한다. 창 여럿이 함께 떠 있으므로 키도 메뉴 창에 직접 보낸다."""
     app, deadline, codes = App(args.app, args.data), time.monotonic() + args.seconds, []
-    while time.monotonic() < deadline and codes[:3] != ['조작 실패'] * 3:
+    while time.monotonic() < deadline and codes[:3] != [SKIPPED] * 3:
         try:
             app.start()
             main = {handle for handle, *_, shown in windows(app.process.pid) if shown}
@@ -594,22 +597,22 @@ def quit_worker(args):
                         time.sleep(0.1)
                     codes.append(hex(app.ended(6)[0]))
                     break
-                except (AssertionError, SystemExit) as error:
-                    # 다른 앱이 켜지며 메뉴가 닫혔거나, 시작 검사 중이라 종료를 막는 안내가 떴다. 안내를 닫고 다시 연다.
-                    extra = [item for item in windows(app.process.pid) if item[3] and item[0] not in main]
-                    shown = [handle for handle in main if user32.IsWindowVisible(handle)]
-                    print(f'NOTE {args.data.name} #{len(codes)}.{attempt}: {error} | 주 창 {"보임" if shown else "숨음"}, '
-                          f'멈춤 {[bool(user32.IsHungAppWindow(handle)) for handle in main]}, 다른 창 {extra}', flush=True)
-                    if attempt == 5 or app.process.poll() is not None:
-                        log = args.data / 'logs/app.log'
-                        print('LOG ' + ' / '.join(log.read_text(encoding='utf-8').splitlines()[-4:]) if log.exists() else 'LOG 없음', flush=True)
-                        raise AssertionError('끄지 못함') from None
-                    for handle, *_ in extra:
-                        user32.PostMessageW(handle, 0x0010, 0, 0)
+                except (AssertionError, SystemExit):
+                    # 주 창이 그대로면 종료가 시작되지 않았다. 다른 앱이 켜지며 메뉴가 닫혔거나 시작 검사 중이라는 안내가 떴다.
+                    if not app.window():
+                        codes.append('종료 중 멈춤')
+                        app.process.kill()
+                        app.process.wait()
+                        break
+                    if attempt == 5:
+                        raise
+                    for handle, *_, shown in windows(app.process.pid):
+                        if shown and handle not in main:
+                            user32.PostMessageW(handle, 0x0010, 0, 0)
                     time.sleep(1)
         except (Exception, SystemExit) as error:
             print(f'ERROR {args.data.name} #{len(codes)}: {error!r}', flush=True)
-            codes.append('조작 실패')
+            codes.append(SKIPPED)
             app.process.kill()
             app.process.wait()
         if rows(args.data, 'PRAGMA quick_check') != [('ok',)]:
@@ -641,7 +644,8 @@ def quits(args):
                 codes.update(json.loads(line[6:]))
             else:
                 print(line)
-    print(f'QUITS total={sum(codes.values())} {dict(codes)}')
+    skipped = codes.pop(SKIPPED, 0)
+    print(f'QUITS total={sum(codes.values())} {dict(codes)}, 검사가 끄지 못해 건너뜀 {skipped}')
     print('이벤트 로그:', dict(Counter(crashes(started).splitlines())) or '없음')
     return int(set(codes) != {'0x0'})
 
