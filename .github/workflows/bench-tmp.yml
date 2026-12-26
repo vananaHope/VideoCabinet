@@ -1,0 +1,39 @@
+name: bench-tmp
+on:
+  push:
+    branches: [claude/project-thread-ts0c59]
+    paths: ['bench/**', '.github/workflows/bench-tmp.yml']
+permissions:
+  contents: read
+jobs:
+  embed:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      max-parallel: 6
+      matrix:
+        include:
+          - {tag: cats, q: 'incategory:"Videos of cats"|cat playing'}
+          - {tag: cooking, q: 'incategory:"Videos of cooking"|cooking recipe food preparation'}
+          - {tag: trains, q: 'incategory:"Videos of trains"|train passing station'}
+          - {tag: lecture, q: 'lecture talk conference slides|presentation speaker wikimania'}
+          - {tag: football, q: 'football match soccer|soccer goal'}
+          - {tag: fish, q: 'incategory:"Videos of fish"|aquarium fish underwater'}
+          - {tag: concert, q: 'concert live band stage|orchestra performance'}
+          - {tag: animation, q: 'animated short film cartoon|blender animation film'}
+          - {tag: drive, q: 'dashcam driving road|driving city street car'}
+          - {tag: interview, q: 'interview talking|interview person answers'}
+          - {tag: dance, q: 'dance performance folk|ballet dance'}
+          - {tag: space, q: 'nasa space station astronaut|rocket launch'}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: '3.12'}
+      - run: |
+          sudo apt-get update -q >/dev/null; sudo apt-get install -yq ffmpeg >/dev/null
+          pip -q install onnxruntime numpy
+          curl -sSfL -o visual.onnx https://huggingface.co/immich-app/ViT-B-16-SigLIP2__webli/resolve/5f3fc29104ebcf51e9d893af57604badd51a3ea6/visual/model.onnx
+          python bench/bench_embed.py '${{ matrix.tag }}' '${{ matrix.q }}'
+      - uses: actions/upload-artifact@v4
+        with: {name: 'emb-${{ matrix.tag }}', path: 'emb-*.npz', retention-days: 3}
