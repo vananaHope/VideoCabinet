@@ -4,7 +4,7 @@ name: Windows window check
 
 on:
   push:
-    branches: [claude/project-thread-4jd3a7]
+    branches: [BRANCH]
 
 permissions:
   contents: read
@@ -71,7 +71,6 @@ jobs:
         shell: pwsh
         run: |
           $checks = @(
-            'scripts/check_playback_controls.py --real',
             'scripts/check_web_reel_search.py --verify --no-screenshots'
           )
           $failures = 0

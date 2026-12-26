@@ -11,6 +11,7 @@ This codebase is yours: what it's for and how it's built are your call, and you'
 
 - 준비·개발 서버 연결·새 웹 페이지 등록은 `docs/development.md`의 해당 절을 따른다.
 - 화면을 바꾸는 작업은 `PRODUCT.md`와 `DESIGN.md`를 따른다. 애니메이션 스킬의 기준이 `DESIGN.md`의 Motion 절과 다르면 `DESIGN.md`를 따른다.
+- 화면·단축키·재생·저장 동작을 바꾸면 끝났다고 말하기 전에 `verify-videocabinet` 스킬로 실제 앱에서 확인한다.
 
 ## Agent skills
 
