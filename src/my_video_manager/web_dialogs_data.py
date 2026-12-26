@@ -2,7 +2,8 @@
 from typing import TypedDict
 from .web_library_data import TagCandidatesData, TagUsageData, thumbnail_url
 from .web_translation_data import (TranslationApiCheckData, TranslationApiDraftData, TranslationApiSettingsData,
-                                   TranslationCliData, TranslationSelectionData, TranslationSettingsData)
+                                   TranslationCliData, TranslationGemmaData, TranslationGemmaDraftData,
+                                   TranslationSelectionData, TranslationSettingsData)
 
 
 class DialogRow(TypedDict):
@@ -74,6 +75,8 @@ class DialogValues(TypedDict):
     auto_skip: bool
     # 번역 대화상자의 범용 API 입력.
     api: TranslationApiDraftData | None
+    # 번역 대화상자의 Gemma 로컬 입력.
+    gemma: TranslationGemmaDraftData | None
 
 
 class DialogData(TypedDict):
@@ -103,6 +106,8 @@ class DialogData(TypedDict):
     translation_api_check: TranslationApiCheckData | None
     # 번역 대화상자의 구독 CLI마다 하나. 다른 창에서는 비어 있다.
     translation_clis: list[TranslationCliData]
+    # 번역 대화상자에서만 있다.
+    translation_gemma: TranslationGemmaData | None
     information: str
     task_kind: str
     task_label: str
@@ -155,4 +160,4 @@ def suggested_video(video) -> SuggestedVideoData:
 
 def values(**updates):
     return {**dict(name='', text='', start=0.0, end=0.0, range=False, choice='', members=[], selections=[], series=False,
-                 segments=[], auto_skip=False, api=None), **updates}
+                 segments=[], auto_skip=False, api=None, gemma=None), **updates}

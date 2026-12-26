@@ -243,6 +243,7 @@ class TrayControls(QObject):
             # 짧은 상한까지만 기다린다(UpdateControls.wait_for_check).
             window.updates.shutdown()
             window.clis.shutdown()
+            window.gemma.shutdown()
             window.resolutions.shutdown()
             window.thumbnails.shutdown()
             self.timer.stop()

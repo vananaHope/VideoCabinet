@@ -638,12 +638,14 @@ class AppCore:
     def translation_settings(self):
         return self._translation_options.snapshot()
 
-    def save_translation_settings(self, provider, selections, api=None):
-        """번역 방식과 구독 CLI별 모델을 저장하고 안내를 돌려준다. api는 함께 저장할 범용 API 설정
-        (save_translation_api_settings의 인자)이다. 어느 한쪽이라도 입력이 잘못되면 아무것도 저장하지 않는다."""
+    def save_translation_settings(self, provider, selections, api=None, gemma=None):
+        """번역 방식과 구독 CLI별 모델을 저장하고 안내를 돌려준다. api와 gemma는 함께 저장할 그 방식의 설정
+        (save_translation_api_settings, GemmaTranslation.save의 인자)이다. 입력이 잘못되면 아무것도 저장하지 않는다."""
         changes, notice = self._translation_options.parse(provider, selections)
         if api is not None:
             self.save_translation_api_settings(**api)
+        if gemma is not None:
+            self.gemma.save(**gemma)
         self._translation_options.store(changes)
         return notice
 

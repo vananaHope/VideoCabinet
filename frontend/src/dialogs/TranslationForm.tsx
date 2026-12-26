@@ -1,31 +1,33 @@
 import { RotateCcw } from 'lucide-react'
 import { useState } from 'react'
-import type { DialogValues, TranslationApiCheckData, TranslationApiSettingsData, TranslationCliData, TranslationModelData, TranslationProviderData, TranslationSettingsData } from '@/bridge-types'
+import type { DialogValues, TranslationApiCheckData, TranslationApiSettingsData, TranslationCliData, TranslationGemmaData, TranslationModelData, TranslationProviderData, TranslationSettingsData } from '@/bridge-types'
 import { CliSetup } from '@/components/subscription-cli'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Notice } from '@/components/ui/notice'
 import { ApiTranslationForm } from './ApiTranslationForm'
 import { Choice } from './dialog-parts'
+import { GemmaTranslationForm } from './GemmaTranslationForm'
 
 const rows = (items: { id: string; label: string }[]) => items.map(item => ({ id: item.id, title: item.label, detail: '', status: '', start: 0, end: null }))
 const modelEfforts = (provider: TranslationProviderData, value: unknown, item: TranslationModelData) =>
   typeof value === 'string' && provider.effort_suffixes.some(suffix => value.toLowerCase().endsWith(`-${suffix}`)) ? [] : item.efforts
 
-export function TranslationForm({ data, api, apiCheck, clis, form, update, onCheckApi, onDeleteKey, onCli, onCliSeen, busy }: {
-  data: TranslationSettingsData; api: TranslationApiSettingsData | null; apiCheck: TranslationApiCheckData | null; clis: TranslationCliData[]
-  form: Pick<DialogValues, 'choice' | 'selections' | 'api'>
+export function TranslationForm({ data, api, apiCheck, clis, gemma, form, update, onCheckApi, onDeleteKey, onCli, onCliSeen, onGemma, busy }: {
+  data: TranslationSettingsData; api: TranslationApiSettingsData | null; apiCheck: TranslationApiCheckData | null; clis: TranslationCliData[]; gemma: TranslationGemmaData | null
+  form: Pick<DialogValues, 'choice' | 'selections' | 'api' | 'gemma'>
   update: (patch: Partial<DialogValues>) => void; onCheckApi: () => Promise<boolean>; onDeleteKey: () => void
-  onCli: (cli: string, command: string, enabled?: boolean) => void; onCliSeen: (cli: string) => void; busy: boolean
+  onCli: (cli: string, command: string, enabled?: boolean) => void; onCliSeen: (cli: string) => void; onGemma: (command: string) => void; busy: boolean
 }) {
   const selected = data.providers.find(p => p.id === form.choice)!
   const draft = form.api
+  const gemmaDraft = form.gemma
   const cli = clis.find(c => c.id === form.choice)
   return <div className="space-y-3" data-translation-form onKeyDown={event => {
     // 모델·주소 직접 입력의 Enter는 전체 대화상자를 저장하지 않는다.
     if (event.key === 'Enter' && event.target instanceof HTMLInputElement) event.stopPropagation()
   }}>
-    {/* 단추는 대화상자 끝(취소·확인)을 빼고 모두 작은 윤곽선 단추다. 읽는 순서대로 묶는다: 방식과 전송 안내 → CLI 설치·로그인 → 모델·추론 강도(범용 API는 서버·키 → 모델). 대화상자가 스크롤되므로 안내는 접지 않는다. */}
+    {/* 단추는 대화상자 끝(취소·확인)을 빼고 모두 작은 윤곽선 단추다. 읽는 순서대로 묶는다: 방식과 전송 안내 → CLI 설치·로그인 → 모델·추론 강도(범용 API는 서버·키 → 모델, Gemma 로컬은 모델·장치와 받기 → 번역 조절). 대화상자가 스크롤되므로 안내는 접지 않는다. */}
     <fieldset disabled={busy} className="space-y-3">
       <div className="space-y-2">
         <Choice label="번역 방식" rows={rows(data.providers)} value={form.choice} onChange={choice => update({ choice })} />
@@ -34,6 +36,8 @@ export function TranslationForm({ data, api, apiCheck, clis, form, update, onChe
       {cli && <CliSetup key={`cli-${cli.id}`} cli={cli} onSeen={() => onCliSeen(cli.id)} onCommand={(command, enabled) => onCli(cli.id, command, enabled)} />}
       {form.selections.some(s => s.provider === form.choice)
         ? <CliModelForm key={form.choice} selected={selected} form={form} update={update} />
+        : gemma && gemmaDraft && form.choice === 'gemma_local'
+          ? <GemmaTranslationForm gemma={gemma} draft={gemmaDraft} update={patch => update({ gemma: { ...gemmaDraft, ...patch } })} onCommand={onGemma} />
         : api && draft && <ApiTranslationForm settings={api} check={apiCheck} draft={draft} update={patch => update({ api: { ...draft, ...patch } })} onCheck={onCheckApi} onDeleteKey={onDeleteKey} />}
     </fieldset>
   </div>

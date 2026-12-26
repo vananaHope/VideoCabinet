@@ -120,3 +120,55 @@ class TranslationCliData(TypedDict):
     task: TranslationCliTaskData | None
     notice: TranslationCliNoticeData | None
     actions: list[TranslationCliActionData]
+
+
+class TranslationGemmaDraftData(TypedDict):
+    """번역 대화상자의 Gemma 로컬 입력. 숫자는 입력한 글자 그대로다. model이 file이면 path의 .gguf를 쓴다."""
+    model: str
+    path: str
+    device: str
+    batch_size: str
+    context_size: str
+    temperature: str
+
+
+class TranslationGemmaFileData(TypedDict):
+    """고를 수 있는 모델이나 장치 하나. size는 받을 파일의 바이트 수이고, 받을 것이 없으면 0이다."""
+    id: str
+    label: str
+    detail: str
+    size: int
+    installed: bool
+
+
+class TranslationGemmaTaskData(TypedDict):
+    """진행 중인 받기·지우기. percent는 내려받는 동안만 있다."""
+    label: str
+    percent: int | None
+    cancellable: bool
+
+
+class TranslationGemmaNoticeData(TypedDict):
+    """끝난 작업의 결과. tone은 success, info, error다."""
+    tone: str
+    message: str
+
+
+class TranslationGemmaData(TypedDict):
+    """Gemma 로컬의 모델·장치 목록과 받기 상태. 자동 장치의 size와 installed는 확인한 장치의 것이다."""
+    models: list[TranslationGemmaFileData]
+    devices: list[TranslationGemmaFileData]
+    context_sizes: list[str]
+    defaults: TranslationGemmaDraftData
+    # 파일 고르기 창에서 고른 .gguf 경로. 고르기 전에는 빈 문자열이다.
+    picked: str
+    task: TranslationGemmaTaskData | None
+    notice: TranslationGemmaNoticeData | None
+
+
+class TranslationGemmaSummaryData(TypedDict):
+    """설정 화면의 요약. ready가 거짓이면 번역하기 전에 받을 것이 있다."""
+    model: str
+    device: str
+    state: str
+    ready: bool

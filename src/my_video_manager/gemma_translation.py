@@ -2,13 +2,12 @@
 
 from contextlib import contextmanager
 from pathlib import Path
-from threading import Event
+from threading import Event, Thread
 
 from .gemma_assets import GemmaAssetError, GemmaAssets, check_gguf
 from .llama_server import (AUTO_BACKEND, BACKENDS, LlamaServer, LlamaServerError, LlamaServerStopped, ServerConfig,
                            select_backend)
 from .openai_compatible import OpenAICompatibleTranslator, parse_base_url
-from .runtime_assets import GEMMA_PRESETS, LLAMA_RUNTIMES
 from .translation import TranslationCancelled, TranslationError
 from .translation_options import GEMMA_CONTEXT_SIZES, LOCAL_GGUF, GemmaSettings
 
@@ -38,10 +37,30 @@ class GemmaTranslation:
                     context_sizes=list(GEMMA_CONTEXT_SIZES), detected=self._detected,
                     presets=[dict(id=item.id, label=item.label, size=item.model.size, vram_gb=item.vram_gb,
                                   ram_gb=item.ram_gb, installed=self._assets.model(item.id) is not None)
-                             for item in GEMMA_PRESETS],
+                             for item in self._assets.presets],
                     runtimes=[dict(backend=item.backend, size=sum(asset.size for asset in item.assets),
                                    installed=self._assets.runtime(item.backend) is not None)
-                              for item in LLAMA_RUNTIMES])
+                              for item in self._assets.runtimes])
+
+    def missing(self) -> str:
+        """저장한 설정으로 번역하려면 더 받아야 하는 것: 'model', 'runtime', 없으면 빈 문자열. 장치를 확인하지 않는다."""
+        settings = GemmaSettings.load(self._settings)
+        if settings.model == LOCAL_GGUF:
+            try:
+                check_gguf(settings.path)
+            except GemmaAssetError:
+                return 'model'
+        elif self._assets.model(settings.model) is None:
+            return 'model'
+        ready = any(self._assets.runtime(backend) for backend in self._backends(settings.device, self._detected))
+        return '' if ready else 'runtime'
+
+    @staticmethod
+    def _backends(device: str, detected: str | None) -> tuple[str, ...]:
+        """써 볼 순서. auto는 가장 빠른 장치의 런타임을 받지 않았으면 받아 둔 다음 장치로 돌린다."""
+        if device != AUTO_BACKEND:
+            return (device,)
+        return BACKENDS[BACKENDS.index(detected):] if detected else BACKENDS
 
     def save(self, *, model: str, path: str = '', device: str = AUTO_BACKEND, batch_size: int, context_size: int,
              temperature: float) -> None:
@@ -52,7 +71,8 @@ class GemmaTranslation:
         with self._connect() as db:
             changed.store(db)
         if changed.server_settings != before.server_settings:
-            self._server.stop()  # 진행 중이거나 받아쓰기를 기다리던 묶음은 새 설정으로 다시 한다.
+            # 진행 중이거나 받아쓰기를 기다리던 묶음은 새 설정으로 다시 한다. 화면 스레드가 프로세스가 끝나기를 기다리지 않게 뒤에서 끈다.
+            Thread(target=self._server.stop, name='gemma-restart', daemon=True).start()
 
     def detect_device(self, cancellation: Event | None = None) -> str:
         """이 PC에서 쓸 수 있는 가장 빠른 장치. 처음 한 번만 자식 프로세스로 확인한다."""
@@ -115,12 +135,8 @@ class GemmaTranslation:
             model = self._assets.model(settings.model)
         if model is None:
             raise TranslationError('gemma_model_missing', '고른 모델을 아직 내려받지 않았습니다.')
-        if settings.device == AUTO_BACKEND:
-            # 가장 빠른 장치의 런타임을 받지 않았으면 받아 둔 다음 장치로 돌린다.
-            backends = BACKENDS[BACKENDS.index(self.detect_device(cancellation)):]
-        else:
-            backends = (settings.device,)
-        for backend in backends:
+        detected = self.detect_device(cancellation) if settings.device == AUTO_BACKEND else None
+        for backend in self._backends(settings.device, detected):
             executable = self._assets.runtime(backend)
             if executable is not None:
                 return ServerConfig(executable, model, backend, settings.context_size)

@@ -100,7 +100,7 @@ PROVIDERS = (
     TranslationProvider(API_PROVIDER, "범용 API (OpenAI 호환)", (),
         "범용 API를 고르면 자막 텍스트가 설정한 Base URL의 서버로 전송됩니다. 요금은 그 서버의 정책을 따릅니다.", 80),
     TranslationProvider(GEMMA_PROVIDER, "Gemma 로컬", (),
-        "Gemma 로컬을 고르면 이 PC에서 번역하며 자막 텍스트를 밖으로 보내지 않습니다. 모델과 실행 파일을 먼저 내려받아야 합니다.", 24),
+        "Gemma 로컬을 고르면 이 PC에서 번역하며 자막 텍스트를 밖으로 보내지 않습니다. 받아쓰기가 그래픽카드를 쓰는 동안에는 번역이 잠시 멈췄다가 이어집니다.", 24),
 )
 CLI_PROVIDERS = tuple(p.id for p in PROVIDERS if p.id not in (API_PROVIDER, GEMMA_PROVIDER))
 DEFAULT_PROVIDER = PROVIDERS[0].id

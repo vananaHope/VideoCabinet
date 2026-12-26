@@ -835,6 +835,51 @@ export interface TranslationCliData {
   actions: Array<TranslationCliActionData>
 }
 
+export interface TranslationGemmaDraftData {
+  model: string
+  path: string
+  device: string
+  batch_size: string
+  context_size: string
+  temperature: string
+}
+
+export interface TranslationGemmaFileData {
+  id: string
+  label: string
+  detail: string
+  size: number
+  installed: boolean
+}
+
+export interface TranslationGemmaTaskData {
+  label: string
+  percent: number | null
+  cancellable: boolean
+}
+
+export interface TranslationGemmaNoticeData {
+  tone: string
+  message: string
+}
+
+export interface TranslationGemmaData {
+  models: Array<TranslationGemmaFileData>
+  devices: Array<TranslationGemmaFileData>
+  context_sizes: Array<string>
+  defaults: TranslationGemmaDraftData
+  picked: string
+  task: TranslationGemmaTaskData | null
+  notice: TranslationGemmaNoticeData | null
+}
+
+export interface TranslationGemmaSummaryData {
+  model: string
+  device: string
+  state: string
+  ready: boolean
+}
+
 export interface DialogRow {
   id: string
   title: string
@@ -873,6 +918,7 @@ export interface DialogValues {
   segments: Array<SegmentValuesData>
   auto_skip: boolean
   api: TranslationApiDraftData | null
+  gemma: TranslationGemmaDraftData | null
 }
 
 export interface SuggestedVideoData {
@@ -915,6 +961,7 @@ export interface DialogData {
   translation_api: TranslationApiSettingsData | null
   translation_api_check: TranslationApiCheckData | null
   translation_clis: Array<TranslationCliData>
+  translation_gemma: TranslationGemmaData | null
   information: string
   task_kind: string
   task_label: string
@@ -1082,6 +1129,7 @@ export interface SettingsData {
   translation: TranslationSettingsData
   translationApi: TranslationApiSettingsData | null
   translationCliStatus: TranslationCliData | null
+  translationGemma: TranslationGemmaSummaryData | null
   heldTranslations: number
   failedTranslations: number
   update: UpdateStatusData

@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react"
 import { connectBridge, request } from "@/bridge"
-import { appName, type SettingsBridge, type SettingsData, type ShellBridge, type TranslationApiSettingsData, type TranslationCliData } from "@/bridge-types"
+import { appName, type SettingsBridge, type SettingsData, type ShellBridge, type TranslationApiSettingsData, type TranslationCliData, type TranslationGemmaSummaryData } from "@/bridge-types"
 import { Button } from "@/components/ui/button"
 import { Notice, NoticeStack } from "@/components/ui/notice"
 import { ConfirmDialog, PageHeader, StatusBadge } from "@/components/page-parts"
@@ -49,6 +49,8 @@ function cliRows(cli: TranslationCliData | null): string[][] {
   return [['CLI', cliSource(cli)], ...(cli.task && !cli.task.locked ? [['CLI 작업', cli.task.label]] : [])]
 }
 
+const gemmaRows = (gemma: TranslationGemmaSummaryData): string[][] => [['모델', gemma.model], ['장치', gemma.device], ['상태', gemma.state]]
+
 export default function SettingsPage() {
   const [bridge, setBridge] = useState<SettingsBridge | null>(null)
   const [shell, setShell] = useState<ShellBridge | null>(null)
@@ -89,7 +91,7 @@ export default function SettingsPage() {
   if (!data || !bridge || !shell) return error ? <Notice tone="error" className="m-4">{error}</Notice> : <p role="status" className="p-6">설정을 불러오는 중…</p>
   const translationProvider = data.translation.providers.find(p => p.id === data.translation.provider)!
   const translationSelection = data.translation.selections.find(s => s.provider === data.translation.provider)
-  const translationRows = data.translationApi ? apiRows(data.translationApi) : [
+  const translationRows = data.translationApi ? apiRows(data.translationApi) : data.translationGemma ? gemmaRows(data.translationGemma) : [
     ...cliRows(data.translationCliStatus),
     ['모델', translationSelection?.model || '기본(CLI 기본값)'],
     ['추론 강도', translationSelection?.effort || '기본(모델 기본값)'],
@@ -113,9 +115,9 @@ export default function SettingsPage() {
         <div hidden={category !== 'recommend'}><RecommendationPeriods periods={data.recommendationPeriods} onSave={async (criterion, days) => { await request(reply => bridge.setRecommendationPeriod(criterion, days, reply)) }} onReset={async criterion => { await request(reply => bridge.resetRecommendationPeriod(criterion, reply)) }} /></div>
         {/* 지금 고른 번역 방식은 값이라 본문 크기로 정의 목록에 둔다. 방식·모델 고르기와 재시도는 대화상자에서 한다. */}
         <SettingsSection hidden={category !== 'translation'} aria-label="번역 설정" title="번역" description="한국어 번역 방식과 모델·추론 강도를 선택합니다. 한국어 영상의 다듬기도 같은 방식을 씁니다.">
-          <SettingsCard title="번역 방식" badge={<><StatusBadge variant="info">보류 {data.heldTranslations}건</StatusBadge><StatusBadge variant="muted">실패 {data.failedTranslations}건</StatusBadge>{data.translationCliStatus && <CliBadges cli={data.translationCliStatus} />}</>}
+          <SettingsCard title="번역 방식" badge={<><StatusBadge variant="info">보류 {data.heldTranslations}건</StatusBadge><StatusBadge variant="muted">실패 {data.failedTranslations}건</StatusBadge>{data.translationCliStatus && <CliBadges cli={data.translationCliStatus} />}{data.translationGemma && !data.translationGemma.ready && <StatusBadge variant="warning">준비 안 됨</StatusBadge>}</>}
             control={<Button onClick={() => action('translation')}>선택 / 재시도</Button>}
-            description="선택을 확인하면 실패·보류 번역을 저장한 묶음부터 재시도합니다. 구독 CLI는 사용량 한도 보류 시간이 남았으면 그 시각까지 기다리고, 범용 API는 바로 다시 시도합니다.">
+            description="선택을 확인하면 실패·보류 번역을 저장한 묶음부터 재시도합니다. 구독 CLI는 사용량 한도 보류 시간이 남았으면 그 시각까지 기다리고, 범용 API와 Gemma 로컬은 바로 다시 시도합니다.">
             <dl className="space-y-1 text-body">
               {[['방식', translationProvider.label], ...translationRows].map(([label, value]) =>
                 <div key={label} className="flex gap-4"><dt className="w-52 shrink-0 text-muted-foreground">{label}</dt><dd className="min-w-0 wrap-anywhere">{value}</dd></div>)}

@@ -111,6 +111,7 @@ class DialogModel:
         self.suggestions = None
         self.api = None
         self.clis = None
+        self.gemma = None
         if kind == 'highlight':
             h, duration = context['highlight'], context['duration']
             self.values = values(start=initial_time_input(h.start, duration),
@@ -122,11 +123,13 @@ class DialogModel:
         elif kind == 'translation':
             from .web_dialogs_api import ApiForm
             from .web_translation_cli import CliForm
+            from .web_translation_gemma import GemmaForm
             self.translation = self.core.translation_settings()
             self.api = ApiForm(self)
             self.clis = CliForm(self)
+            self.gemma = GemmaForm(self)
             self.values.update(choice=self.translation['provider'], selections=self.translation['selections'],
-                               api=self.api.draft())
+                               api=self.api.draft(), gemma=self.gemma.draft())
         elif kind == 'line':
             line = context['line']
             self.values['text'] = (line.translation or '') if context['translated'] else line.original.text
@@ -431,7 +434,7 @@ class DialogModel:
                     subtitle_label=task.subtitle_label if task else '', short_label=task.short_label if task else '',
                     keep_reviewed=self.keep_pending is not None, id=self.identifier, kind=kind, title=TITLES[kind], description='', rows=[], tags=[], tag_candidates=[], available=[], exports=[],
                     choices=[], values=self.values.copy(), maximum=0.0, locked=False, warning='',
-                    confirmation=self.confirmation, confirm_title=self.confirm_title, confirm_destructive=self.confirm_destructive, translation=None, translation_api=None, translation_api_check=None, translation_clis=[], information=self.information,
+                    confirmation=self.confirmation, confirm_title=self.confirm_title, confirm_destructive=self.confirm_destructive, translation=None, translation_api=None, translation_api_check=None, translation_clis=[], translation_gemma=None, information=self.information,
                     series_label='', series_note='', series_information='', series_move_information='',
                     move_language='', move_information='', segments=[], position=0.0, auto_skip_label='',
                     auto_skip_note='', suggestions=None)
@@ -565,11 +568,11 @@ class DialogModel:
         elif kind == 'translation':
             data.update(choices=[row(p['id'], p['label']) for p in self.translation['providers']],
                         translation=self.translation, translation_api=self.api.settings, translation_api_check=self.api.checked,
-                        translation_clis=self.clis.data(),
+                        translation_clis=self.clis.data(), translation_gemma=self.gemma.data(),
                         description='한국어 번역 방식과 모델을 고르세요. 한국어 영상의 다듬기도 같은 방식을 씁니다. 변경은 확인할 때 저장하고, '
-                                    'CLI 설치·로그인·업데이트는 누르면 바로 반영합니다.')
+                                    'CLI 설치·로그인·업데이트와 Gemma 파일 받기·지우기는 누르면 바로 반영합니다.')
             if waiting := self.waiting_translations():
-                data['description'] += f' 확인하면 실패·보류 중인 번역·다듬기·화면 번역 {len(waiting)}건을 저장한 묶음부터 재시도합니다. 구독 CLI는 사용량 한도 보류 시간이 남았으면 그 시각까지 기다리고, 범용 API는 바로 다시 시도합니다.'
+                data['description'] += f' 확인하면 실패·보류 중인 번역·다듬기·화면 번역 {len(waiting)}건을 저장한 묶음부터 재시도합니다. 구독 CLI는 사용량 한도 보류 시간이 남았으면 그 시각까지 기다리고, 범용 API와 Gemma 로컬은 바로 다시 시도합니다.'
         if kind in ('review', 'line', 'range') and region_id is not None:
             # 화면 자막 잠금은 그 영상의 화면 자막 읽기 대기·진행이다. 화면 번역 줄 수정도 함께 막는다.
             data['locked'] = self.onscreen_locked()
@@ -638,6 +641,8 @@ class DialogModel:
             self.api.cancel()
         if self.clis is not None:
             self.clis.close()
+        if self.gemma is not None:
+            self.gemma.close()
 
     def waiting_translations(self):
         """확인하면 다시 시도할 작업. CLI를 설치하고 로그인하는 동안 실패한 것도 들어가게 그때그때 읽는다."""
@@ -904,9 +909,10 @@ class DialogModel:
             else:
                 raise ValueError('지원하지 않는 구간 작업입니다.')
         elif kind == 'translation' and action == 'save':
-            from .translation_models import API_PROVIDER, provider
+            from .translation_models import API_PROVIDER, GEMMA_PROVIDER, provider
             api = self.api.parse(data.get('api')) if data['choice'] == API_PROVIDER else None
-            notice = c.save_translation_settings(data['choice'], data.get('selections', self.values['selections']), api)
+            gemma = self.gemma.parse(data.get('gemma')) if data['choice'] == GEMMA_PROVIDER else None
+            notice = c.save_translation_settings(data['choice'], data.get('selections', self.values['selections']), api, gemma)
             for video_id, source in self.waiting_translations():
                 try:
                     c.request_translation(video_id, source=source)
@@ -918,6 +924,8 @@ class DialogModel:
             self.api.check(data.get('api'))
         elif kind == 'translation' and action == 'cli':
             self.clis.act(data.get('cli'), data.get('command'), data.get('enabled'))
+        elif kind == 'translation' and action == 'gemma':
+            self.gemma.act(data.get('command'), data.get('gemma'))
         elif kind == 'translation' and action == 'delete-api-key':
             self.confirm('저장한 API 키를 지울까요?\n바로 지워지며, 이 창을 취소해도 돌아오지 않습니다.', self.api.delete_key,
                          title='API 키 지우기', destructive=True)

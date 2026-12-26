@@ -92,6 +92,7 @@ class GemmaAssets:
         runtime_root, model_root = data_directory / 'runtime/llama', data_directory / 'models/gemma'
         self._runtimes = {item.backend: _Bundle(runtime_root, item.backend, item.assets[0].sha256, item.assets)
                           for item in runtimes}
+        self.runtimes, self.presets = runtimes, presets
         self._models = {item.id: _Bundle(model_root, item.id, item.revision, (item.model,)) for item in presets}
 
     def runtime(self, backend: str) -> Path | None:

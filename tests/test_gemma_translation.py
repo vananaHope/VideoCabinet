@@ -359,3 +359,13 @@ def test_other_providers_never_start_a_local_server(app):
     source(app.core, app.video)
     assert finish(app.core)[-1].state == 'completed'
     assert app.requests == [] and app.cli.calls
+
+
+def test_saving_does_not_wait_for_the_old_server_to_exit(app, monkeypatch):
+    stopping, exited = Event(), Event()
+    monkeypatch.setattr(app.core.gemma._server, 'stop', lambda: (stopping.set(), exited.wait(CHILD_READY_TIMEOUT)))
+    try:
+        app.core.gemma.save(**{**SETTINGS, 'context_size': 4096})
+        assert stopping.wait(CHILD_READY_TIMEOUT) and not exited.is_set()
+    finally:
+        exited.set()

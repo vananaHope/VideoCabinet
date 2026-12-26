@@ -47,7 +47,8 @@ class WebDialogs(QObject):
         self.timer.timeout.connect(self.publish)
         # 대화상자 루프가 도는 동안만 확인한다. 열기 직후(루프 시작 전)에 닫아 루프가 멈추지 않게 한다.
         self.timer.timeout.connect(self.close_expired)
-        self.window.clis.changed.connect(self.publish_clis)
+        self.window.clis.changed.connect(self.publish_translation)
+        self.window.gemma.changed.connect(self.publish_translation)
         self.window.pages.currentChanged.connect(self.sync_container)
         self.window.pages.currentChanged.connect(self.reset_web_modal)
         self.window.pages.currentChanged.connect(lambda *_: self.loop is not None and self.loop.isRunning()
@@ -63,7 +64,7 @@ class WebDialogs(QObject):
     def blocks_shell_actions(self):
         return self.active or self.web_modal
 
-    def publish_clis(self, _):
+    def publish_translation(self, *_):
         if self.active and self.stack[-1].kind == 'translation':
             self.publish()
 
@@ -261,7 +262,7 @@ class WebDialogs(QObject):
 
     def act(self, identifier, action, data):
         if self.native_busy:
-            raise ValueError('파일 저장 대화상자를 먼저 닫으세요.')
+            raise ValueError('파일 대화상자를 먼저 닫으세요.')
         if not self.stack or self.stack[-1].identifier != identifier:
             raise ValueError('대화상자가 바뀌었습니다. 현재 내용을 확인하세요.')
         try:
@@ -289,6 +290,21 @@ class WebDialogs(QObject):
                 self.publish()
                 self.host.view.setFocus()
         QTimer.singleShot(0, save)
+
+    def pick_model(self, done):
+        """Gemma 로컬에 쓸 .gguf를 고르는 창. 고르면 done(경로)를 부른다."""
+        self.native_busy = True
+        def pick():
+            try:
+                path, _ = QFileDialog.getOpenFileName(self.container or self.window, '모델 파일 고르기', '',
+                                                      'GGUF 모델 (*.gguf)')
+                if path:
+                    done(path)
+            finally:
+                self.native_busy = False
+                self.publish()
+                self.host.view.setFocus()
+        QTimer.singleShot(0, pick)
 
 
 def web_dialogs(parent):

@@ -180,9 +180,7 @@ class TranslationOptions:
                                     effort_suffixes=list(CLI_EFFORTS) if p.id == 'antigravity' else [],
                                     unknown_model=self.model_data(model_choice(p.id, 'custom')),
                                     expensive_efforts=list(EXPENSIVE_EFFORTS),
-                                    effort_notice='번역이 느려지고 구독 사용량을 더 씁니다.') for p in PROVIDERS
-                               # 설정 화면(#560)이 생기기 전에는 이미 고른 경우에만 보인다.
-                               if p.id != GEMMA_PROVIDER or selected == GEMMA_PROVIDER])
+                                    effort_notice='번역이 느려지고 구독 사용량을 더 씁니다.') for p in PROVIDERS])
 
     @staticmethod
     def model_data(choice):

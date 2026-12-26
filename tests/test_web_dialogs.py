@@ -357,7 +357,7 @@ def test_translation_choices_come_from_adapter(window_factory, monkeypatch):
     dialogs = window.web_host.dialogs
     def check():
         assert [(r['id'], r['label']) for r in state(dialogs)['translation']['providers']] == [
-            (p.id, p.label) for p in choices if p.id != 'gemma_local']  # 설정 화면(#560) 전에는 보이지 않는다.
+            (p.id, p.label) for p in choices]
     within(window.translations.settings, dialogs, check)
 
 

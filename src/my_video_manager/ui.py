@@ -75,6 +75,8 @@ class MainWindow(QMainWindow):
         self.updates = UpdateControls(self, **(update_check_options or {}))
         from .cli_controls import CliControls
         self.clis = CliControls(self, startup_delay_ms=self.updates.startup_delay_ms)
+        from .gemma_controls import GemmaControls
+        self.gemma = GemmaControls(self)
         self.setWindowTitle(DISPLAY_NAME)
         self.resize(1100, 720)
         self.pages = QStackedWidget()
@@ -778,6 +780,7 @@ class MainWindow(QMainWindow):
         self.web_host.controllers["search"].preparation.shutdown()
         self.updates.wait_for_check()
         self.clis.wait_for_workers()
+        self.gemma.wait_for_workers()
         # 아래 waitForDone이 오래 걸리지 않게 대화상자의 계산을 먼저 취소한다.
         self.web_host.dialogs.cancel_work()
         self.library_page.suggestion_banner.cancel()

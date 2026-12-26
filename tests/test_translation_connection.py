@@ -333,7 +333,7 @@ def test_only_registered_providers_can_be_chosen(connected):
     core = connected[0]
     clis = ['codex', 'claude', 'antigravity']
     state = core.translation_settings()
-    assert [p['id'] for p in state['providers']] == [*clis, 'openai_compatible']
+    assert [p['id'] for p in state['providers']] == [*clis, 'openai_compatible', 'gemma_local']
     assert [s['provider'] for s in state['selections']] == clis
     with pytest.raises(ValueError):
         core.set_translation_cli('opencode_go')
