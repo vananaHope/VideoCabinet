@@ -197,6 +197,14 @@ def _utc(value: datetime) -> datetime:
     return value.astimezone(timezone.utc)
 
 
+def check_due(now: datetime, checked_at: datetime, failure_reason: str | None) -> bool:
+    """Whether a saved check is old enough to repeat: 1 day, or 3 hours after a transient failure."""
+    elapsed = _utc(now) - checked_at
+    interval = TRANSIENT_FAILURE_CHECK_INTERVAL if _transient(failure_reason) else AUTO_CHECK_INTERVAL
+    # A clock correction must not suppress checks indefinitely.
+    return elapsed < timedelta(0) or elapsed >= interval
+
+
 class UpdateChecker:
     def __init__(self, settings: Settings, *, clock: Callable[[], datetime],
                  http: UpdateHttp | None = None,
@@ -285,12 +293,7 @@ class UpdateChecker:
         last = self.last_result()
         if last is None or last.stale:
             return True
-        elapsed = _utc(self._clock()) - last.checked_at
-        interval = (TRANSIENT_FAILURE_CHECK_INTERVAL
-                    if last.kind == 'failed' and _transient(last.failure_reason)
-                    else AUTO_CHECK_INTERVAL)
-        # A clock correction must not suppress checks indefinitely.
-        return elapsed < timedelta(0) or elapsed >= interval
+        return check_due(self._clock(), last.checked_at, last.failure_reason)
 
     def check(self, *, cancellation: CheckCancellation | None = None) -> UpdateCheckResult:
         """Synchronous I/O; the UI owns worker scheduling and duplicate exclusion.

@@ -54,7 +54,17 @@ class UrllibUpdateHttp:
         if received != size:
             raise UpdateCheckError('invalid_response')
 
-    def _transfer(self, url, max_bytes, write, *, deadline, cancellation=None) -> int:
+    def content_length(self, url: str, *, max_bytes: int, cancellation=None) -> int:
+        """HEAD the URL and return its Content-Length, for channels that publish no size.
+
+        Same hosts, redirects, headers, cancellation and 30s elapsed budget as
+        get. A missing length is invalid_response; one above max_bytes is
+        response_too_large.
+        """
+        return self._transfer(url, max_bytes, None, deadline=time.monotonic() + 30,
+                              cancellation=cancellation, method='HEAD')
+
+    def _transfer(self, url, max_bytes, write, *, deadline, cancellation=None, method='GET') -> int:
         def expired():
             return deadline is not None and time.monotonic() >= deadline
 
@@ -77,7 +87,7 @@ class UrllibUpdateHttp:
                     'Accept': 'application/vnd.github+json' if parts.hostname == 'api.github.com'
                               else 'application/octet-stream',
                     'Accept-Encoding': 'identity',
-                })
+                }, method=method)
                 try:
                     timeout = 10 if deadline is None else min(10, deadline - time.monotonic())
                     response = self._opener.open(req, timeout=timeout)
@@ -102,6 +112,10 @@ class UrllibUpdateHttp:
                         length = int(length)
                         if length > max_bytes:
                             raise UpdateCheckError('response_too_large')
+                    if method == 'HEAD':
+                        if length is None:
+                            raise UpdateCheckError('invalid_response')
+                        return length
                     received = 0
                     while True:
                         if expired():
