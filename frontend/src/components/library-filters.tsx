@@ -69,14 +69,12 @@ function chipText({ label, range }: LibraryChip) {
 /**
  * 적용한 조건 칩 줄. 칩이 없어도 한 줄 높이(위 여백 0.125rem + 칩 높이 1.25rem + 초점 링 + 가로 스크롤바 자리 0.5rem = 2rem)를 늘 차지해, 칩이 생기고 사라져도 아래 목록이 밀리지 않는다.
  * 칩이 많으면 이 한 줄 안에서 가로로 넘긴다. 바꾼 조건의 결과를 오래 기다리면 줄 끝에 공용 기다림 표시를 둔다(칩은 그대로 둔다).
- * 태그 조건이 꼭 하나면 "모두 지우기" 뒤에 같은 높이의 칩 단추 "비슷한 영상 제안"이 놓여 그 태그의 제안 창을 연다.
  */
 export function LibraryFilterChips({ chips, options, onChange, onSuggest, pending = false }: { chips: LibraryChip[]; options: LibraryViewOptions; onChange: Change; onSuggest?: (tag: number) => void; pending?: boolean }) {
-  const tag = options.tags.length === 1 ? options.tags[0] : null
   return <div aria-label="적용한 검색 조건" className="flex h-8 shrink-0 items-start gap-2 overflow-x-auto overflow-y-hidden px-0.5 pt-0.5">
     {chips.map(chip => { const text = chipText(chip); return <Chip key={chip.key} asChild interactive><button type="button" title={text} aria-label={`${text} 지우기`} onClick={() => onChange(chip.reset)}><span className="max-w-60 truncate">{text}</span><X /></button></Chip> })}
     {chips.length > 0 && <Chip asChild interactive><button type="button" onClick={() => onChange(clearLibraryFilters(options))}>모두 지우기</button></Chip>}
-    {tag !== null && onSuggest && <Chip asChild interactive><button type="button" onClick={() => onSuggest(tag)}><Sparkles aria-hidden="true" />비슷한 영상 제안</button></Chip>}
+    {onSuggest && options.tags.length === 1 && <Chip asChild interactive><button type="button" onClick={() => onSuggest(options.tags[0])}><Sparkles aria-hidden="true" />비슷한 영상 제안</button></Chip>}
     <PendingStatus pending={pending} className="ml-auto shrink-0 self-center" />
   </div>
 }

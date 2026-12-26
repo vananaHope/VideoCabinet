@@ -135,11 +135,9 @@ def test_tag_manager_opens_suggestions_and_attaches_only_the_chosen_card(window_
         data = state(dialogs)
         assert (data['kind'], data['title']) == ('tag-suggestions', '비슷한 영상 제안')
         data = settled(dialogs)
-        # 예시 둘과 후보 셋이 장면 색인을 마쳤다. 색인하지 않은 영상과 닮지 않은 영상은 후보가 아니다.
         assert data['description'] == '‘바다’ 태그가 붙은 영상과 화면이 비슷한 영상입니다. 장면 색인 완료된 5편 기준'
         assert shown_ids(data) == [closer.id, close.id]
         assert data['values']['members'] == [] and data['suggestions']['rule_note'] == ''
-        # 화면: 카드 두 장이 점수 순으로, 체크박스는 모두 꺼진 채 열린다. 규칙 안내는 없다.
         wait_for(lambda: len(js(window, CARDS)) == 2)
         assert js(window, CARDS) == [[closer.id, 'false'], [close.id, 'false']]
         assert '장면 색인 완료된 5편 기준' in dialog_text(window) and RULE_NOTE not in dialog_text(window)
@@ -155,7 +153,6 @@ def test_tag_manager_opens_suggestions_and_attaches_only_the_chosen_card(window_
         wait_for(lambda: js(window, CARDS) == [[closer.id, 'false'], [close.id, 'true']])
         assert footer_button(window, '고른') == ['고른 1편에 태그 붙이기', False]
         click_footer(window, '고른')
-        # 고른 영상만 붙고 목록에서 바로 빠진다. 붙인 뒤에도 다시 찾은 결과에 남은 후보는 그대로다.
         wait_for(lambda: shown_ids(state(dialogs)) == [closer.id])
         assert state(dialogs)['information'] == '1편에 태그를 붙였습니다.'
         assert [t.name for t in core.video_tags(close.id)] == ['바다']
@@ -164,7 +161,6 @@ def test_tag_manager_opens_suggestions_and_attaches_only_the_chosen_card(window_
         assert shown_ids(data) == [closer.id] and '장면 색인 완료된 5편 기준' in data['description']
         wait_for(lambda: js(window, CARDS) == [[closer.id, 'false']])
         assert footer_button(window, '태그 붙이기') == ['태그 붙이기', True]
-        # 닫으면 모든 태그 관리로 돌아간다.
         act(dialogs, 'close')
         assert state(dialogs)['kind'] == 'tag-manager'
     opened(dialogs, lambda: TagManager(core, window).exec(), check)
@@ -179,7 +175,6 @@ def test_library_chip_opens_suggestions_for_the_one_tag_condition(window_factory
     chip = """Array.from(document.querySelectorAll('[aria-label="적용한 검색 조건"] button'))
         .find(b => b.textContent === '비슷한 영상 제안')"""
     wait_for(lambda: js(window, f'!!({chip})'))
-    # 칩 줄 높이는 단추가 있어도 그대로다.
     assert js(window, "document.querySelector('[aria-label=\"적용한 검색 조건\"]').getBoundingClientRect().height") == 32
     assert 'error' in json.loads(page.bridge.suggestSimilar(9999))
 
@@ -218,7 +213,6 @@ def test_too_few_examples_and_no_candidates_explain_why_the_list_is_empty(window
     def check():
         act(dialogs, 'suggest', selected=str(lonely.id))
         data = settled(dialogs)
-        # 색인하지 않은 예시는 세지 않는다.
         assert data['suggestions']['empty'] == (
             '장면 색인이 끝난 ‘혼자’ 영상이 2편 이상 있어야 제안할 수 있습니다. 지금은 1편입니다. '
             '라이브러리에서 영상을 우클릭해 ‘장면 색인 만들기’를 고르세요.')

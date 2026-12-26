@@ -13,7 +13,6 @@ export function chosenSuggestions(data: DialogData, values: ChosenValues) {
 
 /**
  * 비슷한 영상 제안: 한 줄에 네 장인 후보 카드. 처음에는 모두 꺼진 채이고, 카드 어디를 눌러도 켜고 끈다(키보드는 카드마다 체크박스에 Tab·Space).
- * 후보가 넘치면 카드 격자만 스크롤해 아래 단추 줄은 늘 보인다. 다시 찾는 동안 남은 카드와 고른 값은 그대로 두고 머리 줄에 진행만 보인다.
  */
 export function SuggestionsForm({ data, values, update }: { data: DialogData; values: ChosenValues; update: (patch: Partial<ChosenValues>) => void }) {
   const suggestions = data.suggestions

@@ -22,8 +22,6 @@ class TagManager(_Entry):
 
 
 class TagSuggestions(_Entry):
-    """태그 하나의 비슷한 영상 제안. 라이브러리의 태그 조건 칩 줄에서 연다."""
-
     def __init__(self, core, tag_id, parent):
         super().__init__(parent, 'tag-suggestions', tag_id=tag_id)
 

@@ -108,7 +108,6 @@ class DialogModel:
         self.series_change = None
         # 시리즈 확인 창이 묻는 고치기 방식. 문구·제목·사라질 검수 수가 이 방식을 따른다.
         self.series_mode = RegionEdit.REBUILD
-        # 비슷한 영상 제안 창의 찾기와 결과(web_dialogs_suggestions.TagSuggestions).
         self.suggestions = None
         if kind == 'highlight':
             h, duration = context['highlight'], context['duration']

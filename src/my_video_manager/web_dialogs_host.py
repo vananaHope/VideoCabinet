@@ -181,7 +181,7 @@ class WebDialogs(QObject):
             self.container.move(self.window.frameGeometry().center() - self.container.rect().center())
 
     def cancel_work(self):
-        """열린 창들이 뒤에서 하던 계산(비슷한 영상 찾기)을 취소한다. 종료가 작업자를 기다리기 전에도 부른다."""
+        """열린 창들이 뒤에서 하던 계산(비슷한 영상 찾기)을 취소한다."""
         for frame in self.stack:
             frame.dispose()
 

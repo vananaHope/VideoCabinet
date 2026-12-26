@@ -112,7 +112,6 @@ class LibraryBridge(QObject):
 
     @LIBRARY.slot('suggestSimilar')
     def suggestSimilar(self, tag_id):
-        # 태그 조건이 하나일 때 칩 줄에서 연다. 고른 태그가 그 조건인지는 화면이 정하고, 여기서는 있는 태그인지만 본다.
         if not any(tag.id == tag_id for tag in self.page.core.tags()):
             return encode({'error': '없는 태그입니다.'})
         if self.busy:

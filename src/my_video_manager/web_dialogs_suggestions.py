@@ -64,7 +64,7 @@ class _Calculation(QRunnable):
 
 
 class TagSuggestions:
-    """한 태그의 비슷한 영상 제안 상태. result는 마지막으로 받은 SimilarVideos, attached는 그 결과에서 이번 창이 붙인 영상이다."""
+    """한 태그의 비슷한 영상 제안 상태. result는 마지막으로 받은 SimilarVideos, attached는 그 결과에서 이 창이 이미 붙이기를 마친 영상이다."""
 
     def __init__(self, model, tag_id):
         self.model, self.core, self.tag_id = model, model.core, tag_id
