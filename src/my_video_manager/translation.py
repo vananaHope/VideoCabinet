@@ -63,6 +63,11 @@ class TranslationError(RuntimeError):
             "request_rejected": "API 서버가 요청을 거부했습니다. 자세한 내용을 확인하세요.",
             "connection": "API 서버에 연결하지 못했습니다. Base URL과 네트워크를 확인하세요.",
             "response_timeout": "API 서버 응답 시간이 초과되었습니다.",
+            "gemma_model_missing": "Gemma 로컬 모델이 준비되지 않았습니다. 설정에서 모델을 내려받거나 .gguf 파일을 고르세요.",
+            "gemma_runtime_missing": "Gemma 로컬 실행 파일이 준비되지 않았습니다. 설정에서 이 PC의 장치에 맞는 실행 파일을 내려받으세요.",
+            "gemma_server": "Gemma 로컬 번역 서버에 문제가 생겼습니다. 더 작은 모델이나 다른 장치를 고른 뒤 다시 시도하세요.",
+            "gemma_timeout": "Gemma 로컬 번역이 너무 오래 걸려 멈췄습니다. 더 작은 모델이나 더 빠른 장치를 고르세요.",
+            "gemma_context": "자막이 Gemma 로컬의 문맥 크기를 넘었습니다. 설정에서 문맥 크기를 늘리거나 묶음 크기를 줄이세요.",
             "server": "API 서버 오류로 요청에 실패했습니다. 잠시 뒤 다시 시도하세요.",
         }.get(kind, "자막 처리에 실패했습니다. 자세한 내용을 확인하세요."))
 
@@ -647,7 +652,7 @@ class Translations:
             except TranslationError as error:
                 error.cli_model = selected.get('model', '')
                 progress.successes = 0
-                if error.kind not in ('format', 'response_timeout'):
+                if error.kind not in ('format', 'response_timeout', 'gemma_context', 'gemma_timeout'):
                     raise
                 if cancellation.is_set():
                     raise TranslationCancelled

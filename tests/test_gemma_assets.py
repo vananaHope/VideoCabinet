@@ -67,11 +67,11 @@ def preset(channel, body=MODEL, *, revision='r1', id='light', **changes):
     return GemmaPreset(id, '경량', channel.asset(f'{id}-{revision}.gguf', body, **changes), revision, 6, 8)
 
 
-def runtime(channel, *, version='1'):
+def runtime(channel, *, version='1', backend='cuda'):
     server = archive({'llama-server.exe': b'server' + version.encode(), 'ggml.dll': b'ggml', 'LICENSE': b'MIT',
                       'llama-bench.exe': b'not used'})
-    return LlamaRuntime('cuda', (channel.asset(f'llama-{version}.zip', server),
-                                 channel.asset(f'cudart-{version}.zip', archive({'cublas64_12.dll': b'cuda' * 1000}))))
+    return LlamaRuntime(backend, (channel.asset(f'llama-{version}.zip', server),
+                                  channel.asset(f'cudart-{version}.zip', archive({'cublas64_12.dll': b'cuda' * 1000}))))
 
 
 def test_catalog_pins_every_official_file():

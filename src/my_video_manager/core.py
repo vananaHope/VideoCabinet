@@ -36,9 +36,12 @@ from .translation import (Translator, Translations, Translation, TranslationQueu
 from .subtitle_queue_kind import ONSCREEN_SUBTITLE, TRANSCRIPTION, queue_task_key
 from .onscreen_subtitles import (OcrEngine, OnScreenRegionChanged, OnScreenSubtitle, OnScreenSubtitleQueueEntry,
                                  OnScreenSubtitleRegion, OnScreenSubtitles, RegionEdit, RegionOrigin, RegionRect)
-from .translation_models import API_PROVIDER, provider
+from .translation_models import API_PROVIDER, GEMMA_PROVIDER, provider
 from .api_key_store import ApiKeyStore
 from .api_translation import ApiTranslation
+from .gemma_assets import GemmaAssets
+from .gemma_translation import GemmaTranslation
+from .llama_server import LlamaServer
 from .cli_manager import SubscriptionClis
 from .openai_compatible import ConnectionCheck
 from .translation_source import ONSCREEN, TRANSCRIPT, TranslationSources
@@ -212,6 +215,8 @@ class AppCore:
         ocr_engine: OcrEngine | None = None,
         scene_encoder: SceneEncoder | None = None,
         api_keys: ApiKeyStore | None = None,
+        gemma_assets: GemmaAssets | None = None,
+        llama_server: LlamaServer | None = None,
     ):
         self.database = (Path(database) if database is not None else default_data_directory() / "library.sqlite3").resolve()
         self.database.parent.mkdir(parents=True, exist_ok=True)
@@ -264,7 +269,12 @@ class AppCore:
             self.playback.subscribe(self._viewing_recorder)
             self._translation_sources = TranslationSources()
             self._queue_order = QueueOrder(self._connect, sources=self._translation_sources)
-            self._subtitles = Subtitles(self._connect, clock, transcriber, self.playback_location, self._queue_order)
+            # Gemma 로컬 번역. 화면은 이 객체를 직접 쓴다. 받아쓰기가 도는 동안에는 GPU를 비운다.
+            self.gemma = GemmaTranslation(self.settings, self._connect,
+                                          gemma_assets or GemmaAssets(self.database.parent),
+                                          llama_server or LlamaServer())
+            self._subtitles = Subtitles(self._connect, clock, transcriber, self.playback_location, self._queue_order,
+                                        reserve_gpu=self.gemma.gpu_reserved)
             self._review = Review(self._connect, clock, self._subtitles, self.playback_location, self._queue_order)
             self._subtitles.review = self._review
             # 영역 이미지는 같은 미디어 어댑터(ffmpeg)가, 글자 읽기는 주입한 OCR 엔진이 맡는다.
@@ -283,7 +293,8 @@ class AppCore:
                                               batch_size=translation_batch_size, order=self._queue_order,
                                               protected_lines=self._review.protected_lines, options=self._translation_options,
                                               sources=self._translation_sources,
-                                              translators={API_PROVIDER: self._api_translation})
+                                              translators={API_PROVIDER: self._api_translation,
+                                                           GEMMA_PROVIDER: self.gemma})
             # 구독 CLI의 찾기·설치·로그인. 화면은 이 객체를 직접 쓴다.
             self.subscription_clis = SubscriptionClis(self.database.parent, self.settings, clock=clock,
                                                       queue_idle=self._translations.idle)
@@ -775,6 +786,7 @@ class AppCore:
 
     def stop_translation_processing(self) -> None:
         self._translations.stop_processing()
+        self.gemma.stop()  # 취소를 먼저 켰으므로 번역 스레드가 서버를 다시 켜지 않는다.
 
     def toggle_subtitle_language(self) -> tuple[bool, str]:
         return self._subtitle_selection.toggle()
@@ -1356,7 +1368,8 @@ class AppCore:
         return self._connections()
 
     def close(self) -> None:
-        """열어 둔 DB 연결을 모두 닫는다. 백업 복원처럼 DB 파일을 바꿔야 할 때 먼저 부른다."""
+        """켜 둔 번역 서버를 끄고 열어 둔 DB 연결을 모두 닫는다. 백업 복원처럼 DB 파일을 바꿔야 할 때 먼저 부른다."""
+        self.gemma.stop()
         self._seek_previews.shutdown()
         self._scenes.shutdown()
         self._connections.close()
