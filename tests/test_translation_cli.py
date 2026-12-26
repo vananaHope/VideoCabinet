@@ -54,7 +54,7 @@ LINES = (TranscriptLine("one", 0, 1, "Hello"), TranscriptLine("two", 1, 2, "Worl
     ("Authentication failed: token expired", "authentication"),
     ("HTTP 401 Unauthorized", "authentication"),
     ("Invalid API key", "authentication"),
-    # 기존 공급자(codex/claude/opencode_go) 공용 분류는 antigravity 전용 문구에 영향받지 않는다.
+    # 기존 공급자(codex/claude) 공용 분류는 antigravity 전용 문구에 영향받지 않는다.
     ("Billing error: out of credits", "other"),
     ("The model schema is not recognized", "other"),
     ("Connection refused", "other"),
@@ -90,7 +90,7 @@ def test_antigravity_failure_cases_have_valid_origins():
 def logged_failure():
     return dict(cli="antigravity", model="", exit_code=1, status="ERROR", error="original",
                 input_classifications={"antigravity": "usage_limit", "shared": "other"},
-                stderr=[], classification_input="new provider wording", classification="usage_limit", fallback=False)
+                stderr=[], classification_input="new provider wording", classification="usage_limit")
 
 
 @pytest.mark.parametrize("cli,observed", [("antigravity", "usage_limit"), ("codex", "other")])
@@ -154,14 +154,14 @@ def test_shareable_diagnostic_keeps_classifier_evidence(detail, expected):
 
 
 @pytest.mark.parametrize("field", ["cli", "model", "exit_code", "status", "error", "stderr",
-                                   "classification_input", "classification", "fallback"])
+                                   "classification_input", "classification"])
 def test_observed_case_requires_log_fields(logged_failure, field):
     del logged_failure[field]
     with pytest.raises(ValueError, match=field):
         observed_case_from_log("subscription_cli_failure " + json.dumps(logged_failure))
 
 
-@pytest.mark.parametrize("field,value", [("cli", "opencode_go"), ("exit_code", True), ("fallback", 0),
+@pytest.mark.parametrize("field,value", [("cli", "unknown"), ("exit_code", True),
                                         ("classification", "unknown"), ("stderr", [None]), ("classification_input", {})])
 def test_observed_case_rejects_invalid_values(logged_failure, field, value):
     logged_failure[field] = value
@@ -203,7 +203,7 @@ def test_antigravity_failure_classifier_table(output, model, expected, _shared, 
     assert classify_cli_failure(sample) == _shared
 
 
-@pytest.mark.parametrize("cli", [None, "codex", "claude", "opencode_go"])
+@pytest.mark.parametrize("cli", [None, "codex", "claude"])
 def test_existing_providers_classify_table_inputs_like_base(cli):
     # model 인자는 antigravity에서만 쓰이고, 다른 공급자는 base(72b3b2b)와 같은 분류를 유지한다.
     got = [classify_cli_failure(output, cli=cli, model=model) for output, model, _, _, _ in CASES]

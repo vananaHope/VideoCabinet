@@ -122,8 +122,8 @@ class CliFailureDiagnostic:
     classification_input: str = ''
     input_classifications: dict | None = None
 
-    def log(self, cli, classification, fallback):
-        record = dict(cli=cli[:32], **asdict(self), classification=classification[:32], fallback=fallback)
+    def log(self, cli, classification):
+        record = dict(cli=cli[:32], **asdict(self), classification=classification[:32])
         logging.getLogger(__name__).info(SanitizedJsonMessage('subscription_cli_failure ' + json.dumps(record, ensure_ascii=True)))
 
 

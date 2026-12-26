@@ -154,3 +154,25 @@ def migrate_translation_sources(db):
     if all(db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (name,)).fetchone()
            for name in (*SOURCE_TABLES, "transcripts", "transcript_lines")):
         install_transcript_references(db)
+
+
+def remove_opencode_go(db):
+    """없앤 번역 방식의 설정과 이어받기 기록을 지운다. 대기 중이던 작업은 지금 설정한 방식으로 이어 한다.
+
+    방식 이름은 그 시점의 역사적 사실이므로 현재 상수를 쓰지 않는다. 이전은 모듈이 표를 만들기 전에도 돌 수 있다.
+    """
+    def exists(table):
+        return db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)).fetchone()
+
+    if exists("settings"):
+        db.execute("""UPDATE settings SET value='"codex"' WHERE key='translation.cli'
+            AND value NOT IN ('"codex"', '"claude"', '"antigravity"')""")
+        db.execute("DELETE FROM settings WHERE key IN "
+                   "('translation.model.opencode_go', 'translation.effort.opencode_go', 'translation.fallback')")
+    if exists("translation_job_options"):
+        db.execute("DELETE FROM translation_job_options WHERE provider='opencode_go'")
+        if exists("translation_routes"):
+            # 이어받은 작업은 처음 방식이 이미 실패했다. 그 방식에 묶지 않고 지금 설정을 따르게 한다.
+            db.execute("DELETE FROM translation_job_options WHERE queue_id IN (SELECT queue_id FROM translation_routes)")
+    db.execute("DROP TABLE IF EXISTS translation_routes")
+    db.execute("DROP TABLE IF EXISTS translation_fallback_notices")

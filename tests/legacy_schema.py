@@ -7,6 +7,10 @@ import sqlite3
 from my_video_manager.database import close_connections
 
 
+# 과거 버전에는 있고 지금은 이전이 없애는 표.
+REMOVED_TABLES = frozenset(('translation_routes', 'translation_fallback_notices'))
+
+
 def snapshot_rows(db, columns, table):
     """표의 행을 값과 중복 개수로 돌려준다. 행의 물리 순서는 스키마가 보증하지 않으며,
     이전이 AUTOINCREMENT 표를 다시 만들면 `sqlite_sequence`의 행 순서가 바뀐다."""
@@ -31,6 +35,8 @@ def frozen_database(database, version, *, copy_from=None):
         tables = [(row[1], row[2]) for row in db.execute('PRAGMA main.table_list')
                   if row[2] in ('table', 'virtual') and not row[1].startswith('sqlite_')]
         for name, kind in tables:
+            if name in REMOVED_TABLES:
+                continue  # 옮길 행이 없다. 과거 행이 필요한 테스트가 직접 넣는다.
             columns = ', '.join('"' + row[1] + '"' for row in db.execute(f'PRAGMA main.table_info("{name}")'))
             if kind == 'virtual':
                 columns = 'rowid, ' + columns

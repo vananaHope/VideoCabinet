@@ -69,8 +69,6 @@ class TranslationControls(QObject):
                     self.window.player.set_subtitle(self.core.playback_subtitle(result.video_id))
                 except Exception as error:
                     bar.showMessage(f"{task.subtitle_label}은 저장됐지만 표시에 실패했습니다: {error}")
-        if result.notice:
-            bar.showMessage(f"{bar.currentMessage()} · {result.notice}")
         self.video_changed.emit(result.video_id)
 
     def toggle(self) -> bool:
@@ -88,7 +86,6 @@ class TranslationControls(QObject):
 
     def shutdown(self):
         self.timer.stop()
-        self.window.web_host.dialogs.shutdown()
         self.core.stop_translation_processing()
         if self.worker:
             self.worker.wait()

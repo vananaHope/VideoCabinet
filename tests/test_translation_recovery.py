@@ -14,7 +14,6 @@ from my_video_manager.translation import TranslatedLine, TranslationError, Trans
 from my_video_manager.translation_glossary import GlossaryEntry
 from my_video_manager.translation_source import ONSCREEN
 from test_onscreen_translation import read_screen, screen
-from test_opencode_go import LocalTransport, completion, server
 from test_translation import Media, Transcriber, finish, source
 from test_translation_cli import fake_cli
 from test_translation_connection import connected
@@ -77,13 +76,11 @@ def library(tmp_path):
     adapter, transcriber = ScriptedTranslator(), Transcriber()
     clock = [datetime(2026, 12, 23, tzinfo=timezone.utc)]
 
-    def create(texts=('one', 'two', 'three', 'four'), *, language='en', batch_size=None, translator=adapter,
-               transport=None):
+    def create(texts=('one', 'two', 'three', 'four'), *, language='en', batch_size=None, translator=adapter):
         transcriber.result = TranscriberResult(language, tuple(
             TranscriptSegment(i, i + 1, text) for i, text in enumerate(texts)), model='test')
         core = AppCore(media=Media(), clock=lambda: clock[0], database=tmp_path / 'data/library.sqlite3',
-                       transcriber=transcriber, translator=translator, translation_batch_size=batch_size,
-                       translation_transport=transport)
+                       transcriber=transcriber, translator=translator, translation_batch_size=batch_size)
         if not core.videos():
             path = tmp_path / 'video.mkv'
             path.write_bytes(b'video')
@@ -239,10 +236,8 @@ def test_usage_limit_during_recovery_holds_the_batch(library):
     assert adapter.requested[-1] == ['one', 'two', 'three', 'four']
 
 
-@pytest.mark.usefixtures('portable_dpapi')
-def test_database_error_is_not_handed_over_to_fallback_provider(connected, monkeypatch):
-    core, http, cli, store, _, _ = connected
-    store.save('fake-key-1234')
+def test_database_error_fails_the_job_without_calling_the_translator(connected, monkeypatch):
+    core, cli, _ = connected
     source(core, core.videos()[0].id)
 
     def locked(*args):
@@ -250,8 +245,8 @@ def test_database_error_is_not_handed_over_to_fallback_provider(connected, monke
 
     monkeypatch.setattr(Translations, '_context', locked)
     result = core.process_next_translation()
-    assert result.state == 'failed' and result.notice == ''
-    assert not cli.calls and not http.requests
+    assert result.state == 'failed' and result.error_detail == 'database is locked'
+    assert not cli.calls
 
 
 def test_glossary_from_every_response_is_checked_against_the_whole_batch(library):
@@ -329,10 +324,9 @@ def test_onscreen_translation_recovers_and_verifies_terms(screen):
     assert [line.text for line in core.translation(video, source=ONSCREEN).lines] == ['존 쇼', '다음', '존 쇼']
 
 
-@pytest.mark.usefixtures('portable_dpapi')
-@pytest.mark.parametrize('provider', ['codex', 'claude', 'antigravity', 'opencode_go'])
+@pytest.mark.parametrize('provider', ['codex', 'claude', 'antigravity'])
 @pytest.mark.parametrize('recovers', [True, False])
-def test_real_adapters_recover_missing_lines(library, tmp_path, server, provider, recovers, caplog):
+def test_real_adapters_recover_missing_lines(library, tmp_path, provider, recovers, caplog):
     caplog.set_level(logging.INFO)
     create, _, _ = library
     capture = tmp_path / 'calls.jsonl'
@@ -355,28 +349,11 @@ elif '--input-format' in args:
 else:
     print(json.dumps({'structured_output': result}))
 '''.replace('CAPTURE', repr(str(capture))).replace('RECOVERS', repr(recovers))
-    calls = []
-
-    class RespondingTransport(LocalTransport):
-        def request(self, method, url, **kwargs):
-            content = json.loads(kwargs['body'])['messages'][0]['content']
-            targets = json.JSONDecoder().raw_decode(content.split('SUBTITLE_DATA_JSON:\n')[1])[0]['targets']
-            calls.append([line['text'] for line in targets])
-            server.reply = 200, {}, json.dumps(completion(json.dumps({'lines': [
-                {'id': l['id'], 'text': 'ok'} for l in targets
-                if l['text'] != 'two' or (recovers and len(targets) == 1)]}))).encode()
-            return super().request(method, url, **kwargs)
-
-    core, video = create(('one', 'two', 'three'), transport=RespondingTransport(server.server_port),
+    core, video = create(('one', 'two', 'three'),
                          translator=fake_cli(tmp_path, script, cli=provider, timeout=CHILD_READY_TIMEOUT))
-    if provider == 'opencode_go':
-        core.save_translation_settings(provider, core.translation_settings()['selections'], False,
-                                       key_action='replace', key='fake-key')
-    else:
-        core.set_translation_cli(provider)
+    core.set_translation_cli(provider)
     result = core.process_next_translation()
-    if provider != 'opencode_go':
-        calls = [json.loads(row) for row in capture.read_text(encoding='utf-8').splitlines()]
+    calls = [json.loads(row) for row in capture.read_text(encoding='utf-8').splitlines()]
     records = [json.loads(message.removeprefix('subscription_cli_failure ')) for message in caplog.messages
                if message.startswith('subscription_cli_failure ')]
     if recovers:
@@ -388,8 +365,7 @@ else:
         assert result.state == 'failed'
         assert calls == [['one', 'two', 'three'], ['two'], ['two']] * 3
         # 실패로 끝나면 예전처럼 CLI 종료 코드와 stderr를 진단 기록에 남긴다.
-        assert [(r['classification'], r['exit_code'], r['stderr']) for r in records] == (
-            [] if provider == 'opencode_go' else [('format', 0, ['[가림]'])] * 3)
+        assert [(r['classification'], r['exit_code'], r['stderr']) for r in records] == [('format', 0, ['[가림]'])] * 3
 
 
 def test_translation_instructions_forbid_empty_text(library):

@@ -4,7 +4,6 @@ from contextlib import closing
 from datetime import timedelta
 import json
 import sqlite3
-import sys
 from threading import Event
 
 import pytest
@@ -15,7 +14,6 @@ from my_video_manager.library import LIBRARY_DB_VERSION
 from my_video_manager.onscreen_translation import onscreen_generation_token
 from my_video_manager.onscreen_subtitles import OnScreenRegionChanged, RegionEdit, RegionRect
 from my_video_manager.review import ReviewConfirmationRequired
-from my_video_manager.secret_store import SecretStore
 from my_video_manager.subtitles import TranscriberResult, TranscriptSegment
 from my_video_manager.subtitle_queue_kind import ONSCREEN_SUBTITLE, TRANSCRIPTION
 from my_video_manager.translation import TranslationCancelled, TranslationError, TranslatedLine, TranslationResponse
@@ -26,19 +24,11 @@ from my_video_manager.translation_source import ONSCREEN, TRANSCRIPT
 from test_backup import apply
 from test_onscreen_subtitles import FakeMedia, FakeOcr, BAND, NOW
 from test_translation import Transcriber, source, finish
-from test_translation_connection import HTTP, save
+from test_translation_connection import save
 
 
 JON_SPEECH = TranscriberResult('en', tuple(
     TranscriptSegment(i, i + 1, f'Jon line {i}') for i in range(5)), model='test')
-
-
-class _ReversibleProtector:
-    def protect(self, data):
-        return bytes(reversed(data))
-
-    def unprotect(self, data):
-        return bytes(reversed(data))
 
 
 class Translator:
@@ -59,22 +49,19 @@ class Translator:
 @pytest.fixture
 def screen(tmp_path):
     media, ocr, adapter, transcriber = FakeMedia(), FakeOcr(('en', 'ja')), Translator(), Transcriber()
-    # 키 저장소 자체는 test_secret_store가 검사한다. Windows 밖에서는 DPAPI 대신 가역 가짜 암호화를 쓴다.
-    store = SecretStore(tmp_path / 'data', protector=None if sys.platform == 'win32' else _ReversibleProtector())
-    http, clock = HTTP(), [NOW]
+    clock = [NOW]
 
     def reopen(*, batch_size=2, translator=adapter):
         return AppCore(media=media, clock=lambda: clock[0], ocr_engine=ocr,
                        database=tmp_path / 'data/library.sqlite3', translator=translator,
-                       transcriber=transcriber, translation_batch_size=batch_size,
-                       translation_secret_store=store, translation_transport=http)
+                       transcriber=transcriber, translation_batch_size=batch_size)
 
     core = reopen()
     for name in ('a', 'b'):
         path = tmp_path / f'{name}.mkv'
         path.write_bytes(name.encode())
         core.add_file(path)
-    return core, media, adapter, transcriber, http, store, clock, reopen
+    return core, media, adapter, transcriber, clock, reopen
 
 
 def read_screen(core, media, video, *, captions=((10, 12, 'Jon show'), (20, 22, 'Next'), (30, 32, 'End')),
@@ -86,7 +73,7 @@ def read_screen(core, media, video, *, captions=((10, 12, 'Jon show'), (20, 22, 
 
 
 def test_automatic_translation_is_one_to_one_and_resumes_after_restart(screen):
-    core, media, adapter, _, _, _, _, reopen = screen
+    core, media, adapter, _, _, reopen = screen
     video = core.videos()[0].id
     original = read_screen(core, media, video)
     entry, = core.translation_queue()
@@ -116,7 +103,7 @@ def test_automatic_translation_is_one_to_one_and_resumes_after_restart(screen):
 
 @pytest.mark.parametrize('first', [TRANSCRIPT, ONSCREEN])
 def test_glossary_is_shared_by_video_across_completion_and_sources_but_not_videos(screen, first):
-    core, media, adapter, transcriber, _, _, _, reopen = screen
+    core, media, adapter, transcriber, _, reopen = screen
     transcriber.result = JON_SPEECH
     a, b = core.videos()
     source(core, a.id)
@@ -181,7 +168,7 @@ def test_overlapping_screen_targets_share_deduplicated_speech_context(screen):
 
 @pytest.mark.parametrize('count', [120, 250])
 def test_large_onscreen_batches_share_nearest_context_across_every_target(screen, tmp_path, count):
-    core, media, adapter, transcriber, _, _, _, reopen = screen
+    core, media, adapter, transcriber, _, reopen = screen
     media.duration = max(1300, count * 10 + 20)
     path = tmp_path / 'long.mkv'
     path.write_bytes(b'long-context-video')
@@ -228,7 +215,7 @@ def test_regenerated_speech_shares_glossary_only_when_another_source_remains(scr
 
 
 def test_removing_all_partial_sources_clears_glossary_on_next_job_after_restart(screen):
-    core, media, adapter, _, _, _, _, reopen = screen
+    core, media, adapter, _, _, reopen = screen
     video = core.videos()[0].id
     source(core, video)
     core.process_next_translation()
@@ -258,36 +245,34 @@ def test_mixed_region_languages_are_kept_per_target(screen):
     assert 'spoken_language' not in payload
 
 
-@pytest.mark.parametrize('kind', ['usage_limit', 'other', 'format'])
-def test_fallback_keeps_progress_settings_notice_and_line_providers(screen, kind):
-    core, media, adapter, _, http, store, _, reopen = screen
+def test_failure_keeps_progress_and_retry_with_another_cli_records_line_providers(screen):
+    core, media, adapter, _, _, reopen = screen
     video = core.videos()[0].id
-    store.save('synthetic-test-key')
-    save(core, model='test-model', effort='high')
+    save(core, 'codex', model='test-model', effort='high')
     original = read_screen(core, media, video)
     assert core.process_next_translation().completed_lines == 2
     assert adapter.calls[-1][2]['model'] == 'test-model' and adapter.calls[-1][2]['effort'] == 'high'
-    adapter.action = lambda *_: (_ for _ in ()).throw(TranslationError(kind, 'synthetic failure'))
+    adapter.action = lambda *_: (_ for _ in ()).throw(TranslationError('other', 'synthetic failure'))
     result = core.process_next_translation()
-    assert result.state == 'completed' and 'OpenCode Go로 이어서 화면 번역' in result.notice
+    assert result.state == 'failed' and result.completed_lines == 2
+    adapter.action = None
+    core.set_translation_cli('claude')
+    core.request_translation(video, source=ONSCREEN)
+    assert core.process_next_translation().state == 'completed'
     assert core.translation_line_providers(video, source=ONSCREEN) == {
-        original[0].id: 'codex', original[1].id: 'codex', original[2].id: 'opencode_go'}
-    prompt = http.requests[-1][3]['messages'][0]['content']
-    assert prompt.startswith(ONSCREEN_TRANSLATION.instructions)
-    data = json.JSONDecoder().raw_decode(prompt.split('SUBTITLE_DATA_JSON:\n')[1])[0]
-    assert [l['id'] for l in data['targets']] == [original[2].id]
-    assert data['glossary'] == [{'source': 'Jon', 'target': 'Jon'}]
-    assert 'spoken_language' not in data
+        original[0].id: 'codex', original[1].id: 'codex', original[2].id: 'claude'}
+    lines, _, kwargs = adapter.calls[-1]
+    assert [line.id for line in lines] == [original[2].id]
+    assert kwargs['cli'] == 'claude' and kwargs['glossary'] == (GlossaryEntry('Jon', 'Jon'),)
     item = next(item for item in core.subtitle_queue_items() if item.queue_kind == ONSCREEN_SUBTITLE)
-    assert item.error.startswith('화면 자막 3줄 · ')
-    assert 'OpenCode Go로 이어서 화면 번역' in item.error
+    assert item.error == '화면 자막 3줄'
     assert reopen().translation(video, source=ONSCREEN) == core.translation(video, source=ONSCREEN)
 
 
 def test_held_and_failed_sources_retry_independently_and_delay_completion(screen):
-    core, media, adapter, _, _, _, clock, _ = screen
+    core, media, adapter, _, clock, _ = screen
     video = core.videos()[0].id
-    save(core, fallback=False)
+    save(core, 'codex')
     source(core, video)
     adapter.action = lambda *_: (_ for _ in ()).throw(TranslationError('other', 'failed speech'))
     assert core.process_next_translation().state == 'failed'
@@ -318,7 +303,7 @@ def test_no_text_reason_is_computed_per_video_and_does_not_omit_future_generatio
 
 
 def test_user_edit_during_response_is_protected_and_persisted(screen):
-    core, media, adapter, _, _, _, _, reopen = screen
+    core, media, adapter, _, _, reopen = screen
     video = core.videos()[0].id
     original = read_screen(core, media, video)
     def edit(lines, kwargs):
@@ -448,7 +433,7 @@ def test_empty_region_does_not_hide_other_regions_text(screen):
 
 
 def test_batch_retries_shrink_and_cancelled_work_resumes_from_saved_lines(screen):
-    _, media, adapter, _, _, _, _, reopen = screen
+    _, media, adapter, _, _, reopen = screen
     core = reopen(batch_size=120)
     video = core.videos()[0].id
     read_screen(core, media, video, captions=tuple((i * 3, i * 3 + 2, f'Line {i}') for i in range(23)))
@@ -472,7 +457,7 @@ def test_batch_retries_shrink_and_cancelled_work_resumes_from_saved_lines(screen
 
 def test_context_ids_in_response_are_ignored(screen):
     core, media, adapter, *_ = screen
-    save(core, fallback=False)
+    save(core, 'codex')
     video = core.videos()[0].id
     transcript = source(core, video)
     read_screen(core, media, video, captions=((1, 3, 'Text'),))
@@ -487,7 +472,7 @@ def test_context_ids_in_response_are_ignored(screen):
 
 @pytest.mark.parametrize('version', [7, 8])
 def test_upgrade_carries_pending_legacy_glossary_to_both_sources(screen, version):
-    core, media, adapter, transcriber, _, _, _, reopen = screen
+    core, media, adapter, transcriber, _, reopen = screen
     transcriber.result = JON_SPEECH
     video = core.videos()[0].id
     source(core, video)
@@ -505,7 +490,7 @@ def test_v9_migration_failure_rolls_back_and_preserves_backup(screen):
     from contextlib import closing
     import sqlite3
     from my_video_manager.library import migrate_library
-    core, media, _, _, _, _, _, reopen = screen
+    core, media, _, _, _, reopen = screen
     read_screen(core, media, core.videos()[0].id)
     replace_with_frozen(core.database, 8)
     before = core.database.read_bytes()
@@ -527,7 +512,7 @@ def test_v9_migration_failure_rolls_back_and_preserves_backup(screen):
 
 @pytest.mark.parametrize('version', [7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18])
 def test_upgrade_backup_restore_keeps_onscreen_results_protection_progress_and_video_glossary(screen, tmp_path, version):
-    core, media, adapter, _, _, _, _, reopen = screen
+    core, media, adapter, _, _, reopen = screen
     a, b = core.videos()
     source(core, a.id)
     finish(core)

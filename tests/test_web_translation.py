@@ -1,10 +1,9 @@
-"""실제 WebEngine에서 번역 편집·취소·비동기 수명과 키보드를 확인한다."""
-from datetime import timedelta
-from dataclasses import replace
+"""실제 WebEngine에서 번역 편집·취소와 키보드를 확인한다."""
+from contextlib import closing
 import json
 import os
 from pathlib import Path
-import sys
+import sqlite3
 
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 os.environ.setdefault('QTWEBENGINE_CHROMIUM_FLAGS', '--disable-gpu')
@@ -16,10 +15,7 @@ from PySide6.QtTest import QTest
 
 from test_translation_connection import connected, save
 from test_web_library_page import window_factory as base_window_factory
-from test_web_dialogs import within, wait_for, state, act
-
-# 모든 테스트가 Windows 사용자 암호화(DPAPI)를 쓰는 키 저장소에 기댄다.
-pytestmark = pytest.mark.usefixtures('portable_dpapi')
+from test_web_dialogs import within, wait_for, state
 
 
 @pytest.fixture
@@ -39,10 +35,6 @@ def window_factory(base_window_factory):
 @pytest.fixture
 def core(connected):
     return connected[0]
-
-
-# 모델 정책은 공용 안내(role=note)다. 위계는 data-tone으로 확인한다.
-POLICY = 'document.querySelector(\'[role=note][aria-label="모델 정책"]\')'
 
 
 def js(window, source):
@@ -110,21 +102,14 @@ def capture(window, name):
         assert pixmap.save(str(directory / (name + '.png')))
 
 
-@pytest.mark.parametrize('provider,key,expired,long_model', [
-    ('codex', False, False, False), ('claude', False, False, False),
-    ('antigravity', False, False, False), ('antigravity', True, False, True),
-    ('opencode_go', False, False, False), ('opencode_go', True, False, False),
-    ('opencode_go', True, True, False), ('codex', True, False, True),
+@pytest.mark.parametrize('provider,long_model', [
+    ('codex', False), ('claude', False), ('antigravity', False), ('antigravity', True), ('codex', True),
 ])
-def test_real_translation_layout_and_keyboard(window_factory, connected, provider, key, expired, long_model):
-    core, _, _, store, clock, _ = connected
-    if key:
-        store.save('screenshot-fake-key-1234')
-    if expired:
-        clock[0] += timedelta(days=20)
+def test_real_translation_layout_and_keyboard(window_factory, connected, provider, long_model):
+    core = connected[0]
     model = 'extremely-long-custom-model-' * 12 if long_model else None
     save(core, provider, model=model)
-    has_efforts = provider != 'opencode_go' and not (provider == 'antigravity' and not long_model)
+    has_efforts = provider != 'antigravity' or long_model
     window = window_factory()
     for name in ('malgun.ttf', 'malgunbd.ttf'):
         QFontDatabase.addApplicationFont(str(Path(os.environ['WINDIR']) / 'Fonts' / name))
@@ -135,19 +120,8 @@ def test_real_translation_layout_and_keyboard(window_factory, connected, provide
         assert js(window, 'document.activeElement.getAttribute("aria-label")') == '번역 방식'
         assert js(window, 'document.querySelector("[data-dialog-frame]").scrollWidth <= document.querySelector("[data-dialog-frame]").clientWidth')
         assert js(window, '!!document.querySelector("[aria-label=\'추론 강도\']")') == has_efforts
-        # 이어받기는 구독 CLI 방식에만, 모델 목록 조회는 OpenCode Go에만 있다(#135).
-        assert js(window, '!!document.querySelector("[data-translation-form] [role=checkbox]")') == (provider != 'opencode_go')
-        assert ('모델 목록 조회' in js(window, 'document.querySelector("[aria-label=\'OpenCode Go 키\']").textContent')) == (provider == 'opencode_go')
-        text = js(window, 'document.querySelector("[role=dialog]").textContent')
-        if provider == 'opencode_go':
-            assert '무보존 계약 만료: 2026. 10. 31.' in text and 'OpenCode 서버' in text
-            assert ('주의:' in text) == expired
-        elif provider == 'antigravity':
-            assert 'Google Antigravity 서버' in text
-        assert ('등록됨 (****1234)' in text) == key
-        if expired:
-            assert js(window, f'{POLICY}.dataset.tone') == 'warning'
-            assert '무보존 계약 만료' in js(window, f'{POLICY}.textContent')
+        if provider == 'antigravity':
+            assert 'Google Antigravity 서버' in js(window, 'document.querySelector("[role=dialog]").textContent')
         if long_model:
             assert js(window, 'document.querySelector("[aria-label=\'모델 직접 입력\']").value') == model
         geometry = json.loads(js(window, """JSON.stringify((() => {
@@ -165,7 +139,7 @@ def test_real_translation_layout_and_keyboard(window_factory, connected, provide
             return {{button: button.bottom, select: select.top, last: last.bottom, grid: grid.bottom}};
         }})())"""))
         assert reset['button'] <= reset['select'] and reset['grid'] - reset['last'] < 1, reset
-        capture(window, f'{provider}-key-{key}-expired-{expired}-long-{long_model}')
+        capture(window, f'{provider}-long-{long_model}')
         view = window.web_host.view.focusProxy() or window.web_host.view
         QTest.keyClick(view, Qt.Key.Key_Tab)
         wait_for(lambda: js(window, 'document.activeElement.getAttribute("aria-label")') == '모델 목록')
@@ -196,7 +170,7 @@ RESET = '모델·강도 기본값'
 @pytest.mark.parametrize('provider,changed,default', [
     ('codex', 'my-codex', 'gpt-5.6-terra'),
     ('antigravity', 'my-agy', 'gemini-4-neon-high'),
-    ('opencode_go', 'custom-model', 'deepseek-v4.1-flash'),
+    ('claude', 'custom-model', 'claude-sonnet-5-5'),
 ])
 def test_reset_button_restores_provider_default_model_and_effort(window_factory, connected, provider, changed, default):
     window = window_factory()
@@ -205,16 +179,15 @@ def test_reset_button_restores_provider_default_model_and_effort(window_factory,
         loaded(window)
         choose(window, '번역 방식', provider)
         input_text(window, '모델 직접 입력', changed)
-        if provider in ('codex', 'antigravity'):
-            choose(window, '추론 강도', 'max')
+        choose(window, '추론 강도', 'max')
         assert js(window, 'document.querySelector("[aria-label=\'모델 직접 입력\']").value') == changed
         click(window, RESET)
         assert js(window, 'document.querySelector("[aria-label=\'모델 직접 입력\']").value') == default
         assert js(window, 'document.querySelector("[aria-label=\'모델 목록\']").dataset.value') == default
-        if provider == 'codex':
-            assert js(window, 'document.querySelector("[aria-label=\'추론 강도\']").dataset.value') == ''
-        elif provider == 'antigravity':
+        if provider == 'antigravity':
             assert not js(window, '!!document.querySelector("[aria-label=\'추론 강도\']")')
+        else:
+            assert js(window, 'document.querySelector("[aria-label=\'추론 강도\']").dataset.value') == ''
         click(window, '취소')
     within(window.translations.settings, dialogs, check)
 
@@ -282,9 +255,8 @@ def test_non_string_stored_antigravity_model_renders_and_saves_without_crash(win
     assert selected == {'provider': 'antigravity', 'model': 'gemini-4-neon-high', 'effort': ''}
 
 
-def test_real_editor_preserves_each_provider_and_discards_key_on_cancel(window_factory, connected):
-    core, _, _, store, _, _ = connected
-    store.save('existing-key-1234')
+def test_real_editor_preserves_each_provider_and_discards_draft_on_cancel(window_factory, connected):
+    core = connected[0]
     window = window_factory()
     dialogs = window.web_host.dialogs
     def cancel():
@@ -296,72 +268,28 @@ def test_real_editor_preserves_each_provider_and_discards_key_on_cancel(window_f
         choose(window, '번역 방식', 'codex')
         assert js(window, 'document.querySelector("[aria-label=\'모델 직접 입력\']").value') == 'my-codex'
         assert js(window, 'document.querySelector("[aria-label=\'추론 강도\']").dataset.value') == 'max'
-        input_text(window, 'OpenCode Go 키 입력', 'replacement-key-5678')
-        click(window, '키 지우기')
-        assert js(window, 'document.querySelector("[data-translation-form] [role=checkbox]").disabled')
-        assert js(window, 'document.querySelector("[data-translation-form] [role=checkbox]").getAttribute("aria-checked")') == 'false'
         click(window, '취소')
     within(window.translations.settings, dialogs, cancel)
-    assert store.read().reveal() == 'existing-key-1234'
     assert core.translation_settings()['selections'][0]['model'] == 'gpt-5.6-terra'
     def commit():
         loaded(window)
         input_text(window, '모델 직접 입력', 'saved-model')
-        input_text(window, 'OpenCode Go 키 입력', 'replacement-key-5678')
         click(window, '확인')
     within(window.translations.settings, dialogs, commit)
-    assert store.read().reveal() == 'replacement-key-5678'
     assert core.translation_settings()['selections'][0]['model'] == 'saved-model'
 
 
-@pytest.mark.parametrize('action', ['check-key', 'load-models'])
-def test_async_key_request_cancels_without_saving_or_stale_dialog_update(window_factory, connected, action):
-    core, http, _, store, _, _ = connected
-    window = window_factory()
-    dialogs = window.web_host.dialogs
-    http.delay = True
-    def check():
-        loaded(window)
-        act(dialogs, action, key_action='replace', key='draft-secret-1234')
-        wait_for(http.waiting.is_set)
-        assert state(dialogs)['network_busy']
-        assert store.read() is None
-        click(window, '취소')
-        wait_for(lambda: dialogs.translation_worker is None)
-        assert store.read() is None
-    within(window.translations.settings, dialogs, check)
-    assert len(http.requests) == 1
-    def reopened():
-        loaded(window)
-        assert not state(dialogs)['network_busy'] and not state(dialogs)['warning']
-    within(window.translations.settings, dialogs, reopened)
-
-
-def test_explicit_key_check_models_and_settings_status(window_factory, connected):
-    core, http, _, store, _, _ = connected
+def test_saved_provider_is_shown_in_status_bar_and_settings(window_factory, connected):
     window = window_factory()
     window.resize(1100, 720)
     dialogs = window.web_host.dialogs
     def check():
         loaded(window)
-        assert not http.requests
-        input_text(window, 'OpenCode Go 키 입력', 'draft-secret-1234')
-        click(window, '키 확인')
-        wait_for(lambda: dialogs.translation_worker is None)
-        assert '키 확인 성공' in state(dialogs)['information']
-        assert not state(dialogs)['warning']
-        assert store.read() is None
-        assert '키 확인 성공' in js(window, 'document.querySelector("[data-key-result]").textContent')
-        choose(window, '번역 방식', 'opencode_go')
-        click(window, '모델 목록 조회')
-        wait_for(lambda: dialogs.translation_worker is None)
-        assert 'custom-model' in choice_options(window, '모델 목록')
-        assert dialogs.active
+        assert [p['id'] for p in state(dialogs)['translation']['providers']] == ['codex', 'claude', 'antigravity']
+        choose(window, '번역 방식', 'claude')
         click(window, '확인')
     within(window.translations.settings, dialogs, check)
-    assert store.read().reveal() == 'draft-secret-1234'
-    assert 'OpenCode Go (API)' in window.statusBar().currentMessage()
-    assert 'opencode_go' not in window.statusBar().currentMessage()
+    assert 'Claude (CLI)' in window.statusBar().currentMessage()
     window.navigate_web_tab('settings')
     wait_for(lambda: js(window, '!!document.querySelector("[data-category=translation]")'))
     js(window, 'document.querySelector("[data-category=translation]").click()')
@@ -369,111 +297,47 @@ def test_explicit_key_check_models_and_settings_status(window_factory, connected
     # 지금 설정은 정의 목록(항목: 값)으로 보인다.
     text = js(window, """[...document.querySelectorAll("[aria-label='번역 설정'] dl > div")]
       .map(row => `${row.children[0].textContent}: ${row.children[1].textContent}`).join('\\n')""")
-    assert 'OpenCode Go (API)' in text and 'deepseek-v4.1-flash' in text
-    assert 'OpenCode Go 키: 등록됨 (****1234)' in text and '이어서: 켬' in text
+    assert 'Claude (CLI)' in text and 'claude-sonnet-5-5' in text
     capture(window, 'settings-translation')
 
 
-def test_training_policy_warning_comes_from_bridge_data(window_factory, connected, monkeypatch):
-    from my_video_manager import translation_options
-    core = connected[0]
-    go = translation_options.PROVIDERS[-1]
-    choice = go.models[0]
-    training = replace(choice, policy=replace(choice.policy, training=True))
-    monkeypatch.setattr(translation_options, 'PROVIDERS', (*translation_options.PROVIDERS[:-1], replace(go, models=(training,))))
-    core.set_translation_cli('opencode_go')
-    window = window_factory()
-    window.resize(1100, 720)
-    dialogs = window.web_host.dialogs
-    def check():
-        loaded(window)
-        text = js(window, f'{POLICY}.textContent')
-        assert '학습 사용 ·' in text and '주의:' in text
-        assert '학습 사용 주의' in text
-        assert js(window, f'{POLICY}.dataset.tone') == 'warning'
-        capture(window, 'opencode-policy-training-fixture')
-    within(window.translations.settings, dialogs, check)
-
-
-def test_high_effort_and_key_feedback_scroll_above_footer(window_factory):
+def test_high_effort_notice_stays_above_footer(window_factory):
     window = window_factory()
     window.resize(1100, 720)
     dialogs = window.web_host.dialogs
     def check():
         loaded(window)
         choose(window, '추론 강도', 'max')
-        input_text(window, 'OpenCode Go 키 입력', 'draft-key-1234')
-        click(window, '키 확인')
-        wait_for(lambda: dialogs.translation_worker is None)
-        assert '키 확인 성공' in state(dialogs)['information']
-        assert not state(dialogs)['warning']
+        assert '구독 사용량을 더 씁니다' in js(window, 'document.querySelector("[role=dialog]").textContent')
         geometry = json.loads(js(window, """JSON.stringify((() => {
             const d=document.querySelector('[role=dialog]'), f=d.querySelector('footer').getBoundingClientRect();
-            const b=d.querySelector('[data-dialog-body]');
-            return {footer:f.top, body:b.getBoundingClientRect().bottom, height:b.clientHeight, content:b.scrollHeight};
+            return {footer:f.top, body:d.querySelector('[data-dialog-body]').getBoundingClientRect().bottom};
         })())"""))
         assert geometry['body'] <= geometry['footer'], geometry
-        assert geometry['content'] > geometry['height'], geometry
-        js(window, "document.querySelector('[data-dialog-body]').scrollTop = 9999")
-        capture(window, 'high-effort-feedback')
+        capture(window, 'high-effort-notice')
         click(window, '취소')
     within(window.translations.settings, dialogs, check)
 
 
-def test_fallback_notice_and_manual_label_in_real_window(window_factory, connected):
+def test_past_opencode_go_lines_show_no_provider_label_in_review(window_factory, connected):
     from test_translation import source, finish
-    from my_video_manager.translation import TranslationError
     from my_video_manager.web_dialogs_entries import ReviewDialog
-    core, _, cli, store, _, _ = connected
-    store.save('key')
+    core = connected[0]
     video = core.videos()[0]
-    transcript = source(core, video.id)
-    cli.error = TranslationError('usage_limit', 'quota')
-    results = finish(core)
-    line = transcript.lines[0]
-    core.edit_translation_line(video.id, line.id, '직접 고친 번역')
+    manual, past, *rest = source(core, video.id).lines
+    finish(core)
+    core.edit_translation_line(video.id, manual.id, '직접 고친 번역')
+    with closing(sqlite3.connect(core.database)) as db, db:
+        db.execute("UPDATE translation_line_providers SET provider='opencode_go' WHERE line_id=?", (past.id,))
     window = window_factory()
     window.resize(1100, 720)
-    window.translations.completed(results[-1])
-    assert '사용량 한도' in window.statusBar().currentMessage()
-    assert 'OpenCode Go로 이어서 번역' in window.statusBar().currentMessage()
     dialogs = window.web_host.dialogs
     def check():
         wait_for(lambda: js(window, '!!document.querySelector("[role=dialog]")'))
-        row = next(r for r in state(dialogs)['rows'] if r['id'] == line.id)
-        assert '직접 수정' in row['status'] and 'OpenCode' not in row['status']
-        capture(window, 'manual-review-fallback-notice')
+        status = {row['id']: row['status'] for row in state(dialogs)['rows']}
+        assert status == {manual.id: '직접 수정', past.id: '', **{line.id: 'Codex (CLI)' for line in rest}}
+        capture(window, 'review-past-provider')
     within(lambda: ReviewDialog(core, video.id, window.review_jump, window.review_changed, window).exec(), dialogs, check)
-    window.navigate_web_tab('queue')
-    wait_for(lambda: '사용량 한도' in js(window, 'document.body.textContent'))
-    assert '사용량 한도' in js(window, 'document.body.textContent')
-    capture(window, 'queue-fallback-notice')
-
-
-def test_key_failure_diagnostic_is_rendered(window_factory, connected, tmp_path, monkeypatch):
-    core, http, _, _, _, _ = connected
-    http.status = 402
-    window = window_factory()
-    window.resize(1100, 720)
-    for name in ('malgun.ttf', 'malgunbd.ttf'):
-        QFontDatabase.addApplicationFont(str(Path(os.environ['WINDIR']) / 'Fonts' / name))
-    dialogs = window.web_host.dialogs
-    def check():
-        loaded(window)
-        input_text(window, 'OpenCode Go 키 입력', 'fake-key-for-check')
-        click(window, '키 확인')
-        wait_for(lambda: dialogs.translation_worker is None)
-        rendered(window)
-        warning = state(dialogs)['warning']
-        assert 'HTTP 402: quota_exceeded' in warning and '구독 또는 결제' in warning
-        assert warning in js(window, 'document.querySelector("[role=dialog]").textContent')
-        if output := os.environ.get('MVM_KEY_FAILURE_SCREEN_DIR'):
-            monkeypatch.setenv('MVM_TRANSLATION_SCREEN_DIR', output)
-            js(window, "document.querySelector('[data-key-result]').scrollIntoView({block:'center',behavior:'instant'})")
-            QTest.qWait(500)
-            capture(window, 'key-check-failure')
-        click(window, '취소')
-    within(window.translations.settings, dialogs, check)
 
 
 def test_model_choice_keeps_cli_default_apart_from_sentinel_like_model(window_factory):
@@ -495,64 +359,3 @@ def test_model_choice_keeps_cli_default_apart_from_sentinel_like_model(window_fa
         assert js(window, 'document.querySelector("[aria-label=\'모델 목록\']").dataset.value') == ''
         click(window, '취소')
     within(window.translations.settings, dialogs, check)
-
-
-def key_result(window):
-    rendered(window)
-    return json.loads(js(window, """JSON.stringify((() => {
-        const slot = document.querySelector('[data-key-result]');
-        const outside = [...document.querySelectorAll('[role=dialog] [data-slot=notice]')].filter(e => !slot || !slot.contains(e));
-        return {tones: slot ? [...slot.querySelectorAll('[data-slot=notice]')].map(e => e.dataset.tone) : [], text: slot ? slot.textContent : '',
-                outside: outside.map(e => e.textContent).join('|')};
-    })())"""))
-
-
-def test_key_check_states_share_one_slot(window_factory, connected):
-    # 확인 중·성공·실패가 키 입력 아래 같은 자리에서 위계로 구분되고, 대화상자 아래쪽 안내로 새지 않는다(#135).
-    core, http, _, _, _, _ = connected
-    window = window_factory()
-    window.resize(1100, 720)
-    dialogs = window.web_host.dialogs
-    def scroll():
-        js(window, "document.querySelector('[data-key-result]').scrollIntoView({block:'center',behavior:'instant'})")
-        QTest.qWait(300)
-    def pending():
-        loaded(window)
-        assert key_result(window)['tones'] == []
-        http.delay = True
-        input_text(window, 'OpenCode Go 키 입력', 'draft-key-1234')
-        click(window, '키 확인')
-        wait_for(http.waiting.is_set)
-        wait_for(lambda: key_result(window)['tones'] == ['info'])
-        result = key_result(window)
-        assert '키 확인 중' in result['text'] and '취소하면 요청도 중단합니다.' in result['text']
-        assert '키 확인 중' not in result['outside'] and '요청 처리 중' not in result['outside']
-        scroll()
-        capture(window, 'key-check-pending')
-        click(window, '취소')
-        wait_for(lambda: dialogs.translation_worker is None)
-    within(window.translations.settings, dialogs, pending)
-    http.delay = False
-    def results():
-        loaded(window)
-        input_text(window, 'OpenCode Go 키 입력', 'draft-key-1234')
-        click(window, '키 확인')
-        wait_for(lambda: dialogs.translation_worker is None)
-        result = key_result(window)
-        assert result['tones'] == ['success'] and '키 확인 성공' in result['text'], result
-        assert '키 확인 성공' not in result['outside']
-        scroll()
-        capture(window, 'key-check-success')
-        http.status = 402
-        click(window, '키 확인')
-        wait_for(lambda: dialogs.translation_worker is None)
-        result = key_result(window)
-        assert result['tones'] == ['error'] and 'HTTP 402' in result['text'], result
-        assert 'HTTP 402' not in result['outside']
-        scroll()
-        capture(window, 'key-check-failure')
-        # 결과는 요청한 키 초안의 것이다. 키를 고치면 지난 결과를 숨긴다.
-        input_text(window, 'OpenCode Go 키 입력', 'other-key-5678')
-        assert key_result(window)['tones'] == []
-        click(window, '취소')
-    within(window.translations.settings, dialogs, results)

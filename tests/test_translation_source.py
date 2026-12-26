@@ -4,11 +4,10 @@ from contextlib import closing
 from dataclasses import replace
 from pathlib import Path
 import sqlite3
-import sys
 
 import pytest
 
-from legacy_schema import replace_with_frozen, snapshot_rows
+from legacy_schema import REMOVED_TABLES, replace_with_frozen, snapshot_rows
 from my_video_manager.backup import create_backup
 from my_video_manager.core import AppCore
 from my_video_manager.library import LIBRARY_DB_VERSION, migrate_library
@@ -152,7 +151,8 @@ def test_v6_migration_preserves_all_old_columns_and_rolls_back_failure(setup):
     replace_with_frozen(core.database, 6)
     before_bytes = core.database.read_bytes()
     with closing(sqlite3.connect(core.database)) as db:
-        tables = [r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")]
+        tables = [r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")
+                  if r[0] not in REMOVED_TABLES]
         columns = {table: ','.join('"' + r[1] + '"' for r in db.execute(f'PRAGMA table_info("{table}")')) for table in tables}
         before = {table: snapshot_rows(db, columns[table], table) for table in tables}
         db.execute('PRAGMA foreign_keys=ON')
@@ -332,24 +332,3 @@ def test_pending_targets_reviews_and_context_are_scoped_to_source(setup):
     finish(core)
     assert core.translation(video).lines[0].text == 'protected original'
     assert core.translation(video, source=OTHER).lines[0].text.startswith('번역 Separate ')
-
-
-@pytest.mark.usefixtures('portable_dpapi')
-def test_v6_fallback_route_and_per_line_providers_resume_after_migration(connected):
-    core, http, cli, store, _, reopen = connected
-    store.save('fake-key')
-    video = core.videos()[0].id
-    original = source(core, video)
-    assert core.process_next_translation().completed_lines == 2
-    cli.error = TranslationError('usage_limit', 'limit')
-    held = core.process_next_translation()
-    assert held.completed_lines == 4 and 'OpenCode Go' in held.notice
-    expected = core.translation_queue()
-    replace_with_frozen(core.database, 6)
-    core = reopen()
-    assert core.translation_queue() == expected
-    result = core.process_next_translation()
-    assert result.state == 'completed' and result.notice == held.notice
-    providers = core.translation_line_providers(video)
-    assert [providers[line.id] for line in original.lines] == ['codex'] * 2 + ['opencode_go'] * 3
-    assert len(cli.calls) == 2 and len(http.requests) == 2

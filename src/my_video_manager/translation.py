@@ -14,7 +14,7 @@ from .translation_source import ONSCREEN, TRANSCRIPT, TranslationSources
 from .translation_schema import create_source_tables, install_transcript_references, install_onscreen_references
 from .subtitles import TranscriptLine, TranscriptSummary
 from .translation_kind import translation_task, TranslationTask
-from .translation_models import CLI_PROVIDERS, DEFAULT_PROVIDER, PROVIDERS, provider
+from .translation_models import DEFAULT_PROVIDER, PROVIDERS, provider, stored_provider
 from .translation_glossary import GlossaryStore, GlossaryEntry
 
 
@@ -37,16 +37,15 @@ class TranslationError(RuntimeError):
 
     cli_model = ''
 
-    def log_cli_failure(self, cli, fallback):
+    def log_cli_failure(self, cli):
         try:
             diagnostic = self.cli_diagnostic or capture_failure(self.cli_model)
-            diagnostic.log(cli, self.kind, fallback)
+            diagnostic.log(cli, self.kind)
         except Exception:
             # 디스크·핸들러·직렬화 오류는 실패 처리에 관여하지 않는다.
             pass
 
-    def __init__(self, kind: str, detail: str, *, shrinkable=True):
-        self.shrinkable = shrinkable
+    def __init__(self, kind: str, detail: str):
         self.kind, self.detail = kind, detail
         super().__init__({
             "usage_limit": "구독 사용량 한도로 보류했습니다. 잠시 뒤 자동으로 재시도합니다.",
@@ -54,11 +53,6 @@ class TranslationError(RuntimeError):
             "authentication": "CLI 로그인이 필요합니다.",
             "missing_cli": "CLI가 없습니다. 선택한 CLI를 설치하거나 설정을 바꾸세요.",
             "configuration": "모델을 쓸 수 없음: 모델 이름 또는 추론 강도를 확인하세요.",
-            "missing_key": "OpenCode Go 키가 등록되지 않았습니다.",
-            "connection": "OpenCode Go에 연결하지 못했습니다.",
-            "response_timeout": "OpenCode Go 응답 시간이 초과되었습니다.",
-            "key_storage": "OpenCode Go 저장된 키를 읽지 못했습니다.",
-            "request_rejected": "OpenCode Go가 요청을 거부했습니다.",
             "format": "응답의 줄 ID 또는 형식이 올바르지 않습니다.",
             "timeout": "CLI 응답 시간이 초과되었습니다.",
         }.get(kind, "자막 처리에 실패했습니다. 자세한 내용을 확인하세요."))
@@ -179,7 +173,6 @@ class TranslationQueueEntry:
     error_detail: str | None
     queue_kind: str
     source: str
-    notice: str = ""
     kind: str = "translation"
 
 
@@ -224,18 +217,10 @@ class Translations:
                     PRIMARY KEY(queue_id, line_id),
                     FOREIGN KEY(queue_id, line_id) REFERENCES translation_targets(queue_id, line_id) ON DELETE CASCADE
                 );
-                CREATE TABLE IF NOT EXISTS translation_routes (
-                    queue_id TEXT PRIMARY KEY REFERENCES translation_queue(id) ON DELETE CASCADE,
-                    provider TEXT NOT NULL
-                );
                 CREATE TABLE IF NOT EXISTS translation_job_options (
                     queue_id TEXT PRIMARY KEY REFERENCES translation_queue(id) ON DELETE CASCADE,
                     provider TEXT NOT NULL,
                     selections TEXT NOT NULL
-                );
-                CREATE TABLE IF NOT EXISTS translation_fallback_notices (
-                    queue_id TEXT PRIMARY KEY REFERENCES translation_queue(id) ON DELETE CASCADE,
-                    message TEXT NOT NULL
                 );
             """)
             install_transcript_references(db)
@@ -256,7 +241,7 @@ class Translations:
 
     @property
     def cli(self):
-        return self._settings.get("translation.cli", DEFAULT_PROVIDER)
+        return stored_provider(self._settings.get("translation.cli", DEFAULT_PROVIDER))
 
     def set_cli(self, cli):
         provider(cli)
@@ -339,9 +324,7 @@ class Translations:
                 db.execute("UPDATE translation_queue SET state = 'queued', retry_at = NULL, "
                            "error_kind = NULL, error_detail = NULL WHERE id = ?", (old["id"],))
                 queue_id = old["id"]
-                db.execute("DELETE FROM translation_routes WHERE queue_id=?", (queue_id,))
                 db.execute("DELETE FROM translation_job_options WHERE queue_id=?", (queue_id,))
-                db.execute("DELETE FROM translation_fallback_notices WHERE queue_id=?", (queue_id,))
             else:
                 # 줄 단위 재요청은 기존 미완료 대상도 유지하되 새 ID로 진행 중 응답을 무효화한다.
                 retained = {}
@@ -447,16 +430,13 @@ class Translations:
         counts = db.execute("SELECT COUNT(text), COUNT(*) FROM translation_targets WHERE queue_id = ?",
                             (row["id"],)).fetchone()
         error = TranslationError(row["error_kind"], row["error_detail"]) if row["error_kind"] else None
-        if error and row['error_kind'] != 'usage_limit_repeated' and row['error_detail'] and row['error_detail'].startswith('OpenCode Go'):
-            error = row['error_detail']
-        notice = db.execute("SELECT message FROM translation_fallback_notices WHERE queue_id=?", (row["id"],)).fetchone()
         language = row["spoken_language"]
         task = translation_task(language, source=row['source'])
         return TranslationQueueEntry(row["id"], row["video_id"], row["state"], counts[0], counts[1],
                                      datetime.fromisoformat(row["retry_at"]) if row["retry_at"] else None,
                                      str(error) if error else None, row["error_detail"],
                                      queue_kind=self.sources.queue_kind(row["source"]), source=row["source"],
-                                     notice=notice[0] if notice else "", kind=task.kind)
+                                     kind=task.kind)
 
     def queue(self):
         with self._connect() as db:
@@ -550,11 +530,8 @@ class Translations:
                    "FROM translation_target_providers WHERE queue_id=?", (*row, queue_id))
 
     def _route(self, db, queue_id, cli):
-        route = db.execute("SELECT provider FROM translation_routes WHERE queue_id=?", (queue_id,)).fetchone()
-        if route:
-            return route[0]
         job = db.execute("SELECT provider FROM translation_job_options WHERE queue_id=?", (queue_id,)).fetchone()
-        return job[0] if job else cli
+        return stored_provider(job[0]) if job else cli
 
     def _start_job(self, db, queue_id, cli):
         if db.execute("SELECT 1 FROM translation_job_options WHERE queue_id=?", (queue_id,)).fetchone():
@@ -563,23 +540,6 @@ class Translations:
         db.execute("INSERT OR IGNORE INTO translation_job_options SELECT id, ?, ? FROM translation_queue WHERE id=?",
                    (cli, json.dumps(selections), queue_id))
 
-    @staticmethod
-    def _fallback(db, queue_id, cli, kind):
-        reason = {'usage_limit': '사용량 한도', 'format': '형식 오류 재시도 소진',
-                  'authentication': 'CLI 로그인 필요', 'missing_cli': 'CLI 없음',
-                  'timeout': 'CLI 응답 시간 초과'}.get(kind, 'CLI 오류')
-        row = db.execute("SELECT spoken_language, source FROM translation_queue WHERE id=?", (queue_id,)).fetchone()
-        message = f"{provider(cli).label} {reason} → OpenCode Go로 이어서 {translation_task(row[0], source=row[1]).label}"
-        db.execute("INSERT OR REPLACE INTO translation_routes VALUES (?, ?)", (queue_id, 'opencode_go'))
-        db.execute("INSERT OR REPLACE INTO translation_fallback_notices VALUES (?, ?)", (queue_id, message))
-
-    def _backoff(self, db, cli):
-        row = db.execute("SELECT retry_at FROM translation_cli_backoff WHERE cli=?", (cli,)).fetchone()
-        return datetime.fromisoformat(row[0]) if row and datetime.fromisoformat(row[0]) > self._clock() else None
-
-    def _can_fallback(self, cli):
-        return cli in CLI_PROVIDERS and self._options is not None and self._options.fallback_enabled()
-
     def ready(self, *, cli=None):
         cli = self.cli if cli is None else cli
         entries = sorted(self.queue(), key=lambda e: e.state == "held")
@@ -587,14 +547,12 @@ class Translations:
             blocked = {(r[0], r[1]) for r in db.execute(
                 "SELECT video_id, kind FROM subtitle_queue WHERE state IN ('queued', 'transcribing', 'reading')")}
             routes = dict(db.execute('SELECT queue_id, provider FROM translation_job_options'))
-            routes.update(db.execute('SELECT queue_id, provider FROM translation_routes'))
             backoffs = {r[0] for r in db.execute('SELECT cli, retry_at FROM translation_cli_backoff')
                         if datetime.fromisoformat(r[1]) > self._clock()}
         for entry in entries:
             if (entry.video_id, entry.queue_kind) in blocked or entry.state not in ('queued', 'held'):
                 continue
-            route = routes.get(entry.id, cli)
-            if route in backoffs and not (self._can_fallback(route) and 'opencode_go' not in backoffs):
+            if stored_provider(routes.get(entry.id, cli)) in backoffs:
                 continue
             return entry
         return None
@@ -605,19 +563,13 @@ class Translations:
         if row is None:
             raise TranslationCancelled
         selected = json.loads(row[0]).get(cli, {})
-        if cli == 'opencode_go':
-            adapter = self._options.adapter(queue_id, selection=selected)
-            kwargs = {}
-        else:
-            adapter = self._translator
-            kwargs = dict(selected)
-            kwargs.pop('provider', None)
+        kwargs = dict(selected)
+        kwargs.pop('provider', None)
         if source == ONSCREEN:
             kwargs['source'] = source
-        if adapter is None:
+        if self._translator is None:
             error = TranslationError('missing_cli', '번역 어댑터가 설정되지 않았습니다.')
-            if cli in CLI_PROVIDERS:
-                error.cli_model = selected.get('model', '')
+            error.cli_model = selected.get('model', '')
             raise error
         ceiling = self._batch_size or provider(cli).batch_size
         if source == ONSCREEN:
@@ -634,12 +586,12 @@ class Translations:
             # 이번 묶음에서 이미 받은 번역은 아직 저장 전이라 문맥에 직접 채운다.
             context = tuple(replace(line, translation=accepted.get(line.id, line.translation)) for line in context)
             try:
-                return adapter.translate(targets, language, cli=cli, cancellation=cancellation,
-                                         context=context, glossary=glossary.entries, **kwargs)
+                return self._translator.translate(targets, language, cli=cli, cancellation=cancellation,
+                                                  context=context, glossary=glossary.entries, **kwargs)
             except (TranslationError, TranslationCancelled):
                 raise
             except Exception as error:
-                # 어댑터 오류만 번역 실패로 바꾼다. 위의 DB 오류는 이어받기 대상이 아니다.
+                # 어댑터 오류만 번역 실패로 바꾼다. 위의 DB 오류는 그대로 올린다.
                 raise TranslationError('other', str(error)) from error
 
         while True:
@@ -660,25 +612,20 @@ class Translations:
             try:
                 return self._complete_batch(lines, request, language, source)
             except TranslationError as error:
-                if cli in CLI_PROVIDERS:
-                    error.cli_model = selected.get('model', '')
+                error.cli_model = selected.get('model', '')
                 progress.successes = 0
-                if error.kind not in ('format', 'response_timeout'):
+                if error.kind != 'format':
                     raise
                 if cancellation.is_set():
                     raise TranslationCancelled
-                if error.shrinkable and progress.shrink(len(lines)):
-                    if cli in CLI_PROVIDERS:
-                        error.log_cli_failure(cli, False)
+                if progress.shrink(len(lines)):
+                    error.log_cli_failure(cli)
                     attempt = 0
                     continue
-                if error.kind == 'response_timeout':
-                    raise
                 attempt += 1
                 if attempt >= self._format_attempts:
                     raise
-                if cli in CLI_PROVIDERS:
-                    error.log_cli_failure(cli, False)
+                error.log_cli_failure(cli)
 
     def _check_current(self, queue_id, source, cancellation):
         """취소했거나 요청·원어가 바뀐 작업은 외부 호출을 더 하지 않는다."""
@@ -808,9 +755,6 @@ class Translations:
                                                "WHERE queue_id = ? AND text IS NULL", (pending.id,))}
                 self._start_job(db, pending.id, cli)
                 cli = self._route(db, pending.id, cli)
-                if self._backoff(db, cli) and self._can_fallback(cli):
-                    self._fallback(db, pending.id, cli, 'usage_limit')
-                    cli = 'opencode_go'
             lines = tuple(line for line in transcript.lines if line.id in ids)
             if not lines:
                 return None  # 요청 또는 원어 세대가 읽는 도중 교체됐다.
@@ -831,28 +775,8 @@ class Translations:
                 except TranslationError as error:
                     if cancellation.is_set():
                         raise TranslationCancelled
-                    if error.kind not in ('usage_limit', 'other', 'authentication', 'missing_cli', 'timeout', 'format') or not self._can_fallback(cli):
-                        if cli in CLI_PROVIDERS:
-                            error.log_cli_failure(cli, False)
-                        raise
-                    with self._connect() as db:
-                        db.execute('BEGIN IMMEDIATE')
-                        if error.kind == 'usage_limit':
-                            retry = getattr(error, 'retry_at', None) or self._clock() + self._retry_delay
-                            db.execute('INSERT OR REPLACE INTO translation_cli_backoff VALUES (?, ?)', (cli, retry.isoformat()))
-                        current = db.execute('SELECT 1 FROM translation_queue WHERE id=?', (pending.id,)).fetchone()
-                        if current:
-                            self._fallback(db, pending.id, cli, error.kind)
-                        backoff = self._backoff(db, 'opencode_go')
-                    error.log_cli_failure(cli, bool(current))
-                    if not current:
-                        raise TranslationCancelled
-                    cli = 'opencode_go'
-                    if backoff:
-                        from .opencode_go import OpenCodeGoError
-                        raise OpenCodeGoError('usage_limit', retry_at=backoff)
-                    result = self._translate_batch(lines, transcript.spoken_language, cli, cancellation,
-                                                   pending.id, transcript, glossary, pending.source)
+                    error.log_cli_failure(cli)
+                    raise
                 if cancellation.is_set():
                     raise TranslationCancelled
                 with self._connect() as db:
@@ -905,7 +829,7 @@ class Translations:
             except Exception as error:
                 failure = error if isinstance(error, TranslationError) else TranslationError("other", str(error))
                 held = failure.kind == "usage_limit"
-                retry_at = (getattr(failure, "retry_at", None) or self._clock() + self._retry_delay) if held else None
+                retry_at = self._clock() + self._retry_delay if held else None
                 with self._connect() as db:
                     db.execute("BEGIN IMMEDIATE")
                     if held:

@@ -205,11 +205,11 @@ def test_held_retry_and_translation_dialog_preserve_source(queue_page, screen):
     from test_translation import source
     from test_translation_connection import save
     from test_onscreen_translation import read_screen
-    core, media, adapter, _, _, _, clock, _ = screen
+    core, media, adapter, _, clock, _ = screen
     from datetime import timedelta
     queue_page.core = core
     video = core.videos()[0].id
-    save(core, fallback=False)
+    save(core, 'codex')
     source(core, video)
     adapter.action = lambda *_: (_ for _ in ()).throw(TranslationError('usage_limit', 'held'))
     assert core.process_next_translation().state == 'held'
@@ -243,7 +243,7 @@ def test_onscreen_work_notice_names_source_without_speech_toggle_hint(qapp, scre
     from test_onscreen_translation import read_screen
     from test_translation_connection import save
     core, media, adapter, *_ = screen
-    save(core, fallback=False)
+    save(core, 'codex')
     video = core.videos()[0].id
     read_screen(core, media, video)
     if failure:
@@ -456,7 +456,7 @@ def test_no_speech_completion_status_and_tray_notice(setup, qapp, monkeypatch):
         qapp.sendPostedEvents(None, QEvent.Type.DeferredDelete)
 
 
-LONG_NOTICE = ('OpenCode Go 서버가 요청을 거절했습니다. 네트워크 연결과 키 상태를 확인한 뒤 다시 시도하세요. '
+LONG_NOTICE = ('번역 서버가 요청을 거절했습니다. 네트워크 연결과 로그인 상태를 확인한 뒤 다시 시도하세요. '
                '같은 문제가 이어지면 다른 번역 방식을 고르거나 잠시 뒤 실패 항목을 다시 시도하세요. ') * 3
 
 

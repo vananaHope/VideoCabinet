@@ -17,7 +17,7 @@ from .translation_cli_failure import classify_cli_failure
 from .translation_glossary import parse_glossary, prompt_glossary, GLOSSARY_LIMIT, GLOSSARY_TERM_LENGTH
 
 # 선택 화면은 이 목록을 표시한다. CLI가 늘어도 Qt/웹 화면을 고칠 필요가 없다.
-from .translation_models import CLI_PROVIDERS, TRANSLATION_CHOICES, has_effort_suffix
+from .translation_models import TRANSLATION_CHOICES, has_effort_suffix
 
 TRANSLATION_CLI_CHOICES = TRANSLATION_CHOICES
 CLI_EXECUTABLES = {
@@ -218,7 +218,7 @@ class SubscriptionCLITranslator:
         cancellation = cancellation if cancellation is not None else Event()
         if cancellation.is_set():
             raise TranslationCancelled
-        if cli not in CLI_PROVIDERS:
+        if cli not in CLI_EXECUTABLES:
             raise ValueError("지원하지 않는 번역 CLI입니다.")
         model = model if isinstance(model, str) else ""
         effort = effort if isinstance(effort, str) else ""

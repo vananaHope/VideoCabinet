@@ -13,7 +13,7 @@ import pytest
 from my_video_manager.core import AppCore, MediaInfo
 from my_video_manager.media import parse_ffprobe_result
 from test_library import NOW, Media, records, record, Transcriber, video_file
-from legacy_schema import replace_with_frozen, snapshot_rows
+from legacy_schema import REMOVED_TABLES, replace_with_frozen, snapshot_rows
 from my_video_manager.library import LIBRARY_DB_VERSION
 
 
@@ -121,7 +121,8 @@ def test_v2_migration_backs_up_before_ddl_and_preserves_all_existing_columns(tmp
     for database, version in ((saved, 2), (core.database, LIBRARY_DB_VERSION)):
         with closing(sqlite3.connect(database)) as db:
             assert db.execute('PRAGMA user_version').fetchone()[0] == version
-            assert {table: snapshot_rows(db, columns[table], table) for table in tables} == before
+            kept = [table for table in tables if version == 2 or table not in REMOVED_TABLES]
+            assert {table: snapshot_rows(db, columns[table], table) for table in kept} == {table: before[table] for table in kept}
             assert ('width' in [r[1] for r in db.execute('PRAGMA table_info(videos)')]) == (version >= 3)
     open_core(core.database)
     assert upgraded.automatic_backups() == (archive,)

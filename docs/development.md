@@ -122,8 +122,8 @@ Windows tests의 한 조각은 로컬에서도 같은 `MVM_TEST_SHARD=i/n`(예: 
 
 Claude Code 클라우드(Linux) 세션은 `.claude/hooks/session-start.sh`가 Qt 시스템 라이브러리, Python 3.10 `.venv`,
 웹 빌드를 준비하므로 바로 `pytest -n auto`와 `frontend/` 검사를 돌릴 수 있습니다.
-Linux에서도 DPAPI·폴더 순회 순서 등은 `tests/conftest.py`의 대체 픽스처(`portable_dpapi`, `name_ordered_scandir`)로 돌지만,
-웹 셸(Linux offscreen에서 PySide6가 세그폴트), 실제 Windows ACL·DPAPI·파일 잠금·DLL 탐색, Windows OCR 등을 쓰는 테스트는 건너뜁니다.
+Linux에서도 폴더 순회 순서는 `tests/conftest.py`의 대체 픽스처(`name_ordered_scandir`)로 맞추지만,
+웹 셸(Linux offscreen에서 PySide6가 세그폴트), 실제 Windows ACL·파일 잠금·DLL 탐색, Windows OCR 등을 쓰는 테스트는 건너뜁니다.
 그 테스트는 위 Windows tests 체크나 로컬 Windows에서 확인합니다.
 
 ## 속도 재기와 작업량 예산

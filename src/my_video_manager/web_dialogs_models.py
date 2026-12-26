@@ -13,6 +13,7 @@ from .translation_kind import ONSCREEN_TRANSLATION
 from .translation_source import ONSCREEN, TRANSCRIPT
 from .web_dialogs_data import row, values
 from .web_library_data import tag_candidates_data, tag_usage_data
+from .web_translation_data import translation_settings_data
 
 
 TITLES = {
@@ -115,10 +116,9 @@ class DialogModel:
             transcript = self.core.transcript(context['video_id'])
             self.values['choice'] = transcript.spoken_language if transcript and transcript.language_specified else '자동 감지'
         elif kind == 'translation':
-            self.translation = self.core.translation_settings()
+            self.translation = translation_settings_data(self.core)
             self.values.update(choice=self.translation['provider'], selections=self.translation['selections'],
                                fallback=self.translation['fallback'])
-            self.network_busy = False
             self.waiting = [(e.video_id, e.source) for e in self.core.translation_queue() if e.state in ('failed', 'held')]
         elif kind == 'line':
             line = context['line']
@@ -550,7 +550,7 @@ class DialogModel:
                              else '원어 줄 수정' if region_id is None else '원문 줄 수정')
         elif kind == 'translation':
             data.update(choices=[row(p['id'], p['label']) for p in self.translation['providers']],
-                        translation=self.translation, network_busy=self.network_busy,
+                        translation=self.translation, network_busy=False,
                         description='한국어 번역 방식과 모델을 고르세요. 한국어 영상의 다듬기도 같은 방식을 씁니다. 키·설정 변경은 확인할 때 저장됩니다.')
             if self.waiting:
                 data['description'] += f' 확인하면 실패·보류 중인 번역·다듬기·화면 번역 {len(self.waiting)}건을 저장한 묶음부터 재시도합니다. 선택한 방식의 사용량 한도 보류 시간이 남았으면 그 시각까지 기다립니다.'
@@ -846,12 +846,9 @@ class DialogModel:
             else:
                 raise ValueError('지원하지 않는 구간 작업입니다.')
         elif kind == 'translation' and action in ('check-key', 'load-models'):
-            self.owner.translation_request(self, action, data)
+            raise ValueError('OpenCode Go 번역은 더 이상 지원하지 않습니다.')
         elif kind == 'translation' and action == 'save':
-            if self.network_busy:
-                raise ValueError('키 확인 또는 목록 조회가 끝난 뒤 저장하세요.')
-            notice = c.save_translation_settings(data['choice'], data.get('selections', self.values['selections']),
-                data.get('fallback', self.values['fallback']), key_action=data.get('key_action', 'keep'), key=data.get('key', ''))
+            notice = c.save_translation_settings(data['choice'], data.get('selections', self.values['selections']))
             for video_id, source in self.waiting:
                 try:
                     c.request_translation(video_id, source=source)
