@@ -1,8 +1,9 @@
-"""#535: 비슷한 영상 제안 창의 화면 검사.
+"""#535~#537: 비슷한 영상 제안 창의 화면 검사.
 
 --offscreen은 1100×720에서 후보 0편·3편·20편·긴 제목·예시 부족·기다림 화면을 찍고, 창이 화면 안에 있고 단추 줄이 늘 보이며
 카드가 한 줄에 네 장이고 넘치면 카드 격자만 스크롤되는지, 처음에 체크박스가 모두 꺼져 있는지, 카드를 누르면 고른 수가
-주 단추에 보이고 붙이면 목록에서 빠지는지, 되돌리기 안내가 생기고 사라져도 카드가 밀리지 않고 누르면 다시 나오는지를 본다. 장면 벡터는 합성 값이고 DB는 임시 폴더에만 만든다.
+주 단추에 보이고 붙이면 목록에서 빠지는지, 되돌리기 안내가 생기고 사라져도 카드가 밀리지 않고 누르면 다시 나오는지, ×를 마우스로 두 번 눌러도 한 편만 거절하고
+빈자리에 다음 후보가 들며 초점이 다음 카드로 가는지를 본다. 장면 벡터는 합성 값이고 DB는 임시 폴더에만 만든다.
 Linux에서는 scripts/linux_offscreen_check.py로 띄운다.
 """
 import argparse
@@ -26,8 +27,8 @@ os.environ['QT_QPA_PLATFORM'] = 'offscreen'
 os.environ.setdefault('QTWEBENGINE_CHROMIUM_FLAGS', '--disable-gpu')
 
 import numpy as np
-from PySide6.QtCore import QEventLoop, QTimer
-from PySide6.QtGui import QColor, QFontDatabase, QImage
+from PySide6.QtCore import QEvent, QEventLoop, QPointF, Qt, QTimer
+from PySide6.QtGui import QColor, QFontDatabase, QImage, QMouseEvent
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 from my_video_manager.web_thumbnail import register_thumbnail_scheme
@@ -39,6 +40,8 @@ from my_video_manager.ui import MainWindow
 FRAME = '[data-dialog-frame]'
 CARDS = f'{FRAME} [data-suggestion]'
 UNDO = f"""document.querySelector('{FRAME} [aria-label="태그 붙이기 되돌리기"] button')"""
+DISMISS = f'{FRAME} [aria-label$="제안 거절"]'
+FIRST = f"document.querySelector('{CARDS}').dataset.suggestion"
 DIMENSION = 16
 LONG_TITLE = '아주 긴 영상 제목으로 카드 한 줄 말줄임을 확인하는 VeryLongVideoTitleWithoutSpaces 2026 완결판'
 
@@ -205,6 +208,17 @@ def suggestions(tag, scenario, *, ready=True):
         raise failures[0]
 
 
+def press(point, timestamp):
+    """웹 화면의 한 점을 왼쪽 단추로 누르고 뗀다. Chromium은 timestamp의 간격으로 두 번 누름을 가른다."""
+    target = host.view.focusProxy()
+    for kind, buttons in ((QEvent.Type.MouseButtonPress, Qt.MouseButton.LeftButton),
+                          (QEvent.Type.MouseButtonRelease, Qt.MouseButton.NoButton)):
+        event = QMouseEvent(kind, point, target.mapToGlobal(point), Qt.MouseButton.LeftButton, buttons,
+                            Qt.KeyboardModifier.NoModifier)
+        event.setTimestamp(timestamp)
+        app.sendEvent(target, event)
+
+
 def footer(prefix):
     return js(f"""(() => {{ const b = [...document.querySelectorAll('{FRAME} footer button')].find(b => b.textContent.startsWith('{prefix}'))
       return b ? [b.textContent, b.disabled] : null }})()""")
@@ -289,8 +303,24 @@ def offscreen():
         js(f"(document.querySelector('{FRAME} [data-suggestions]').scrollTop = 1e6, true)")
         capture('suggestions-20-end')
         layout('20-end', SIMILAR_LIMIT)
+        js(f"(document.querySelector('{FRAME} [data-suggestions]').scrollTop = 0, true)")
+        settle()
+        before = [video['id'] for video in state()['suggestions']['videos']]
+        x, y = js(f"(r => [r.x + r.width / 2, r.y + r.height / 2])(document.querySelector('{DISMISS}').getBoundingClientRect())")
+        press(QPointF(x, y), 10_000)
+        # 다음 카드가 포인터 아래로 밀려온 뒤에 두 번 누름의 뒤쪽 누름이 온다.
+        wait(lambda: js(FIRST) == before[1])
+        assert js("document.activeElement.closest('[data-suggestion]')?.dataset.suggestion") == before[1]
+        press(QPointF(x, y), 10_150)
+        settle()
+        wait(lambda: not state()['suggestions']['pending'])
+        after = [video['id'] for video in state()['suggestions']['videos']]
+        assert after[:-1] == before[1:] and after[-1] not in before, (before, after)
+        capture('suggestions-20-dismissed')
+        assert layout('20-dismissed', SIMILAR_LIMIT)['checked'] == 0
     suggestions('후보 스물', twenty)
-    metrics['checks'].append('후보 20편: 넷씩 다섯 줄, 카드 격자만 스크롤하고 단추 줄은 늘 보임')
+    metrics['checks'].append('후보 20편: 넷씩 다섯 줄, 카드 격자만 스크롤하고 단추 줄은 늘 보임. ×를 두 번 눌러도 '
+                             '한 편만 거절하고 다음 후보가 들며 초점은 다음 카드로 감')
 
     def few():
         capture('suggestions-few-examples')

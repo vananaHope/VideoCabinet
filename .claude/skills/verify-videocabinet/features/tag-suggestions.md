@@ -8,6 +8,7 @@
 - 체크박스는 처음에 모두 꺼져 있다. 고른 영상에만 태그가 붙는다.
 - 붙인 영상은 목록에서 빠지고, 늘어난 예시로 다시 찾는다.
 - 붙인 직후 8초 동안 **되돌리기**로 그때 새로 붙은 태그만 뗀다. 창을 닫으면 남은 시간 동안 앱 안내에 이어서 보인다.
+- 카드의 **×**(제안 거절)는 그 영상을 이 태그의 제안에서 영구히 뺀다. 파일을 옮기거나 앱을 다시 켜도 남고, 그 태그를 직접 붙이면 풀린다.
 - 예시가 모자라거나 닮은 영상이 없으면 까닭을 보인다.
 
 ## 들어가는 길(사용자 관점)
@@ -74,12 +75,71 @@ d sql "SELECT count(*) FROM video_tags JOIN videos ON videos.id = video_id WHERE
 d sql "SELECT count(*) FROM video_tags" | grep -x 3
 d key Escape
 d wait '표시 3개'
-d stop
 ```
 
 끝 상태: 되돌릴 때마다 `video_tags`가 3줄에서 2줄로 줄고, 마지막에는 8초가 지나 되돌리기가 사라진다. `다큐` 영상은 제안에 나오지 않고, `여행` 태그가 세 영상에 붙는다.
 
+제안 거절은 이어서 확인한다. `Iceland Ring Road`의 태그를 떼어 다시 후보로 만들고, 거절한 뒤 파일 이름을 바꾸고 앱을 완전히 껐다 켠다.
+
+```bash
+detach() {
+  d click 'Iceland Ring Road' --role gridcell
+  d click '태그 편집' --role button
+  d wait '붙은 태그 · 1'
+  d click '선택한 태그 떼기' --role button
+  d wait '붙은 태그 · 0'
+  d key Escape
+  d wait '표시 2개'
+}
+detach
+d click '비슷한 영상 제안' --role button
+d wait '후보 1편 · 0편 고름'
+d shot before-dismiss
+d click 'Iceland Ring Road 제안 거절' --role button
+d wait '비슷한 영상을 찾지 못했습니다.'
+d shot dismissed
+d sql "SELECT count(*) FROM dismissed_suggestions JOIN videos USING (fingerprint) WHERE title = 'Iceland Ring Road' AND NOT excluded" | grep -x 1
+d key Escape
+file=$(d sql "SELECT path FROM locations JOIN videos ON videos.id = video_id WHERE title = 'Iceland Ring Road'" | tail -1)
+mv "$file" "$(dirname "$file")/새 이름.mp4"
+d key ctrl+7
+d click '다시 검사' --role button
+until d sql "SELECT path FROM locations" | grep '새 이름.mp4'; do sleep 1; done
+d key ctrl+8
+d click '완전 종료' --role button
+d wait '앱을 완전히 종료할까요?'
+d click '완전 종료' --role button
+sleep 3
+d reopen
+d wait '표시 2개'
+d click '비슷한 영상 제안' --role button
+d wait '비슷한 영상을 찾지 못했습니다.'
+d shot dismissed-after-restart
+d key Escape
+d click '모두 지우기' --role button
+d click 'Iceland Ring Road' --role gridcell
+d click '태그 편집' --role button
+d wait '영상 태그'
+d type '여행'
+d key Return
+d wait '붙은 태그 · 1'
+d key Escape
+d sql "SELECT count(*) FROM dismissed_suggestions" | grep -x 0
+d click '필터' --role button
+d click '여행 3' --role option
+d key Escape
+d wait '표시 3개'
+detach
+d click '비슷한 영상 제안' --role button
+d wait '후보 1편 · 0편 고름'
+d shot back-after-attach
+d stop
+```
+
+끝 상태: 거절하면 `dismissed_suggestions`에 한 줄이 생기고, 이름을 바꾸고 다시 켜도 제안이 비어 있다. 태그를 직접 붙이면 그 줄이 사라지고, 다시 떼면 후보로 돌아온다.
+
 ## 함정
 
 - 장면 벡터가 합성 값이라 실제로 닮은 영상을 잘 고르는지는 확인되지 않는다. 점수 기준의 근거는 `docs/adr/0012-video-summary-vector-for-similar-videos.md`에 있다.
+- 데모에서는 후보가 한 편뿐이다. 거절한 뒤 초점이 다음 카드로 가는지와 두 번 눌러도 한 편만 거절하는지는 `scripts/check_web_similar_videos.py`가 본다.
 - 후보 수별 배치, 예시 부족, 요약을 만드는 동안의 진행 문구는 `scripts/check_web_similar_videos.py`가 본다.

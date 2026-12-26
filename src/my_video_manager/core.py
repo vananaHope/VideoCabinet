@@ -1389,7 +1389,7 @@ class AppCore:
                        cancelled: Callable[[], bool] = lambda: False) -> SimilarVideos | None:
         """이 태그가 붙은 영상과 화면이 비슷한, 아직 태그가 없는 영상. 오래 걸릴 수 있어 화면 스레드가 아닌 곳에서 부른다.
 
-        장면 색인이 끝난 영상만 보며 파일 없음 영상은 들고 제외 영상은 빠진다. 하이라이트 태그는 보지 않는다.
+        장면 색인이 끝난 영상만 보며 파일 없음 영상은 들고 제외 영상과 이 태그에서 제안 거절한 영상은 빠진다. 하이라이트 태그는 보지 않는다.
         처음에는 장면 요약을 만들며 progress(끝낸 수, 전체)를 부른다. cancelled()가 참이 되면 None이다. 없는 태그면 ValueError.
         """
         tagged = self._tags.video_ids(tag_id)
@@ -1402,16 +1402,25 @@ class AppCore:
         examples = [summaries[video.fingerprint] for video in indexed if video.id in tagged]
         if len(examples) < SIMILAR_MIN_EXAMPLES:
             return SimilarVideos(tag_id, len(examples), len(indexed), ())
-        candidates = {video.id: video for video in indexed if video.id not in tagged}
+        dismissed = self._tags.dismissed_fingerprints(tag_id)
+        candidates = {video.id: video for video in indexed
+                      if video.id not in tagged and video.fingerprint not in dismissed}
         ranked = rank_similar(examples, ((video.id, summaries[video.fingerprint]) for video in candidates.values()))
         return SimilarVideos(tag_id, len(examples), len(indexed), tuple(
             SimilarVideo(video.id, video.title, video.duration, video.thumbnail, video.missing, score)
             for video, score in ((candidates[video_id], score) for video_id, score in ranked)))
 
+    def dismiss_suggestion(self, tag_id: int, video_id: int) -> None:
+        """이 태그의 비슷한 영상 제안에 이 영상을 다시 내지 않는다(제안 거절). 여러 번 불러도 같다. 없는 태그나 영상이면 ValueError.
+
+        영상의 내용으로 기억해 파일을 옮기거나 이름을 바꿔도 남고, add_video_tag로 그 태그를 직접 붙이면 풀린다.
+        """
+        self._tags.dismiss_suggestion(tag_id, video_id)
+
     def attach_tag_to_videos(self, tag_id: int, video_ids: Iterable[int]) -> tuple[int, ...]:
         """여러 영상에 태그를 한 번에 붙이고 이번에 새로 붙은 영상 ID만 돌려준다.
 
-        이미 붙은 영상, 없는 영상, 제외 영상은 건너뛴다. 자동 자막 규칙은 부르지 않는다. 없는 태그면 ValueError.
+        이미 붙은 영상, 없는 영상, 제외 영상은 건너뛴다. 자동 자막 규칙은 부르지 않고 제안 거절도 풀지 않는다. 없는 태그면 ValueError.
         """
         return self._tags.attach_videos(tag_id, video_ids)
 
