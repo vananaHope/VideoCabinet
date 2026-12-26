@@ -15,18 +15,16 @@ jobs:
       max-parallel: 6
       matrix:
         include:
-          - {tag: cats, q: 'incategory:"Videos of cats"|cat playing'}
-          - {tag: cooking, q: 'incategory:"Videos of cooking"|cooking recipe food preparation'}
-          - {tag: trains, q: 'incategory:"Videos of trains"|train passing station'}
-          - {tag: lecture, q: 'lecture talk conference slides|presentation speaker wikimania'}
-          - {tag: football, q: 'football match soccer|soccer goal'}
-          - {tag: fish, q: 'incategory:"Videos of fish"|aquarium fish underwater'}
-          - {tag: concert, q: 'concert live band stage|orchestra performance'}
-          - {tag: animation, q: 'animated short film cartoon|blender animation film'}
-          - {tag: drive, q: 'dashcam driving road|driving city street car'}
-          - {tag: interview, q: 'interview talking|interview person answers'}
-          - {tag: dance, q: 'dance performance folk|ballet dance'}
-          - {tag: space, q: 'nasa space station astronaut|rocket launch'}
+          - {tag: football, q: 'incategory:"Videos of association football"|football|soccer'}
+          - {tag: concert, q: 'incategory:"Videos of concerts"|concert|orchestra'}
+          - {tag: lecture, q: 'incategory:"Videos of lectures"|lecture|wikimania'}
+          - {tag: animation, q: 'incategory:"Animated films"|blender|cartoon'}
+          - {tag: drive, q: 'incategory:"Videos of driving"|dashcam|driving'}
+          - {tag: dance, q: 'incategory:"Videos of dance"|dance|ballet'}
+          - {tag: space, q: 'incategory:"Videos by NASA"|astronaut|rocket'}
+          - {tag: birds, q: 'incategory:"Videos of birds"|bird|duck'}
+          - {tag: aircraft, q: 'incategory:"Videos of aircraft"|airplane landing|aircraft'}
+          - {tag: chess, q: 'incategory:"Videos of chess"|chess'}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
