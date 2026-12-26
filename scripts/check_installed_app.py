@@ -594,11 +594,16 @@ def quit_worker(args):
                         time.sleep(0.1)
                     codes.append(hex(app.ended(6)[0]))
                     break
-                except (AssertionError, SystemExit):
+                except (AssertionError, SystemExit) as error:
                     # 다른 앱이 켜지며 메뉴가 닫혔거나, 시작 검사 중이라 종료를 막는 안내가 떴다. 안내를 닫고 다시 연다.
                     extra = [item for item in windows(app.process.pid) if item[3] and item[0] not in main]
+                    shown = [handle for handle in main if user32.IsWindowVisible(handle)]
+                    print(f'NOTE {args.data.name} #{len(codes)}.{attempt}: {error} | 주 창 {"보임" if shown else "숨음"}, '
+                          f'멈춤 {[bool(user32.IsHungAppWindow(handle)) for handle in main]}, 다른 창 {extra}', flush=True)
                     if attempt == 5 or app.process.poll() is not None:
-                        raise AssertionError(f'끄지 못함: {extra}') from None
+                        log = args.data / 'logs/app.log'
+                        print('LOG ' + ' / '.join(log.read_text(encoding='utf-8').splitlines()[-4:]) if log.exists() else 'LOG 없음', flush=True)
+                        raise AssertionError('끄지 못함') from None
                     for handle, *_ in extra:
                         user32.PostMessageW(handle, 0x0010, 0, 0)
                     time.sleep(1)

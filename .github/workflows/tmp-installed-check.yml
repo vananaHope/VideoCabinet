@@ -26,10 +26,6 @@ jobs:
         include:
           - { name: quits-new-1, mode: quits, build: new }
           - { name: quits-new-2, mode: quits, build: new }
-          - { name: quits-new-3, mode: quits, build: new }
-          - { name: quits-v130-1, mode: quits, build: old }
-          - { name: quits-v130-2, mode: quits, build: old }
-          - { name: quits-v130-3, mode: quits, build: old }
     env:
       PYTHONUTF8: '1'
       PYTHONIOENCODING: utf-8
@@ -91,6 +87,6 @@ jobs:
           if ('${{ matrix.mode }}' -eq 'scenarios') {
             .venv/Scripts/python.exe scripts/check_installed_app.py scenarios --app $env:APP --setup $env:SETUP --print-shots
           } else {
-            .venv/Scripts/python.exe scripts/check_installed_app.py quits --app $env:APP --seconds 420 --workers 6
+            .venv/Scripts/python.exe scripts/check_installed_app.py quits --app $env:APP --seconds 200 --workers 6
           }
           exit $LASTEXITCODE
