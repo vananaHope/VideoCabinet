@@ -105,6 +105,13 @@ TypeScript 배열, 고정 길이 tuple을 TypeScript tuple로 확장합니다. �
 첫 프레임 한 장을 0초 장면으로 씁니다. 그것도 없으면 그 영상은 실패이며, 장면이 없는 영상은 끝난 것으로 적지 않습니다.
 재생 중에는 쉬었다가 `sampled_until`부터 이어 갑니다.
 
+장면 색인 가속이 `auto`면 `adapters.scene_frames(hardware=True)`가 `-hwaccel d3d11va`로 먼저 읽습니다. 나머지 인자는 CPU와 같으므로 간격·크기·화소
+형식이 그대로이고, ffmpeg가 스스로 CPU로 바꿔 풀어도 결과가 같습니다. 실패하거나 한 장도 나오지 않으면 이미 낸 장면은 두고
+CPU로 같은 곳부터 다시 풀어 그다음 장면부터 냅니다(실패한 시각으로 탐색하면 끝이 깨진 영상에서 남은 부분이 모두 오류라 ffmpeg가 실패합니다). ffmpeg는 디코딩 오류가 나도 빈 구간을 앞 장면으로 메우고 종료 코드 0으로 끝나므로, GPU 읽기에는 `-xerror`를 붙여 첫 오류에서
+멈추고 오류 출력이 있기만 해도 실패로 봅니다. CPU 읽기는 전처럼 오류를 넘어가며 끝까지 읽습니다. 이 전환은 그 읽기에만 머뭅니다. 다음 영상이나
+쉬었다 이을 때는 다시 GPU로 시도하고, `_gpu_failed`와 진행 줄의 장치(이미지 모델의 장치)도 바꾸지 않습니다. 반대로 이미지 모델이 CPU로 바뀌어도
+디코딩은 설정을 따릅니다. 까닭은 `GPU로 디코딩하지 못해` 경고로 로그에 남습니다.
+
 이미지 모델(`visual.onnx`)을 돌릴 장치는 장면 색인 가속(`scene_index.acceleration` 설정, `auto`·`cpu`, 기본 `auto`)이 정합니다
 ([ADR-0011](../adr/0011-directml-as-the-single-onnxruntime.md)). `auto`는 `DmlExecutionProvider`로 GPU 세션을 열기 전에
 `DirectML.dll`(개발 `.venv`의 `onnxruntime/capi/DirectML.dll`, 없으면 `GetSystemDirectoryW`로 얻은 시스템 폴더의 전체 경로)이 로드되고

@@ -112,7 +112,7 @@ class SceneMedia(Media):
     def __init__(self):
         self.kinds, self.broken, self.held = {}, set(), {}
 
-    def scene_frames(self, path, *, start, interval, size, cancellation):
+    def scene_frames(self, path, *, start, interval, size, cancellation, hardware=False):
         if path.name in self.broken:
             raise RuntimeError('ffmpeg failed: moov atom not found')
         kinds = self.kinds[path.name]

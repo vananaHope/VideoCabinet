@@ -4,6 +4,7 @@ from collections import deque
 from dataclasses import dataclass
 from collections.abc import Iterator
 from functools import lru_cache
+import logging
 import os
 from pathlib import Path
 from queue import Empty, SimpleQueue
@@ -19,6 +20,8 @@ from .core import Command, CommandType, MediaInfo, playback_speed
 from .media import parse_ffprobe_result
 from .onscreen_playback import OnScreenBand
 from .onscreen_subtitles import RegionImage, RegionRect
+
+logger = logging.getLogger(__name__)
 
 
 # 화면 자막 영역 읽기 전 영상 크기 조사(ffprobe)의 제한 시간. 일반 읽기(read)와 같은 120초로,
@@ -170,8 +173,9 @@ class FFmpegMediaReader:
                 yield seconds, image
 
     def scene_frames(self, path: Path, *, start: float, interval: float, size: int,
-                     cancellation: Event) -> Iterator[tuple[float, bytes]]:
-        return scene_frames(self.ffmpeg, path, start=start, interval=interval, size=size, cancellation=cancellation)
+                     cancellation: Event, hardware: bool = False) -> Iterator[tuple[float, bytes]]:
+        return scene_frames(self.ffmpeg, path, start=start, interval=interval, size=size, cancellation=cancellation,
+                            hardware=hardware)
 
     def region_frames(
         self, path: Path, region: RegionRect, *, fps: float, cancellation: Event,
@@ -267,11 +271,17 @@ class FFmpegMediaReader:
             process.stderr.close()
 
 
-def _scene_frames_command(ffmpeg: str, path: Path, start: float, interval: float, size: int) -> list[str]:
+# GPU로 디코딩하고 첫 오류에서 멈춘다. -xerror가 없으면 ffmpeg는 오류가 난 구간을 앞 장면으로 메우고 끝까지 간다.
+SCENE_HARDWARE_DECODING = ("-hwaccel", "d3d11va", "-xerror")
+
+
+def _scene_frames_command(ffmpeg: str, path: Path, start: float, interval: float, size: int,
+                          *, hardware: bool = False) -> list[str]:
     # 키프레임만 읽으면 장면이 몇 초씩 비므로 모두 디코딩하되, 화질에만 쓰이는 루프 필터는 건너뛰어 20%쯤 빠르게 한다.
     # 입력 앞 -ss는 그 시각부터 정확히 읽는다. 크기는 모델 학습 방식대로 비율을 무시하고 정사각형으로 눌러 맞춘다.
     seek = ["-ss", f"{start:.3f}"] if start > 0 else []
-    return [ffmpeg, "-v", "error", "-nostdin", "-threads", "2", "-skip_loop_filter", "all", *seek,
+    decoding = SCENE_HARDWARE_DECODING if hardware else ()
+    return [ffmpeg, "-v", "error", "-nostdin", *decoding, "-threads", "2", "-skip_loop_filter", "all", *seek,
             "-i", str(path), "-map", "0:V:0", "-an", "-sn", "-dn",
             "-vf", f"fps=1/{interval:g},scale={size}:{size}:flags=bicubic",
             "-f", "rawvideo", "-pix_fmt", "rgb24", "pipe:1"]
@@ -283,15 +293,33 @@ def _first_scene_frame_command(ffmpeg: str, path: Path, size: int) -> list[str]:
 
 
 def scene_frames(ffmpeg: str, path: Path, *, start: float, interval: float, size: int,
-                 cancellation: Event) -> Iterator[tuple[float, bytes]]:
+                 cancellation: Event, hardware: bool = False) -> Iterator[tuple[float, bytes]]:
     """장면 검색 색인용: start초부터 interval초마다 size×size RGB 한 장씩 (시각, 화소)로 내보낸다.
 
     낮은 우선순위·디코딩 스레드 2개로 돌리고 취소되면 ffmpeg를 바로 끝낸다. 실패하면 RuntimeError를 낸다.
+    hardware면 GPU(D3D11VA)로 먼저 읽고, 실패하거나 한 장도 나오지 않으면 CPU로 start부터 다시 읽어 아직 내지 않은 장면만 낸다.
     처음부터 읽는데 한 장도 나오지 않으면(fps 필터는 간격의 반보다 짧은 영상에서 아무것도 내지 않는다) 첫 프레임을 0초 장면으로 낸다.
     """
+    sent = 0
+    if hardware:
+        command = _scene_frames_command(ffmpeg, path, start, interval, size, hardware=True)
+        try:
+            for pixels in _scene_pixels(command, size, cancellation, reject_errors=True):
+                yield start + sent * interval, pixels
+                sent += 1
+        except RuntimeError as error:
+            logger.warning("GPU로 디코딩하지 못해 이 영상은 %.1f초부터 CPU로 읽습니다 (%s): %s",
+                           start + sent * interval, path.name, " ".join(str(error).split())[:300])
+        else:
+            if sent:
+                return
+        if cancellation.is_set():
+            return
+    # 실패한 시각으로 탐색하면 끝이 깨진 영상에서 남은 부분이 모두 오류라 ffmpeg가 실패한다. 처음부터 풀면 CPU로만 읽은 것과 같다.
     count = 0
     for pixels in _scene_pixels(_scene_frames_command(ffmpeg, path, start, interval, size), size, cancellation):
-        yield start + count * interval, pixels
+        if count >= sent:
+            yield start + count * interval, pixels
         count += 1
     if count == 0 and start <= 0 and not cancellation.is_set():
         for pixels in _scene_pixels(_first_scene_frame_command(ffmpeg, path, size), size, cancellation):
@@ -299,7 +327,8 @@ def scene_frames(ffmpeg: str, path: Path, *, start: float, interval: float, size
             return
 
 
-def _scene_pixels(command: list[str], size: int, cancellation: Event) -> Iterator[bytes]:
+def _scene_pixels(command: list[str], size: int, cancellation: Event, *, reject_errors: bool = False) -> Iterator[bytes]:
+    # ffmpeg는 디코딩 오류로 멈춰도 종료 코드 0으로 끝날 수 있어, reject_errors면 오류 출력이 있기만 해도 실패로 본다.
     flags = (subprocess.CREATE_NO_WINDOW | subprocess.BELOW_NORMAL_PRIORITY_CLASS) if sys.platform == "win32" else 0
     try:
         process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, creationflags=flags)
@@ -334,7 +363,7 @@ def _scene_pixels(command: list[str], size: int, cancellation: Event) -> Iterato
         code = process.wait()
         error_reader.join()
         if not cancellation.is_set():
-            if code:
+            if code or (reject_errors and errors):
                 detail = b"".join(errors).decode("utf-8", errors="replace").strip()
                 raise RuntimeError(detail or "장면을 읽을 수 없습니다.")
             if pixels and len(pixels) != frame_size:
