@@ -207,13 +207,25 @@ jobs:
           retention-days: 35
           if-no-files-found: error
 
+  # 내보낼 설치 파일을 그대로 설치해 실제 창에서 조작한다. 통과해야 승인을 물을 수 있다.
+  app-check:
+    name: 설치된 앱 검사
+    needs: [preflight, build]
+    if: ${{ !cancelled() && needs.build.result == 'success' }}
+    permissions:
+      contents: read
+    uses: ./.github/workflows/windows-app-check.yml
+    with:
+      installer_artifact: release-build-${{ needs.preflight.outputs.version }}
+
   publish:
     name: 승인 · 서명 · 공개
-    needs: [preflight, build]
+    needs: [preflight, build, app-check]
     if: >-
       !cancelled() &&
       needs.preflight.result == 'success' &&
       needs.build.result == 'success' &&
+      needs.app-check.result == 'success' &&
       needs.preflight.outputs.mode == 'release'
     runs-on: windows-latest
     environment: release

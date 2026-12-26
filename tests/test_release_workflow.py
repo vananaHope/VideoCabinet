@@ -198,6 +198,7 @@ def _eval_gha_if(expr: str, ctx: dict) -> bool:
             'needs.preflight.result': ctx['preflight_result'],
             'needs.test.result': ctx['test_result'],
             'needs.build.result': ctx.get('build_result'),
+            'needs.app-check.result': ctx.get('app_check_result'),
             'needs.preflight.outputs.run_tests': ctx['run_tests'],
             'needs.preflight.outputs.mode': ctx['mode'],
         }
@@ -312,10 +313,11 @@ def assert_build_job_if_gates(release: dict) -> None:
     assert jobs['test'].get('needs') == ['preflight']
     assert jobs['test'].get('if') == "needs.preflight.outputs.run_tests == 'true'"
     assert jobs['build'].get('needs') == ['preflight', 'test']
-    assert jobs['publish'].get('needs') == ['preflight', 'build']
+    assert jobs['app-check'].get('needs') == ['preflight', 'build']
+    assert jobs['publish'].get('needs') == ['preflight', 'build', 'app-check']
 
     passed = dict(preflight_result='success', test_result='success', build_result='success',
-                  run_tests='true', cancelled=False, mode='release')
+                  app_check_result='success', run_tests='true', cancelled=False, mode='release')
     already_tested = dict(passed, test_result='skipped', run_tests='false')
 
     def runs(job_id, case):
@@ -329,7 +331,8 @@ def assert_build_job_if_gates(release: dict) -> None:
                    dict(passed, cancelled=True)):
         assert not runs('build', unsafe), f'build gate allowed unsafe case: {unsafe}'
     for unsafe in (dict(passed, mode='dry-run'), dict(passed, cancelled=True), dict(passed, preflight_result='failure'),
-                   *(dict(passed, build_result=result) for result in ('failure', 'cancelled', 'skipped'))):
+                   *(dict(passed, **{job: result}) for job in ('build_result', 'app_check_result')
+                     for result in ('failure', 'cancelled', 'skipped'))):
         assert not runs('publish', unsafe), f'publish gate allowed unsafe case: {unsafe}'
 
 
@@ -400,10 +403,11 @@ def assert_release_operational_guards(release: dict, windows_tests: dict, setup_
     assert order == sorted(order), f'publish 스텝 순서 위반: {order}'
     assert not any(step.get('if') for i, step in enumerate(steps) if i != cleanup_idx), 'publish 스텝은 앞 단계가 실패하면 멈춰야 함'
 
-    # 승인한 산출물과 공개하는 산출물이 같은 실행의 같은 아티팩트여야 한다.
+    # 검사한 산출물과 공개하는 산출물이 같은 실행의 같은 아티팩트여야 한다.
     build_steps = release['jobs']['build']['steps']
     uploads = [s['with']['name'] for s in build_steps if str(s.get('uses', '')).startswith('actions/upload-artifact@')]
-    assert uploads == [steps[download_idx]['with']['name']]
+    checked = release['jobs']['app-check']['with']['installer_artifact']
+    assert uploads == [checked] == [steps[download_idx]['with']['name']]
     assert set(steps[download_idx]['with']) == {'name', 'path'}
 
     absent_active = _strip_pwsh_comments(steps[absent_idx].get('run') or '')
@@ -545,6 +549,7 @@ GATE_MUTATIONS = {
     'publish_allow_cancelled': ('publish', '!cancelled() &&', 'always() &&'),
     'publish_skip_with_tests': ('publish', '!cancelled() &&', ''),
     'publish_allow_build_failure': ('publish', "needs.build.result == 'success' &&", ''),
+    'publish_allow_app_check_failure': ('publish', "needs.app-check.result == 'success' &&", ''),
     'publish_allow_dry_run': ('publish', "&& needs.preflight.outputs.mode == 'release'", ''),
 }
 
