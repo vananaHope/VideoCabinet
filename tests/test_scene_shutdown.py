@@ -1,4 +1,5 @@
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 import json
 import logging
 import os
@@ -633,3 +634,55 @@ def test_process_exits_within_the_deadline_while_the_scene_worker_is_stuck(tmp_p
     assert result['shutdown'] < SCENE_SHUTDOWN_WAIT_SECONDS + SLOW_MACHINE_SLACK_SECONDS
     assert time.monotonic() - started < 40
     assert not (tmp_path / 'data' / 'scene_index.sqlite').exists() and not (tmp_path / 'data' / 'library.sqlite3').exists()
+
+
+@pytest.mark.parametrize('reopen', [False, True])
+def test_cancelled_summary_does_not_wait_for_a_locked_scene_database(tmp_path, monkeypatch, reopen):
+    database = tmp_path / 'scene_index.sqlite'
+    store = SceneStore(database)
+    store.append('a', [0.0], [np.ones(4)], 2.0)
+    assert store.finish('a', 2.0)
+    if reopen:
+        store.close()
+        store = SceneStore(database)
+    writing = SqlStarted(monkeypatch, database).event('BEGIN IMMEDIATE')
+    cancel = Event()
+    with closing(sqlite3.connect(database)) as other, ThreadPoolExecutor(max_workers=1) as pool:
+        other.execute('DELETE FROM scene_summaries')
+        other.commit()
+        other.execute('BEGIN IMMEDIATE')
+        try:
+            result = pool.submit(store.summaries, ['a'], cancelled=cancel.is_set)
+            assert writing.wait(5)
+            cancel.set()
+            assert result.result(timeout=2) == {}
+        finally:
+            other.rollback()
+            store.close()
+        assert not other.execute('SELECT * FROM scene_summaries').fetchall()
+
+
+def test_cancelled_summary_is_rolled_back_before_commit_and_can_be_retried(tmp_path, monkeypatch):
+    database = tmp_path / 'scene_index.sqlite'
+    store = SceneStore(database)
+    cancel = Event()
+    summarize = store._summarize
+
+    def cancel_after_insert(db, fingerprint):
+        summary = summarize(db, fingerprint)
+        cancel.set()
+        return summary
+
+    try:
+        store.append('a', [0.0], [np.ones(4)], 2.0)
+        assert store.finish('a', 2.0)
+        with closing(sqlite3.connect(database)) as other:
+            other.execute('DELETE FROM scene_summaries')
+            other.commit()
+            with monkeypatch.context() as patch:
+                patch.setattr(store, '_summarize', cancel_after_insert)
+                assert store.summaries(['a'], cancelled=cancel.is_set) == {}
+            assert not other.execute('SELECT * FROM scene_summaries').fetchall()
+            assert 'a' in store.summaries(['a'])
+    finally:
+        store.close()

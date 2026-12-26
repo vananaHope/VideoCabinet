@@ -414,3 +414,65 @@ def test_remove_deletes_every_version_and_can_repeat(cli, tmp_path):
     managed.remove(cli, replacing=lambda: pytest.fail('지울 사본이 없는데 기다렸다'))
     assert managed.install(cli).version == '2.0.0'
     assert managed.installed(cli).previous is None
+
+
+@pytest.mark.parametrize('cli', CLIS)
+def test_reinstall_repairs_same_size_damage_after_waiting_for_idle(cli, tmp_path):
+    channel = FakeChannel()
+    managed = ManagedClis(tmp_path, http=channel)
+    channel.publish(cli, '1.0.0', b'old')
+    old = managed.install(cli)
+    channel.publish(cli, '2.0.0', b'good')
+    active = managed.install(cli)
+    active.executable.write_bytes(b'bad!')
+    before = pointer(tmp_path, cli)
+
+    @contextmanager
+    def wait_for_idle():
+        assert active.executable.read_bytes() == b'bad!'
+        yield
+        assert active.executable.read_bytes() == b'good'
+
+    repaired = managed.install(cli, replacing=wait_for_idle)
+    assert repaired.executable.read_bytes() == b'good'
+    assert len(channel.downloads) == 3
+    assert pointer(tmp_path, cli) == before
+    assert managed.installed(cli).previous == old
+
+
+@pytest.mark.parametrize('cli', CLIS)
+def test_offline_rollback_rejects_same_size_damage_without_switching(cli, tmp_path):
+    channel = FakeChannel()
+    managed = ManagedClis(tmp_path, http=channel)
+    channel.publish(cli, '1.0.0', b'good')
+    previous = managed.install(cli)
+    channel.publish(cli, '2.0.0', b'new')
+    active = managed.install(cli)
+    before = pointer(tmp_path, cli)
+    previous.executable.write_bytes(b'bad!')
+    with pytest.raises(CliInstallError) as failure:
+        ManagedClis(tmp_path, http=OfflineChannel()).rollback(cli)
+    assert failure.value.kind == 'hash_mismatch'
+    assert pointer(tmp_path, cli) == before
+    assert managed.executable(cli) == active.executable
+
+
+def test_cancelled_repair_does_not_replace_or_remove_the_active_copy(tmp_path):
+    channel = FakeChannel()
+    managed = ManagedClis(tmp_path, http=channel)
+    channel.publish('codex', '1.0.0', b'good')
+    active = managed.install('codex')
+    active.executable.write_bytes(b'bad!')
+    cancellation = Event()
+
+    @contextmanager
+    def cancel_before_replacement():
+        cancellation.set()
+        yield
+
+    with pytest.raises(CliInstallError) as failure:
+        managed.install('codex', cancellation=cancellation, replacing=cancel_before_replacement)
+    assert failure.value.kind == 'cancelled'
+    assert managed.installed('codex').active == active
+    assert active.executable.read_bytes() == b'bad!'
+    assert entries(tmp_path, 'codex') == [active.directory.name]

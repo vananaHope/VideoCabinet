@@ -12,6 +12,7 @@
 from collections import OrderedDict, deque
 from collections.abc import Callable, Iterable, Iterator
 from contextlib import ExitStack, contextmanager
+from contextvars import ContextVar
 import ctypes
 from dataclasses import dataclass, replace
 import hashlib
@@ -477,6 +478,14 @@ def _again_while_locked(attempt, rest: Callable[[], None] = lambda: None):
         rest()
 
 
+class _SummaryCancelled(Exception):
+    pass
+
+
+# 한 제안 작업의 취소는 같은 저장소에서 진행 중인 색인이나 다른 제안에 영향을 주지 않는다.
+_summary_cancelled: ContextVar[Callable[[], bool] | None] = ContextVar('summary_cancelled', default=None)
+
+
 class _CloseDeadline:
     def __init__(self):
         self._monotonic_time: float | None = None
@@ -494,6 +503,9 @@ class _CloseDeadline:
     def refuse_after(self) -> None:
         if self.remaining() <= 0:
             raise SceneStoreClosed()
+        cancelled = _summary_cancelled.get()
+        if cancelled is not None and cancelled():
+            raise _SummaryCancelled
 
     def closed_if_it_cut_the_statement(self, error: sqlite3.OperationalError) -> None:
         if 'interrupted' in str(error):
@@ -543,7 +555,9 @@ class SceneStore:
     def _open(self) -> None:
         if self._opened:
             return
-        with self._opening:
+        while not self._opening.acquire(timeout=SCENE_LOCK_WAIT_SLICE_SECONDS):
+            self._deadline.refuse_after()
+        try:
             if self._opened:
                 return
             self._deadline.refuse_after()
@@ -561,6 +575,8 @@ class SceneStore:
                 for fingerprint in stale:
                     self._forget(db, fingerprint)
             self._opened = True
+        finally:
+            self._opening.release()
 
     def _refuse_closed(self) -> None:
         with self._state:
@@ -674,9 +690,20 @@ class SceneStore:
         요약이 없거나 버전이 다른 영상은 지금 만들어 저장한다. 그럴 영상이 있을 때만 progress(만든 수, 만들 수)를 부른다.
         cancelled()가 참이 되면 그때까지 만든 것은 저장해 두고 멈춘다. 검색용 벡터 캐시는 쓰지 않는다.
         """
+        # 첫 열기·잠금 재시도·커밋 직전에도 종료 기한과 함께 취소를 확인한다.
+        found = {}
+        token = _summary_cancelled.set(cancelled)
+        try:
+            self._collect_summaries(set(fingerprints), found, progress)
+        except _SummaryCancelled:
+            pass
+        finally:
+            _summary_cancelled.reset(token)
+        return found
+
+    def _collect_summaries(self, wanted, found, progress):
         import numpy as np
-        wanted = set(fingerprints)
-        found, stale = {}, []
+        stale = []
         for fingerprint, version, vector in self._select(
                 'SELECT v.fingerprint, s.version, s.vector FROM scene_videos v '
                 'LEFT JOIN scene_summaries s ON s.fingerprint = v.fingerprint WHERE v.done = 1'):
@@ -689,14 +716,14 @@ class SceneStore:
         if stale:
             progress(0, len(stale))
         for done, fingerprint in enumerate(sorted(stale), 1):
-            if cancelled():
-                break
             with self._db(write=True) as db:
                 # 읽은 뒤 장면을 지웠거나 색인을 다시 시작했으면 만들지 않는다.
+                summary = None
                 if db.execute('SELECT 1 FROM scene_videos WHERE fingerprint = ? AND done = 1', (fingerprint,)).fetchone():
-                    found[fingerprint] = self._summarize(db, fingerprint)
+                    summary = self._summarize(db, fingerprint)
+            if summary is not None:
+                found[fingerprint] = summary
             progress(done, len(stale))
-        return found
 
     def indexed(self) -> set[str]:
         """장면이 하나라도 있는 영상 지문. 색인 도중인 영상도 들어간다."""
