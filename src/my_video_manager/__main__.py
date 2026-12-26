@@ -86,7 +86,7 @@ def main():
         from .cuda_runtime import SubtitlePreparation
         SubtitlePreparation(data_directory).start_cleanup_if_ready()
     status = app.exec()
-    if os.environ.get('MVM_BENCH_RELEASE'):
+    if os.environ.get('MVM_BENCH_RELEASE') == '1':
         window.web_host.release_engine()
     # WAL을 DB 파일에 합쳐 끄면 파일 하나만 남게 하고, 다시 시작할 프로세스가 DB를 혼자 쓸 수 있게 한다.
     core.close()
@@ -99,6 +99,10 @@ def main():
             QMessageBox.critical(None, DISPLAY_NAME,
                                  '다시 시작하지 못했습니다. 앱을 다시 실행해 주세요. 백업 복원 예약은 그대로 남아 있습니다.')
             return 1
+    if os.environ.get('MVM_BENCH_RELEASE') == '2':
+        from shiboken6 import delete
+        delete(window)
+        app.shutdown()
     return status
 
 

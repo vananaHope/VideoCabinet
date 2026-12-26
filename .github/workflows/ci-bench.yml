@@ -12,7 +12,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        mode: [b4, b8]
+        mode: [a1, a2, b1, b2, c1, c2]
     env:
       PYTHONUTF8: '1'
       PYTHONIOENCODING: utf-8
@@ -44,5 +44,16 @@ jobs:
           Push-Location frontend; npm ci --no-audit --no-fund; npm run build; Pop-Location
           python scripts/install_libmpv.py
           $env:TEMP = $env:RUNNER_TEMP; $env:TMP = $env:RUNNER_TEMP
-          $V = if ($env:MODE[0] -eq 'b') { '1' } else { '' }
-          .venv/Scripts/python.exe scripts/bench_quit.py 300 "$V" $env:MODE.Substring(1)
+          $V = switch ($env:MODE[0]) { 'a' { '' } 'b' { '1' } 'c' { '2' } }
+          $D = "$env:RUNNER_TEMP\dumps"; New-Item -ItemType Directory $D | Out-Null
+          $K = 'HKLM:\SOFTWARE\Microsoft\Windows\Windows Error Reporting\LocalDumps\python.exe'
+          New-Item $K -Force | Out-Null
+          Set-ItemProperty $K DumpFolder $D; Set-ItemProperty $K DumpType 1 -Type DWord; Set-ItemProperty $K DumpCount 50 -Type DWord
+          .venv/Scripts/python.exe scripts/bench_quit.py 200 "$V" 5
+          $Cdb = 'C:\Program Files (x86)\Windows Kits\10\Debuggers\x64\cdb.exe'
+          "cdb: $(Test-Path $Cdb)"; Get-ChildItem $D | Format-Table Name, Length
+          if (Test-Path $Cdb) {
+            $env:_NT_SYMBOL_PATH = "srv*$D\sym*https://msdl.microsoft.com/download/symbols"
+            Get-ChildItem $D\*.dmp | Select-Object -First 2 | ForEach-Object { "### $($_.Name)"; & $Cdb -z $_.FullName -c '.ecxr; kn 40; ~; ~*kn 14; q' }
+          }
+          exit 0
