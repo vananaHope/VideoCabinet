@@ -143,18 +143,6 @@ class WebShellHost(QWidget):
         # 내려받기 진행률은 설정을 읽지 않는 작은 값만 따로 보낸다(약 100ms마다).
         window.updates.install.progressed.connect(self.update_progressed)
 
-    def release_engine(self):
-        """앱을 끝내기 직전에 페이지, 프로필 순서로 웹 엔진을 정리한다. 이 뒤로 이 호스트는 쓰지 않는다.
-
-        그대로 두면 QApplication이 먼저 사라진 뒤 웹 엔진이 정리되면서, 화면을 불러오는 중에 끝낸 프로세스가
-        가끔 0x80000003으로 죽는다.
-        """
-        from shiboken6 import delete
-        self.view.loadStarted.disconnect(self.frontend_loading)
-        self.view.loadFinished.disconnect(self.load_finished)
-        delete(self.engine_page)
-        delete(self.profile)
-
     def update_changed(self):
         try:
             self.bridge.shellUpdateChanged.emit(encode(shell_update_data(self.window.updates)))

@@ -12,7 +12,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        mode: [g1, g2, g3, d1, d2, d3]
+        mode: [e1, e2, e3, e4]
     env:
       PYTHONUTF8: '1'
       PYTHONIOENCODING: utf-8
@@ -44,6 +44,5 @@ jobs:
           Push-Location frontend; npm ci --no-audit --no-fund; npm run build; Pop-Location
           python scripts/install_libmpv.py
           $env:TEMP = $env:RUNNER_TEMP; $env:TMP = $env:RUNNER_TEMP
-          $V = switch ($env:MODE[0]) { 'g' { 'cdb' } 'd' { '3' } }
-          .venv/Scripts/python.exe scripts/bench_quit.py 200 "$V" 5
+          .venv/Scripts/python.exe scripts/bench_quit.py 200 x 5
           exit 0

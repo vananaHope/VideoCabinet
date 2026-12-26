@@ -1,6 +1,5 @@
 import argparse
 from datetime import datetime, timezone
-import os
 from pathlib import Path
 import sys
 
@@ -86,8 +85,6 @@ def main():
         from .cuda_runtime import SubtitlePreparation
         SubtitlePreparation(data_directory).start_cleanup_if_ready()
     status = app.exec()
-    if os.environ.get('MVM_BENCH_RELEASE') == '1':
-        window.web_host.release_engine()
     # WAL을 DB 파일에 합쳐 끄면 파일 하나만 남게 하고, 다시 시작할 프로세스가 DB를 혼자 쓸 수 있게 한다.
     core.close()
     instance.close()
@@ -99,12 +96,32 @@ def main():
             QMessageBox.critical(None, DISPLAY_NAME,
                                  '다시 시작하지 못했습니다. 앱을 다시 실행해 주세요. 백업 복원 예약은 그대로 남아 있습니다.')
             return 1
-    if os.environ.get('MVM_BENCH_RELEASE') == '2':
-        from shiboken6 import delete
-        delete(window)
-        app.shutdown()
     return status
 
 
+def exit_process(status):
+    """앱 창을 띄운 프로세스를 끝낸다. DB와 단일 실행 잠금은 main이 이미 닫았다.
+
+    보통 종료는 Qt와 웹 엔진을 해체하는데, 그 도중 Chromium 스레드가 가끔 프로세스를 0x80000003으로 죽인다.
+    페이지나 창을 먼저 지워도 남으므로, 일반 스레드(mpv 해제 등)를 기다리고 출력을 비운 뒤 해체 없이 끝낸다.
+    """
+    import logging
+    import os
+    import threading
+    threading._shutdown()  # 인터프리터가 끝날 때 하는 것과 같은 대기. 쉬고 있는 executor 스레드도 끝낸다.
+    logging.shutdown()
+    for stream in (sys.stdout, sys.stderr):
+        if stream is not None:
+            stream.flush()
+    os._exit(status)
+
+
+def run():
+    status = main()
+    if 'PySide6.QtWidgets' in sys.modules:
+        exit_process(status)
+    raise SystemExit(status)
+
+
 if __name__ == "__main__":
-    raise SystemExit(main())
+    run()

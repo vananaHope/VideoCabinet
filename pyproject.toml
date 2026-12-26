@@ -30,7 +30,7 @@ cuda = ["nvidia-cublas-cu12==12.8.4.1; sys_platform == 'win32'", "nvidia-cudnn-c
 # 설치판 다운로드의 같은 버전 URL/SHA-256은 runtime_assets.py에 고정한다.
 
 [project.scripts]
-my-video-manager = "my_video_manager.__main__:main"
+my-video-manager = "my_video_manager.__main__:run"
 
 [tool.setuptools.packages.find]
 where = ["src"]
