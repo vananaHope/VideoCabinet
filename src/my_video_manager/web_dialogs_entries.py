@@ -21,6 +21,11 @@ class TagManager(_Entry):
         super().__init__(parent, 'tag-manager')
 
 
+class TagSuggestions(_Entry):
+    def __init__(self, core, tag_id, parent):
+        super().__init__(parent, 'tag-suggestions', tag_id=tag_id)
+
+
 class SeriesEditor(_Entry):
     def __init__(self, core, parent=None):
         super().__init__(parent, 'series')

@@ -24,6 +24,7 @@ TITLES = {
     'video-rename': '제목 변경', 'video-exclude': '영상 제외', 'scene-index': '장면 색인 만들기',
     'random-scope': '무작위 이어 재생 범위', 'onscreen-region': '화면 자막 영역 · 읽을 언어',
     'onscreen-region-delete': '화면 자막 영역 지우기', 'segments': '오프닝·엔딩 구간',
+    'tag-suggestions': '비슷한 영상 제안',
 }
 RANDOM_SCOPE_CHOICES = (('all', '영상 전체'), ('list', '재생을 시작한 목록'), ('tags', '태그 고르기'))
 # 검수 화면의 SRT 저장 작업 → (번역 자막인가, 번역 출처).
@@ -107,6 +108,7 @@ class DialogModel:
         self.series_change = None
         # 시리즈 확인 창이 묻는 고치기 방식. 문구·제목·사라질 검수 수가 이 방식을 따른다.
         self.series_mode = RegionEdit.REBUILD
+        self.suggestions = None
         if kind == 'highlight':
             h, duration = context['highlight'], context['duration']
             self.values = values(start=initial_time_input(h.start, duration),
@@ -128,6 +130,9 @@ class DialogModel:
                                end=line.original.end if line else self.core.video(context['video_id']).duration)
         elif kind == 'tag-rename':
             self.values['name'] = context['tag'].name
+        elif kind == 'tag-suggestions':
+            from .web_dialogs_suggestions import TagSuggestions
+            self.suggestions = TagSuggestions(self, context['tag_id'])
         elif kind == 'series' and context.get('series_id') is not None:
             selected = next(s for s in self.core.series() if s.id == context['series_id'])
             self.values = values(choice=str(selected.id), name=selected.name,
@@ -422,7 +427,7 @@ class DialogModel:
                     confirmation=self.confirmation, confirm_title=self.confirm_title, confirm_destructive=self.confirm_destructive, translation=None, information=self.information,
                     series_label='', series_note='', series_information='', series_move_information='',
                     move_language='', move_information='', segments=[], position=0.0, auto_skip_label='',
-                    auto_skip_note='')
+                    auto_skip_note='', suggestions=None)
         if kind == 'tags':
             highlight = ctx.get('highlight_id')
             tags = c.highlight_tags(highlight) if highlight is not None else c.video_tags(ctx['video_id'])
@@ -432,6 +437,9 @@ class DialogModel:
         elif kind == 'tag-manager':
             data.update(description='이름 변경과 삭제는 모든 영상·하이라이트에 적용됩니다.',
                         rows=[row(t.id, t.name) for t in c.tags()])
+        elif kind == 'tag-suggestions':
+            data.update(description=self.suggestions.description(), suggestions=self.suggestions.data(),
+                        warning=self.suggestions.failure)
         elif kind == 'series':
             series = c.series()
             selected = next((s for s in series if str(s.id) == self.values['choice']), None)
@@ -609,6 +617,11 @@ class DialogModel:
                 apply(impact)
         ask(c.series_segment_impact(video_id, changes))
 
+    def dispose(self):
+        """창이 층에서 빠질 때. 뒤에서 하던 계산을 취소해 늦은 결과가 이 창을 건드리지 않게 한다."""
+        if self.suggestions is not None:
+            self.suggestions.cancel()
+
     def confirm(self, message, callback, *, title='자막 검수', destructive=False):
         self.confirmation, self.pending = message, callback
         self.confirm_title, self.confirm_destructive = title, destructive
@@ -690,8 +703,12 @@ class DialogModel:
                 self.push('tag-rename', tag=tag)
             elif action == 'delete':
                 self.confirm(f'‘{tag.name}’ 태그를 모든 영상·하이라이트에서 삭제할까요?', lambda: c.delete_tag(tag.id), title='태그 삭제', destructive=True)
+            elif action == 'suggest':
+                self.push('tag-suggestions', tag_id=tag.id)
             else:
                 raise ValueError('지원하지 않는 태그 작업입니다.')
+        elif kind == 'tag-suggestions' and action == 'attach':
+            self.suggestions.attach(data.get('members'))
         elif kind == 'tag-rename' and action == 'save':
             c.rename_tag(ctx['tag'].id, data['name'])
             self.owner.pop(accepted=True)

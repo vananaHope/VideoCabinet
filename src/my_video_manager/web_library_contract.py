@@ -28,6 +28,7 @@ LIBRARY = BridgeContract(name='library', interface='LibraryBridge', slots={
     'highlights': (Argument('videoId', int, 'number'),),
     'playHighlight': (Argument('videoId', int, 'number'), Argument('highlightId', int, 'number')),
     'editHighlight': (Argument('videoId', int, 'number'), Argument('highlightId', int, 'number')),
+    'suggestSimilar': (Argument('tag', int, 'number'),),
     'randomPlay': (), 'randomPlayAll': (), 'randomTagCandidates': (), 'randomPlayTags': (Argument('tagIds', str, 'string'),),
 }, signals={
     'thumbnailsChanged': str, 'libraryChanged': str, 'libraryDetailsChanged': int,

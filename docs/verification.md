@@ -172,6 +172,9 @@ python $HOME/.agent-orchestra/bin/desktop_lock.py run --owner issue-204 -- .venv
 아래에서 두 번째 명령을 실행합니다. 실제 한국어 IME 자판 입력과 다중 모니터·배율별
 포커스 복귀는 별도 수동 확인 항목입니다.
 
+비슷한 영상 제안 창은 `scripts/check_web_similar_videos.py --offscreen`이 `.local/screens-535/`에 후보 0편·3편·20편·긴 제목·예시 부족·
+기다림 화면을 남기고, 창과 단추 줄이 1100×720 안에 있는지와 고르기·붙이기를 확인합니다. 장면 벡터는 합성 값입니다.
+
 장면 색인 모델은 창 없이 `scripts/check_scene_model.py`로 확인합니다. 모델이 없으면 약 1.5 GB를 내려받습니다.
 GPU가 있는 Windows PC에서는 `--compare-gpu`로 GPU(D3D11VA 디코딩 + DirectML)와 CPU의 벡터를 견줍니다. 합성 영상과 함께 준 영상의 장면마다
 코사인 유사도가 0.995 이상이고, 검색어마다 실제 검색 경로(`SceneStore` float16 저장·점수 하한·20초 간격·영상당 3개·통합 상한)로

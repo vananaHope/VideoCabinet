@@ -13,6 +13,7 @@ import { Choice, DialogFrame, DialogList, TextArea } from './dialog-parts'
 import { TranslationForm } from './TranslationForm'
 import { RandomScopeForm, randomScopeReady } from './RandomScopeForm'
 import { SegmentsForm } from './SegmentsForm'
+import { chosenSuggestions, SuggestionsForm } from './SuggestionsForm'
 
 type FormValues = Omit<DialogValues, 'start' | 'end'> & { start: number | string; end: number | string }
 type Draft = { form: FormValues; selected: string; member: string; available: string; scroll: number[] }
@@ -102,11 +103,12 @@ function DialogBody({ bridge, data, drafts }: { bridge: DialogsBridge; data: Dia
     if (index < 0 || target < 0 || target >= form.members.length) return
     const next = [...form.members]; [next[index], next[target]] = [next[target], next[index]]; update({ members: next })
   }
+  const suggested = kind === 'tag-suggestions' ? chosenSuggestions(data, form) : []
   // 확인 창만 있는 대화상자: 영상 제외, 화면 자막 영역 지우기, 장면 색인 만들기.
   if (kind === 'video-exclude' || kind === 'onscreen-region-delete' || kind === 'scene-index') return <ConfirmDialog open onOpenChange={open => { if (!open) void act('cancel-confirm') }}
     title={data.confirm_title} description={data.confirmation} confirmLabel={kind === 'onscreen-region-delete' ? '영역 지우기' : kind === 'scene-index' ? '색인 시작' : undefined}
     variant={data.confirm_destructive ? 'destructive' : 'default'} onConfirm={() => void act('confirm')} />
-  return <DialogFrame title={data.title} description={data.description} onClose={() => { if (!data.confirmation) void act('close') }} composing={composing} onSize={onSize} wide={['review', 'series', 'highlights'].includes(kind)}>
+  return <DialogFrame title={data.title} description={data.description} onClose={() => { if (!data.confirmation) void act('close') }} composing={composing} onSize={onSize} wide={['review', 'series', 'highlights', 'tag-suggestions'].includes(kind)}>
     <div ref={content} data-dialog-body={kind} className={body({ scroll: kind === 'translation' || kind === 'random-scope' })} onCompositionStart={() => { composing.current = true }} onCompositionEnd={() => { setTimeout(() => { composing.current = false }, 0) }}
       onKeyDown={event => {
         // 태그 고르기 검색 칸처럼 Enter를 먼저 쓴 입력(defaultPrevented)에서는 저장하지 않는다.
@@ -152,6 +154,7 @@ function DialogBody({ bridge, data, drafts }: { bridge: DialogsBridge; data: Dia
       {kind === 'translation' && data.translation && <TranslationForm data={data.translation} form={form} update={update} busy={busy} />}
       {kind === 'random-scope' && <RandomScopeForm data={data} values={form} update={update} />}
       {kind === 'segments' && <SegmentsForm data={data} values={form} update={update} />}
+      {kind === 'tag-suggestions' && <SuggestionsForm data={data} values={form} update={update} />}
       {kind === 'video-rename' && <Input aria-label="영상 제목" value={form.name} onChange={event => update({ name: event.target.value })} />}
       {/* 대화상자 안내는 입력 아래 한곳에 쌓는다: 요청 실패(오류) → 확인할 점(경고) → 결과·설명(정보). 대화상자가 스크롤되므로 접지 않는다. */}
       <NoticeStack className="shrink-0" clamp={false} items={[
@@ -162,7 +165,7 @@ function DialogBody({ bridge, data, drafts }: { bridge: DialogsBridge; data: Dia
     </div>
     {/* 선택한 행에 대한 작업은 왼쪽, 대화상자를 끝내는 닫기·취소 → 주 작업은 오른쪽 끝에 둔다. 순서는 그대로다. */}
     <DialogFooter start={kind === 'tags' ? <>{button('선택한 태그 떼기', 'remove', !currentSelected)}{button('모든 태그 관리', 'manage')}</>
-      : kind === 'tag-manager' ? <>{button('이름 변경', 'rename', !currentSelected, 'default')}{button('태그 삭제', 'delete', !currentSelected, 'destructive-outline')}</>
+      : kind === 'tag-manager' ? <>{button('이름 변경', 'rename', !currentSelected, 'default')}{button('비슷한 영상 제안', 'suggest', !currentSelected)}{button('태그 삭제', 'delete', !currentSelected, 'destructive-outline')}</>
       : kind === 'highlights' ? <>{button('시각·메모 편집', 'edit', !currentSelected, 'default')}{button('태그 편집', 'tags', !currentSelected)}{button('하이라이트 삭제', 'delete', !currentSelected, 'destructive-outline')}</>
       : kind === 'review' && onscreen ? <>{button('원문 줄 수정', 'edit-original', disabledEdit, 'default')}{button(`${data.short_label} 줄 수정`, 'edit-translation', disabledEdit)}{button('구간 다시 생성', 'range', data.locked)}{data.exports.map(row => button(row.title, row.id))}</>
       : kind === 'review' ? <>{data.task_kind === 'refinement' && button(data.task_label, 'refine', data.locked)}{button('원어 줄 수정', 'edit-original', disabledEdit, 'default')}{button(`${data.short_label} 줄 수정`, 'edit-translation', disabledEdit)}{button('구간 다시 생성', 'range', data.locked)}{button('전체 다시 생성', 'regenerate', false, 'destructive')}{button('원어 SRT 저장', 'export-original', !data.rows.length)}{button(`${data.short_label} SRT 저장`, 'export-translation', !data.rows.length)}{data.exports.map(row => button(row.title, row.id))}</>
@@ -170,6 +173,7 @@ function DialogBody({ bridge, data, drafts }: { bridge: DialogsBridge; data: Dia
         : <Button key="more" variant="outline" disabled={busy} onClick={() => setMore(true)}>더 보기</Button>
       : undefined}>
       {button(editable ? '취소' : '닫기', 'close')}
+      {kind === 'tag-suggestions' && button(suggested.length ? `고른 ${suggested.length}편에 태그 붙이기` : '태그 붙이기', 'attach', !suggested.length, 'default', { members: suggested })}
       {movable ? <>{button('다시 읽기', 'save', false, 'outline', { mode: 'reread' })}{button('자리만 바꾸기', 'save', false, 'default', { mode: 'move' })}</>
         : editable && button(kind === 'range' ? '다시 생성' : kind === 'subtitles' ? '자막 만들기' : kind === 'onscreen-region' ? '화면 자막 만들기' : kind === 'translation' || kind === 'random-scope' ? '확인' : '저장', 'save',
           data.locked || kind === 'range' && !!data.warning || kind === 'random-scope' && !randomScopeReady(data, form) || kind === 'onscreen-region' && !form.choice, kind === 'range' ? 'destructive' : 'default')}

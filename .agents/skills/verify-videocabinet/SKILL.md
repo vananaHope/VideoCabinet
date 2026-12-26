@@ -15,6 +15,7 @@ description: VideoCabinet 앱을 실제로 켜고 사용자처럼 마우스·키
 | 화면 배치를 데이터 개수별로 훑기(0개·최대·긴 글자) | `docs/verification.md`의 `check_web_*.py`를 `scripts/linux_offscreen_check.py`로 |
 | Windows 전용 pytest | PR의 **Windows tests** 체크 |
 | Windows 창 활성화, mpv 영상 창 클릭, Win32 입력 | [Windows 러너](#windows-러너의-실창-검사) |
+| 구독 CLI의 공식 채널 설치·버전·로그인 조회와 번역 플래그 | Windows 러너에서 `scripts/check_cli_channels.py`(`REPEAT` 1, `LIMIT_SECONDS` 900). 로그인된 계정의 번역은 Rho의 PC |
 | GPU·CUDA, Windows OCR, 한국어 IME 조합, HEVC·DTS 영상, 트레이 메뉴, 탐색기 열기, 복귀 때 깜박임 | Rho의 PC. 확인하지 못했다고 보고에 적는다 |
 
 ## 켜기
@@ -31,7 +32,7 @@ python scripts/drive_app.py start      # 약 10초. 빠진 apt 패키지가 있�
 python scripts/drive_app.py doctor
 ```
 
-`start`는 영상 6개가 등록되고 썸네일까지 그려진 뒤에 돌아온다. 빈 라이브러리는 `start --empty`다. 데이터는 임시 폴더에 있고 `--run <이름>`마다 따로라서 여러 개를 함께 켤 수 있다.
+`start`는 영상 6개가 등록되고 썸네일까지 그려진 뒤에 돌아온다. 빈 라이브러리는 `start --empty`, 장면 모델 없이 만든 장면 색인까지 넣으려면 `start --scenes`다. 데이터는 임시 폴더에 있고 `--run <이름>`마다 따로라서 여러 개를 함께 켤 수 있다.
 
 코드를 고쳤으면 `stop` 뒤 다시 `start`한다. `frontend/src`를 고쳤으면 그 전에 `npm --prefix frontend run build`를 한다. 이상하면 무엇보다 `doctor`를 먼저 돌린다. 죽은 프로세스, 오래된 빌드, 켠 뒤 바뀐 코드, 앱 로그의 오류를 알려 준다.
 
