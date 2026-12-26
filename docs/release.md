@@ -131,6 +131,7 @@ GPLv3 원문은 FFmpeg와 독립적인 `licenses/GPL-3.0.txt`에도 있습니다
    - **`preflight · frontend`**: 태그와 `pyproject.toml` 버전 일치, 대상 커밋이 `origin/main`의 조상인지, 같은 태그의 Release가 없는지(명시적 HTTP 404만 인정), `frontend/` `lint`·`typecheck`를 검사합니다.
    - **`Windows tests`**: 같은 코드(git 트리)가 PR에서 이미 통과했으면 건너뛰고, 기록이 없거나 확실하지 않으면 전체를 돌립니다. 판단은 `Main tests`와 같은 `scripts/find_tested_run.py`가 합니다.
    - **`설치 파일 빌드 · 검증`**: `scripts/build.ps1`로 전체 설치 파일을 만들고 `tests/test_patch_installer.py` 실설치·패치·거부 회귀를 **건너뜀 0건(`check-junit-no-skips`)** 기준으로 확인합니다. 이전 정식 Release와 런타임 지문이 같을 때만 패치를 추가로 만듭니다. 결과는 `release-build-<version>` Artifact(35일 보관)로 올리고, 마지막으로 공개한 버전 뒤의 커밋으로 만든 릴리스 노트를 실행 요약에 적습니다.
+   - **`설치된 앱 검사`**: 위 Artifact의 설치 파일을 러너에 설치해 `windows-app-check.yml`로 조작합니다. 지난 버전에서 올렸을 때 라이브러리가 남는지, 켜기·태그·재생·종료·덮어 설치가 되는지 봅니다. 드라이런에서도 돕니다.
 4. **승인 한 번으로 서명·공개**
    - 앞 단계가 모두 통과하면 **`승인 · 서명 · 공개`**가 `release` Environment의 승인을 기다립니다. 실행 화면에서 **Review deployments → `release` → Approve and deploy**를 누릅니다. 공개하지 않으려면 **Reject**를 누릅니다.
    - 기다리는 동안 더 높은 버전이 공개됐으면 승인해도 멈춥니다. 승인은 30일 안에 해야 하고, 지나면 다음 버전으로 올립니다.
@@ -168,7 +169,7 @@ $KeyPath = Join-Path $env:APPDATA 'my-video-manager/release-keys/update-ed25519.
 
 태그를 만들기 전에 GitHub Actions **Release → Run workflow**로 안전하게 리허설할 수 있습니다.
 
-- `dry_run`: 기본값 `true`. 실제 릴리스와 같은 빌드 job까지만 돌고 `승인 · 서명 · 공개`는 건너뛰므로 **승인이나 서명 키 없이** 실행됩니다.
+- `dry_run`: 기본값 `true`. 실제 릴리스와 같은 빌드와 설치된 앱 검사까지만 돌고 `승인 · 서명 · 공개`는 건너뛰므로 **승인이나 서명 키 없이** 실행됩니다.
 - `version`: 테스트할 `X.Y.Z` 버전. 비워 두면 `pyproject.toml` 버전을 사용합니다(이전 정식 Release와 같은 버전이어도 드라이런에서는 지문 비교 리허설을 허용합니다).
 - `skip_tests`: 기본값 `false`. 빠른 패키징 리허설이나 긴급 태그 재실행 시에만 `true`로 Windows 테스트를 건너뜁니다. 자동 실행과 태그 푸시에서는 쓰지 않습니다.
 - 드라이런은 서명과 GitHub Release 생성 없이 전체 빌드·`test_patch_installer.py`·패치 판정·체크섬·릴리스 노트 생성까지 수행하고 결과를 `release-build-<version>` Artifact(35일 보관)로 올립니다.
