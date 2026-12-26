@@ -2,15 +2,19 @@
 
 채널 형식이 바뀌었는지, 받은 실행 파일이 실행되고 최소 버전 이상인지, 로그인 상태를 읽을 수 있는지,
 같은 릴리스를 다시 설치하면 받지 않는지 확인한다. 로그인돼 있지 않으면 번역기의 플래그로 한 번 불러
-플래그 오류 없이 로그인 단계까지 가는지도 본다(로그인돼 있으면 사용량을 쓰므로 부르지 않는다).
+플래그 오류 없이 로그인 단계까지 가는지, 브라우저 로그인을 시작하고 취소하면 CLI가 남지 않는지도 본다
+(로그인돼 있으면 사용량을 쓰거나 로그인을 지우므로 하지 않는다).
 하나라도 어긋나면 0이 아닌 코드로 끝난다.
     .venv\\Scripts\\python scripts\\check_cli_channels.py [codex claude antigravity]
 """
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
+from threading import Event, Timer
 
 from my_video_manager.cli_install import CliInstallError, ManagedClis
+from my_video_manager.cli_login import run_login
 from my_video_manager.cli_releases import CliReleaseHttp
 from my_video_manager.subscription_cli import (
     SUBSCRIPTION_CLIS, ResolvedCli, detect_login, detect_version, support_state,
@@ -66,10 +70,30 @@ def check(cli: str, data: Path, http: CountingHttp) -> list[str]:
             # agy는 로그인을 기다리다 시간이 끝난다. 모르는 플래그라면 기다리지 않고 바로 끝난다.
             if error.kind != ('timeout' if cli == 'antigravity' else 'authentication'):
                 problems.append(f'{cli}: 예상하지 못한 {error.kind}')
+        problems += check_login(cli, resolved)
     before = http.downloads
     managed.install(cli)
     if http.downloads != before:
         problems.append(f'{cli}: 같은 릴리스를 다시 받음')
+    return problems
+
+
+def check_login(cli: str, resolved: ResolvedCli) -> list[str]:
+    cancellation, urls = Event(), []
+
+    def opened(url):
+        urls.append(url)
+        # 주소를 출력한 뒤 브라우저까지 띄울 시간을 준다.
+        Timer(5, cancellation.set).start()
+
+    outcome = run_login(resolved, cancellation, on_url=opened, timeout=60)
+    print(f'{cli}: 로그인 시작 → {outcome}, 주소 {[url.split("?")[0] for url in urls]}')
+    problems = [] if outcome == 'cancelled' else [f'{cli}: 로그인 취소가 {outcome}로 끝남']
+    image = SUBSCRIPTION_CLIS[cli].executable + '.exe'
+    running = subprocess.run(('tasklist', '/FI', f'IMAGENAME eq {image}'), capture_output=True, text=True,
+                             errors='replace', creationflags=subprocess.CREATE_NO_WINDOW).stdout
+    if image in running:
+        problems.append(f'{cli}: 취소한 뒤 {image}가 남음')
     return problems
 
 

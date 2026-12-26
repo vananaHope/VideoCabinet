@@ -49,26 +49,30 @@ class SubscriptionCli:
     executable: str
     # 번역기가 넘기는 플래그를 모두 받는 첫 버전 (docs/internals/subtitles.md에 실측 근거).
     minimum_version: str
+    login_status_arguments: tuple[str, ...]
     login_arguments: tuple[str, ...]
     read_login: Callable[[int, str], LoginState]
     install_guide: str
     update_command: str
     # 앱이 관리하는 사본이 스스로 갱신하지 않게 한다. 시스템 설치본에는 넣지 않는다.
     self_update_off: dict[str, str] = field(default_factory=dict)
+    # 로그인이 없을 때 번역 호출이 오류로 끝나지 않고 로그인을 기다린다.
+    waits_for_login: bool = False
 
 
 SUBSCRIPTION_CLIS: dict[str, SubscriptionCli] = {cli.id: cli for cli in (
-    SubscriptionCli('codex', 'codex', '0.129.0', ('login', 'status'), _read_codex_login,
+    SubscriptionCli('codex', 'codex', '0.129.0', ('login', 'status'), ('login',), _read_codex_login,
                     'https://developers.openai.com/codex/cli/', 'codex update'),
-    SubscriptionCli('claude', 'claude', '2.1.259', ('auth', 'status'), _read_claude_login,
+    SubscriptionCli('claude', 'claude', '2.1.259', ('auth', 'status'), ('auth', 'login'),
+                    _read_claude_login,
                     'https://code.claude.com/docs/en/setup', 'claude update',
                     {'DISABLE_AUTOUPDATER': '1'}),
-    SubscriptionCli('antigravity', 'agy', '1.5.23', ('login', '--status'), _read_antigravity_login,
+    SubscriptionCli('antigravity', 'agy', '1.5.23', ('login', '--status'), ('login',),
+                    _read_antigravity_login,
                     'https://antigravity.google/docs/cli/install', 'agy update',
                     # 1.6.2 전에는 정확히 'true'만 인식한다.
-                    {'AGY_CLI_DISABLE_AUTO_UPDATE': 'true'}),
+                    {'AGY_CLI_DISABLE_AUTO_UPDATE': 'true'}, waits_for_login=True),
 )}
-CLI_EXECUTABLES = {cli.id: cli.executable for cli in SUBSCRIPTION_CLIS.values()}
 SHARED_BLOCKED_ENV_NAMES = frozenset((
     "OPENAI_API_KEY",
     "ANTHROPIC_API_KEY",
@@ -156,7 +160,7 @@ def detect_version(resolved: ResolvedCli, timeout: float = 10) -> str | None:
 
 def detect_login(resolved: ResolvedCli, timeout: float = 10) -> LoginState:
     cli = SUBSCRIPTION_CLIS[resolved.cli]
-    result = _probe(resolved, cli.login_arguments, timeout)
+    result = _probe(resolved, cli.login_status_arguments, timeout)
     if result is None:
         return 'unknown'
     returncode, output, error = result

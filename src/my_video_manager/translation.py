@@ -3,7 +3,7 @@
 import json
 from collections import Counter
 from dataclasses import dataclass, replace
-from contextlib import nullcontext
+from contextlib import contextmanager, nullcontext
 from datetime import datetime, timedelta
 from threading import Event, Lock
 from typing import Protocol
@@ -560,6 +560,17 @@ class Translations:
             db.execute("BEGIN IMMEDIATE")
             db.execute("DELETE FROM translation_cli_backoff WHERE cli=?", (cli,))
             db.execute("DELETE FROM translation_limit_attempts WHERE cli=?", (cli,))
+
+    @contextmanager
+    def idle(self):
+        """처리 중이거나 지금 처리할 작업이 있으면 False를 준다. True를 받은 블록이 끝날 때까지 새 묶음은 시작하지 않는다."""
+        if not self._processing.acquire(blocking=False):
+            yield False
+            return
+        try:
+            yield self.ready() is None
+        finally:
+            self._processing.release()
 
     def ready(self, *, cli=None):
         cli = self.cli if cli is None else cli

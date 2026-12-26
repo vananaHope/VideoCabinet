@@ -1,5 +1,6 @@
 """구독 CLI 어댑터. 도구 실행을 요청하지 않고 자막 데이터만 한국어로 번역한다."""
 
+from collections.abc import Callable
 from dataclasses import replace
 import json
 from pathlib import Path
@@ -14,7 +15,8 @@ from .translation import TranslatedLine, TranslationResponse, TranslationCancell
 from .translation_cli_diagnostic import CANDIDATE_LIMIT, capture_failure
 from .translation_cli_failure import classify_cli_failure
 from .subscription_cli import (ANTIGRAVITY_BLOCKED_ENV_NAMES, ANTIGRAVITY_BLOCKED_ENV_PREFIXES,  # noqa: F401
-                               CLI_EXECUTABLES, SHARED_BLOCKED_ENV_NAMES, cli_environment)
+                               SHARED_BLOCKED_ENV_NAMES, SUBSCRIPTION_CLIS, ResolvedCli, cli_environment,
+                               detect_login, resolve_cli)
 from .translation_glossary import parse_glossary, prompt_glossary, GLOSSARY_LIMIT, GLOSSARY_TERM_LENGTH
 
 # 선택 화면은 이 목록을 표시한다. CLI가 늘어도 Qt/웹 화면을 고칠 필요가 없다.
@@ -186,8 +188,12 @@ def _failure_diagnostic(cli, model, code, stdout, stderr, prompt, classification
 
 
 class SubscriptionCLITranslator:
-    def __init__(self, data_directory: Path, *, commands=None, timeout=180):
+    def __init__(self, data_directory: Path, *, resolve: Callable[[str], ResolvedCli] | None = None,
+                 commands=None, timeout=180):
         self.directory = Path(data_directory).resolve() / "translation-temp"
+        # 묶음마다 어느 실행 파일을 쓸지 묻는다. 앱은 SubscriptionClis.resolve를 연결하고, 없으면 PATH만 본다.
+        self.resolve = resolve or (lambda cli: resolve_cli(cli, "system", lambda _: None))
+        self._signed_in = None  # 로그인을 확인한 실행 파일. 번역에 실패하면 다시 확인한다.
         # command 주입은 가짜 프로세스로 어댑터 계약을 확인할 때도 쓴다.
         self.commands = commands
         self.timeout = timeout
@@ -197,17 +203,18 @@ class SubscriptionCLITranslator:
         cancellation = cancellation if cancellation is not None else Event()
         if cancellation.is_set():
             raise TranslationCancelled
-        if cli not in CLI_EXECUTABLES:
+        if cli not in SUBSCRIPTION_CLIS:
             raise ValueError("지원하지 않는 번역 CLI입니다.")
         model = model if isinstance(model, str) else ""
         effort = effort if isinstance(effort, str) else ""
         command = self.commands.get(cli) if self.commands is not None else None
+        managed = False
         if command is None:
-            executable_name = CLI_EXECUTABLES[cli]
-            executable = shutil.which(executable_name)
-            if not executable:
-                raise TranslationError("missing_cli", f"{executable_name} 실행 파일을 PATH에서 찾을 수 없습니다.")
-            command = (executable,)
+            resolved = self.resolve(cli)
+            if resolved.path is None:
+                raise TranslationError("missing_cli", f"{SUBSCRIPTION_CLIS[cli].executable} 실행 파일을 찾을 수 없습니다.")
+            command, managed = (str(resolved.path),), resolved.source == "managed"
+            self._check_signed_in(resolved, cancellation)
         self.directory.mkdir(parents=True, exist_ok=True)
         directory = self.directory / f"{cli}-{uuid4().hex}"
         directory.mkdir()
@@ -262,7 +269,8 @@ class SubscriptionCLITranslator:
                     arguments[-1:-1] = ["-c", "model_reasoning_effort=" + effort]
                 else:
                     arguments.extend(["--effort", effort])
-            stdout, stderr, code = self._run(arguments, directory, stdin_payload, cancellation, cli=cli)
+            stdout, stderr, code = self._run(arguments, directory, stdin_payload, cancellation, cli=cli,
+                                             managed=managed)
             output = stdout
             if code is None:
                 raise TranslationError("timeout", "CLI 제한 시간 초과")
@@ -305,12 +313,24 @@ class SubscriptionCLITranslator:
                 result = replace(result, cli_diagnostic=diagnostic())
             return result
         except TranslationError as failure:
+            self._signed_in = None
             failure.cli_diagnostic = diagnostic()
             raise
         finally:
             shutil.rmtree(directory)
 
-    def _run(self, arguments, directory, prompt, cancellation, *, cli="codex"):
+    def _check_signed_in(self, resolved, cancellation):
+        """로그인을 기다리며 멈추는 CLI는 부르기 전에 확인한다. 확인할 수 없으면 그대로 부른다."""
+        if not SUBSCRIPTION_CLIS[resolved.cli].waits_for_login or self._signed_in == resolved.path:
+            return
+        state = detect_login(resolved)
+        if cancellation.is_set():
+            raise TranslationCancelled
+        if state == "logged_out":
+            raise TranslationError("authentication", f"{SUBSCRIPTION_CLIS[resolved.cli].executable}에 로그인돼 있지 않습니다.")
+        self._signed_in = resolved.path
+
+    def _run(self, arguments, directory, prompt, cancellation, *, cli="codex", managed=False):
         job, process = None, None
         try:
             flags = 0
@@ -318,7 +338,7 @@ class SubscriptionCLITranslator:
                 from .windows_job import WindowsJob
                 job = WindowsJob()
                 flags = subprocess.CREATE_NO_WINDOW | subprocess.BELOW_NORMAL_PRIORITY_CLASS | 0x4
-            environment = cli_environment(cli)
+            environment = cli_environment(cli, managed=managed)
             try:
                 process = subprocess.Popen(arguments, cwd=directory, stdin=subprocess.PIPE,
                                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,

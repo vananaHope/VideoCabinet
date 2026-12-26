@@ -47,15 +47,18 @@ def main():
         from .app_logging import configure_app_logging
         configure_app_logging(data_directory)
         from .backup_recovery import open_with_backup_recovery
+        translator = SubscriptionCLITranslator(data_directory)
         core = open_with_backup_recovery(data_directory / "library.sqlite3", instance,
             lambda: AppCore(media=FFmpegMediaReader(), clock=lambda: datetime.now(timezone.utc),
                        transcriber=FasterWhisperTranscriber(data_directory / "models"),
-                       translator=SubscriptionCLITranslator(data_directory),
+                       translator=translator,
                        ocr_engine=WindowsOcrEngine(),
                        database=args.data_dir / "library.sqlite3" if args.data_dir else None))
         if core is None:
             instance.close()
             return 1
+        # 출처 모드는 코어의 설정에 있어 코어를 연 뒤에 연결한다.
+        translator.resolve = core.subscription_clis.resolve
         startup_timing.mark('core')
         # 웹 셸을 기다리는 동안 지난 목록 그림을 먼저 보인다(#518). 백업 복원 안내 창을 가리지 않게 코어를 연 뒤에 띄운다.
         from . import last_screen

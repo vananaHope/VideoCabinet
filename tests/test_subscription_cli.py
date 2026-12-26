@@ -32,6 +32,10 @@ def make_fake(directory: Path, name: str, *, stdout='', stderr='', code=0, sleep
         f'sys.stdout.write({stdout!r})\n'
         f'sys.stderr.write({stderr!r})\n'
         f'sys.exit({code!r})\n', encoding='utf-8')
+    return make_launcher(directory, name, stub)
+
+
+def make_launcher(directory: Path, name: str, stub: Path) -> Path:
     if sys.platform == 'win32':
         launcher = directory / f'{name}.cmd'
         launcher.write_text(f'@"{sys.executable}" "{stub}" %*\r\n', encoding='utf-8')
@@ -125,7 +129,7 @@ def test_login_detection(path_dir, cli, stdout, stderr, code, expected, tmp_path
     record = tmp_path / 'record.json'
     launcher = make_fake(path_dir, cli, stdout=stdout, stderr=stderr, code=code, record=record)
     assert detect_login(resolved(cli, launcher)) == expected
-    assert tuple(json.loads(record.read_text(encoding='utf-8'))['args']) == SUBSCRIPTION_CLIS[cli].login_arguments
+    assert tuple(json.loads(record.read_text(encoding='utf-8'))['args']) == SUBSCRIPTION_CLIS[cli].login_status_arguments
 
 
 def test_missing_or_broken_executable_is_unknown(tmp_path):
