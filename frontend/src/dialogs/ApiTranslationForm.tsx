@@ -38,9 +38,10 @@ export function ApiTranslationForm({ settings, check, draft, update, onCheck, on
   const models = shown?.models ?? []
   function choosePreset(id: string) {
     const preset = settings.presets.find(item => item.id === id)!
-    // 직접 입력은 지금 주소에서 고쳐 쓴다. 다른 서버로 옮기면 그 서버의 것이 아닌 모델과 입력 중인 키를 비운다.
-    if (id === 'custom') update({ preset: id })
-    else if (id === settings.preset) update({ preset: id, base_url: settings.base_url, model: settings.model, api_key: '' })
+    // 저장한 제공자로 돌아오면 저장한 값을 되살린다. 저장한 적 없는 직접 입력은 지금 주소에서 고쳐 쓴다.
+    // 다른 서버로 옮기면 그 서버의 것이 아닌 모델과 입력 중인 키를 비운다.
+    if (id === settings.preset) update({ preset: id, base_url: settings.base_url, model: settings.model, api_key: '' })
+    else if (id === 'custom') update({ preset: id })
     else update({ preset: id, base_url: preset.base_url, model: '', api_key: '' })
   }
   async function runCheck() {

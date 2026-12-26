@@ -116,7 +116,9 @@ def test_save_then_translate_and_label_each_line_in_review(core, video, server, 
 
 def test_key_is_deleted_only_after_confirmation(core, server, dialog):  # noqa: F811
     configure(core, server, api_key=KEY)
+    server.default = models('alpha')
     closed, dialog = dialog.closed, DialogModel(dialog.owner, 'translation')
+    assert checked(dialog, dialog.api.draft())['models'] == ['alpha']
     dialog.act('delete-api-key', {})
     assert dialog.snapshot()['confirm_destructive'] and core.translation_api_settings()['key']
     dialog.act('cancel-confirm', {})
@@ -125,6 +127,7 @@ def test_key_is_deleted_only_after_confirmation(core, server, dialog):  # noqa: 
     dialog.act('confirm', {})
     data = dialog.snapshot()
     assert data['translation_api']['key'] is None and core.translation_api_settings()['key'] is None
+    assert data['translation_api_check'] is None
     assert '지웠습니다' in data['information'] and closed == []
 
 
@@ -187,6 +190,12 @@ def test_real_form_confirms_key_deletion_and_keeps_input(window_factory, core, s
 
     def check():
         loaded(window)
+        # 직접 입력을 저장했으면 다른 제공자를 골랐다가 돌아와도 저장한 주소와 모델이 돌아온다.
+        saved = js(window, FIELDS)
+        choose(window, '제공자', 'openai')
+        assert js(window, FIELDS) != saved
+        choose(window, '제공자', 'custom')
+        assert js(window, FIELDS) == saved
         input_text(window, '모델 ID', 'unsaved')
         click(window, '저장한 키 지우기')
         wait_for(lambda: state(dialogs)['confirmation'])

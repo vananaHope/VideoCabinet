@@ -564,7 +564,7 @@ class DialogModel:
                         translation=self.translation, translation_api=self.api.settings, translation_api_check=self.api.checked,
                         description='한국어 번역 방식과 모델을 고르세요. 한국어 영상의 다듬기도 같은 방식을 씁니다. 변경은 확인할 때 저장됩니다.')
             if self.waiting:
-                data['description'] += f' 확인하면 실패·보류 중인 번역·다듬기·화면 번역 {len(self.waiting)}건을 저장한 묶음부터 재시도합니다. 선택한 방식의 사용량 한도 보류 시간이 남았으면 그 시각까지 기다립니다.'
+                data['description'] += f' 확인하면 실패·보류 중인 번역·다듬기·화면 번역 {len(self.waiting)}건을 저장한 묶음부터 재시도합니다. 구독 CLI는 사용량 한도 보류 시간이 남았으면 그 시각까지 기다리고, 범용 API는 바로 다시 시도합니다.'
         if kind in ('review', 'line', 'range') and region_id is not None:
             # 화면 자막 잠금은 그 영상의 화면 자막 읽기 대기·진행이다. 화면 번역 줄 수정도 함께 막는다.
             data['locked'] = self.onscreen_locked()

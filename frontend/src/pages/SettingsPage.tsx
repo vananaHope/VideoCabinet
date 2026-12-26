@@ -107,7 +107,7 @@ export default function SettingsPage() {
         <SettingsSection hidden={category !== 'translation'} aria-label="번역 설정" title="번역" description="한국어 번역 방식과 모델·추론 강도를 선택합니다. 한국어 영상의 다듬기도 같은 방식을 씁니다.">
           <SettingsCard title="번역 방식" badge={<><StatusBadge variant="info">보류 {data.heldTranslations}건</StatusBadge><StatusBadge variant="muted">실패 {data.failedTranslations}건</StatusBadge></>}
             control={<Button onClick={() => action('translation')}>선택 / 재시도</Button>}
-            description="선택을 확인하면 실패·보류 번역을 저장한 묶음부터 재시도합니다. 사용량 한도 보류 시간이 남았다면 그 시각까지 기다립니다.">
+            description="선택을 확인하면 실패·보류 번역을 저장한 묶음부터 재시도합니다. 구독 CLI는 사용량 한도 보류 시간이 남았으면 그 시각까지 기다리고, 범용 API는 바로 다시 시도합니다.">
             <dl className="space-y-1 text-body">
               {[['방식', translationProvider.label], ...translationRows].map(([label, value]) =>
                 <div key={label} className="flex gap-4"><dt className="w-52 shrink-0 text-muted-foreground">{label}</dt><dd className="min-w-0 wrap-anywhere">{value}</dd></div>)}

@@ -90,5 +90,8 @@ class ApiForm:
 
     def delete_key(self):
         self.core.delete_translation_api_key()
+        # 지운 키로 받은 연결 확인 결과는 더 맞지 않는다.
+        self.cancel()
+        self.checked = None
         self.settings = self.core.translation_api_settings()
         self.model.information = '저장한 API 키를 지웠습니다.'
