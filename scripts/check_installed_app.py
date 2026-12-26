@@ -584,8 +584,10 @@ def quit_worker(args):
     """켜고 트레이 메뉴로 끝내기를 되풀이한다. 창 여럿이 함께 떠 있으므로 키도 메뉴 창에 직접 보낸다."""
     app, deadline, codes = App(args.app, args.data), time.monotonic() + args.seconds, []
     while time.monotonic() < deadline and codes[:3] != [SKIPPED] * 3:
+        started = False
         try:
             app.start()
+            started = True
             main = {handle for handle, *_, shown in windows(app.process.pid) if shown}
             time.sleep(1.2 + (len(codes) % 4) * 0.4)
             for attempt in range(6):
@@ -600,7 +602,8 @@ def quit_worker(args):
                 except (AssertionError, SystemExit):
                     # 주 창이 그대로면 종료가 시작되지 않았다. 다른 앱이 켜지며 메뉴가 닫혔거나 시작 검사 중이라는 안내가 떴다.
                     if not app.window():
-                        codes.append('종료 중 멈춤')
+                        code = app.process.poll()
+                        codes.append('종료 중 멈춤' if code is None else hex(code))
                         app.process.kill()
                         app.process.wait()
                         break
@@ -612,7 +615,12 @@ def quit_worker(args):
                     time.sleep(1)
         except (Exception, SystemExit) as error:
             print(f'ERROR {args.data.name} #{len(codes)}: {error!r}', flush=True)
-            codes.append(SKIPPED)
+            # 건너뜀은 켜진 앱이 살아 있는데 메뉴로 끄지 못한 때뿐이다. 켜지지 못했거나 스스로 끝났으면 앱의 실패다.
+            code = app.process.poll()
+            if code is not None:
+                codes.append(f'끄기 전에 끝남 {hex(code)}')
+            else:
+                codes.append(SKIPPED if started else '시작하지 못함')
             app.process.kill()
             app.process.wait()
         if rows(args.data, 'PRAGMA quick_check') != [('ok',)]:
