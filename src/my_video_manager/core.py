@@ -58,7 +58,7 @@ from .thumbnails import ThumbnailBackfill
 from .scene_index import (SCENE_ACCELERATION_DEFAULT, SCENE_ACCELERATION_KEY, SCENE_ACCELERATIONS, SceneEncoder, SceneIndex,
                           SceneIndexStatus, SceneSource, SceneSourceError, SceneVideo)
 from .seek_preview import PreviewFrame, SeekPreviews
-from .similar_videos import SIMILAR_MIN_EXAMPLES, SimilarVideo, SimilarVideos, rank_similar
+from .similar_videos import SIMILAR_MIN_EXAMPLES, SimilarVideo, SimilarVideos, SuggestionOffer, rank_similar
 from .subtitle_delay import STEP as SUBTITLE_DELAY_STEP, SubtitleDelays
 from .random_continuous_play import RandomContinuousPlay, RandomPlayScope, ScopeLabel
 
@@ -1443,16 +1443,40 @@ class AppCore:
         if cancelled():
             return None
         indexed = [video for video in videos if video.fingerprint in summaries]
-        examples = [summaries[video.fingerprint] for video in indexed if video.id in tagged]
+        examples = frozenset(video.fingerprint for video in indexed if video.id in tagged)
         if len(examples) < SIMILAR_MIN_EXAMPLES:
-            return SimilarVideos(tag_id, len(examples), len(indexed), ())
+            return SimilarVideos(tag_id, examples, len(indexed), ())
         dismissed = self._tags.dismissed_fingerprints(tag_id)
         candidates = {video.id: video for video in indexed
                       if video.id not in tagged and video.fingerprint not in dismissed}
-        ranked = rank_similar(examples, ((video.id, summaries[video.fingerprint]) for video in candidates.values()))
-        return SimilarVideos(tag_id, len(examples), len(indexed), tuple(
+        ranked = rank_similar((summaries[fingerprint] for fingerprint in examples),
+                              ((video.id, summaries[video.fingerprint]) for video in candidates.values()))
+        return SimilarVideos(tag_id, examples, len(indexed), tuple(
             SimilarVideo(video.id, video.title, video.duration, video.thumbnail, video.missing, score)
             for video, score in ((candidates[video_id], score) for video_id, score in ranked)))
+
+    def suggestion_offer(self, tag_ids: Iterable[int], *,
+                         cancelled: Callable[[], bool] = lambda: False) -> SuggestionOffer | None:
+        """태그들을 차례로 보고 배너로 알릴 첫 제안. 없거나 취소했으면 None이다. similar_videos처럼 오래 걸릴 수 있다.
+
+        예시가 SIMILAR_MIN_EXAMPLES편 이상이고 후보가 있어야 한다. close_suggestion_offer로 닫은 뒤 새 예시가 없는 태그와 없는 태그는 건너뛴다.
+        """
+        tags = {tag.id: tag for tag in self.tags()}
+        for tag in (tags[tag_id] for tag_id in tag_ids if tag_id in tags):
+            # 첫 영상에 태그를 붙일 때마다 라이브러리와 장면 요약을 읽지 않게 붙은 영상 수부터 본다.
+            if len(self._tags.video_ids(tag.id)) < SIMILAR_MIN_EXAMPLES:
+                continue
+            result = self.similar_videos(tag.id, cancelled=cancelled)
+            if result is None:
+                return None
+            count = len(result.candidates())
+            if count and not result.examples <= self._tags.closed_offer_examples(tag.id):
+                return SuggestionOffer(tag, count, result.examples)
+        return None
+
+    def close_suggestion_offer(self, offer: SuggestionOffer) -> None:
+        """배너를 닫았다. 이 태그에 offer.examples에 없던 예시가 생길 때까지 suggestion_offer가 이 태그를 내지 않는다. 없는 태그면 ValueError."""
+        self._tags.close_offer(offer.tag.id, offer.examples)
 
     def dismiss_suggestion(self, tag_id: int, video_id: int) -> None:
         """이 태그의 비슷한 영상 제안에 이 영상을 다시 내지 않는다(제안 거절). 여러 번 불러도 같다. 없는 태그나 영상이면 ValueError.

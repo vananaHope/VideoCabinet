@@ -159,7 +159,7 @@ function DialogBody({ bridge, data, undo, drafts }: { bridge: DialogsBridge; dat
         onCliSeen={cli => void request(reply => bridge.act(data.id, 'cli', JSON.stringify({ cli, command: 'seen' }), reply)).catch(() => {})} busy={busy} />}
       {kind === 'random-scope' && <RandomScopeForm data={data} values={form} update={update} />}
       {kind === 'segments' && <SegmentsForm data={data} values={form} update={update} />}
-      {kind === 'tag-suggestions' && <SuggestionsForm data={data} values={form} update={update} onDismiss={member => act('dismiss', { member })} />}
+      {kind === 'tag-suggestions' && <SuggestionsForm data={data} values={form} update={update} onDismiss={member => act('dismiss', { member })} onFolderOnly={folder_only => void act('scope', { folder_only })} />}
       {kind === 'video-rename' && <Input aria-label="영상 제목" value={form.name} onChange={event => update({ name: event.target.value })} />}
       {/* 대화상자 안내는 입력 아래 한곳에 쌓는다: 요청 실패(오류) → 확인할 점(경고) → 결과·설명(정보). 대화상자가 스크롤되므로 접지 않는다. */}
       <NoticeStack className="shrink-0" clamp={false} items={[
