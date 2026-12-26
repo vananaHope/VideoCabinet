@@ -58,11 +58,13 @@ class FakeMedia:
     def __init__(self, kinds):
         self.kinds = kinds  # 경로 이름 → 장면 종류 목록(2초마다 하나)
         self.seen = []
+        self.reads = []  # 읽기를 시작할 때마다 (경로 이름, GPU 디코딩을 먼저 하라고 했는지)
         self.gate = None
         self.on_frame = None
 
-    def scene_frames(self, path, *, start, interval, size, cancellation):
+    def scene_frames(self, path, *, start, interval, size, cancellation, hardware=False):
         assert (interval, size) == (SCENE_SAMPLE_SECONDS, SCENE_FRAME_SIZE)
+        self.reads.append((path.name, hardware))
         kinds = self.kinds[path.name]
         index = round(start / interval)
         while index < len(kinds):

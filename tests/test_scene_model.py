@@ -168,6 +168,7 @@ def test_search_that_found_the_text_model_damaged_says_the_model_is_not_ready(tm
 def check_script(monkeypatch):
     monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1] / 'scripts'))
     import check_scene_model
+    monkeypatch.setattr(check_scene_model, 'gpu_decodes', lambda media, path: True)
     return check_scene_model
 
 
@@ -465,7 +466,7 @@ def _compare_gpu_with_scores(tmp_path, check_script, specs):
     frame_size = SCENE_FRAME_SIZE * SCENE_FRAME_SIZE * 3
 
     class ScoredMedia:
-        def scene_frames(self, path, *, start, interval, size, cancellation):
+        def scene_frames(self, path, *, start, interval, size, cancellation, hardware=False):
             video_index, scenes = by_name[path.name]
             for scene_index, (seconds, _, _) in enumerate(scenes):
                 if seconds < start:
@@ -652,7 +653,7 @@ class FakeCheckMedia:
     def read(self, path):
         return SimpleNamespace(duration=len(self.kinds[path.name]) * SCENE_SAMPLE_SECONDS)
 
-    def scene_frames(self, path, *, start, interval, size, cancellation):
+    def scene_frames(self, path, *, start, interval, size, cancellation, hardware=False):
         kinds = self.kinds[path.name]
         frame_bytes = size * size * 3
         index = round(start / interval)
@@ -977,7 +978,7 @@ def test_compare_gpu_stops_remaining_videos_and_ranking_after_inference_failure(
     encoded_videos = []
 
     class ThreeVideoMedia:
-        def scene_frames(self, path, *, start, interval, size, cancellation):
+        def scene_frames(self, path, *, start, interval, size, cancellation, hardware=False):
             video_id = {'a.mp4': 1, 'b.mp4': 2, 'c.mp4': 3}[path.name]
             yield 0.0, bytes([video_id]) * frame_size
 

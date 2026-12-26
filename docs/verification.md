@@ -172,9 +172,12 @@ python $HOME/.agent-orchestra/bin/desktop_lock.py run --owner issue-204 -- .venv
 포커스 복귀는 별도 수동 확인 항목입니다.
 
 장면 색인 모델은 창 없이 `scripts/check_scene_model.py`로 확인합니다. 모델이 없으면 약 1.5 GB를 내려받습니다.
-GPU가 있는 Windows PC에서는 `--compare-gpu`로 GPU(DirectML)와 CPU의 벡터를 견줍니다. 합성 영상과 함께 준 영상의 장면마다
+GPU가 있는 Windows PC에서는 `--compare-gpu`로 GPU(D3D11VA 디코딩 + DirectML)와 CPU의 벡터를 견줍니다. 합성 영상과 함께 준 영상의 장면마다
 코사인 유사도가 0.995 이상이고, 검색어마다 실제 검색 경로(`SceneStore` float16 저장·점수 하한·20초 간격·영상당 3개·통합 상한)로
 찾은 상위 장면 순위가 허용치(0.0002) 이내로 같아야 통과하며, 색인이 GPU로 끝까지 돌지 않거나 시간 초과·GPU 열기 실패 시 실패합니다.
+GPU로 디코딩한 영상이 하나도 없거나 두 장치로 읽은 장면 시각이 달라도 실패합니다. 결과의 `gpu_decoding`은 그 영상을 CPU로 바꾸지 않고 GPU로 풀었는지,
+`decode_seconds`와 `encode_seconds`는 장치별로 걸린 시간, `max_pixel_difference`는 두 장치로 읽은 장면의 화소 차이(0~255)입니다.
+CPU로 바꿨으면 `decode_fallback`에 까닭이 나옵니다.
 
 ```powershell
 .venv/Scripts/python.exe scripts/check_scene_model.py --model-directory .local/scene-model

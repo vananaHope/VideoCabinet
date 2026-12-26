@@ -78,7 +78,7 @@ logger = logging.getLogger(__name__)
 
 class SceneFrames(Protocol):
     def scene_frames(self, path: Path, *, start: float, interval: float, size: int,
-                     cancellation: Event) -> Iterator[tuple[float, bytes]]: ...
+                     cancellation: Event, hardware: bool) -> Iterator[tuple[float, bytes]]: ...
 
 
 class SceneEncoder(Protocol):
@@ -1054,11 +1054,13 @@ class SceneIndex:
                 if done:
                     return
                 source_needs_recheck = False
-            device, gpu_failed = self._prepare_images(self._read_library_unless_closed(self._acceleration))
+            acceleration = self._read_library_unless_closed(self._acceleration)
+            device, gpu_failed = self._prepare_images(acceleration)
             expected = max(1, int(source.duration // SCENE_SAMPLE_SECONDS) + 1) if source.duration > 0 else 0
             self._set(phase='indexing', title=source.title, message='', device=device, gpu_failed=gpu_failed,
                       fraction=min(1.0, start / SCENE_SAMPLE_SECONDS / expected) if expected else 0.0)
-            interrupted = self._read(run, source, start, store, expected, device=device)
+            interrupted = self._read(run, source, start, store, expected, device=device,
+                                     hardware_decoding=acceleration == 'auto')
             if interrupted is None:
                 return  # 멈춤
             if interrupted is False:
@@ -1107,7 +1109,7 @@ class SceneIndex:
         return self._validate_image_vector(self.encoder().encode_images(pixels), expected_dim, on_gpu=False)
 
     def _read(self, run: _Run, source: SceneSource, start: float, store: SceneStore,
-              expected: int, *, device: str = 'cpu') -> float | bool | None:
+              expected: int, *, device: str, hardware_decoding: bool) -> float | bool | None:
         """끝까지 읽으면 False, 재생이 시작되어 끊으면 이어 읽을 시각, 멈추면 None."""
         import numpy as np
 
@@ -1153,7 +1155,7 @@ class SceneIndex:
             vectors.clear()
 
         frames_iter = self._media.scene_frames(source.path, start=start, interval=SCENE_SAMPLE_SECONDS,
-                                               size=SCENE_FRAME_SIZE, cancellation=reading)
+                                               size=SCENE_FRAME_SIZE, cancellation=reading, hardware=hardware_decoding)
         try:
             for seconds, image in frames_iter:
                 if cancelled():
