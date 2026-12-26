@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tempfile
 import urllib.request
 
@@ -73,3 +74,7 @@ def prepare_bundle(destination):
     if not Path(seven_zip).is_file():
         raise RuntimeError("7-Zip이 필요합니다. scripts/setup.ps1을 실행하세요.")
     prepare(destination, cache_directory(), seven_zip)
+
+
+if __name__ == "__main__":
+    prepare_bundle(Path(sys.argv[1]).resolve())
