@@ -1,8 +1,8 @@
 """Qt 창 없이 실제 React 컴포넌트의 응답 경계와 키보드 진입점을 검사한다."""
 from pathlib import Path
-import shutil
 import subprocess
 
+from node_tools import require_node_tools
 import pytest
 
 pytestmark = pytest.mark.frontend_tools
@@ -10,8 +10,7 @@ pytestmark = pytest.mark.frontend_tools
 
 def check_rendering(scenario):
     root = Path(__file__).resolve().parents[1]
-    if not shutil.which('node') or not (root / 'frontend/node_modules/typescript').exists():
-        pytest.skip('npm ci와 Node가 필요합니다')
+    require_node_tools()
     script = r"""
       const ts = require('typescript'), fs = require('fs'), path = require('path');
       const assert = require('assert'), React = require('react');

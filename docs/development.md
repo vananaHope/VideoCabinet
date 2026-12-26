@@ -115,10 +115,20 @@ Qt는 주 창이 숨거나 최소화된 동안에도 모달 열림·닫힘을 �
 
 ## CI
 
-PR과 `main` push마다 **Windows tests**(`.github/workflows/windows-tests.yml`, 전체 pytest)와 **Frontend checks**(`.github/workflows/frontend.yml`)가 돕니다. 필수 체크는 아닙니다.
-Windows tests는 `docs/**`, `**/*.md`, `LICENSE*`, `.github/ISSUE_TEMPLATE/**`만 바뀐 변경에서는 돌지 않고, Frontend checks는 `frontend/`나 그 워크플로가 바뀐 변경에서만 돕니다. 그래서 문서만 고친 PR에는 테스트 결과가 없습니다.
+PR마다 **Windows tests**(`.github/workflows/windows-tests.yml`, 전체 pytest)와 **Frontend checks**(`.github/workflows/frontend.yml`)가 돕니다. 필수 체크는 아닙니다.
+`main` push에서는 **Main tests**(`.github/workflows/main-tests.yml`)가 먼저 PR의 Windows tests 기록을 찾습니다. 파일이 하나도 다르지 않은 코드(같은 git 트리)가 PR에서 이미 통과했으면 거기서 끝나고, 아니면 Windows tests 전체를 돌립니다. PR 검사 뒤에 `main`이 앞서 나간 채 병합하면 트리가 달라지므로 전체가 돕니다. 릴리스 태그에서는 기록과 상관없이 늘 전체를 돌립니다.
+Windows tests와 Main tests는 `docs/**`, `**/*.md`, `LICENSE*`, `.github/ISSUE_TEMPLATE/**`만 바뀐 변경에서는 돌지 않고, Frontend checks는 `frontend/`나 그 워크플로가 바뀐 변경에서만 돕니다. 그래서 문서만 고친 PR에는 테스트 결과가 없습니다.
 실창 검사(`MVM_REAL_WINDOW_TESTS`)와 CUDA는 러너에서 확인할 수 없어 로컬 Windows에서 확인합니다.
-Windows tests의 한 조각은 로컬에서도 같은 `MVM_TEST_SHARD=i/n`(예: `3/10`) 값으로 재현할 수 있습니다.
+
+Windows tests는 테스트를 16개 조각으로 나눠 동시에 돌립니다. 한 조각은 로컬에서도 같은 `MVM_TEST_SHARD=i/n`(예: `3/16`) 값으로 재현할 수 있습니다.
+`tests/shards.py`가 파일 단위로 조각을 정하고, `tests/shard_weights.json`에 적힌 파일별 시간은 조각을 고르게 나누는 데만 씁니다. 기록에 없는 새 파일도 반드시 한 조각에 들어갑니다. 조각마다 걸리는 시간이 크게 벌어지면 기록을 새로 만듭니다.
+
+```powershell
+gh run download <Windows tests 실행 번호> --dir dist/junit
+.venv/Scripts/python scripts/update_shard_weights.py dist/junit
+```
+
+웹 셸은 Linux 작업이 한 번 빌드해 조각들이 받아 씁니다. `frontend/node_modules`가 있어야 하는 테스트에는 `@pytest.mark.frontend_tools`를 붙입니다. 이 테스트는 조각에서 빠지고 그 Linux 작업이 돌립니다.
 
 Claude Code 클라우드(Linux) 세션은 `.claude/hooks/session-start.sh`가 Qt 시스템 라이브러리, Python 3.10 `.venv`,
 웹 빌드를 준비하므로 바로 `pytest -n auto`와 `frontend/` 검사를 돌릴 수 있습니다.

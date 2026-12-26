@@ -327,13 +327,11 @@ def test_web_library_playback_restores_filter_and_selection(window_factory, core
 @pytest.mark.frontend_tools
 @pytest.mark.parametrize('contract', CONTRACTS, ids=lambda contract: contract.name)
 def test_public_javascript_wrapper_hides_qobject_methods_and_signal_emit(contract):
-    import shutil
     import subprocess
     from pathlib import Path
-    import pytest
+    from node_tools import require_node_tools
     root = Path(__file__).resolve().parents[1]
-    if not shutil.which('node') or not (root / 'frontend/node_modules/typescript').exists():
-        pytest.skip('npm ci와 Node가 필요합니다')
+    require_node_tools()
     script = """
       const ts = require('typescript'), fs = require('fs'), assert = require('assert');
       const source = fs.readFileSync('src/bridge-types.ts', 'utf8');
