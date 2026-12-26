@@ -1,4 +1,7 @@
 """모아보기 엔진 전환과 재생 화면의 상태 연결."""
+import time
+
+from . import playback_timing
 from .core import CommandType
 from .key_display import display_keys
 
@@ -34,6 +37,7 @@ class ReelControls:
         if current is None:
             self.open()
             return
+        playback_timing.requested(time.perf_counter())
         try:
             location = self.core.playback_location(current.video_id)
             self.window.pages.setCurrentIndex(1)
