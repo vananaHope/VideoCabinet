@@ -38,7 +38,7 @@ WEB = ROOT / 'src/my_video_manager/web/index.html'
 RUNS = ROOT / '.local/drive-app'
 MARK = 'MVM_DRIVE_APP'
 TOOLS = {'Xvfb': 'xvfb', 'openbox': 'openbox', 'xdotool': 'xdotool', 'import': 'imagemagick',
-         'xmodmap': 'x11-xserver-utils'}
+         'xmodmap': 'x11-xserver-utils', 'ffmpeg': 'ffmpeg', 'ffprobe': 'ffmpeg'}
 LIBRARIES = ('libmpv2', 'libxcb-cursor0', 'libxcb-icccm4', 'libxcb-keysyms1', 'libxcb-shape0', 'libxcb-xkb1',
              'libxkbcommon-x11-0')
 # (폴더, 파일 이름, 길이(초), 배경색). 시리즈 자동 묶기, 한글·공백 이름, 하위 폴더가 하나씩 들어 있다.
@@ -184,7 +184,7 @@ def until(predicate, label, seconds):
 
 
 def missing_packages():
-    lost = [package for tool, package in TOOLS.items() if shutil.which(tool) is None]
+    lost = sorted({package for tool, package in TOOLS.items() if shutil.which(tool) is None})
     for package in LIBRARIES:
         if subprocess.run(['dpkg', '-s', package], capture_output=True).returncode:
             lost.append(package)
@@ -234,9 +234,13 @@ def start(run, args):
                   '썸네일', 60)
         x11(run, 'windowactivate', '--sync', window(run))
     except BaseException:
-        if 'display' in run.state:
-            capture(run, 'start-failed')
-        run.close()
+        try:
+            if 'display' in run.state:
+                capture(run, 'start-failed')
+        except (OSError, subprocess.SubprocessError) as error:
+            print(f'실패 화면을 찍지 못했다: {error}', file=sys.stderr)
+        finally:
+            run.close()
         raise
     print(f'켜짐: --run {run.name}, DISPLAY={run.state["display"]}, 결과 폴더 {run.out.relative_to(ROOT)}')
 
