@@ -2,7 +2,7 @@
 
 from threading import Event
 
-from PySide6.QtCore import QObject, QThread, QTimer, Signal
+from PySide6.QtCore import QObject, QThread, QTimer, Signal, Slot
 
 from .core import CommandType
 from .key_display import display_keys
@@ -26,34 +26,43 @@ class TranslationWorker(QThread):
 
 
 class ApiCheckWorker(QThread):
-    completed = Signal(object)
-    failed = Signal(str)
+    """범용 API 연결 확인 한 번. done(ConnectionCheck 또는 None, 오류 문구)은 화면 스레드에서 부르고,
+    취소한 뒤에는 이미 도착한 결과도 버린다."""
+    _checked = Signal(object, str)
 
-    def __init__(self, core, parent, base_url, api_key):
+    def __init__(self, core, parent, base_url, api_key, done):
         super().__init__(parent)
-        self.core, self.base_url, self.api_key = core, base_url, api_key
+        self.core, self.base_url, self.api_key, self.done = core, base_url, api_key, done
         self.cancellation = Event()
+        self._checked.connect(self._deliver)
 
     def run(self):
         try:
-            self.completed.emit(self.core.check_translation_api(
-                base_url=self.base_url, api_key=self.api_key, cancellation=self.cancellation))
+            result, error = self.core.check_translation_api(
+                base_url=self.base_url, api_key=self.api_key, cancellation=self.cancellation), ''
         except TranslationCancelled:
-            pass
-        except Exception as error:
-            self.failed.emit(str(error))
+            return
+        except Exception as failure:
+            result, error = None, str(failure) or type(failure).__name__
+        self._checked.emit(result, error)
+
+    @Slot(object, str)
+    def _deliver(self, result, error):
+        if not self.cancellation.is_set():
+            self.done(result, error)
+
+    def cancel(self):
+        self.cancellation.set()
 
 
 class TranslationControls(QObject):
     video_changed = Signal(int)
-    api_checked = Signal(object)  # ConnectionCheck
-    api_check_failed = Signal(str)
 
     def __init__(self, window):
         super().__init__(window)
         self.window, self.core = window, window.core
         self.worker = None
-        self.api_check = None
+        self.api_checks = set()  # 취소했지만 아직 끝나지 않은 확인도 있다.
         self.timer = QTimer(self)
         self.timer.timeout.connect(self.process_queue)
         self.timer.start(500)
@@ -61,20 +70,19 @@ class TranslationControls(QObject):
     def settings(self):
         self.window.web_host.dialogs.run('translation')
 
-    def check_api(self, *, base_url=None, api_key='') -> bool:
-        """범용 API 연결 확인을 뒤에서 시작한다. 이미 확인 중이면 새로 시작하지 않는다."""
-        if self.api_check:
-            return False
-        self.api_check = ApiCheckWorker(self.core, self, base_url, api_key)
-        self.api_check.completed.connect(self.api_checked)
-        self.api_check.failed.connect(self.api_check_failed)
-        self.api_check.finished.connect(self.api_check_finished)
-        self.api_check.start()
-        return True
+    def check_api(self, done, *, base_url=None, api_key='') -> ApiCheckWorker:
+        """범용 API 연결 확인을 뒤에서 시작한다. 결과가 필요 없어지면 돌려준 확인을 cancel()한다."""
+        check = ApiCheckWorker(self.core, self, base_url, api_key, done)
+        self.api_checks.add(check)
+        check.finished.connect(self.api_check_finished)
+        check.start()
+        return check
 
+    @Slot()
     def api_check_finished(self):
-        self.api_check.deleteLater()
-        self.api_check = None
+        check = self.sender()
+        self.api_checks.discard(check)
+        check.deleteLater()
 
     def process_queue(self):
         if self.worker or not self.core.translation_ready():
@@ -127,8 +135,9 @@ class TranslationControls(QObject):
     def shutdown(self):
         self.timer.stop()
         self.core.stop_translation_processing()
-        if self.api_check:
-            self.api_check.cancellation.set()
-            self.api_check.wait()
+        for check in self.api_checks:
+            check.cancel()
+        for check in self.api_checks:
+            check.wait()
         if self.worker:
             self.worker.wait()

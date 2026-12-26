@@ -73,6 +73,17 @@ def app_main(arguments):
                              sub_fonts_dir=str(QT_FONT_DIRECTORY), **options)
 
     mpv.MPV = EmbeddedMPV
+
+    class ReversibleProtector:
+        """Linux에 없는 DPAPI 자리. 키를 저장하고 다시 읽는 화면을 볼 수 있게 할 뿐 암호화가 아니다."""
+
+        def protect(self, data):
+            return data[::-1]
+
+        unprotect = protect
+
+    from my_video_manager import api_key_store
+    api_key_store.WindowsDPAPI = ReversibleProtector
     from my_video_manager.__main__ import run
     sys.argv = ['my_video_manager', *arguments]
     run()

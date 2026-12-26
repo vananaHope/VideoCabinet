@@ -126,18 +126,23 @@ class ApiKeyStore:
         if failed:
             raise ApiKeyStoreError("API 키를 암호화해 저장하지 못했습니다.")
 
-    def read(self, origin: str) -> ApiKey | None:
+    def saved(self) -> tuple[str, ApiKey] | None:
+        """저장한 키와 그 키의 서버(origin). 보낼 키는 서버를 견주는 read()로 읽는다."""
         value = None
         try:
             encrypted = self.path.read_bytes()
-            saved_origin, value = self._dpapi().unprotect(encrypted).decode("ascii").split("\n")
+            origin, value = self._dpapi().unprotect(encrypted).decode("ascii").split("\n")
         except FileNotFoundError:
             return None
         except Exception:
             pass
         if value is None:
             raise ApiKeyStoreError("저장된 API 키를 읽지 못했습니다. 키를 다시 등록하세요.")
-        return ApiKey(value) if saved_origin == origin else None
+        return origin, ApiKey(value)
+
+    def read(self, origin: str) -> ApiKey | None:
+        saved = self.saved()
+        return saved[1] if saved is not None and saved[0] == origin else None
 
     def delete(self) -> None:
         failed = False

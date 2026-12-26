@@ -16,6 +16,7 @@ sed -n '/^```bash$/,/^```$/{/^```/d;p}' .claude/skills/verify-videocabinet/featu
 | [playback.md](playback.md) | 재생, 이동, 하이라이트, 자막 전환, 이어보기 |
 | [search.md](search.md) | 전체 검색과 장면부터 재생 |
 | [reel.md](reel.md) | 하이라이트 모아보기 |
+| [translation.md](translation.md) | 번역 방식 고르기, 범용 API 설정·연결 확인·키, 줄별 방식 표시 |
 | [folders.md](folders.md) | 감시 폴더 추가와 자동 감지 |
 | [shell.md](shell.md) | 탭 이동, 키 안내, 키 배치, 긴급 탈출, 완전 종료 |
 

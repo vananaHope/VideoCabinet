@@ -329,11 +329,12 @@ def test_model_edit_validation_and_persistence(connected):
     assert core.translation_settings() == state and core.translation_cli == 'claude'
 
 
-def test_only_the_subscription_clis_can_be_chosen(connected):
+def test_only_registered_providers_can_be_chosen(connected):
     core = connected[0]
+    clis = ['codex', 'claude', 'antigravity']
     state = core.translation_settings()
-    assert [p['id'] for p in state['providers']] == [s['provider'] for s in state['selections']] == [
-        'codex', 'claude', 'antigravity']
+    assert [p['id'] for p in state['providers']] == [*clis, 'openai_compatible']
+    assert [s['provider'] for s in state['selections']] == clis
     with pytest.raises(ValueError):
         core.set_translation_cli('opencode_go')
 

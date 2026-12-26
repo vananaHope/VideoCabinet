@@ -1,7 +1,8 @@
 """대화상자에 필요한 값만 전달하는 웹 계약. 도메인 객체는 노출하지 않는다."""
 from typing import TypedDict
 from .web_library_data import TagCandidatesData, TagUsageData, thumbnail_url
-from .web_translation_data import TranslationSettingsData, TranslationSelectionData
+from .web_translation_data import (TranslationApiCheckData, TranslationApiDraftData, TranslationApiSettingsData,
+                                   TranslationSelectionData, TranslationSettingsData)
 
 
 class DialogRow(TypedDict):
@@ -68,6 +69,8 @@ class DialogValues(TypedDict):
     # 오프닝·엔딩 구간 표시 창의 종류별 시작·끝과 자동 건너뛰기(시리즈에 속한 화는 시리즈 설정, 밖이면 영상 설정).
     segments: list[SegmentValuesData]
     auto_skip: bool
+    # 번역 대화상자의 범용 API 입력.
+    api: TranslationApiDraftData | None
 
 
 class DialogData(TypedDict):
@@ -92,6 +95,9 @@ class DialogData(TypedDict):
     confirm_title: str
     confirm_destructive: bool
     translation: TranslationSettingsData | None
+    translation_api: TranslationApiSettingsData | None
+    # 이 창에서 연결을 확인한 적이 없으면 None이다.
+    translation_api_check: TranslationApiCheckData | None
     information: str
     task_kind: str
     task_label: str
@@ -144,4 +150,4 @@ def suggested_video(video) -> SuggestedVideoData:
 
 def values(**updates):
     return {**dict(name='', text='', start=0.0, end=0.0, range=False, choice='', members=[], selections=[], series=False,
-                 segments=[], auto_skip=False), **updates}
+                 segments=[], auto_skip=False, api=None), **updates}

@@ -1,5 +1,5 @@
 """번역 방식별 모델 선택, 범용 API 설정과 저장. 화면에는 공개 표시 값만 돌려준다."""
-from dataclasses import asdict, dataclass, replace
+from dataclasses import asdict, dataclass
 import json
 import re
 
@@ -94,49 +94,41 @@ class TranslationOptions:
 
     def snapshot(self):
         selected = stored_provider(self.settings.get('translation.cli', DEFAULT_PROVIDER))
-        # 주소와 키를 입력할 화면이 생기기 전(#556)에는 이미 쓰고 있을 때만 범용 API를 보인다.
-        shown = [p for p in PROVIDERS if p.id in (selected, *CLI_PROVIDERS)]
         return dict(provider=selected,
-                    selections=[self.selection(p.id) for p in shown],
+                    selections=[self.selection(name) for name in CLI_PROVIDERS],
                     providers=[dict(id=p.id, label=p.label, default_model=p.default_model,
                                     notice=p.external_notice, models=[self.model_data(m) for m in p.models],
                                     custom_efforts=list(model_choice(p.id, 'custom').reasoning_efforts or ()),
                                     effort_suffixes=list(CLI_EFFORTS) if p.id == 'antigravity' else [],
                                     unknown_model=self.model_data(model_choice(p.id, 'custom')),
                                     expensive_efforts=list(EXPENSIVE_EFFORTS),
-                                    effort_notice='번역이 느려지고 구독 사용량을 더 씁니다.') for p in shown])
+                                    effort_notice='번역이 느려지고 구독 사용량을 더 씁니다.') for p in PROVIDERS])
 
     @staticmethod
     def model_data(choice):
         return dict(id=choice.model_id, label=choice.label, efforts=list(choice.reasoning_efforts or ()))
 
-    def save(self, identifier, selections):
+    def parse(self, identifier, selections):
+        """검사한 저장 값과 안내. selections는 구독 CLI만이고, 범용 API의 모델은 ApiSettings에 있다."""
         provider(identifier)
         changes = {'translation.cli': identifier}
         notices = []
-        api = None
         names = [s.get('provider') for s in selections] if isinstance(selections, list) else []
-        if sorted(names, key=str) not in (sorted(CLI_PROVIDERS), sorted((*CLI_PROVIDERS, API_PROVIDER))):
+        if sorted(names, key=str) != sorted(CLI_PROVIDERS):
             raise ValueError('방식별 모델 설정이 필요합니다.')
         for selection in selections:
             name, model, effort = selection['provider'], selection['model'], selection['effort']
             check_model_id(name, model)
-            if name == API_PROVIDER:
-                if name == identifier and not model.strip():
-                    raise ValueError('모델 ID를 입력하세요.')
-                api = ApiSettings.load(self.settings)
-                api = replace(api, model=model.strip()) if api and model.strip() else None
-                continue
             if not isinstance(effort, str) or (effort and effort not in (model_choice(name, model).reasoning_efforts or ())):
                 if effort:
                     notices.append('지원하지 않는 추론 강도를 기본으로 되돌렸습니다.')
                 effort = ''
             changes['translation.model.' + name] = model
             changes['translation.effort.' + name] = effort
+        return changes, ' '.join(notices)
+
+    def store(self, changes):
         with self.connect() as db:
             db.execute('BEGIN IMMEDIATE')
             for name, value in changes.items():
                 store_setting(db, name, value)
-            if api:
-                api.store(db)
-        return ' '.join(notices)
