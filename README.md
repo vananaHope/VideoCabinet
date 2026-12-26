@@ -40,7 +40,7 @@
   <tr>
     <td width="40%">
       <h3>자동 자막과 번역</h3>
-      <p>GPU 받아쓰기(faster-whisper large-v3-turbo)로 원어 자막을 만들고, Codex·Claude·Antigravity CLI로 한국어 자막을 만듭니다.</p>
+      <p>GPU 받아쓰기(faster-whisper large-v3-turbo)로 원어 자막을 만들고, Codex·Claude·Antigravity CLI나 OpenAI 호환 API로 한국어 자막을 만듭니다.</p>
       <p>한국어 영상은 띄어쓰기·문장부호·오인식을 고친 <b>다듬은 자막</b>을 따로 만듭니다. 대기열과 자동 규칙(폴더·태그)으로 알아서 처리합니다.</p>
     </td>
     <td><img src="docs/assets/readme/queue.png" alt="자막 대기열 화면: 받아쓰는 중·대기·완료 상태와 진행률" width="100%" /></td>
@@ -92,7 +92,7 @@
 3. **폴더 관리(Ctrl+7) → 감시 폴더 추가**로 영상 폴더를 등록합니다.
 
 - **처음 자동 자막을 만들 때** CUDA 라이브러리와 Whisper large-v3-turbo 모델(합계 약 2.9 GB)을 내려받습니다. NVIDIA GPU와 드라이버가 필요합니다.
-- **번역**에는 Codex·Claude·Antigravity CLI 가운데 하나를 설치해 로그인해야 합니다(설정 → 번역).
+- **번역**은 두 가지 가운데 하나를 준비합니다(설정 → 번역). Codex·Claude·Antigravity CLI를 설치해 로그인하거나, 범용 API에 OpenAI·Google Gemini·OpenRouter의 API 키 또는 이 PC의 Ollama·LM Studio 서버를 연결합니다.
 - 코드 서명을 하지 않아 SmartScreen 경고가 뜰 수 있습니다. Release의 `.sha256`으로 파일을 검증할 수 있습니다.
 - 업데이트나 제거 전에는 트레이에서 **완전 종료**하세요. 새 버전을 덮어 설치해도 데이터는 남습니다.
 - 같은 버전이나 더 높은 버전이 설치된 PC에서 설치 파일을 다시 실행하면 **재설치(복구)·제거·취소**를 고릅니다.

@@ -24,21 +24,22 @@ class ApiTranslation:
         return ApiSettings.load(self._settings)
 
     def snapshot(self):
-        """공개 표시 값. 키는 가린 값만 담는다."""
+        """공개 표시 값. 키는 가린 값과 그 키를 쓰는 서버만 담는다."""
         saved = self._current()
         first = API_PRESETS[0]
         key, key_error = None, ''
-        if saved:
-            try:
-                key = self._saved_key(saved.endpoint)
-            except ApiKeyStoreError as error:
-                key_error = str(error)
+        try:
+            key = self._keys.saved()
+        except ApiKeyStoreError as error:
+            key_error = str(error)
         return dict(preset=saved.preset if saved else first.id,
                     base_url=saved.endpoint.base_url if saved else first.base_url,
                     model=saved.model if saved else '',
                     request_interval=saved.request_interval if saved else 0,
                     batch_size=saved.batch_size if saved else provider(API_PROVIDER).batch_size,
-                    saved=saved is not None, masked_key=key.masked() if key else None, key_error=key_error,
+                    saved=saved is not None, local=saved is not None and saved.endpoint.local,
+                    server=saved.endpoint.origin if saved else '',
+                    key=dict(server=key[0], masked=key[1].masked()) if key else None, key_error=key_error,
                     presets=[dict(id=item.id, label=item.label, base_url=item.base_url,
                                   requires_key=item.requires_key) for item in API_PRESETS])
 
