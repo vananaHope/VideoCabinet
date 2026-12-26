@@ -10,7 +10,8 @@ from .database import entry_guard
 from .subscription_cli import SUBSCRIPTION_CLIS
 
 log = logging.getLogger(__name__)
-ACTIONS = ('status', 'check', 'install', 'rollback', 'remove', 'login')
+# setup은 관리형 사본을 받고 이어서 login을 시작한다. managed와 system은 번역이 쓸 출처를 바꾼다.
+ACTIONS = ('status', 'check', 'install', 'rollback', 'remove', 'login', 'setup', 'managed', 'system')
 # 자동 업데이트가 실패하면 수백 MB를 곧바로 다시 받지 않는다.
 AUTOMATIC_RETRY_SECONDS = 3 * 60 * 60
 SHUTDOWN_WAIT_SECONDS = 1.0
@@ -27,6 +28,17 @@ class CliTask:
     waiting: bool = False  # 다 받고 번역이 끝나기를 기다린다.
     login_url: str = ''  # 브라우저가 열리지 않았을 때 쓸 주소
     cancellation: threading.Event = field(default_factory=threading.Event, compare=False, repr=False)
+
+
+@dataclass(frozen=True)
+class CliOutcome:
+    """끝난 작업. result는 SubscriptionClis의 메서드가 돌려준 값이다(로그인은 CliLogin, 확인은 CliVersionCheck)."""
+
+    action: str
+    automatic: bool
+    cancelled: bool
+    result: object
+    error: str
 
 
 class _Signals(QObject):
@@ -48,7 +60,7 @@ class CliControls(QObject):
         self.core = window.core
         self.clis = window.core.subscription_clis
         self._tasks: dict[str, CliTask] = {}
-        self._statuses, self._results, self._errors = {}, {}, {}
+        self._statuses, self._outcomes = {}, {}
         self._threads = set()
         self._planning = False
         self._automatic_failures = {}
@@ -70,12 +82,13 @@ class CliControls(QObject):
         """마지막으로 조회한 CliStatus. 조회한 적이 없으면 None이다."""
         return self._statuses.get(cli)
 
-    def result(self, cli):
-        """마지막 작업이 돌려준 값. 로그인은 CliLogin이다."""
-        return self._results.get(cli)
+    def outcome(self, cli) -> CliOutcome | None:
+        """사용자에게 알릴 마지막 결과. 상태 조회와 자동 버전 확인은 성공하면 남기지 않아 앞의 결과를 지우지 않는다."""
+        return self._outcomes.get(cli)
 
-    def error(self, cli) -> str:
-        return self._errors.get(cli, '')
+    def forget_outcome(self, cli) -> None:
+        """화면이 결과를 보인 뒤 부른다. 다시 열었을 때 지난 결과를 새 결과처럼 보이지 않게 한다."""
+        self._outcomes.pop(cli, None)
 
     def start(self, cli, action, *, automatic=False) -> bool:
         """작업을 시작했으면 True. 그 CLI의 다른 작업이 진행 중이거나 종료 중이면 시작하지 않는다."""
@@ -84,10 +97,15 @@ class CliControls(QObject):
         if cli in self._tasks or self._closed.is_set():
             return False
         task = self._tasks[cli] = CliTask(action, automatic)
-        self._errors.pop(cli, None)
+        if not self._quiet(task):
+            self._outcomes.pop(cli, None)
         self._run(f'cli-{action}-{cli}', lambda: self._work(cli, task))
         self.changed.emit(cli)
         return True
+
+    @staticmethod
+    def _quiet(task):
+        return task.action == 'status' or (task.action == 'check' and task.automatic)
 
     def cancel(self, cli) -> None:
         """설치·되돌리기·제거·로그인을 멈춘다. 상태 조회와 버전 확인은 짧아 끝까지 돈다."""
@@ -176,6 +194,10 @@ class CliControls(QObject):
             return self.clis.check(cli)
         if task.action == 'install':
             return self.clis.install(cli, cancellation=cancellation, progress=progress, waiting=waiting)
+        if task.action in ('setup', 'managed'):
+            return self.clis.use_managed(cli, cancellation=cancellation, progress=progress, waiting=waiting)
+        if task.action == 'system':
+            return self.clis.use_system(cli)
         if task.action == 'rollback':
             return self.clis.rollback(cli, cancellation=cancellation, waiting=waiting)
         if task.action == 'remove':
@@ -201,7 +223,9 @@ class CliControls(QObject):
         if self._closed.is_set():
             return
         task = self._tasks.pop(cli)
-        self._results[cli], self._errors[cli] = result, error
+        cancelled = task.cancellation.is_set()
+        if error or not self._quiet(task):
+            self._outcomes[cli] = CliOutcome(task.action, task.automatic, bool(error) and cancelled, result, error)
         if status is not None:
             self._statuses[cli] = status
         if task.automatic and task.action == 'install':
@@ -209,6 +233,9 @@ class CliControls(QObject):
                 self._automatic_failures[cli] = time.monotonic()
             else:
                 self._automatic_failures.pop(cli, None)
+        if task.action == 'setup' and not (error or cancelled) and status is not None and status.login != 'logged_in':
+            self.start(cli, 'login')
+            return
         self.changed.emit(cli)
 
     def shutdown(self):

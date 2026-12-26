@@ -110,6 +110,7 @@ class DialogModel:
         self.series_mode = RegionEdit.REBUILD
         self.suggestions = None
         self.api = None
+        self.clis = None
         if kind == 'highlight':
             h, duration = context['highlight'], context['duration']
             self.values = values(start=initial_time_input(h.start, duration),
@@ -120,11 +121,12 @@ class DialogModel:
             self.values['choice'] = transcript.spoken_language if transcript and transcript.language_specified else '자동 감지'
         elif kind == 'translation':
             from .web_dialogs_api import ApiForm
+            from .web_translation_cli import CliForm
             self.translation = self.core.translation_settings()
             self.api = ApiForm(self)
+            self.clis = CliForm(self)
             self.values.update(choice=self.translation['provider'], selections=self.translation['selections'],
                                api=self.api.draft())
-            self.waiting = [(e.video_id, e.source) for e in self.core.translation_queue() if e.state in ('failed', 'held')]
         elif kind == 'line':
             line = context['line']
             self.values['text'] = (line.translation or '') if context['translated'] else line.original.text
@@ -429,7 +431,7 @@ class DialogModel:
                     subtitle_label=task.subtitle_label if task else '', short_label=task.short_label if task else '',
                     keep_reviewed=self.keep_pending is not None, id=self.identifier, kind=kind, title=TITLES[kind], description='', rows=[], tags=[], tag_candidates=[], available=[], exports=[],
                     choices=[], values=self.values.copy(), maximum=0.0, locked=False, warning='',
-                    confirmation=self.confirmation, confirm_title=self.confirm_title, confirm_destructive=self.confirm_destructive, translation=None, translation_api=None, translation_api_check=None, information=self.information,
+                    confirmation=self.confirmation, confirm_title=self.confirm_title, confirm_destructive=self.confirm_destructive, translation=None, translation_api=None, translation_api_check=None, translation_clis=[], information=self.information,
                     series_label='', series_note='', series_information='', series_move_information='',
                     move_language='', move_information='', segments=[], position=0.0, auto_skip_label='',
                     auto_skip_note='', suggestions=None)
@@ -563,9 +565,11 @@ class DialogModel:
         elif kind == 'translation':
             data.update(choices=[row(p['id'], p['label']) for p in self.translation['providers']],
                         translation=self.translation, translation_api=self.api.settings, translation_api_check=self.api.checked,
-                        description='한국어 번역 방식과 모델을 고르세요. 한국어 영상의 다듬기도 같은 방식을 씁니다. 변경은 확인할 때 저장됩니다.')
-            if self.waiting:
-                data['description'] += f' 확인하면 실패·보류 중인 번역·다듬기·화면 번역 {len(self.waiting)}건을 저장한 묶음부터 재시도합니다. 구독 CLI는 사용량 한도 보류 시간이 남았으면 그 시각까지 기다리고, 범용 API는 바로 다시 시도합니다.'
+                        translation_clis=self.clis.data(),
+                        description='한국어 번역 방식과 모델을 고르세요. 한국어 영상의 다듬기도 같은 방식을 씁니다. 변경은 확인할 때 저장하고, '
+                                    'CLI 설치·로그인·업데이트는 누르면 바로 반영합니다.')
+            if waiting := self.waiting_translations():
+                data['description'] += f' 확인하면 실패·보류 중인 번역·다듬기·화면 번역 {len(waiting)}건을 저장한 묶음부터 재시도합니다. 구독 CLI는 사용량 한도 보류 시간이 남았으면 그 시각까지 기다리고, 범용 API는 바로 다시 시도합니다.'
         if kind in ('review', 'line', 'range') and region_id is not None:
             # 화면 자막 잠금은 그 영상의 화면 자막 읽기 대기·진행이다. 화면 번역 줄 수정도 함께 막는다.
             data['locked'] = self.onscreen_locked()
@@ -632,6 +636,12 @@ class DialogModel:
             self.suggestions.cancel()
         if self.api is not None:
             self.api.cancel()
+        if self.clis is not None:
+            self.clis.close()
+
+    def waiting_translations(self):
+        """확인하면 다시 시도할 작업. CLI를 설치하고 로그인하는 동안 실패한 것도 들어가게 그때그때 읽는다."""
+        return [(e.video_id, e.source) for e in self.core.translation_queue() if e.state in ('failed', 'held')]
 
     def batch_undone(self, batch):
         """일괄 태그 부착을 되돌린 뒤. 층에 있는 창마다 불린다."""
@@ -897,7 +907,7 @@ class DialogModel:
             from .translation_models import API_PROVIDER, provider
             api = self.api.parse(data.get('api')) if data['choice'] == API_PROVIDER else None
             notice = c.save_translation_settings(data['choice'], data.get('selections', self.values['selections']), api)
-            for video_id, source in self.waiting:
+            for video_id, source in self.waiting_translations():
                 try:
                     c.request_translation(video_id, source=source)
                 except ValueError:
@@ -906,6 +916,8 @@ class DialogModel:
             self.owner.pop(accepted=True)
         elif kind == 'translation' and action == 'check-api':
             self.api.check(data.get('api'))
+        elif kind == 'translation' and action == 'cli':
+            self.clis.act(data.get('cli'), data.get('command'), data.get('enabled'))
         elif kind == 'translation' and action == 'delete-api-key':
             self.confirm('저장한 API 키를 지울까요?\n바로 지워지며, 이 창을 취소해도 돌아오지 않습니다.', self.api.delete_key,
                          title='API 키 지우기', destructive=True)

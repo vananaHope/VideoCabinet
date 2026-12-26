@@ -228,7 +228,7 @@ Windows Job으로 CLI 자식·손자 프로세스를 묶어 앱 종료 시 함�
 
 ### CLI 찾기와 관리형 설치
 
-설치·로그인·출처를 고를 화면은 아직 없습니다(#565). 저장한 출처가 없으면 `auto`라 `PATH`의 CLI를 먼저 씁니다.
+저장한 출처가 없으면 `auto`라 `PATH`의 CLI를 먼저 씁니다. 결정은 [ADR-0010](../adr/0010-managed-subscription-cli-install-login-update.md)에 있습니다.
 코어의 `subscription_clis`(`cli_manager.py`)가 아래 모듈을 묶고, 창의 `clis`(`cli_controls.py`)가 뒤에서 돌립니다.
 
 | 모듈 | 맡는 것 |
@@ -272,6 +272,11 @@ SHA-256은 받으면서 함께 계산합니다.
 `codex update` 같은 직접 업데이트 명령과 설치 안내만 돌려줍니다.
 최신 버전 확인은 정상·영구 실패 24시간, 일시 실패(network·timeout·5xx) 3시간 동안 다시 하지 않습니다.
 실제 채널과 로그인 시작·취소는 Windows에서 `scripts/check_cli_channels.py`로 확인합니다(약 1.1 GB를 임시 폴더에 받음).
+
+**화면** 번역 대화상자와 설정의 번역 카드는 `web_translation_cli.py`의 `cli_data` 하나를 씁니다. 문구와 누를 수 있는 단추(`actions`)는
+Python이 `CliStatus`·`CliTask`·`CliOutcome`에서 정하고 웹은 그대로 그립니다. 출처 모드는 따로 보내지 않고 전환 단추로 드러납니다.
+`setup`은 설치가 끝나면 이어서 `login`을 시작합니다. `managed`는 사본이 없으면 먼저 받고, 성공해야 출처를 바꿉니다. `system`은 `auto`로 되돌립니다.
+대화상자를 열면 세 CLI의 상태를, 설정을 열면 고른 CLI의 상태를 다시 조회합니다. 작업은 창이 닫혀도 이어지고, 닫힌 뒤 나온 결과는 다음에 열 때 보입니다.
 
 **번역 중 교체** 업데이트·되돌리기·제거는 쓰던 사본을 바꾸는 순간에만 `Translations.idle`을 거칩니다. 처리 중이거나 지금
 처리할 작업이 남아 있으면 기다리고, 바꾸는 동안에는 새 묶음을 시작하지 않습니다. 다운로드는 번역과 함께 진행되고, 바꿀 사본이

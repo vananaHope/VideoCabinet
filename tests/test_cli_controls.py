@@ -39,19 +39,24 @@ def idle(controls, cli='codex'):
     wait_for(lambda: controls.task(cli) is None)
 
 
+def error(controls):
+    outcome = controls.outcome('codex')
+    return outcome.error if outcome else None
+
+
 def test_one_task_per_cli_runs_behind_and_refreshes_the_status(controls):
     seen = []
     controls.changed.connect(lambda cli: seen.append(controls.task(cli)))
     assert controls.start('codex', 'install') and not controls.start('codex', 'status')
     idle(controls)
-    assert (controls.error('codex'), controls.status('codex').managed_version) == ('', '3.0.0')
+    assert (error(controls), controls.status('codex').managed_version) == ('', '3.0.0')
     assert any(task and task.received == task.total == 5 for task in seen)
     assert controls.start('codex', 'rollback')
     idle(controls)
-    assert '이전 버전이 없습니다' in controls.error('codex')
+    assert '이전 버전이 없습니다' in error(controls)
     assert controls.start('codex', 'remove')
     idle(controls)
-    assert (controls.error('codex'), controls.status('codex').source) == ('', 'missing')
+    assert (error(controls), controls.status('codex').source) == ('', 'missing')
     with pytest.raises(ValueError):
         controls.start('codex', 'unknown')
 
@@ -69,7 +74,7 @@ def test_login_shows_the_url_and_ends_with_a_fresh_state(controls, fake_login, m
     else:
         controls.cancel('codex')
     idle(controls)
-    assert (controls.result('codex').outcome, controls.status('codex').login) == (outcome, state)
+    assert (controls.outcome('codex').result.outcome, controls.status('codex').login) == (outcome, state)
 
 
 def test_automatic_update_applies_after_the_queue_goes_idle(controls, setup, channel):  # noqa: F811
@@ -97,7 +102,7 @@ def test_failed_automatic_update_is_not_downloaded_again_right_away(controls, se
     plans = []
     controls._signals.planned.connect(plans.append)
     controls.schedule_startup()
-    wait_for(lambda: controls.error('codex'))
+    wait_for(lambda: error(controls))
     downloads, planned = len(channel.downloads), len(plans)
     wait_for(lambda: len(plans) >= planned + 5)
     assert plans[-1] == (('codex', 'install'),) and len(channel.downloads) == downloads

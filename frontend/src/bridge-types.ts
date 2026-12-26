@@ -801,6 +801,40 @@ export interface TranslationApiCheckData {
   models: Array<string>
 }
 
+export interface TranslationCliActionData {
+  id: string
+  label: string
+  destructive: boolean
+}
+
+export interface TranslationCliTaskData {
+  label: string
+  percent: number | null
+  locked: boolean
+}
+
+export interface TranslationCliNoticeData {
+  tone: string
+  message: string
+}
+
+export interface TranslationCliData {
+  id: string
+  source: string
+  source_label: string
+  version: string
+  support: string
+  login: string
+  login_label: string
+  new_version: string
+  auto_update: boolean
+  hint: string
+  warning: string
+  task: TranslationCliTaskData | null
+  notice: TranslationCliNoticeData | null
+  actions: Array<TranslationCliActionData>
+}
+
 export interface DialogRow {
   id: string
   title: string
@@ -880,6 +914,7 @@ export interface DialogData {
   translation: TranslationSettingsData | null
   translation_api: TranslationApiSettingsData | null
   translation_api_check: TranslationApiCheckData | null
+  translation_clis: Array<TranslationCliData>
   information: string
   task_kind: string
   task_label: string
@@ -1046,6 +1081,7 @@ export interface SettingsData {
   translationCli: string
   translation: TranslationSettingsData
   translationApi: TranslationApiSettingsData | null
+  translationCliStatus: TranslationCliData | null
   heldTranslations: number
   failedTranslations: number
   update: UpdateStatusData
