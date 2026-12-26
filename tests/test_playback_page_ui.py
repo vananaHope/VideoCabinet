@@ -1157,6 +1157,7 @@ def test_windowed_bar_floats_over_video_and_hides_when_pointer_rests(window):
     bar = page.bottom_bar.geometry()
     assert shown.contains(bar) and bar.bottom() == shown.bottom() and bar.width() == shown.width()
     QCursor.setPos(page.surface.mapToGlobal(page.surface.rect().topLeft()))
+    page.check_pointer()  # 150ms마다 도는 확인이 이 이동을 숨긴 뒤에 알아차리면 조작 줄이 다시 나온다.
     page.hide_temporary_bar()
     QApplication.processEvents()
     # 숨어도 영상 크기는 그대로다(mpv가 전체 해상도로 다시 그리지 않는다).
