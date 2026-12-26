@@ -644,6 +644,8 @@ def quits(args):
                 codes.update(json.loads(line[6:]))
             else:
                 print(line)
+        if worker.returncode:
+            codes['결과 없이 끝난 작업자'] += 1
     skipped = codes.pop(SKIPPED, 0)
     print(f'QUITS total={sum(codes.values())} {dict(codes)}, 검사가 끄지 못해 건너뜀 {skipped}')
     print('이벤트 로그:', dict(Counter(crashes(started).splitlines())) or '없음')
