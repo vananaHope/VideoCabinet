@@ -79,7 +79,7 @@ def check_gguf(path: Path) -> Path:
 
 
 class GemmaAssets:
-    """찾기는 기록만 읽는다. 받기와 지우기는 런타임과 모델마다 프로세스 사이에서도 한 번에 하나만 한다.
+    """찾기는 기록만 읽는다. 받기와 지우기는 항목(런타임이나 모델 하나)마다 프로세스 사이에서도 한 번에 하나만 한다.
 
     실행 중인 llama-server가 쓰는 파일은 Windows에서 지울 수 없다. 지우기 전에 호출자가 서버를 멈춘다.
     """
@@ -149,7 +149,7 @@ class GemmaAssets:
                 raise GemmaAssetError(getattr(cancellation, 'reason', 'cancelled'))
 
         try:
-            with exclusive_file_lock(bundle.root / '.install.lock', cancellation, check_cancelled):
+            with exclusive_file_lock(bundle.root / f'.{bundle.name}.lock', cancellation, check_cancelled):
                 yield
         except PreparationError as error:
             raise GemmaAssetError(error.kind, error.detail) from error

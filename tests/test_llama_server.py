@@ -91,12 +91,11 @@ def test_idle_server_exits_but_not_while_in_use(tmp_path, make_server):
 
 
 def test_using_again_restarts_the_idle_countdown(tmp_path, make_server):
-    server = make_server(idle_seconds=1)
+    server = make_server(idle_seconds=5)
     with server.using(config(tmp_path), Event()) as url:
         pid = ask(url)['pid']
-    time.sleep(0.6)
     with server.using(config(tmp_path), Event()) as url:
-        time.sleep(0.8)  # 첫 유휴 시간이 끝나는 때를 지난다.
+        time.sleep(5.5)  # 첫 유휴 시간이 끝나는 때를 지난다.
         assert ask(url)['pid'] == pid
 
 

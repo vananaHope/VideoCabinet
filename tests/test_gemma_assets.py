@@ -13,6 +13,7 @@ from my_video_manager import cuda_runtime
 from my_video_manager.cuda_runtime import PreparationCancellation, SubtitlePreparation
 from my_video_manager.gemma_assets import GemmaAssetError, GemmaAssets, check_gguf
 from my_video_manager.runtime_assets import DownloadAsset, GemmaPreset, LlamaRuntime
+from wait_helpers import CHILD_READY_TIMEOUT
 
 MODEL = b'GGUF' + b'weights' * 400000
 
@@ -72,7 +73,7 @@ def runtime(channel, *, version='1'):
 
 def files(directory):
     return sorted(path.relative_to(directory).as_posix() for path in directory.rglob('*')
-                  if path.is_file() and path.name != '.install.lock')
+                  if path.is_file() and path.suffix != '.lock')
 
 
 def test_model_download_verifies_publishes_reports_and_is_reused(tmp_path, channel):
@@ -171,6 +172,22 @@ def test_remove_deletes_every_revision_of_that_item_only(tmp_path, channel):
     assert not leftover.exists() and assets.runtime('cuda')
     assets.remove_runtime('cuda')
     assert assets.runtime('cuda') is None and files(tmp_path / 'runtime') == []
+
+
+def test_another_model_can_be_removed_during_a_download(tmp_path, channel):
+    assets = GemmaAssets(tmp_path, presets=(preset(channel), preset(channel, b'GGUFother', id='quality')))
+    assets.install_model('quality')
+    removed = []
+
+    def remove_quality(report):
+        if report.phase == 'download' and not removed:
+            worker = Thread(target=lambda: (assets.remove_model('quality'), removed.append(True)), daemon=True)
+            worker.start()
+            worker.join(CHILD_READY_TIMEOUT)
+            assert removed
+
+    assert assets.install_model('light', progress=remove_quality).is_file()
+    assert assets.model('quality') is None
 
 
 @pytest.mark.skipif(sys.platform != 'win32', reason='Windows는 열린 파일을 지우지 못한다')
