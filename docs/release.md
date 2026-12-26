@@ -119,29 +119,28 @@ GPLv3 원문은 FFmpeg와 독립적인 `licenses/GPL-3.0.txt`에도 있습니다
 
 ### GitHub Actions 기본 릴리스 절차
 
-1. **버전 범프 PR 병합 (`main` 보호 규칙 준수)**
-   - 새 브랜치에서 `pyproject.toml`의 `[project].version`을 새 버전(`X.Y.Z`)으로 올리고 `uv lock`으로 `uv.lock`을 맞춘 뒤 `main`에 스쿼시 머지합니다.
-   - 워크플로우는 `main`에 직접 커밋하거나 푸시하지 않습니다.
-2. **annotated 태그 푸시 → 워크플로우 자동 실행**
-   ```powershell
-   git checkout main
-   git pull --ff-only origin main
-   git tag -a v0.10.0 -m "버전 0.10.0 릴리스"
-   git push origin v0.10.0
-   ```
-3. **자동 검증·빌드·서명·Draft Release 생성**
-   - **`preflight · frontend` (`ubuntu-latest`, `contents: read`)**: `X.Y.Z` 버전 형식, `v<ver>` 태그와 `pyproject.toml` 일치, 대상 커밋이 `origin/main`의 조상인지 여부, `gh api`로 동일 태그 Release 미존재(명시적 HTTP 404; 403·500은 중단), `frontend/` `lint`·`typecheck`를 검사합니다.
-   - **`Windows tests` (`workflow_call`)**: `.github/workflows/windows-tests.yml`의 전체 pytest를 그대로 재사용합니다. 태그 푸시에서는 건너뛸 수 없습니다.
-   - **`build · sign · draft release` (`windows-latest`, `environment: release`, `contents: write`, `timeout-minutes: 60`)**:
-     - `release` Environment의 Required reviewers 승인 후 실행됩니다.
-     - `.python-version`(`3.10.11`)과 `astral-sh/setup-uv`의 `version`으로 Python·uv 버전 고정 + `uv sync --frozen` + Inno Setup `6.5.4`(SHA-256 검증 설치·캐시) + `scripts/install_libmpv.py`를 준비합니다.
-     - 초안을 포함한 전체 Release 페이지(`gh api --paginate`)에서 동일 태그 중복 여부를 다시 확인하고, 임시 경로(`$env:RUNNER_TEMP\mvm-keys\update-ed25519.pem`)에 **암호화된** 서명 키를 기록한 뒤 `icacls`로 현재 사용자와 `SYSTEM` 전용 ACL을 적용해 `release_metadata.py preflight`로 앱 내장 `UPDATE_PUBLIC_KEY` 일치를 조기 검증합니다. 검증 직후 임시 키 디렉터리를 즉시 삭제해 빌드·테스트 동안 키가 디스크에 남지 않게 합니다.
-     - `scripts/build.ps1`로 전체 설치 파일과 번들을 빌드·검증하고, `pytest tests/test_patch_installer.py` 실설치·패치·거부 회귀를 **건너뜀 0건(`check-junit-no-skips`)** 기준으로 확인한 뒤, 이전 정식 Release와 런타임 지문이 같을 때만 `-SkipPyInstaller -PatchOnly`로 패치를 추가 빌드합니다.
-     - 빌드 완료 후 서명 직전에 임시 키를 다시 준비해 `release_metadata.py sign`으로 `update-manifest.json`·`.sig`를 생성하고, `if: always()` 정리 스텝에서 `$env:RUNNER_TEMP\mvm-keys`를 무조건 삭제합니다.
-     - 산출물을 Actions Artifact로 14일 백업한 뒤 `gh release create ... --draft --verify-tag`로 Draft Release를 생성합니다.
-4. **수동 검수 및 Publish**
-   - GitHub Releases 화면에서 생성된 Draft의 릴리스 노트와 첨부 에셋(`VideoCabinet-Setup-<ver>.exe`, `.sha256`, `update-manifest.json`, `update-manifest.json.sig`, 조건부 `VideoCabinet-Patch-<ver>.exe`)을 확인합니다.
-   - 필요하면 설치 파일을 내려받아 로컬에서 스모크 테스트한 뒤 **Publish release**를 클릭합니다. 공개되는 순간 `/releases/latest`와 인앱 업데이터에 원자적으로 노출됩니다.
+사람이 하는 일은 마지막 승인 한 번입니다. 맡긴 작업이 모두 `main`에 병합되면 Claude가 1번을 합니다.
+
+1. **버전을 올린 PR 병합**
+   - `uv version X.Y.Z --no-sync`로 `pyproject.toml`과 `uv.lock`을 함께 올려 PR로 병합합니다. 새 기능이 있으면 가운데 자리를, 수정만 있으면 끝자리를 올립니다.
+   - 치명적인 문제(앱이 켜지지 않음, 데이터가 사라짐, 업데이트가 되지 않음)가 열려 있으면 올리지 말고 먼저 알립니다. 사소한 미확인 항목은 이슈에 남기고 진행합니다.
+2. **태그와 실행은 자동**
+   - `.github/workflows/release-start.yml`이 `scripts/start_release.py`로 병합 커밋에 annotated 태그 `vX.Y.Z`를 만들고 그 태그에서 `release.yml`을 실행합니다. 버전이 그대로인 `pyproject.toml` 변경에는 아무것도 하지 않습니다.
+   - 중간에 실패했으면 그 실행을 다시 돌립니다. 태그가 이미 있으면 실행 요청만 합니다. `vX.Y.Z` 태그를 직접 푸시해도 `release.yml`이 실행됩니다.
+3. **자동 검증·빌드** (시크릿과 쓰기 권한 없음)
+   - **`preflight · frontend`**: 태그와 `pyproject.toml` 버전 일치, 대상 커밋이 `origin/main`의 조상인지, 같은 태그의 Release가 없는지(명시적 HTTP 404만 인정), `frontend/` `lint`·`typecheck`를 검사합니다.
+   - **`Windows tests`**: 같은 코드(git 트리)가 PR에서 이미 통과했으면 건너뛰고, 기록이 없거나 확실하지 않으면 전체를 돌립니다. 판단은 `Main tests`와 같은 `scripts/find_tested_run.py`가 합니다.
+   - **`설치 파일 빌드 · 검증`**: `scripts/build.ps1`로 전체 설치 파일을 만들고 `tests/test_patch_installer.py` 실설치·패치·거부 회귀를 **건너뜀 0건(`check-junit-no-skips`)** 기준으로 확인합니다. 이전 정식 Release와 런타임 지문이 같을 때만 패치를 추가로 만듭니다. 결과는 `release-build-<version>` Artifact(14일 보관)로 올리고, 릴리스 노트를 실행 요약에 적습니다.
+4. **승인 한 번으로 서명·공개**
+   - 앞 단계가 모두 통과하면 **`승인 · 서명 · 공개`**가 `release` Environment의 승인을 기다립니다. 실행 화면에서 **Review deployments → `release` → Approve and deploy**를 누릅니다. 공개하지 않으려면 **Reject**를 누릅니다.
+   - 승인하면 앞에서 검증한 Artifact를 그대로 받아 서명하고, 첨부를 모두 올린 초안을 만든 뒤 공개합니다. 그 순간 `/releases/latest`와 앱 안 업데이트에 나타납니다.
+   - 서명 키는 이 job에서만 임시 경로(`$env:RUNNER_TEMP\mvm-keys`, 현재 사용자와 `SYSTEM` 전용 ACL)에 두고 서명 직후 지웁니다. 앱 내장 `UPDATE_PUBLIC_KEY`와 다른 키면 서명하지 않고 멈춥니다.
+
+실패했을 때는 다음과 같이 합니다.
+
+- 러너나 네트워크 문제면 실패한 job만 다시 돌립니다.
+- 코드를 고쳐야 하면 이미 있는 태그를 옮기지 말고 고친 뒤 다음 버전으로 올립니다.
+- 초안까지 만들고 멈췄으면 첨부를 확인하고 GitHub Releases 화면에서 공개하거나, 초안을 지우고 `승인 · 서명 · 공개`만 다시 돌립니다.
 
 ### GitHub `release` Environment 및 Secrets 1회 수동 등록
 
@@ -155,7 +154,7 @@ GPLv3 원문은 FFmpeg와 독립적인 `licenses/GPL-3.0.txt`에도 있습니다
 | Secret 이름 | 값 | 비고 |
 |---|---|---|
 | `UPDATE_SIGNING_KEY_PEM` | 로컬 `%APPDATA%\my-video-manager\release-keys\update-ed25519.pem` 파일의 **암호화된** 원문 PEM 또는 base64 문자열 | 원문 PEM과 base64 인코딩 모두 자동 인식·검증합니다. 암호화되지 않은 평문 키는 CI에서 거부됩니다. 줄바꿈 손실이 우려되면 base64 인코딩 등록을 권장합니다. |
-| `UPDATE_SIGNING_PASSWORD` | 암호화 키의 패스프레이즈 | 필수입니다. `preflight`·`sign` 스텝에만 최소 범위로 전달됩니다. |
+| `UPDATE_SIGNING_PASSWORD` | 암호화 키의 패스프레이즈 | 필수입니다. `sign` 스텝에만 전달됩니다. |
 
 PowerShell에서 로컬 개인 키를 base64로 클립보드에 복사하는 예시(터미널에 키 내용을 출력하지 않음):
 
@@ -168,10 +167,10 @@ $KeyPath = Join-Path $env:APPDATA 'my-video-manager/release-keys/update-ed25519.
 
 태그를 만들기 전에 GitHub Actions **Release → Run workflow**로 안전하게 리허설할 수 있습니다.
 
-- `dry_run`: 기본값 `true`. `build-dry-run` 잡은 `environment: release`를 사용하지 않으므로 **Required reviewers 승인이나 Secrets 없이 `contents: read` 권한만으로** 실행됩니다.
+- `dry_run`: 기본값 `true`. 실제 릴리스와 같은 빌드 job까지만 돌고 `승인 · 서명 · 공개`는 건너뛰므로 **승인이나 서명 키 없이** 실행됩니다.
 - `version`: 테스트할 `X.Y.Z` 버전. 비워 두면 `pyproject.toml` 버전을 사용합니다(이전 정식 Release와 같은 버전이어도 드라이런에서는 지문 비교 리허설을 허용합니다).
-- `skip_tests`: 기본값 `false`. 빠른 패키징 리허설이나 긴급 태그 재실행 시에만 `true`로 Windows 테스트를 건너뛸 수 있습니다(태그 푸시에서는 항상 전체 테스트를 실행합니다).
-- 드라이런은 서명과 GitHub Release 생성 없이 전체 빌드·`test_patch_installer.py`·패치 판정·체크섬·릴리스 노트 생성까지 수행하고 결과를 `release-dry-run-<version>` Artifact(7일 보관)로 올립니다.
+- `skip_tests`: 기본값 `false`. 빠른 패키징 리허설이나 긴급 태그 재실행 시에만 `true`로 Windows 테스트를 건너뜁니다. 자동 실행과 태그 푸시에서는 쓰지 않습니다.
+- 드라이런은 서명과 GitHub Release 생성 없이 전체 빌드·`test_patch_installer.py`·패치 판정·체크섬·릴리스 노트 생성까지 수행하고 결과를 `release-build-<version>` Artifact(14일 보관)로 올립니다.
 
 ### 비상용 로컬 `scripts/release.ps1`
 
@@ -180,7 +179,7 @@ GitHub Actions를 쓸 수 없는 비상 상황이나 로컬 `-DryRun -Build` 리
 `release.ps1`은 의존성을 설치하지 않고 `build.ps1`을 호출하되, 실행 전 `.venv`의 Python 패치 버전(`.python-version`의 `3.10.11`)과 **CI 공식 python.org 빌드 시그니처(`tags/v3.10.11:7d4cc5a`)** 일치 여부를 함께 검증합니다. `uv`는 기본으로 uv 관리 `3.10.11`(`python-build-standalone`)을 내려받는데, 이 배포본은 `sys.version`과 OpenSSL DLL이 달라 CI와 `runtime_fingerprint`가 갈리므로 기본으로 차단됩니다. CI와 같은 지문으로 비상 발행하려면 공식 python.org `3.10.11`에 `--python-preference only-system`(또는 `python.exe` 경로)으로 `.venv`를 준비하고, 불가피하게 비공식 배포본으로 비상 발행해야 한다면 `-AllowDifferentPythonBuild`를 명시합니다(이 옵션을 주면 `release.ps1`이 이전 지문을 비워 패치 생성·업로드를 강제로 비활성화하고 전체 설치 전용으로 발행합니다).
 `main`에서만 실행하며 작업 트리가 깨끗하고 `main`, `origin/main`, 실제 원격 main이 모두 같아야 합니다. 기존 로컬/원격 태그나 GitHub Release가 있으면 멈춥니다.
 실제 발행 시에는 `pyproject.toml` 버전 갱신과 함께 `uv lock`으로 `uv.lock`을 동기화해 두 파일을 한 커밋에 포함하며, 커밋·push 전 실패 시 스크립트가 수정한 내용과 일치하는 범위만 안전하게 원복합니다.
-(비상 발행은 태그를 push한 뒤 `gh release create`를 호출하므로 태그 push 시점에 `release.yml`도 트리거됩니다. `release.ps1`이 Release를 먼저 만들었으면 `preflight`가 즉시 차단하고, 그사이 실행되더라도 `build-and-release` 잡은 `release` Environment의 Required reviewers 승인과 `--include-drafts` 중복 검사에 가로막혀 중복 발행을 방지합니다.)
+(비상 발행은 버전 커밋과 태그를 push한 뒤 `gh release create`를 호출하므로 `release-start.yml`과 `release.yml`도 실행됩니다. Release가 이미 있으면 `preflight`가 멈추고, 그사이 실행되더라도 `승인 · 서명 · 공개`가 승인과 `--include-drafts` 중복 검사에 막힙니다. 승인 요청은 **Reject**합니다.)
 
 실제 발행과 `-DryRun -Build`는 버전 커밋·빌드 전에 `scripts/run_tests.ps1`(전체 `pytest -n auto`)을 실행합니다.
 테스트가 실패하거나 작업 트리를 바꾸면 버전·커밋·태그·원격을 바꾸지 않고 멈춥니다. `-DryRun`만 주면 실행하지 않고 계획만 표시합니다.

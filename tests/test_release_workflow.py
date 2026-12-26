@@ -36,6 +36,7 @@ ALL_GHA_FILES = tuple(sorted(
 ))
 RELEASE_GHA_FILES = (
     ROOT / '.github/workflows/release.yml',
+    ROOT / '.github/workflows/release-start.yml',
     ROOT / '.github/workflows/windows-tests.yml',
     ROOT / '.github/actions/setup-windows-build/action.yml',
     ROOT / '.github/actions/run-release-build/action.yml',
@@ -196,6 +197,7 @@ def _eval_gha_if(expr: str, ctx: dict) -> bool:
         mapping = {
             'needs.preflight.result': ctx['preflight_result'],
             'needs.test.result': ctx['test_result'],
+            'needs.build.result': ctx.get('build_result'),
             'needs.preflight.outputs.run_tests': ctx['run_tests'],
             'needs.preflight.outputs.mode': ctx['mode'],
         }
@@ -250,14 +252,13 @@ def assert_all_workflows_secret_boundaries(docs_by_name: dict[str, dict]) -> Non
     """Recursively enforce secret allowlists across every GitHub workflow and composite action."""
     allowed_release_secret_paths = {
         ('workflows/release.yml', 'preflight', 'check', 'GH_TOKEN', 'GITHUB_TOKEN'),
-        ('workflows/release.yml', 'build-dry-run', 'previous', 'GH_TOKEN', 'GITHUB_TOKEN'),
-        ('workflows/release.yml', 'build-and-release', '동일 태그 초안·정식 Release 중복 확인', 'GH_TOKEN', 'GITHUB_TOKEN'),
-        ('workflows/release.yml', 'build-and-release', 'preflight_key', 'MVM_UPDATE_SIGNING_KEY_PEM', 'UPDATE_SIGNING_KEY_PEM'),
-        ('workflows/release.yml', 'build-and-release', '서명 키 사전 검증 (앱 공개 키 일치)', 'MVM_UPDATE_SIGNING_PASSWORD', 'UPDATE_SIGNING_PASSWORD'),
-        ('workflows/release.yml', 'build-and-release', 'previous', 'GH_TOKEN', 'GITHUB_TOKEN'),
-        ('workflows/release.yml', 'build-and-release', 'signing_key', 'MVM_UPDATE_SIGNING_KEY_PEM', 'UPDATE_SIGNING_KEY_PEM'),
-        ('workflows/release.yml', 'build-and-release', 'sign', 'MVM_UPDATE_SIGNING_PASSWORD', 'UPDATE_SIGNING_PASSWORD'),
-        ('workflows/release.yml', 'build-and-release', 'Draft GitHub Release 생성', 'GH_TOKEN', 'GITHUB_TOKEN'),
+        ('workflows/release.yml', 'preflight', 'tested', 'GH_TOKEN', 'GITHUB_TOKEN'),
+        ('workflows/release.yml', 'build', 'previous', 'GH_TOKEN', 'GITHUB_TOKEN'),
+        ('workflows/release.yml', 'publish', '동일 태그 초안·정식 Release 중복 확인', 'GH_TOKEN', 'GITHUB_TOKEN'),
+        ('workflows/release.yml', 'publish', 'signing_key', 'MVM_UPDATE_SIGNING_KEY_PEM', 'UPDATE_SIGNING_KEY_PEM'),
+        ('workflows/release.yml', 'publish', 'sign', 'MVM_UPDATE_SIGNING_PASSWORD', 'UPDATE_SIGNING_PASSWORD'),
+        ('workflows/release.yml', 'publish', 'Draft GitHub Release 생성', 'GH_TOKEN', 'GITHUB_TOKEN'),
+        ('workflows/release.yml', 'publish', 'Release 공개', 'GH_TOKEN', 'GITHUB_TOKEN'),
     }
     tojson_secrets_re = re.compile(r'\btoJSON\s*\(\s*secrets\s*\)', re.IGNORECASE)
     strictly_checked = {
@@ -306,34 +307,30 @@ def assert_all_workflows_secret_boundaries(docs_by_name: dict[str, dict]) -> Non
 
 
 def assert_build_job_if_gates(release: dict) -> None:
-    """Verify test.if, needs lists, and build-dry-run/build-and-release `if` gates."""
+    """빌드는 테스트를 통과했거나 이미 통과한 코드일 때만, 공개는 빌드까지 성공한 실제 릴리스에서만 돈다."""
     jobs = release['jobs']
     assert jobs['test'].get('needs') == ['preflight']
     assert jobs['test'].get('if') == "needs.preflight.outputs.run_tests == 'true'"
-    assert jobs['build-dry-run'].get('needs') == ['preflight', 'test']
-    assert jobs['build-and-release'].get('needs') == ['preflight', 'test']
+    assert jobs['build'].get('needs') == ['preflight', 'test']
+    assert jobs['publish'].get('needs') == ['preflight', 'build']
 
-    for job_id, expected_mode in (('build-dry-run', 'dry-run'), ('build-and-release', 'release')):
-        expr = jobs[job_id].get('if')
-        assert isinstance(expr, str) and expr.strip(), f'{job_id} must define an explicit if gate'
-        assert 'always()' in expr, f'{job_id} if 조건에 always()가 명시되어야 합니다'
-        other_mode = 'release' if expected_mode == 'dry-run' else 'dry-run'
-        assert _eval_gha_if(expr, dict(preflight_result='success', test_result='success',
-                                       run_tests='true', cancelled=False, mode=expected_mode)) is True
-        assert _eval_gha_if(expr, dict(preflight_result='success', test_result='skipped',
-                                       run_tests='false', cancelled=False, mode=expected_mode)) is True
-        unsafe_cases = [
-            dict(preflight_result='failure', test_result='success', run_tests='true', cancelled=False, mode=expected_mode),
-            dict(preflight_result='cancelled', test_result='success', run_tests='true', cancelled=False, mode=expected_mode),
-            dict(preflight_result='skipped', test_result='skipped', run_tests='false', cancelled=False, mode=expected_mode),
-            dict(preflight_result='success', test_result='failure', run_tests='true', cancelled=False, mode=expected_mode),
-            dict(preflight_result='success', test_result='cancelled', run_tests='true', cancelled=False, mode=expected_mode),
-            dict(preflight_result='success', test_result='skipped', run_tests='true', cancelled=False, mode=expected_mode),
-            dict(preflight_result='success', test_result='success', run_tests='true', cancelled=True, mode=expected_mode),
-            dict(preflight_result='success', test_result='success', run_tests='true', cancelled=False, mode=other_mode),
-        ]
-        for case in unsafe_cases:
-            assert _eval_gha_if(expr, case) is False, f'{job_id} gate allowed unsafe case: {case}'
+    passed = dict(preflight_result='success', test_result='success', build_result='success',
+                  run_tests='true', cancelled=False, mode='release')
+    already_tested = dict(passed, test_result='skipped', run_tests='false')
+
+    def runs(job_id, case):
+        return _eval_gha_if(jobs[job_id]['if'], case)
+
+    for case in (passed, already_tested):
+        assert runs('build', case) and runs('build', dict(case, mode='dry-run')) and runs('publish', case)
+    for unsafe in (dict(passed, preflight_result='failure'), dict(passed, preflight_result='cancelled'),
+                   dict(already_tested, preflight_result='skipped'), dict(passed, test_result='failure'),
+                   dict(passed, test_result='cancelled'), dict(passed, test_result='skipped'),
+                   dict(passed, cancelled=True)):
+        assert not runs('build', unsafe), f'build gate allowed unsafe case: {unsafe}'
+    for unsafe in (dict(passed, mode='dry-run'), dict(passed, cancelled=True), dict(passed, preflight_result='failure'),
+                   *(dict(passed, build_result=result) for result in ('failure', 'cancelled', 'skipped'))):
+        assert not runs('publish', unsafe), f'publish gate allowed unsafe case: {unsafe}'
 
 
 def _has_active_key_cleanup(step: dict) -> bool:
@@ -372,29 +369,19 @@ def assert_release_operational_guards(release: dict, windows_tests: dict, setup_
                 f'release.yml ({job_id}): actions/checkout에 persist-credentials: false 필수'
             )
 
-    steps = release['jobs']['build-and-release']['steps']
+    steps = release['jobs']['publish']['steps']
 
     def find_step_index(predicate, description):
         matches = [i for i, s in enumerate(steps) if predicate(s)]
         assert len(matches) == 1, f'{description}: expected 1 step, found {matches}'
         return matches[0]
 
-    setup_idx = find_step_index(lambda s: s.get('uses') == './.github/actions/setup-windows-build', 'setup')
     absent_idx = find_step_index(
         lambda s: 'check-release-absent' in _strip_pwsh_comments(s.get('run') or ''), 'check-release-absent'
     )
-    preflight_key_idx = find_step_index(
-        lambda s: s.get('id') == 'preflight_key' and 'prepare-key' in _strip_pwsh_comments(s.get('run') or ''),
-        'preflight_key',
+    download_idx = find_step_index(
+        lambda s: str(s.get('uses', '')).startswith('actions/download-artifact@'), 'download-artifact'
     )
-    preflight_idx = find_step_index(
-        lambda s: 'release_metadata.py preflight' in _strip_pwsh_comments(s.get('run') or ''), 'preflight'
-    )
-    previous_idx = find_step_index(
-        lambda s: s.get('id') == 'previous' and 'release_metadata.py previous' in _strip_pwsh_comments(s.get('run') or ''),
-        'previous',
-    )
-    build_idx = find_step_index(lambda s: s.get('uses') == './.github/actions/run-release-build', 'build')
     signing_key_idx = find_step_index(
         lambda s: s.get('id') == 'signing_key' and 'prepare-key' in _strip_pwsh_comments(s.get('run') or ''),
         'signing_key',
@@ -402,24 +389,22 @@ def assert_release_operational_guards(release: dict, windows_tests: dict, setup_
     sign_idx = find_step_index(
         lambda s: s.get('id') == 'sign' and "'sign'" in _strip_pwsh_comments(s.get('run') or ''), 'sign'
     )
-    upload_idx = find_step_index(
-        lambda s: str(s.get('uses', '')).startswith('actions/upload-artifact@'), 'upload-artifact'
-    )
+    cleanup_idx = find_step_index(_has_active_key_cleanup, '서명 직후 활성 mvm-keys 삭제')
     create_idx = find_step_index(
         lambda s: 'gh release create' in _strip_pwsh_comments(s.get('run') or ''), 'gh release create'
     )
+    publish_idx = find_step_index(
+        lambda s: 'gh release edit' in _strip_pwsh_comments(s.get('run') or ''), 'gh release edit'
+    )
+    order = [absent_idx, download_idx, signing_key_idx, sign_idx, cleanup_idx, create_idx, publish_idx]
+    assert order == sorted(order), f'publish 스텝 순서 위반: {order}'
+    assert not any(step.get('if') for i, step in enumerate(steps) if i != cleanup_idx), 'publish 스텝은 앞 단계가 실패하면 멈춰야 함'
 
-    cleanup_indices = [i for i, s in enumerate(steps) if _has_active_key_cleanup(s)]
-    prebuild_cleanups = [i for i in cleanup_indices if preflight_idx < i < build_idx]
-    postsign_cleanups = [i for i in cleanup_indices if sign_idx < i < create_idx]
-    assert len(prebuild_cleanups) == 1, '사전 검증 직후(빌드 전) 활성 mvm-keys 삭제 스텝 필요'
-    assert len(postsign_cleanups) == 1, '서명 직후 활성 mvm-keys 삭제 스텝 필요'
-
-    order = [
-        setup_idx, absent_idx, preflight_key_idx, preflight_idx, prebuild_cleanups[0],
-        previous_idx, build_idx, signing_key_idx, sign_idx, postsign_cleanups[0], upload_idx, create_idx,
-    ]
-    assert order == sorted(order) and len(set(order)) == len(order), f'build-and-release 스텝 순서 위반: {order}'
+    # 승인한 산출물과 공개하는 산출물이 같은 실행의 같은 아티팩트여야 한다.
+    build_steps = release['jobs']['build']['steps']
+    uploads = [s['with']['name'] for s in build_steps if str(s.get('uses', '')).startswith('actions/upload-artifact@')]
+    assert uploads == [steps[download_idx]['with']['name']]
+    assert set(steps[download_idx]['with']) == {'name', 'path'}
 
     absent_active = _strip_pwsh_comments(steps[absent_idx].get('run') or '')
     assert re.search(r'check-release-absent\b.*--include-drafts\b', absent_active), (
@@ -431,6 +416,8 @@ def assert_release_operational_guards(release: dict, windows_tests: dict, setup_
     assert re.search(r'(?:^|\s)--draft(?:\s|$)', create_flat), 'gh release create에 --draft 필수'
     assert not re.search(r'--draft\s*(?:=|\s)\s*false\b', create_flat, re.IGNORECASE), '--draft=false 금지'
     assert re.search(r'(?:^|\s)--verify-tag(?:\s|$)', create_flat), 'gh release create에 --verify-tag 필수'
+
+    assert '--draft=false' in _strip_pwsh_comments(steps[publish_idx]['run'])
 
     setup_active = '\n'.join(_strip_pwsh_comments(s.get('run') or '') for s in setup_action['runs']['steps'])
     assert 'release_metadata.py check-python-version' in setup_active
@@ -514,14 +501,12 @@ def test_release_workflow_permissions_environment_secrets_and_gates():
 
     assert release['permissions'] == {'contents': 'read'}
     jobs = release['jobs']
-    assert jobs['preflight']['permissions'] == {'contents': 'read'}
-    assert 'environment' not in jobs['preflight']
+    assert jobs['preflight']['permissions'] == {'contents': 'read', 'actions': 'read'}
     assert jobs['test']['uses'] == './.github/workflows/windows-tests.yml'
-    assert jobs['build-dry-run']['permissions'] == {'contents': 'read'}
-    assert 'environment' not in jobs['build-dry-run']
-    assert jobs['build-and-release']['permissions'] == {'contents': 'write'}
-    assert jobs['build-and-release']['environment'] == 'release'
-    assert jobs['build-and-release']['timeout-minutes'] == 60
+    assert jobs['build']['permissions'] == {'contents': 'read'}
+    assert jobs['publish']['permissions'] == {'contents': 'write'}
+    assert [name for name, job in jobs.items() if 'environment' in job] == ['publish']
+    assert jobs['publish']['environment'] == 'release'
 
     assert_all_workflows_secret_boundaries(docs)
     assert_build_job_if_gates(release)
@@ -548,6 +533,19 @@ def test_release_workflow_permissions_environment_secrets_and_gates():
     assert 'release_metadata.py' in build_text
 
 
+GATE_MUTATIONS = {
+    'build_allow_cancelled': ('build', '!cancelled() &&', 'always() &&'),
+    'build_skip_with_tests': ('build', '!cancelled() &&', ''),
+    'build_allow_preflight_failure': ('build', "needs.preflight.result == 'success' &&", ''),
+    'build_allow_test_failure': ('build', "needs.test.result == 'success'", 'always()'),
+    'build_allow_unexplained_skip': ('build', "&& needs.preflight.outputs.run_tests != 'true'", ''),
+    'publish_allow_cancelled': ('publish', '!cancelled() &&', 'always() &&'),
+    'publish_skip_with_tests': ('publish', '!cancelled() &&', ''),
+    'publish_allow_build_failure': ('publish', "needs.build.result == 'success' &&", ''),
+    'publish_allow_dry_run': ('publish', "&& needs.preflight.outputs.mode == 'release'", ''),
+}
+
+
 @pytest.mark.parametrize('mutation', [
     'workflow_env_secret',
     'job_env_secret',
@@ -560,15 +558,11 @@ def test_release_workflow_permissions_environment_secrets_and_gates():
     'secrets_inherit',
     'signing_secret_in_windows_tests',
     'dry_run_secret',
-    'if_always_only',
-    'if_drop_always',
-    'if_drop_status_fns_implicit_success',
-    'if_allow_preflight_failure',
-    'if_allow_test_failure',
-    'if_allow_cancelled',
+    *GATE_MUTATIONS,
     'tamper_test_if',
     'drop_test_from_needs',
-    'move_signing_key_before_build',
+    'publish_before_cleanup',
+    'publish_other_artifact',
     'comment_out_remove_item',
     'write_host_fake_remove_item',
     'wrong_cleanup_dir',
@@ -585,30 +579,30 @@ def test_workflow_security_and_gate_validators_catch_regressions(mutation):
     windows_tests = docs['workflows/windows-tests.yml']
     setup_action = docs['actions/setup-windows-build/action.yml']
     build_action = docs['actions/run-release-build/action.yml']
-    rel_steps = release['jobs']['build-and-release']['steps']
+    rel_steps = release['jobs']['publish']['steps']
 
     if mutation == 'workflow_env_secret':
         release['env'] = {'MVM_UPDATE_SIGNING_PASSWORD': '${{ secrets.UPDATE_SIGNING_PASSWORD }}'}
         with pytest.raises(AssertionError):
             assert_all_workflows_secret_boundaries(docs)
     elif mutation == 'job_env_secret':
-        release['jobs']['build-and-release']['env']['MVM_UPDATE_SIGNING_KEY_PEM'] = '${{ secrets.UPDATE_SIGNING_KEY_PEM }}'
+        release['jobs']['publish']['env']['MVM_UPDATE_SIGNING_KEY_PEM'] = '${{ secrets.UPDATE_SIGNING_KEY_PEM }}'
         with pytest.raises(AssertionError):
             assert_all_workflows_secret_boundaries(docs)
     elif mutation == 'job_env_gh_token':
-        release['jobs']['build-and-release']['env']['GH_TOKEN'] = '${{ secrets.GITHUB_TOKEN }}'
+        release['jobs']['publish']['env']['GH_TOKEN'] = '${{ secrets.GITHUB_TOKEN }}'
         with pytest.raises(AssertionError):
             assert_all_workflows_secret_boundaries(docs)
     elif mutation == 'secrets_case_insensitive':
-        release['jobs']['build-dry-run']['env']['LEAK'] = '${{ Secrets.UPDATE_SIGNING_PASSWORD }}'
+        release['jobs']['build']['env']['LEAK'] = '${{ Secrets.UPDATE_SIGNING_PASSWORD }}'
         with pytest.raises(AssertionError):
             assert_all_workflows_secret_boundaries(docs)
     elif mutation == 'secrets_bracket_syntax':
-        release['jobs']['build-dry-run']['env']['LEAK'] = "${{ secrets['UPDATE_SIGNING_KEY_PEM'] }}"
+        release['jobs']['build']['env']['LEAK'] = "${{ secrets['UPDATE_SIGNING_KEY_PEM'] }}"
         with pytest.raises(AssertionError):
             assert_all_workflows_secret_boundaries(docs)
     elif mutation == 'github_token_leak':
-        release['jobs']['build-and-release']['env']['GH_TOKEN'] = '${{ github.token }}'
+        release['jobs']['publish']['env']['GH_TOKEN'] = '${{ github.token }}'
         with pytest.raises(AssertionError):
             assert_all_workflows_secret_boundaries(docs)
     elif mutation == 'tojson_secrets':
@@ -616,7 +610,7 @@ def test_workflow_security_and_gate_validators_catch_regressions(mutation):
         with pytest.raises(AssertionError):
             assert_all_workflows_secret_boundaries(docs)
     elif mutation == 'step_with_secret':
-        build_step = next(s for s in rel_steps if s.get('id') == 'build')
+        build_step = next(s for s in release['jobs']['build']['steps'] if s.get('id') == 'build')
         build_step['with']['token'] = '${{ secrets.UPDATE_SIGNING_PASSWORD }}'
         with pytest.raises(AssertionError):
             assert_all_workflows_secret_boundaries(docs)
@@ -629,42 +623,14 @@ def test_workflow_security_and_gate_validators_catch_regressions(mutation):
         with pytest.raises(AssertionError):
             assert_all_workflows_secret_boundaries(docs)
     elif mutation == 'dry_run_secret':
-        release['jobs']['build-dry-run']['env']['MVM_UPDATE_SIGNING_PASSWORD'] = '${{ secrets.UPDATE_SIGNING_PASSWORD }}'
+        release['jobs']['build']['env']['MVM_UPDATE_SIGNING_PASSWORD'] = '${{ secrets.UPDATE_SIGNING_PASSWORD }}'
         with pytest.raises(AssertionError):
             assert_all_workflows_secret_boundaries(docs)
-    elif mutation == 'if_always_only':
-        release['jobs']['build-and-release']['if'] = 'always()'
-        with pytest.raises(AssertionError):
-            assert_build_job_if_gates(release)
-    elif mutation == 'if_drop_always':
-        release['jobs']['build-and-release']['if'] = release['jobs']['build-and-release']['if'].replace('always() &&', '')
-        with pytest.raises(AssertionError):
-            assert_build_job_if_gates(release)
-    elif mutation == 'if_drop_status_fns_implicit_success':
-        expr = (
-            "needs.preflight.result == 'success' && "
-            "(needs.test.result == 'success' || (needs.test.result == 'skipped' && needs.preflight.outputs.run_tests != 'true')) && "
-            "needs.preflight.outputs.mode == 'release'"
-        )
-        assert _eval_gha_if(expr, dict(preflight_result='success', test_result='skipped',
-                                       run_tests='false', cancelled=False, mode='release')) is False
-        release['jobs']['build-and-release']['if'] = expr
-        with pytest.raises(AssertionError):
-            assert_build_job_if_gates(release)
-    elif mutation == 'if_allow_preflight_failure':
-        release['jobs']['build-and-release']['if'] = (
-            "always() && !cancelled() && needs.test.result == 'success' && needs.preflight.outputs.mode == 'release'"
-        )
-        with pytest.raises(AssertionError):
-            assert_build_job_if_gates(release)
-    elif mutation == 'if_allow_test_failure':
-        release['jobs']['build-dry-run']['if'] = (
-            "always() && !cancelled() && needs.preflight.result == 'success' && needs.preflight.outputs.mode == 'dry-run'"
-        )
-        with pytest.raises(AssertionError):
-            assert_build_job_if_gates(release)
-    elif mutation == 'if_allow_cancelled':
-        release['jobs']['build-and-release']['if'] = release['jobs']['build-and-release']['if'].replace('!cancelled() &&', '')
+    elif mutation in GATE_MUTATIONS:
+        job_id, old, new = GATE_MUTATIONS[mutation]
+        expr = release['jobs'][job_id]['if']
+        assert old in expr
+        release['jobs'][job_id]['if'] = expr.replace(old, new)
         with pytest.raises(AssertionError):
             assert_build_job_if_gates(release)
     elif mutation == 'tamper_test_if':
@@ -672,23 +638,25 @@ def test_workflow_security_and_gate_validators_catch_regressions(mutation):
         with pytest.raises(AssertionError):
             assert_build_job_if_gates(release)
     elif mutation == 'drop_test_from_needs':
-        release['jobs']['build-and-release']['needs'] = ['preflight']
+        release['jobs']['build']['needs'] = ['preflight']
         with pytest.raises(AssertionError):
             assert_build_job_if_gates(release)
-    elif mutation == 'move_signing_key_before_build':
-        sk_idx = next(i for i, s in enumerate(rel_steps) if s.get('id') == 'signing_key')
-        b_idx = next(i for i, s in enumerate(rel_steps) if s.get('id') == 'build')
-        sk = rel_steps.pop(sk_idx)
-        rel_steps.insert(b_idx, sk)
+    elif mutation == 'publish_before_cleanup':
+        rel_steps.insert(0, rel_steps.pop())
+        with pytest.raises(AssertionError):
+            assert_release_operational_guards(release, windows_tests, setup_action, build_action)
+    elif mutation == 'publish_other_artifact':
+        step = next(s for s in rel_steps if str(s.get('uses', '')).startswith('actions/download-artifact@'))
+        step['with']['run-id'] = '1'
         with pytest.raises(AssertionError):
             assert_release_operational_guards(release, windows_tests, setup_action, build_action)
     elif mutation == 'comment_out_remove_item':
-        step = next(s for s in rel_steps if s.get('name') == '사전 검증용 임시 서명 키 즉시 삭제')
+        step = next(s for s in rel_steps if s.get('name') == '임시 서명 키 디렉터리 강제 삭제')
         step['run'] = step['run'].replace('Remove-Item', '# Remove-Item')
         with pytest.raises(AssertionError):
             assert_release_operational_guards(release, windows_tests, setup_action, build_action)
     elif mutation == 'write_host_fake_remove_item':
-        step = next(s for s in rel_steps if s.get('name') == '사전 검증용 임시 서명 키 즉시 삭제')
+        step = next(s for s in rel_steps if s.get('name') == '임시 서명 키 디렉터리 강제 삭제')
         step['run'] = step['run'].replace(
             'Remove-Item -LiteralPath $KeyDir -Recurse -Force',
             'Write-Host "Remove-Item -LiteralPath $KeyDir -Recurse -Force"',
@@ -696,7 +664,7 @@ def test_workflow_security_and_gate_validators_catch_regressions(mutation):
         with pytest.raises(AssertionError):
             assert_release_operational_guards(release, windows_tests, setup_action, build_action)
     elif mutation == 'wrong_cleanup_dir':
-        step = next(s for s in rel_steps if s.get('name') == '사전 검증용 임시 서명 키 즉시 삭제')
+        step = next(s for s in rel_steps if s.get('name') == '임시 서명 키 디렉터리 강제 삭제')
         step['run'] = step['run'].replace("'mvm-keys'", "'other-dir'")
         with pytest.raises(AssertionError):
             assert_release_operational_guards(release, windows_tests, setup_action, build_action)
@@ -758,16 +726,18 @@ def test_every_setup_uv_step_pins_the_same_exact_uv_version():
     assert len({version for _, version in pinned}) == 1, f'setup-uv 버전 불일치: {pinned}'
 
 
-def test_main_tests_reuse_only_what_windows_tests_record():
-    windows_tests, main_tests = (_load_yaml(ROOT / f'.github/workflows/{name}.yml') for name in ('windows-tests', 'main-tests'))
+def test_main_tests_and_release_reuse_only_what_windows_tests_record():
+    windows_tests, main_tests, release = (_load_yaml(ROOT / f'.github/workflows/{name}.yml')
+                                          for name in ('windows-tests', 'main-tests', 'release'))
     steps = [step for scope, step in _iter_steps(windows_tests) if scope == 'pytest']
     # read_text가 Windows checkout의 CRLF를 LF로 맞춘다.
     tools = ''.join((ROOT / name).read_text(encoding='utf-8')
                     for name in ('.python-version', 'scripts/install_libmpv.py', 'scripts/bundle_ffmpeg.py'))
     expected_key = f'windows-test-tools-{hashlib.sha256(tools.encode()).hexdigest()[:12]}'
     cache_keys = [step['with']['key'] for step in steps if str(step.get('uses', '')).startswith('actions/cache@')]
-    finder = next(step for _, step in _iter_steps(main_tests) if 'find_tested_run.py' in step.get('run', ''))
-    assert [*cache_keys, finder['env']['CACHE_KEY']] == [expected_key] * 2, '두 워크플로의 캐시 key를 이 값으로 바꾼다'
+    finder_keys = [step['env']['CACHE_KEY'] for doc in (main_tests, release) for _, step in _iter_steps(doc)
+                   if 'find_tested_run.py' in step.get('run', '')]
+    assert [*cache_keys, *finder_keys] == [expected_key] * 3, '세 워크플로의 캐시 key를 이 값으로 바꾼다'
 
     job = windows_tests['jobs']['pytest']
     shards = job['strategy']['matrix']['shard']

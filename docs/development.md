@@ -116,7 +116,7 @@ Qt는 주 창이 숨거나 최소화된 동안에도 모달 열림·닫힘을 �
 ## CI
 
 PR마다 **Windows tests**(`.github/workflows/windows-tests.yml`, 전체 pytest)와 **Frontend checks**(`.github/workflows/frontend.yml`)가 돕니다. 필수 체크는 아닙니다.
-`main` push에서는 **Main tests**(`.github/workflows/main-tests.yml`)가 먼저 PR의 Windows tests 기록을 찾습니다. 파일이 하나도 다르지 않은 코드(같은 git 트리)가 PR에서 이미 통과했으면 거기서 끝나고, 아니면 Windows tests 전체를 돌립니다. PR 검사 뒤에 `main`이 앞서 나간 채 병합하면 트리가 달라지므로 전체가 돕니다. 릴리스 태그에서는 기록과 상관없이 늘 전체를 돌립니다.
+`main` push에서는 **Main tests**(`.github/workflows/main-tests.yml`)가 먼저 PR의 Windows tests 기록을 찾습니다. 파일이 하나도 다르지 않은 코드(같은 git 트리)가 PR에서 이미 통과했으면 거기서 끝나고, 아니면 Windows tests 전체를 돌립니다. PR 검사 뒤에 `main`이 앞서 나간 채 병합하면 트리가 달라지므로 전체가 돕니다. 릴리스도 같은 방법으로 찾아, 이미 통과한 코드면 다시 돌리지 않습니다.
 Windows tests와 Main tests는 `docs/**`, `**/*.md`, `LICENSE*`, `.github/ISSUE_TEMPLATE/**`만 바뀐 변경에서는 돌지 않고, Frontend checks는 `frontend/`나 그 워크플로가 바뀐 변경에서만 돕니다. 그래서 문서만 고친 PR에는 테스트 결과가 없습니다.
 실창 검사(`MVM_REAL_WINDOW_TESTS`)와 CUDA는 러너에서 확인할 수 없어 로컬 Windows에서 확인합니다.
 
