@@ -172,8 +172,8 @@ v19는 화면 자막 읽기의 체크포인트 `onscreen_subtitle_checkpoints`(�
 체크포인트를 함께 지웁니다. 이어 읽을 때 `FFmpegMediaReader.region_frames`는
 한 번에 읽을 때와 같은 ffmpeg 명령으로 처음부터 풀면서 `skip`만큼의 장을 버립니다. OCR은 되풀이하지 않습니다. 앞부분으로 탐색해 건너뛰면
 빠르지만, 장 사이가 비거나 시각·크기가 도중에 바뀌는 영상에서 다른 그림이 나와 줄이 달라집니다(#548에서 확인).
-v20은 OpenCode Go 번역의 흔적을 정리합니다(#551). 고른 번역 방식이 Codex·Claude·Antigravity가 아니면 Codex로 바꾸고, OpenCode Go의 모델·이어받기·
-사용량 상태 설정과 `translation_routes`·`translation_fallback_notices` 표를 지웁니다. OpenCode Go로 고정했거나 넘겨받은 미완료 작업은 고정 옵션을
+v20은 OpenCode Go 번역의 흔적을 정리합니다(#551). 고른 번역 방식이 Codex·Claude·Antigravity가 아니면 Codex로 바꾸고, OpenCode Go의 모델·추론 강도·
+이어받기 설정과 `translation_routes`·`translation_fallback_notices` 표를 지웁니다. OpenCode Go로 고정했거나 넘겨받은 미완료 작업은 고정 옵션을
 지워 지금 고른 CLI로 이어 갑니다. 이미 번역한 줄의 제공자 기록은 바꾸지 않습니다. 이전이 커밋된 뒤 데이터 폴더의
 `secrets/opencode-go.dpapi`를 지우며, 지우지 못하면 로그만 남기고 계속합니다. 설정에 모르는 제공자가 들어 있으면 `stored_provider`가 Codex로 읽습니다.
 

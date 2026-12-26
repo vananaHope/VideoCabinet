@@ -17,7 +17,6 @@ from my_video_manager.translation_source import TRANSCRIPT, TranslationSourceLin
 from test_backup import apply
 from test_translation import setup, source, finish, Media
 from test_translation_quality import RecordingTranslator
-from test_translation_connection import connected
 
 
 OTHER = 'test-only-source'
