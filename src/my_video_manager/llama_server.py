@@ -247,11 +247,12 @@ def _launch(config: ServerConfig, command: Callable[[ServerConfig, int], list[st
 
 
 def _terminate(process: subprocess.Popen | None, job) -> None:
+    # Job보다 먼저 끈다. Job이 끄는 중인 프로세스에 kill()을 부르면 Popen이 이미 끝난 것으로 여겨 wait()가 기다리지 않는다.
+    if process and process.poll() is None:
+        process.kill()
     if job:
         job.close()
     if process:
-        if process.poll() is None:
-            process.kill()
         try:
             process.wait(_EXIT_SECONDS)
         except subprocess.TimeoutExpired:
