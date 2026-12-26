@@ -108,4 +108,4 @@ d stop
 
 - Linux에는 DPAPI가 없어 `drive_app.py`가 되돌릴 수 있는 가짜를 넣는다. 키가 실제로 암호화되는지는 Windows에서 도는 `tests/test_api_key_store.py`가 본다.
 - OpenRouter 설정을 저장한 뒤에는 **연결 확인**을 누르거나 번역을 요청하지 않는다. 실제 서버로 요청이 나간다.
-- 실제 OpenAI·Gemini·OpenRouter·Ollama·LM Studio의 번역은 여기서 확인되지 않는다. 구독 CLI는 [subscription-cli.md](subscription-cli.md)가 본다.
+- 실제 서버의 번역은 여기서 확인되지 않는다. Ollama는 매주 도는 **Live services check**의 `scripts/check_local_llm.py`가 보고, OpenAI·Gemini·OpenRouter·LM Studio는 자동으로 보지 않는다. 구독 CLI는 [subscription-cli.md](subscription-cli.md)가 본다.

@@ -1,10 +1,12 @@
-"""설치된 앱을 실제 창에서 마우스·키보드로 조작해 태그 제안·되돌리기와 완전 종료를 확인한다(Windows 전용).
+"""설치된 앱을 실제 창에서 마우스·키보드로 조작해 업데이트, 태그 제안, 재생, 완전 종료를 확인한다(Windows 전용).
 
+    python scripts/check_installed_app.py upgrade --app <설치 폴더> --old-setup <지난 설치 파일> --old-source <지난 버전 소스> --setup <새 설치 파일>
     python scripts/check_installed_app.py scenarios --app <설치 폴더> --setup <설치 파일>
     python scripts/check_installed_app.py quits --app <설치 폴더> --seconds 600 --workers 4
 
 앱 프로세스를 밖에서 다룬다. 조작은 Windows 마우스·키 입력이고, 화면 읽기는 `drive_app.Web`(CDP), 저장 확인은 끝난 뒤의 DB다.
-`scenarios`는 **기본 데이터 폴더(~/.my-video-manager)를 새로 만든다.** 이미 있으면 시작하지 않으므로 일회용 러너에서만 돌린다.
+`upgrade`와 `scenarios`는 **기본 데이터 폴더(~/.my-video-manager)를 새로 만든다.** 이미 있으면 시작하지 않으므로 일회용 러너에서만 돌린다.
+`upgrade`는 지난 버전을 설치해 쓰다가 새 버전으로 덮어 설치하고, 지난 버전에서 만든 것이 모두 남는지 본다. 끝나면 데이터 폴더를 옆으로 치운다.
 `quits`는 임시 데이터로 앱 여러 개를 함께 켰다 끄기를 되풀이해 종료 코드를 센다.
 """
 import argparse
@@ -280,20 +282,36 @@ def attach(app):
     return time.monotonic()
 
 
+def tag_by_hand(app, title, tag):
+    """태그 편집 창에서 영상에 태그를 직접 붙인다."""
+    app.click(title, 'gridcell')
+    app.click('태그 편집', 'button')
+    app.wait('영상 태그')
+    write(tag)
+    time.sleep(0.4)
+    key('Return')
+    app.wait_js(f'[...document.querySelectorAll("[data-dialog-frame] [role=option]")].some(o => o.textContent.startsWith("{tag}"))')
+    key('Escape')
+    app.wait('영상 태그', gone=True)
+
+
+def untag(app, title):
+    """하나뿐인 태그를 뗀다."""
+    app.click(title, 'gridcell')
+    app.click('태그 편집', 'button')
+    app.wait('붙은 태그 · 1')
+    app.click('선택한 태그 떼기', 'button')
+    app.wait('붙은 태그 · 0')
+    key('Escape')
+    app.wait('영상 태그', gone=True)
+
+
 @scenario
 def tags(folder, data):
     """태그 제안·되돌리기"""
     app = App(folder).start()
     for title in ('알프스 트레킹', '제주 바다 산책'):
-        app.click(title, 'gridcell')
-        app.click('태그 편집', 'button')
-        app.wait('영상 태그')
-        write('여행')
-        time.sleep(0.4)
-        key('Return')
-        app.wait_js('[...document.querySelectorAll("[data-dialog-frame] [role=option]")].some(o => o.textContent.startsWith("여행"))')
-        key('Escape')
-        app.wait('영상 태그', gone=True)
+        tag_by_hand(app, title, '여행')
     check('예시 두 편에 태그가 저장됨', rows(data, TAGS) == [(2,)])
     app.click('필터', 'button')
     app.click('여행 2', 'option')
@@ -535,6 +553,136 @@ def reinstall(folder, data, setup):
     closed_well(app, '덮어 설치 뒤 종료', folder)
 
 
+@scenario
+def dismiss_and_banner(folder, data):
+    """제안 거절, 배너, 현재 폴더만"""
+    dismissed = 'SELECT count(*) FROM dismissed_suggestions'
+    app = App(folder).start(cards=1)
+    app.wait('표시 3개')
+    untag(app, CARD)
+    app.wait('표시 2개')
+    app.click('비슷한 영상 제안', 'button')
+    app.wait('후보 1편 · 0편 고름')
+    app.click(f'{CARD} 제안 거절', 'button')
+    app.wait('비슷한 영상을 찾지 못했습니다.')
+    shot('dismissed', app)
+    check('제안을 거절하면 목록에서 빠지고 저장됨', rows(data, dismissed) == [(1,)])
+    key('Escape')
+    app.quit_from_settings()
+    closed_well(app, '제안을 거절한 뒤 종료', folder)
+
+    app = App(folder).start(cards=1)
+    app.wait('표시 2개')
+    app.click('비슷한 영상 제안', 'button')
+    app.wait('비슷한 영상을 찾지 못했습니다.')
+    check('다시 켜도 거절한 영상이 제안되지 않음', True)
+    key('Escape')
+    app.click('모두 지우기', 'button')
+    tag_by_hand(app, CARD, '여행')
+    check('태그를 직접 붙이면 거절이 풀림', rows(data, dismissed) == [(0,)])
+
+    banner = '태그와 비슷한 영상 1편 제안'
+    tag_by_hand(app, '심해의 빛 1화', '심해')
+    tag_by_hand(app, '심해의 빛 2화', '심해')
+    app.wait(banner)
+    shot('banner', app)
+    app.click('비슷한 영상 제안 알림 닫기', 'button')
+    app.wait(banner, gone=True)
+    untag(app, '심해의 빛 2화')
+    tag_by_hand(app, '심해의 빛 2화', '심해')
+    time.sleep(2)
+    check('닫은 배너는 같은 예시로 다시 뜨지 않음', banner not in app.web.text())
+    untag(app, '심해의 빛 1화')
+    tag_by_hand(app, '심해의 빛 3화', '심해')
+    app.wait(banner)
+    app.click('보기', 'button')
+    app.wait('후보 1편 · 0편 고름')
+    check('새 예시가 생기면 배너가 다시 뜨고 제안 창을 엶', True)
+    key('Escape')
+
+    app.click('폴더 패널', 'button')
+    app.click('여행', 'treeitem')
+    app.click('필터', 'button')
+    app.click('심해 2', 'option')
+    key('Escape')
+    app.click('비슷한 영상 제안', 'button')
+    app.wait('후보 1편 · 0편 고름')
+    app.click('현재 폴더만', 'checkbox')
+    app.wait('‘여행’ 폴더에는 없습니다.')
+    shot('folder-only', app)
+    app.click('현재 폴더만', 'checkbox')
+    app.wait('후보 1편 · 0편 고름')
+    check('현재 폴더만을 켜고 끄면 후보가 폴더로 좁혀지고 돌아옴', True)
+    key('Escape')
+    app.quit_from_settings()
+    closed_well(app, '배너를 본 뒤 종료', folder)
+
+
+# ── 지난 버전에서 올리기 ───────────────────────────────────────────────────────────────────────────────────
+
+# 지난 버전에서 만들어 새 버전에서도 그대로여야 하는 것. 열은 두 버전에 모두 있는 것만 적는다.
+KEPT = dict(watched_folders='path', videos='id, fingerprint, title, duration, excluded', locations='path, video_id',
+            tags='id, name', video_tags='video_id, tag_id', highlights='id, video_id, "start", "end", note',
+            viewings='id, video_id, started_at, ended_at, intervals, last_position', series='id, name',
+            series_videos='series_id, video_id, position', transcript_lines='id, ordinal, "start", "end", text',
+            translation_lines='line_id, text', external_subtitle_lines='id, "start", "end", text')
+
+
+def kept(data):
+    return {table: sorted(rows(data, f'SELECT {columns} FROM {table}')) for table, columns in KEPT.items()}
+
+
+def install(setup, name):
+    code = subprocess.run([str(setup), '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', f'/LOG=.local/installed/{name}.log']).returncode
+    check(f'{name} 설치가 코드 0으로 끝남', code == 0, code)
+
+
+def seed_with(source, data, videos):
+    """지난 버전의 코드로 라이브러리를 만든다. 새 코드로 만들면 DB가 이미 새 버전이라 지난 앱이 열지 못한다."""
+    code = ('import sys; from pathlib import Path; import drive_app, my_video_manager\n'
+            'source, data, videos = map(Path, sys.argv[1:])\n'
+            'assert Path(my_video_manager.__file__).resolve().is_relative_to(source.resolve()), my_video_manager.__file__\n'
+            'drive_app.seed(data, videos, False)')
+    paths = os.pathsep.join(map(str, (Path(source) / 'src', Path(__file__).resolve().parent)))
+    subprocess.run([sys.executable, '-c', code, str(source), str(data), str(videos)], env={**os.environ, 'PYTHONPATH': paths}, check=True)
+
+
+@scenario
+def upgrade_keeps_library(folder, data, args):
+    """지난 버전에서 쓰던 라이브러리를 새 버전으로 열기"""
+    install(args.old_setup, 'old-version')
+    use_bundled_ffmpeg(folder)
+    videos = Path.home() / 'Videos/올리기 전'
+    make_videos(videos)
+    (videos / '여행/제주 바다 산책.ko.srt').write_text(drive_app.SUBTITLES, encoding='utf-8')
+    seed_with(args.old_source, data, videos)
+    app = App(folder).start()
+    tag_by_hand(app, '알프스 트레킹', '여행')
+    app.click('제주 바다 산책', 'gridcell')
+    key('Return')
+    until(lambda: rows(data, 'SELECT count(*) FROM viewings') == [(1,)], '지난 버전에서 재생 시작', 20)
+    time.sleep(7)
+    key('Insert')
+    time.sleep(0.4)
+    app.quit_from_tray('old-version-playing')
+    closed_well(app, '지난 버전 종료', folder)
+    before, old = kept(data), rows(data, 'PRAGMA user_version')[0][0]
+    empty = [table for table, found in before.items() if not found]
+    check('지난 버전에서 견줄 것이 모두 만들어짐', not empty, ' '.join(empty))
+
+    install(args.setup, 'new-version')
+    app = App(folder).start()
+    app.wait('보다 만')
+    shot('upgraded', app)
+    app.quit_from_settings()
+    closed_well(app, '올린 뒤 종료', folder)
+    after, new = kept(data), rows(data, 'PRAGMA user_version')[0][0]
+    for table in KEPT:
+        check(f'올린 뒤에도 {table} {len(before[table])}줄이 그대로', before[table] == after[table],
+              '' if before[table] == after[table] else f'{len(after[table])}줄, 빠지거나 바뀐 것 {[row for row in before[table] if row not in after[table]][:3]}')
+    print(f'DB 버전 {old} → {new}')
+
+
 def crashes(since):
     """그동안 Windows가 남긴 앱 비정상 종료·멈춤 기록."""
     command = ("Get-WinEvent -FilterHashtable @{LogName='Application'; Id=1000,1001,1002; StartTime=[DateTimeOffset]::FromUnixTimeSeconds("
@@ -543,29 +691,23 @@ def crashes(since):
     return subprocess.run(['powershell', '-NoProfile', '-Command', command], capture_output=True, text=True).stdout.strip()
 
 
-def scenarios(args):
+def in_fresh_home(args, steps):
+    """기본 데이터 폴더를 새로 만들어 steps를 돌리고, 끝에 비정상 종료와 앱 로그를 본다."""
     from PySide6.QtGui import QGuiApplication
     application = QGuiApplication([])
     data, started = Path.home() / '.my-video-manager', time.time()
     if data.exists():
         sys.exit(f'{data}가 이미 있다. 일회용 러너에서만 돌린다')
     data.mkdir()
-    videos = Path.home() / 'Videos/영상'
-    make_videos(videos)
-    drive_app.seed(data, videos, True)
-    tags(args.app, data)
-    undo_then_quit(args.app, data)
-    saved_before_quit(args.app, data)
-    quit_while_playing(args.app, data, args.turns)
-    hidden_and_handoff(args.app, data)
-    without_debugging(args.app, data)
-    if args.setup:
-        reinstall(args.app, data, args.setup)
+    steps(data)
     found = crashes(started)
     check('Windows 이벤트 로그에 앱 비정상 종료 기록이 없음', not found, found)
-    log = data / 'logs/app.log'
-    errors = [line for line in log.read_text(encoding='utf-8').splitlines() if ' ERROR ' in line] if log.exists() else ['로그 없음']
+    logs = sorted((data / 'logs').glob('app.log*'))
+    lines = [line for log in logs for line in log.read_text(encoding='utf-8').splitlines()]
+    errors = [line for line in lines if ' ERROR ' in line] if logs else ['로그 없음']
     check('앱 로그에 오류가 없음', not errors, ' / '.join(errors[:5]))
+    if args.mode == 'scenarios':
+        playback_start(lines)
     failures = sum(not passed for passed, *_ in RESULTS)
     print(f'\npassed={len(RESULTS) - failures} failures={failures}')
     if args.print_shots:
@@ -573,6 +715,38 @@ def scenarios(args):
             print(f'SHOT {path.name} {base64.b64encode(path.read_bytes()).decode()}')
     del application
     return int(failures > 0)
+
+
+def playback_start(lines):
+    """Enter부터 첫 화면까지의 시간(#492). 러너는 GPU가 없어 PC보다 느리므로 값은 적기만 하고, 사람이 못 기다릴 만큼 느릴 때만 실패한다."""
+    times = sorted(int(line.rsplit('재생 시작 시간: ', 1)[1].removesuffix('ms')) for line in lines if '재생 시작 시간: ' in line)
+    check('재생이 모두 3초 안에 시작됨', times and times[-1] < 3000,
+          f'{len(times)}번, 중앙값 {times[len(times) // 2]}ms, 가장 느림 {times[-1]}ms' if times else '로그에 재생 시작 시간이 없음')
+
+
+def scenarios(args):
+    def steps(data):
+        use_bundled_ffmpeg(args.app)
+        videos = Path.home() / 'Videos/영상'
+        make_videos(videos)
+        drive_app.seed(data, videos, True)
+        tags(args.app, data)
+        undo_then_quit(args.app, data)
+        saved_before_quit(args.app, data)
+        quit_while_playing(args.app, data, args.turns)
+        hidden_and_handoff(args.app, data)
+        without_debugging(args.app, data)
+        if args.setup:
+            reinstall(args.app, data, args.setup)
+        dismiss_and_banner(args.app, data)
+    return in_fresh_home(args, steps)
+
+
+def upgrade(args):
+    failed = in_fresh_home(args, lambda data: upgrade_keeps_library(args.app, data, args))
+    data = Path.home() / '.my-video-manager'
+    data.rename(data.with_name('.my-video-manager-upgraded'))
+    return failed
 
 
 # ── 종료 되풀이 ───────────────────────────────────────────────────────────────────────────────────────────
@@ -629,11 +803,18 @@ def quit_worker(args):
     return 0
 
 
+def use_bundled_ffmpeg(folder):
+    ffmpeg = next(Path(folder).rglob('ffmpeg.exe'), None)
+    if ffmpeg:
+        os.environ['PATH'] = f'{ffmpeg.parent}{os.pathsep}{os.environ["PATH"]}'
+
+
 def quits(args):
     from datetime import datetime, timezone
     from my_video_manager.core import AppCore
     started, base = time.time(), Path(tempfile.mkdtemp(prefix='mvm-quits-'))
     (base / 'seed').mkdir()
+    use_bundled_ffmpeg(args.app)
     make_videos(base / '영상')
     drive_app.seed(base / 'seed', base / '영상', False)
     # 수백 번 켜는 동안 GitHub에 업데이트를 묻지 않는다.
@@ -662,9 +843,11 @@ def quits(args):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument('mode', choices=('scenarios', 'quits', '_worker'))
+    parser.add_argument('mode', choices=('upgrade', 'scenarios', 'quits', '_worker'))
     parser.add_argument('--app', type=Path, required=True, help='my-video-manager.exe가 있는 설치 폴더')
-    parser.add_argument('--setup', type=Path, help='주면 종료 직후 덮어 설치도 본다')
+    parser.add_argument('--setup', type=Path, help='새 설치 파일. scenarios에 주면 종료 직후 덮어 설치도 본다')
+    parser.add_argument('--old-setup', type=Path, help='upgrade에서 먼저 설치할 지난 버전의 설치 파일')
+    parser.add_argument('--old-source', type=Path, help='같은 지난 버전의 소스 폴더')
     parser.add_argument('--turns', type=int, default=8, help='재생 중 종료를 되풀이할 횟수')
     parser.add_argument('--seconds', type=int, default=600)
     parser.add_argument('--workers', type=int, default=4)
@@ -673,11 +856,8 @@ def main():
     args = parser.parse_args()
     if sys.platform != 'win32':
         sys.exit('Windows 전용이다. Linux에서는 scripts/drive_app.py를 쓴다')
-    ffmpeg = next(args.app.rglob('ffmpeg.exe'), None)
-    if ffmpeg:
-        os.environ['PATH'] = f'{ffmpeg.parent}{os.pathsep}{os.environ["PATH"]}'
     (drive_app.ROOT / '.local/installed').mkdir(parents=True, exist_ok=True)
-    return dict(scenarios=scenarios, quits=quits, _worker=quit_worker)[args.mode](args)
+    return dict(upgrade=upgrade, scenarios=scenarios, quits=quits, _worker=quit_worker)[args.mode](args)
 
 
 if __name__ == '__main__':

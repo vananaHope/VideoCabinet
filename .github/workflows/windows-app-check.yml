@@ -1,0 +1,120 @@
+# 설치 파일로 설치한 앱을 러너의 실제 창에서 조작한다(scripts/check_installed_app.py).
+# 지난 릴리스에서 올렸을 때 라이브러리가 남는지, 켜기·태그·재생·종료·덮어 설치가 되는지 본다.
+# 약 15분이 걸려 PR과 main push에서는 돌리지 않는다. 매일 새벽 main에서 한 번, 그리고 다른 워크플로가 부를 때 돈다.
+name: Windows app check
+
+on:
+  schedule:
+    - cron: '17 19 * * *' # 한국 시각 04:17
+  workflow_dispatch:
+    inputs:
+      quits:
+        description: '앱 여러 개를 5분 동안 켰다 끄며 종료 코드도 센다'
+        type: boolean
+        default: false
+  workflow_call:
+    inputs:
+      installer_artifact:
+        description: '같은 실행에서 올린 아티팩트 이름. 안의 VideoCabinet-Setup-*.exe를 검사한다. 비우면 새로 빌드한다'
+        type: string
+        default: ''
+
+permissions:
+  contents: read
+
+env:
+  PYTHONUTF8: '1'
+  PYTHONIOENCODING: utf-8
+
+jobs:
+  build:
+    name: 설치 파일 빌드
+    if: ${{ !inputs.installer_artifact }}
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - id: setup
+        uses: ./.github/actions/setup-windows-build
+      - name: 빌드
+        shell: pwsh
+        run: scripts/build.ps1 -InnoCompiler '${{ steps.setup.outputs.inno_compiler }}'
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-app-check-installer
+          path: dist/installer/VideoCabinet-Setup-*.exe
+          compression-level: 0
+          retention-days: 1
+          if-no-files-found: error
+
+  check:
+    name: 설치된 앱 조작
+    needs: build
+    if: ${{ !cancelled() && (needs.build.result == 'success' || needs.build.result == 'skipped') }}
+    runs-on: windows-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version-file: '.python-version'
+      - uses: astral-sh/setup-uv@v6
+        with:
+          version: '0.14.0'
+          enable-cache: true
+          cache-dependency-glob: uv.lock
+      - uses: actions/download-artifact@v4
+        with:
+          name: ${{ inputs.installer_artifact || 'windows-app-check-installer' }}
+          path: setup
+      - name: 준비
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          Set-MpPreference -DisableRealtimeMonitoring $true
+          uv sync --frozen --no-python-downloads --python (python -c "import sys; print(sys.executable)") --extra dev
+          .venv/Scripts/python.exe scripts/set_display_size.py
+          $setups = @(Get-ChildItem setup -Recurse -Filter 'VideoCabinet-Setup-*.exe')
+          if ($setups.Count -ne 1) { throw "설치 파일이 $($setups.Count)개다" }
+          "SETUP=$($setups[0].FullName)" >> $env:GITHUB_ENV
+          "APP=$env:LOCALAPPDATA\Programs\MyVideoManager" >> $env:GITHUB_ENV
+          # 지금 배포 중인 버전. 라이브러리도 그 버전의 코드로 만들어야 하므로 소스를 함께 받는다.
+          $tag = gh release view --json tagName --jq .tagName
+          gh release download $tag --pattern 'VideoCabinet-Setup-*.exe' --dir old-setup
+          git fetch --depth 1 origin "refs/tags/$tag"
+          git worktree add --detach old-source FETCH_HEAD
+          "OLD_SETUP=$((Get-ChildItem old-setup/*.exe).FullName)" >> $env:GITHUB_ENV
+          "비교할 지난 버전: $tag, 검사할 파일: $($setups[0].Name)"
+      - name: 지난 버전에서 올리기
+        shell: pwsh
+        run: |
+          .venv/Scripts/python.exe scripts/check_installed_app.py upgrade --app $env:APP --old-setup $env:OLD_SETUP --old-source old-source --setup $env:SETUP
+          exit $LASTEXITCODE
+      - name: 태그·재생·종료·덮어 설치
+        # 앞 단계가 실패해도 나머지를 본다. 앞에서 설치가 끝나지 않았을 수 있어 다시 설치한다.
+        if: ${{ !cancelled() && env.SETUP }}
+        shell: pwsh
+        run: |
+          $run = Start-Process $env:SETUP '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART' -Wait -PassThru
+          if ($run.ExitCode) { throw "설치 실패 $($run.ExitCode)" }
+          .venv/Scripts/python.exe scripts/check_installed_app.py scenarios --app $env:APP --setup $env:SETUP
+          exit $LASTEXITCODE
+      - name: 켰다 끄기 되풀이
+        if: ${{ !cancelled() && inputs.quits }}
+        shell: pwsh
+        run: |
+          .venv/Scripts/python.exe scripts/check_installed_app.py quits --app $env:APP --seconds 300
+          exit $LASTEXITCODE
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: windows-app-check
+          path: .local/installed/
+          include-hidden-files: true
+          if-no-files-found: ignore
+          retention-days: 7
