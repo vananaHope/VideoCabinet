@@ -48,3 +48,17 @@ def test_anything_else_runs_the_tests_again(run):
 @pytest.mark.parametrize('caches', [(), ('tools-key-older',)])
 def test_missing_main_cache_runs_the_tests_to_save_it(caches):
     assert find(GOOD, caches=caches) is None
+
+
+@pytest.mark.parametrize('error', [KeyError('workflow_run'), TypeError('null'),
+                                   finder.subprocess.CalledProcessError(1, 'gh', stderr='HTTP 502')],
+                         ids=['빠진 값', 'null', 'API 오류'])
+def test_lookup_error_runs_the_tests_again(monkeypatch, capsys, error):
+    def fail(*args):
+        raise error
+
+    monkeypatch.setattr(finder, 'tested_run', fail)
+    monkeypatch.setenv('CACHE_KEY', 'tools-key')
+    monkeypatch.setenv('GITHUB_REPOSITORY', REPOSITORY)
+    finder.main()
+    assert capsys.readouterr().out == 'run=\n'

@@ -34,7 +34,7 @@ def main():
     tree = subprocess.run(['git', 'rev-parse', 'HEAD^{tree}'], check=True, capture_output=True, text=True).stdout.strip()
     try:
         run, reason = tested_run(tree, os.environ['CACHE_KEY'], os.environ['GITHUB_REPOSITORY'])
-    except (subprocess.CalledProcessError, KeyError, ValueError) as error:
+    except (subprocess.CalledProcessError, KeyError, TypeError, ValueError) as error:
         run, reason = None, f'조회 실패: {getattr(error, "stderr", None) or error!r}'
     print(f'tree {tree}: {reason} {run or ""}', file=sys.stderr)
     print(f'run={run or ""}')

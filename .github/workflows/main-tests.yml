@@ -38,5 +38,6 @@ jobs:
   windows-tests:
     name: Windows tests
     needs: already-tested
-    if: needs.already-tested.outputs.run == ''
+    # 찾는 작업이 실패해도 테스트는 돌린다.
+    if: ${{ !cancelled() && needs.already-tested.outputs.run == '' }}
     uses: ./.github/workflows/windows-tests.yml

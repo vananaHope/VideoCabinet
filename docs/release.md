@@ -184,7 +184,7 @@ GitHub Actions를 쓸 수 없는 비상 상황이나 로컬 `-DryRun -Build` 리
 
 실제 발행과 `-DryRun -Build`는 버전 커밋·빌드 전에 `scripts/run_tests.ps1`(전체 `pytest -n auto`)을 실행합니다.
 테스트가 실패하거나 작업 트리를 바꾸면 버전·커밋·태그·원격을 바꾸지 않고 멈춥니다. `-DryRun`만 주면 실행하지 않고 계획만 표시합니다.
-급할 때는 `-SkipTests`로 건너뛸 수 있습니다. 그때는 발행할 `main` 커밋의 [Windows tests](development.md#ci) 체크가 통과했는지 확인하세요.
+급할 때는 `-SkipTests`로 건너뛸 수 있습니다. 그때는 발행할 `main` 커밋의 [Main tests](development.md#ci) 체크가 통과했는지 확인하세요. 같은 코드가 PR에서 이미 통과했으면 그 PR 실행의 주소가 `같은 코드의 PR 검사 찾기` 작업 로그에 있습니다.
 Linux 클라우드 세션은 Windows 전용 테스트(웹 셸·트레이·실제 ACL 등)를 건너뛰고, CI는 실창 검사와 CUDA를 확인하지 않습니다.
 `run_tests.ps1`은 단독으로도 실행할 수 있으며 추가 인자는 pytest에 넘깁니다.
 

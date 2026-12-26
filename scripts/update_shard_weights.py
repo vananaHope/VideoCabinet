@@ -23,9 +23,12 @@ def measured(directory):
 
 
 def main():
-    weights = measured(sys.argv[1])
-    if not weights:
+    new = measured(sys.argv[1])
+    if not new:
         raise SystemExit('JUnit 결과(*.xml)를 찾지 못했습니다.')
+    # 조각에서 돌지 않는 frontend_tools 전용 파일은 결과에 없으므로 이전 기록을 남긴다.
+    old = json.loads(WEIGHTS.read_text(encoding='utf-8'))
+    weights = {name: value for name, value in sorted({**old, **new}.items()) if (WEIGHTS.parent / name).is_file()}
     WEIGHTS.write_text(json.dumps(weights, indent=0) + '\n', encoding='utf-8', newline='\n')
     print(f'{len(weights)}개 파일, 모두 {sum(weights.values()):.0f}초')
 
