@@ -306,8 +306,8 @@ def test_stopped_preparation_resumes_with_only_the_missing_frames(core, media):
             yield frame
     media.capture_frames = stops_after_25
     core.switch_to(video)
-    wait_until(lambda: len(cache_files(core)) == 1 and not list((core.database.parent / 'previews').glob('*.tmp')))
-    time.sleep(0.1)
+    # 20장째의 중간 저장이 아니라 멈출 때의 마지막 저장까지 기다린다.
+    wait_until(lambda: saved_ready(core, video) == 25)
     core.end_playback()
     media.capture_frames = lambda path, times, **kwargs: _record(asked, original, path, times, **kwargs)
     core.switch_to(video)
