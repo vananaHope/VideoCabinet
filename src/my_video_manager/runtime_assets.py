@@ -72,3 +72,24 @@ SCENE_MODEL_FILES = (
 
 def scene_model_download_label():
     return f'약 {sum(asset.size for asset in SCENE_MODEL_FILES) / 1_000_000_000:.1f} GB'
+
+
+@dataclass(frozen=True)
+class LlamaRuntime:
+    """한 장치용 llama-server. 첫 파일에 실행 파일이 있고 나머지는 함께 푸는 라이브러리다."""
+    backend: str
+    assets: tuple[DownloadAsset, ...]
+
+
+@dataclass(frozen=True)
+class GemmaPreset:
+    id: str
+    label: str
+    model: DownloadAsset
+    revision: str
+    vram_gb: int  # GPU에 모두 올릴 때 권장하는 그래픽 메모리
+    ram_gb: int  # CPU로 돌릴 때 권장하는 시스템 메모리
+
+
+LLAMA_RUNTIMES: tuple[LlamaRuntime, ...] = ()
+GEMMA_PRESETS: tuple[GemmaPreset, ...] = ()
