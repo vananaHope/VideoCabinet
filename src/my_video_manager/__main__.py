@@ -108,12 +108,14 @@ def exit_process(status):
     import logging
     import os
     import threading
-    threading._shutdown()  # 인터프리터가 끝날 때 하는 것과 같은 대기. 쉬고 있는 executor 스레드도 끝낸다.
-    logging.shutdown()
-    for stream in (sys.stdout, sys.stderr):
-        if stream is not None:
-            stream.flush()
-    os._exit(status)
+    try:
+        threading._shutdown()  # 인터프리터가 끝날 때 하는 것과 같은 대기. 쉬고 있는 executor 스레드도 끝낸다.
+        logging.shutdown()
+        for stream in (sys.stdout, sys.stderr):
+            if stream is not None:
+                stream.flush()
+    finally:
+        os._exit(status)
 
 
 def run():

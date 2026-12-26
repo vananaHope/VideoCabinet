@@ -283,24 +283,30 @@ def test_restart_with_scheduled_restore_applies_it_in_new_process(app_process):
     assert (new['events'], new['wal'], new['errors'], new['status']) == (QUIT_ORDER, [], [], 0)
 
 
-def test_exit_process_waits_for_threads_and_flushes_output(tmp_path):
+def test_app_process_waits_for_threads_and_flushes_output_but_skips_teardown(tmp_path):
     # mpv 해제 같은 일반 스레드는 끝까지 기다리고, 쉬고 있는 executor에는 붙잡히지 않는다.
     script = tmp_path / 'leaving.py'
     script.write_text('''
-import sys, threading, time
+import atexit, sys, threading, time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from my_video_manager.__main__ import exit_process
+from my_video_manager import __main__
 
 def release():
     time.sleep(0.5)
     Path(sys.argv[1]).write_text('released')
 
-executor = ThreadPoolExecutor(1)
-executor.submit(int).result()
-threading.Thread(target=release).start()
-sys.stdout.write('last words')
-exit_process(3)
+def main():
+    import PySide6.QtWidgets
+    atexit.register(print, 'torn down')
+    executor = ThreadPoolExecutor(1)
+    executor.submit(int).result()
+    threading.Thread(target=release).start()
+    sys.stdout.write('last words')
+    return 3
+
+__main__.main = main
+__main__.run()
 ''', encoding='utf-8')
     result = subprocess.run([sys.executable, str(script), str(tmp_path / 'released')], capture_output=True, text=True,
                             timeout=CHILD_READY_TIMEOUT)
