@@ -179,14 +179,14 @@ class App:
         self.wait('앱을 완전히 종료할까요?')
         self.click('완전 종료', 'button')
 
-    def tray_menu(self):
+    def tray_menu(self, seconds=10):
         """트레이 아이콘을 우클릭했을 때 Windows가 보내는 알림을 보내 메뉴를 열고, 메뉴 창을 돌려준다."""
         icon = next(handle for handle, kind, *_ in windows(self.process.pid) if 'TrayIconMessageWindow' in kind)
         x, y = 1500, 800
         user32.SetCursorPos(x, y)
         before = {handle for handle, *_, shown in windows(self.process.pid) if shown}
         user32.PostMessageW(icon, 0x8000 + 101, y << 16 | x, 0x007B)
-        opened = until(lambda: {handle for handle, *_, shown in windows(self.process.pid) if shown} - before, '트레이 메뉴', 10)
+        opened = until(lambda: {handle for handle, *_, shown in windows(self.process.pid) if shown} - before, '트레이 메뉴', seconds)
         time.sleep(0.4)
         return opened.pop()
 
@@ -583,20 +583,25 @@ def quit_worker(args):
     while time.monotonic() < deadline and codes[:3] != ['조작 실패'] * 3:
         try:
             app.start()
-            time.sleep((len(codes) % 4) * 0.4)
-            for attempt in range(3):
-                menu = app.tray_menu()
-                for code in (KEYS['Up'], KEYS['Return']):
-                    user32.PostMessageW(menu, 0x0100, code, 1)
-                    user32.PostMessageW(menu, 0x0101, code, 0xC0000001)
-                    time.sleep(0.1)
+            main = {handle for handle, *_, shown in windows(app.process.pid) if shown}
+            time.sleep(1.2 + (len(codes) % 4) * 0.4)
+            for attempt in range(6):
                 try:
-                    codes.append(hex(app.ended(15)[0]))
+                    menu = app.tray_menu(3)
+                    for code in (KEYS['Up'], KEYS['Return']):
+                        user32.PostMessageW(menu, 0x0100, code, 1)
+                        user32.PostMessageW(menu, 0x0101, code, 0xC0000001)
+                        time.sleep(0.1)
+                    codes.append(hex(app.ended(6)[0]))
                     break
-                except AssertionError:
-                    # 다른 앱이 켜지며 메뉴가 닫혔으면 다시 연다.
-                    if attempt == 2:
-                        raise
+                except (AssertionError, SystemExit):
+                    # 다른 앱이 켜지며 메뉴가 닫혔거나, 시작 검사 중이라 종료를 막는 안내가 떴다. 안내를 닫고 다시 연다.
+                    extra = [item for item in windows(app.process.pid) if item[3] and item[0] not in main]
+                    if attempt == 5 or app.process.poll() is not None:
+                        raise AssertionError(f'끄지 못함: {extra}') from None
+                    for handle, *_ in extra:
+                        user32.PostMessageW(handle, 0x0010, 0, 0)
+                    time.sleep(1)
         except (Exception, SystemExit) as error:
             print(f'ERROR {args.data.name} #{len(codes)}: {error!r}', flush=True)
             codes.append('조작 실패')
