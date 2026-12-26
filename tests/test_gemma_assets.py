@@ -2,6 +2,7 @@
 import hashlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import io
+import re
 import shutil
 import sys
 from threading import Event, Thread
@@ -12,7 +13,9 @@ import pytest
 from my_video_manager import cuda_runtime
 from my_video_manager.cuda_runtime import PreparationCancellation, SubtitlePreparation
 from my_video_manager.gemma_assets import GemmaAssetError, GemmaAssets, check_gguf
-from my_video_manager.runtime_assets import DownloadAsset, GemmaPreset, LlamaRuntime
+from my_video_manager.llama_server import BACKENDS
+from my_video_manager.runtime_assets import (GEMMA_PRESETS, LLAMA_RUNTIMES, DownloadAsset, GemmaPreset,
+                                             LlamaRuntime)
 from wait_helpers import CHILD_READY_TIMEOUT
 
 MODEL = b'GGUF' + b'weights' * 400000
@@ -69,6 +72,24 @@ def runtime(channel, *, version='1'):
                       'llama-bench.exe': b'not used'})
     return LlamaRuntime('cuda', (channel.asset(f'llama-{version}.zip', server),
                                  channel.asset(f'cudart-{version}.zip', archive({'cublas64_12.dll': b'cuda' * 1000}))))
+
+
+def test_catalog_pins_every_official_file():
+    assert [item.backend for item in LLAMA_RUNTIMES] == list(BACKENDS)
+    assert [item.id for item in GEMMA_PRESETS] == ['light', 'balanced', 'quality']
+    assert [item.model.size for item in GEMMA_PRESETS] == sorted(item.model.size for item in GEMMA_PRESETS)
+    assets = [asset for item in LLAMA_RUNTIMES for asset in item.assets] + [item.model for item in GEMMA_PRESETS]
+    assert len({asset.sha256 for asset in assets}) == len(assets)
+    for asset in assets:
+        assert re.fullmatch('[0-9a-f]{64}', asset.sha256) and asset.url.endswith('/' + asset.name)
+        assert asset.size > 20_000_000
+    for item in LLAMA_RUNTIMES:
+        assert all(re.match(r'https://github\.com/ggml-org/llama\.cpp/releases/download/b\d+/', asset.url)
+                   for asset in item.assets)
+    for item in GEMMA_PRESETS:
+        # 브랜치 이름이면 파일이 바뀌어 받기가 실패한다.
+        assert re.fullmatch('[0-9a-f]{40}', item.revision) and f'/resolve/{item.revision}/' in item.model.url
+        assert item.model.size < min(item.vram_gb, item.ram_gb) * 1_000_000_000
 
 
 def files(directory):

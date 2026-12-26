@@ -238,6 +238,18 @@ Windows Job으로 CLI 자식·손자 프로세스를 묶어 앱 종료 시 함�
 | `llama_server.py` | 장치 고르기와 `llama-server` 프로세스의 수명 |
 | `vulkan_probe.py` | 자식 프로세스에서 Vulkan 1.2 이상 GPU가 있는지 확인(`--probe-vulkan`) |
 
+| 받는 파일 | 크기 | 라이선스 |
+|---|---|---|
+| `llama-server` CUDA 12.4 (CUDA 라이브러리 포함) | 784 MB | MIT, NVIDIA CUDA EULA |
+| `llama-server` Vulkan / CPU | 31 MB / 28 MB | MIT |
+| 경량 Gemma 4 E4B QAT Q4_0 | 5.2 GB | Apache-2.0 |
+| 균형 Gemma 4 12B QAT Q4_0 | 7.0 GB | Apache-2.0 |
+| 고품질 Gemma 4 26B A4B QAT Q4_0 | 14.4 GB | Apache-2.0 |
+
+고정값은 2026-12-26에 llama.cpp의 GitHub 릴리스 `b13718`과 Hugging Face `google/` 저장소의 파일 정보에서 옮겼습니다. 실제
+`llama-server`와 모델은 아직 돌려 보지 않았습니다. 권장 메모리(`vram_gb`·`ram_gb`)는 파일 크기에서 어림한 값입니다. 고정값을 올릴 때는
+`server_command`의 옵션이 그 빌드에도 있는지 확인합니다.
+
 **받기** 자막 기능 준비와 같은 `cuda_runtime.prepare_group`을 씁니다. `.partial` 폴더에 받아 SHA-256을 확인한 뒤 `ready.json`과
 함께 폴더째 바꿉니다. 실패하거나 취소하면 `.partial`을 지우고, 이어받지 않고 처음부터 다시 받습니다. 고정값을 바꾼 앱은 새 폴더에
 받은 뒤에 옛 폴더를 지웁니다. 지울 때는 `ready.json`부터 지워, 쓰는 중인 파일 때문에 다 지우지 못해도 준비된 것으로 읽지 않습니다.

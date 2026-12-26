@@ -91,5 +91,48 @@ class GemmaPreset:
     ram_gb: int  # CPU로 돌릴 때 권장하는 시스템 메모리
 
 
-LLAMA_RUNTIMES: tuple[LlamaRuntime, ...] = ()
-GEMMA_PRESETS: tuple[GemmaPreset, ...] = ()
+# llama.cpp(MIT) 공식 Windows x64 배포본. CUDA는 드라이버 요구가 낮은 12.4 빌드를 쓴다.
+LLAMA_RELEASE = 'b13718'
+_LLAMA_URL = f'https://github.com/ggml-org/llama.cpp/releases/download/{LLAMA_RELEASE}'
+
+
+def _llama_asset(name: str, sha256: str, size: int) -> DownloadAsset:
+    return DownloadAsset(name, f'{_LLAMA_URL}/{name}', sha256, size)
+
+
+LLAMA_RUNTIMES: tuple[LlamaRuntime, ...] = (
+    LlamaRuntime('cuda', (
+        _llama_asset(f'llama-{LLAMA_RELEASE}-bin-win-cuda-12.4-x64.zip',
+                     'bef620e2868ccc8826c800d74545df261291cd049a501afc9ce07708d61ca49e', 392403381),
+        _llama_asset('cudart-llama-bin-win-cuda-12.4-x64.zip',
+                     '8c79a9b226de4b3cacfd1f83d24f962d0773be79f1e7b75c6af4ded7e32ae1d6', 391443627))),
+    LlamaRuntime('vulkan', (
+        _llama_asset(f'llama-{LLAMA_RELEASE}-bin-win-vulkan-x64.zip',
+                     '5d23e70dfc05201518b05ec7d5b3f475c8a068febf9faf86e79d6d717597f5af', 31191918),)),
+    LlamaRuntime('cpu', (
+        _llama_asset(f'llama-{LLAMA_RELEASE}-bin-win-cpu-x64.zip',
+                     'ca89c205048e38ec40f2408b8b9d1b5092db20c12e1ad4c71596c2c6f96a5c78', 27791604),)),
+)
+
+
+def _gemma_preset(id: str, label: str, repository: str, revision: str, name: str, sha256: str, size: int, *,
+                  vram_gb: int, ram_gb: int) -> GemmaPreset:
+    url = f'https://huggingface.co/google/{repository}/resolve/{revision}/{name}'
+    return GemmaPreset(id, label, DownloadAsset(name, url, sha256, size), revision, vram_gb, ram_gb)
+
+
+# Google이 직접 양자화한 Gemma 4 QAT Q4_0(Apache-2.0). 권장 메모리는 파일 크기에 기본 문맥 크기의 여유를 더한 어림값이다.
+GEMMA_PRESETS: tuple[GemmaPreset, ...] = (
+    _gemma_preset('light', '경량 (Gemma 4 E4B)', 'gemma-4-E4B-it-qat-q4_0-gguf',
+                  '4b4a2c1d584be7264f87aac328a1bc739ce81b6c', 'gemma-4-E4B_q4_0-it.gguf',
+                  '676c35070db6dbe52f93e9c864ee0fba4eddea94b9c875d9cb10daff453fbaee', 5154941280,
+                  vram_gb=8, ram_gb=16),
+    _gemma_preset('balanced', '균형 (Gemma 4 12B)', 'gemma-4-12B-it-qat-q4_0-gguf',
+                  '29d097773436b69ff9feafd636ab4cf873786537', 'gemma-4-12b-it-qat-q4_0.gguf',
+                  '93567e57a8fe10b23569b9d9ec38cd005deedf71e29477c421a4b83f418a538b', 6975879296,
+                  vram_gb=10, ram_gb=16),
+    _gemma_preset('quality', '고품질 (Gemma 4 26B)', 'gemma-4-26B-A4B-it-qat-q4_0-gguf',
+                  'd1c082be9cf3c8a514acf63b8761f4b41935842e', 'gemma-4-26B_q4_0-it.gguf',
+                  '3eca3b8f6d7baf218a7dd6bba5fb59a56ee25fe2d567b6f5f589b4f697eca51d', 14439363584,
+                  vram_gb=20, ram_gb=32),
+)
