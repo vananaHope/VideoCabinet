@@ -270,8 +270,9 @@ def previous_version_tag(version: str, *, repo: Path | None = None, ref: str = '
 
 
 def collect_release_subjects(version: str, *, repo: Path | None = None, ref: str = 'HEAD',
-                             extra_subjects: Sequence[str] = (), run=subprocess.run) -> dict:
-    previous_tag = previous_version_tag(version, repo=repo, ref=ref, run=run)
+                             extra_subjects: Sequence[str] = (), previous_tag: str | None = None,
+                             run=subprocess.run) -> dict:
+    previous_tag = previous_tag or previous_version_tag(version, repo=repo, ref=ref, run=run)
     git_range = f'{previous_tag}..{ref}' if previous_tag else ref
     result = _git(['-c', 'i18n.logOutputEncoding=utf-8', 'log', '--reverse', '--format=%s', git_range],
                   repo=repo, run=run)
@@ -444,6 +445,7 @@ def main(argv: list[str] | None = None) -> int:
     notes = commands.add_parser('notes')
     notes.add_argument('--version', required=True)
     notes.add_argument('--ref', default='HEAD')
+    notes.add_argument('--previous-tag', help='마지막으로 공개한 태그. 생략하면 가장 높은 이전 버전 태그')
     notes.add_argument('--extra-subject', action='append', default=[])
     notes.add_argument('--output', type=Path)
     patch_group = notes.add_mutually_exclusive_group()
@@ -506,7 +508,8 @@ def main(argv: list[str] | None = None) -> int:
         elif args.command == 'notes':
             patch_state = (True if args.patch_available else
                            False if args.full_install_only else None)
-            collected = collect_release_subjects(args.version, ref=args.ref, extra_subjects=args.extra_subject)
+            collected = collect_release_subjects(args.version, ref=args.ref, extra_subjects=args.extra_subject,
+                                                 previous_tag=args.previous_tag)
             formatted = format_release_notes(collected['subjects'], patch_available=patch_state)
             result = {**collected, **formatted}
             if args.output is not None:
