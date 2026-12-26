@@ -32,7 +32,8 @@ class CliInstallError(RuntimeError):
 
     MESSAGES = {
         'cancelled': 'CLI 설치를 취소했습니다. 다음에 다시 시도할 수 있습니다.',
-        'network': '다운로드가 끊겼습니다. 인터넷 연결을 확인하고 다시 시도하세요.',
+        'network': '다운로드가 끊겼습니다. 인터넷 연결을 확인하고 다시 시도하세요. '
+                   '계속 실패하면 공식 설치 안내를 따라 직접 설치하세요: {guide_url}',
         'channel_unavailable': '공식 배포 채널에서 CLI를 받을 수 없습니다. 공식 설치 안내를 따라 직접 설치하세요: {guide_url}',
         'hash_mismatch': '내려받은 CLI의 해시가 공개된 값과 다릅니다. 다시 시도하세요.',
         'disk_full': '저장 공간이 부족합니다. 데이터 폴더의 여유 공간을 확보하세요.',
@@ -112,7 +113,7 @@ class ManagedClis:
                     if shutil.disk_usage(directory).free < release.size:
                         raise CliInstallError('disk_full', spec.install_guide)
                     name = self._download(cli, release, cancellation, check_cancelled, progress)
-                check_cancelled()
+                # 폴더를 게시한 뒤에는 취소를 보지 않는다. 여기서 멈추면 쓰지 않는 사본이 남는다.
                 current = self.installed(cli)
                 old = [item.directory.name for item in (current.active, current.previous) if item]
                 previous = next((item for item in old if item != name), None)

@@ -2,7 +2,7 @@
 
 채널 형식이 바뀌었는지, 받은 실행 파일이 실행되고 최소 버전 이상인지, 로그인 상태를 읽을 수 있는지,
 같은 릴리스를 다시 설치하면 받지 않는지 확인한다. 로그인돼 있지 않으면 번역기의 플래그로 한 번 불러
-플래그 오류가 아니라 로그인 오류로 끝나는지도 본다(로그인돼 있으면 사용량을 쓰므로 부르지 않는다).
+플래그 오류 없이 로그인 단계까지 가는지도 본다(로그인돼 있으면 사용량을 쓰므로 부르지 않는다).
 하나라도 어긋나면 0이 아닌 코드로 끝난다.
     .venv\\Scripts\\python scripts\\check_cli_channels.py [codex claude antigravity]
 """
@@ -63,8 +63,9 @@ def check(cli: str, data: Path, http: CountingHttp) -> list[str]:
             problems.append(f'{cli}: 로그인 없이 번역이 끝남')
         except TranslationError as error:
             print(f'{cli}: 로그인 없는 번역 → {error.kind}: {str(error)[:300]}')
-            if error.kind != 'authentication':
-                problems.append(f'{cli}: 로그인 오류가 아닌 {error.kind}')
+            # agy는 로그인을 기다리다 시간이 끝난다. 모르는 플래그라면 기다리지 않고 바로 끝난다.
+            if error.kind != ('timeout' if cli == 'antigravity' else 'authentication'):
+                problems.append(f'{cli}: 예상하지 못한 {error.kind}')
     before = http.downloads
     managed.install(cli)
     if http.downloads != before:

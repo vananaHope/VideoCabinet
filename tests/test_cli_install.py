@@ -94,6 +94,23 @@ def test_cancel_during_download_removes_partial_and_keeps_active(tmp_path):
     assert pointer(tmp_path, 'claude') == {'active': folder('1.0.0', b'first version'), 'previous': None}
 
 
+def test_cancel_after_publishing_the_folder_completes_the_install(tmp_path, monkeypatch):
+    channel = FakeChannel()
+    channel.publish('claude', '1.0.0', b'first version')
+    cancellation = Event()
+    replace = Path.replace
+
+    def replace_then_cancel(source, target):
+        result = replace(source, target)
+        cancellation.set()
+        return result
+
+    monkeypatch.setattr(Path, 'replace', replace_then_cancel)
+    installed = ManagedClis(tmp_path, http=channel).install('claude', cancellation=cancellation)
+    assert installed.version == '1.0.0'
+    assert ManagedClis(tmp_path, http=channel).executable('claude') == installed.executable
+
+
 def test_cancel_while_waiting_for_another_install(tmp_path):
     channel = FakeChannel()
     channel.publish('codex', '1.0.0', b'x')
@@ -193,8 +210,7 @@ def test_channel_failure_points_to_the_official_guide(cli, failure, kind, tmp_pa
         ManagedClis(tmp_path, http=channel).install(cli)
     assert raised.value.kind == kind
     assert raised.value.guide_url == SUBSCRIPTION_CLIS[cli].install_guide
-    if kind == 'channel_unavailable':
-        assert SUBSCRIPTION_CLIS[cli].install_guide in str(raised.value)
+    assert SUBSCRIPTION_CLIS[cli].install_guide in str(raised.value)
     assert 'http_503' not in str(raised.value)
 
 

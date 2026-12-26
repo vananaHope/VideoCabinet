@@ -164,7 +164,7 @@ def detect_login(resolved: ResolvedCli, timeout: float = 10) -> LoginState:
 
 
 def _probe(resolved: ResolvedCli, arguments: tuple[str, ...], timeout: float) -> tuple[int, str, str] | None:
-    """짧은 비대화형 조회. 실행 실패·시간 초과는 None이고, 끝나면 프로세스 트리를 남기지 않는다."""
+    """짧은 비대화형 조회. 실행 실패·시간 초과는 None이다. Windows에서는 끝나면 프로세스 트리를 남기지 않는다."""
     if resolved.path is None:
         return None
     job, process = None, None
@@ -186,7 +186,7 @@ def _probe(resolved: ResolvedCli, arguments: tuple[str, ...], timeout: float) ->
     except (OSError, subprocess.SubprocessError, RuntimeError, ValueError):
         return None
     finally:
-        # Job을 닫으면 Windows에서는 손자까지 함께 끝난다.
+        # Job을 닫으면 손자까지 함께 끝난다.
         if job:
             job.close()
         if process:
