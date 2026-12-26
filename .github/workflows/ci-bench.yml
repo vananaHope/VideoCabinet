@@ -6,5 +6,52 @@ on:
 permissions:
   contents: read
 jobs:
-  tests:
-    uses: ./.github/workflows/windows-tests.yml
+  crash:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [burn, burn8, neighbors]
+    env:
+      PYTHONUTF8: '1'
+      PYTHONIOENCODING: utf-8
+      PYTHONFAULTHANDLER: '1'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/cache/restore@v4
+        with:
+          path: |
+            C:\hostedtoolcache\windows\Python\3.10.11
+            ~\AppData\Local\my-video-manager\cache\libmpv
+            ~\AppData\Local\my-video-manager\cache\ffmpeg
+          key: windows-test-tools-016fbaa812d1
+      - uses: actions/setup-python@v5
+        with:
+          python-version-file: '.python-version'
+      - uses: astral-sh/setup-uv@v6
+        with:
+          version: '0.14.0'
+          enable-cache: false
+      - name: 반복
+        shell: pwsh
+        env:
+          MODE: ${{ matrix.mode }}
+        run: |
+          $PythonExe = python -c "import sys; print(sys.executable)"
+          uv sync -q --frozen --no-python-downloads --python $PythonExe --extra dev
+          uv pip install -q --python .venv/Scripts/python.exe pytest-timeout==2.4.0 pytest-repeat
+          Push-Location frontend; npm ci --no-audit --no-fund; npm run build; Pop-Location
+          python scripts/install_libmpv.py
+          $env:TEMP = $env:RUNNER_TEMP; $env:TMP = $env:RUNNER_TEMP
+          (Get-Content tests/test_quit_handoff.py -Raw).Replace("'--disable-gpu'}", "'--disable-gpu --enable-logging=stderr --log-level=0'}") | Set-Content tests/test_quit_handoff.py -NoNewline
+          $T = "tests/test_quit_handoff.py::test_relaunch_during_quit_cleanup_waits_then_starts"
+          if ($env:MODE -eq 'neighbors') {
+            .venv/Scripts/python.exe -m pytest -n 4 --dist load -q --count=25 --timeout=300 $T tests/test_web_dialogs.py tests/test_update_manifest_tools.py -k "relaunch_during or dialog or acl" 2>&1 | Select-String -Pattern "FAILED|passed|failed|^E  |fatal|File |ERROR|FATAL"
+          } else {
+            $Count = if ($env:MODE -eq 'burn8') { 8 } else { 4 }
+            $Burn = 1..$Count | ForEach-Object { Start-Process .venv/Scripts/python.exe -ArgumentList '-c', '"while True: pass"' -PassThru }
+            .venv/Scripts/python.exe -m pytest -n 4 -q --count=100 --timeout=300 $T 2>&1 | Select-String -Pattern "FAILED|passed|failed|^E  |fatal|File |ERROR|FATAL"
+            $Burn | Stop-Process
+          }
+          exit 0
