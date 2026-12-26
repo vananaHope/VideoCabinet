@@ -203,8 +203,9 @@ def test_ending_the_app_during_a_request_leaves_no_server(app, end):
     getattr(app.core, end)()
     assert server.process.poll() is not None and refuses_connections(server)
     translating.join(CHILD_READY_TIMEOUT)
-    assert not translating.is_alive()
-    assert app.core.process_next_translation() is None and app.server.running is None
+    assert not translating.is_alive() and app.server.running is None
+    if end == 'stop_translation_processing':
+        assert app.core.process_next_translation() is None and app.server.running is None
 
 
 def test_changed_model_settings_restart_an_interrupted_batch(app):

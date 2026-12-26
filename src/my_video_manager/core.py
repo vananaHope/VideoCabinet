@@ -1368,8 +1368,8 @@ class AppCore:
         return self._connections()
 
     def close(self) -> None:
-        """열어 둔 DB 연결을 모두 닫는다. 백업 복원처럼 DB 파일을 바꿔야 할 때 먼저 부른다."""
-        self.stop_translation_processing()
+        """켜 둔 번역 서버를 끄고 열어 둔 DB 연결을 모두 닫는다. 백업 복원처럼 DB 파일을 바꿔야 할 때 먼저 부른다."""
+        self.gemma.stop()
         self._seek_previews.shutdown()
         self._scenes.shutdown()
         self._connections.close()
