@@ -1,7 +1,7 @@
 """antigravity 실패 분류 입력표. 위원회 council.md M-1·3.7과 교차 검토 두 회(ffccc75, ce35766)의 입력을 모은다.
 
 각 행: (진단 원문, 앱이 넘긴 모델 문자열, antigravity 기대 분류, 공용 규칙(base `72b3b2b`) 분류, 표본 출처)
-공용 열은 codex·claude·opencode_go가 같은 입력을 base와 똑같이 분류하는지 확인한다.
+공용 열은 codex·claude가 같은 입력을 base와 똑같이 분류하는지 확인한다.
 표본 출처는 OBSERVED("observed", 실측) 또는 SYNTHETIC("synthetic", 합성)만 허용한다.
 """
 
@@ -28,7 +28,7 @@ def parse_failure_log(line: str) -> dict:
     if not isinstance(record, dict):
         raise ValueError("실패 기록 본문은 JSON 객체여야 합니다.")
     field_types = dict(cli=str, model=str, status=str, error=str, stderr=list, classification_input=str,
-                       classification=str, fallback=bool, exit_code=(int, type(None)))
+                       classification=str, exit_code=(int, type(None)))
     for field, types in field_types.items():
         if field not in record:
             raise ValueError(f"실패 기록에 {field} 필드가 없습니다.")

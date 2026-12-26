@@ -1,8 +1,7 @@
-"""공개 번역 작업과 실제 가짜 CLI/HTTP 어댑터로 품질·묶음 계약을 검증한다."""
+"""공개 번역 작업과 실제 가짜 CLI 어댑터로 품질·묶음 계약을 검증한다."""
 from datetime import datetime, timedelta, timezone
 import json
 import logging
-import sys
 
 from wait_helpers import CHILD_READY_TIMEOUT
 
@@ -15,7 +14,6 @@ from my_video_manager.translation_cli import parse_translation_response, transla
 from my_video_manager.translation_glossary import Glossary, GlossaryEntry, GLOSSARY_LIMIT
 from test_translation import Media, Transcriber, source
 from test_translation_cli import fake_cli
-from test_opencode_go import server, LocalTransport, completion
 
 
 class RecordingTranslator:
@@ -39,12 +37,11 @@ def quality(tmp_path):
     adapter = RecordingTranslator()
     transcriber = Transcriber()
 
-    def create(count=500, *, batch_size=None, translator=adapter, transport=None):
+    def create(count=500, *, batch_size=None, translator=adapter):
         transcriber.result = TranscriberResult('en', tuple(
             TranscriptSegment(i, i + 1, f'Jon line {i}') for i in range(count)), model="large-v3")
         core = AppCore(media=Media(), clock=lambda: clock[0], database=tmp_path / 'data/library.sqlite3',
-                       transcriber=transcriber, translator=translator, translation_batch_size=batch_size,
-                       translation_transport=transport)
+                       transcriber=transcriber, translator=translator, translation_batch_size=batch_size)
         if not core.videos():
             path = tmp_path / 'video.mkv'
             path.write_bytes(b'video')
@@ -152,9 +149,8 @@ def test_shrinking_discards_stale_responses_and_stops_new_calls(quality, mode):
     assert all(e.completed_lines == 0 for e in core.translation_queue())
 
 
-@pytest.mark.usefixtures('portable_dpapi')
-@pytest.mark.parametrize('identifier,default', [('codex', 120), ('claude', 120), ('antigravity', 120), ('opencode_go', 100)])
-def test_real_adapters_shrink_recover_and_share_context_glossary(quality, tmp_path, server, identifier, default, caplog):
+@pytest.mark.parametrize('identifier', ['codex', 'claude', 'antigravity'])
+def test_real_adapters_shrink_recover_and_share_context_glossary(quality, tmp_path, identifier, caplog):
     caplog.set_level(logging.INFO)
     create, _, _ = quality
     capture = tmp_path / 'calls.jsonl'
@@ -178,66 +174,31 @@ elif '--input-format' in args:
 else:
     print(json.dumps({'structured_output': result}))
 '''.replace('CAPTURE', repr(str(capture)))
-    calls = []
-
-    class RespondingTransport(LocalTransport):
-        def request(self, method, url, **kwargs):
-            payload = json.loads(kwargs['body'])
-            data = json.JSONDecoder().raw_decode(payload['messages'][0]['content'].split('SUBTITLE_DATA_JSON:\n')[1])[0]
-            calls.append(data)
-            result = {'lines': [] if len(calls) == 1 else [
-                {'id': l['id'], 'text': '존'} for l in data['targets']],
-                'glossary': [{'source': 'Jon', 'target': '존' if len(calls) == 2 else '욘'}, None]}
-            server.reply = 200, {}, json.dumps(completion(json.dumps(result))).encode()
-            return super().request(method, url, **kwargs)
-
-    core = create(500, translator=fake_cli(tmp_path, script, cli=identifier, timeout=CHILD_READY_TIMEOUT),
-                  transport=RespondingTransport(server.server_port))
-    if identifier == 'opencode_go':
-        core.save_translation_settings(identifier, core.translation_settings()['selections'], False,
-                                       key_action='replace', key='fake-key')
-    else:
-        core.set_translation_cli(identifier)
+    core = create(500, translator=fake_cli(tmp_path, script, cli=identifier, timeout=CHILD_READY_TIMEOUT))
+    core.set_translation_cli(identifier)
     video = core.videos()[0].id
     source(core, video)
     while core.translation_ready():
         assert core.process_next_translation().state in ('queued', 'completed')
-    if identifier != 'opencode_go':
-        calls = [json.loads(row) for row in capture.read_text(encoding='utf-8').splitlines()]
-    assert [len(c['targets']) for c in calls[:5]] == [default, default // 2, default // 2, default // 2, default]
+    calls = [json.loads(row) for row in capture.read_text(encoding='utf-8').splitlines()]
+    assert [len(c['targets']) for c in calls[:5]] == [120, 60, 60, 60, 120]
     assert len(calls[2]['context']) == 10
     assert all(l['translation'] == '존' for l in calls[2]['context'])
     assert all(c['glossary'] == [{'source': 'Jon', 'target': '존'}] for c in calls[2:])
     failures = [json.loads(msg.removeprefix('subscription_cli_failure ')) for msg in caplog.messages
                 if msg.startswith('subscription_cli_failure ')]
-    assert [(r['cli'], r['classification'], r['fallback']) for r in failures] == (
-        [] if identifier == 'opencode_go' else [(identifier, 'format', False)])
+    assert [(r['cli'], r['classification']) for r in failures] == [(identifier, 'format')]
     assert len(core.translation(video).lines) == 500
 
 
-@pytest.mark.usefixtures('portable_dpapi')
-def test_minimum_size_exhaustion_precedes_fallback(quality, server):
+def test_format_errors_shrink_to_the_minimum_then_retry_three_times(quality):
     create, adapter, _ = quality
-    calls = []
-
-    class RespondingTransport(LocalTransport):
-        def request(self, method, url, **kwargs):
-            prompt = json.loads(kwargs['body'])['messages'][0]['content']
-            data = json.JSONDecoder().raw_decode(prompt.split('SUBTITLE_DATA_JSON:\n')[1])[0]
-            calls.append(data)
-            server.reply = 200, {}, json.dumps(completion(json.dumps({'lines': [
-                {'id': l['id'], 'text': '번역'} for l in data['targets']]}))).encode()
-            return super().request(method, url, **kwargs)
-
-    core = create(200, transport=RespondingTransport(server.server_port))
-    core.save_translation_settings('codex', core.translation_settings()['selections'], True,
-                                   key_action='replace', key='fake-key')
+    core = create(200)
     source(core, core.videos()[0].id)
     adapter.action = lambda *args: (_ for _ in ()).throw(TranslationError('format', 'bad'))
     result = core.process_next_translation()
     assert [len(lines) for lines, _ in adapter.calls] == [120, 60, 30, 15, 10, 10, 10]
-    assert len(calls[0]['targets']) == 100
-    assert result.completed_lines == 100 and '형식 오류 재시도 소진' in result.notice
+    assert result.state == 'failed' and result.completed_lines == 0
 
 
 @pytest.mark.parametrize('kind', ['usage_limit', 'other'])
@@ -447,27 +408,6 @@ def test_context_union_is_bounded_deduplicated_and_excludes_targets(quality):
     context = adapter.calls[-1][1]['context']
     assert len(context) == len({l.id for l in context}) == CONTEXT_LIMIT
     assert not set(targets).intersection(l.id for l in context)
-
-
-@pytest.mark.usefixtures('portable_dpapi')
-@pytest.mark.parametrize('body', [b'[]', b'not json', b'{}', b'{"choices": []}'])
-def test_go_transport_format_errors_retry_three_times_without_shrinking(quality, server, body):
-    create, _, _ = quality
-    calls = []
-    class Transport(LocalTransport):
-        def request(self, method, url, **kwargs):
-            data = json.JSONDecoder().raw_decode(json.loads(kwargs['body'])['messages'][0]['content'].split(
-                'SUBTITLE_DATA_JSON:\n')[1])[0]
-            calls.append(len(data['targets']))
-            server.reply = 200, {}, body
-            return super().request(method, url, **kwargs)
-    core = create(200, transport=Transport(server.server_port))
-    core.save_translation_settings('opencode_go', core.translation_settings()['selections'], False,
-                                   key_action='replace', key='fake-key')
-    source(core, core.videos()[0].id)
-    result = core.process_next_translation()
-    assert result.state == 'failed'
-    assert calls == [100, 100, 100]
 
 
 @pytest.mark.parametrize('term,text,used', [

@@ -1,13 +1,10 @@
-"""실행·설정 공개 API로 모델 인자, 이어받기, 줄별 출처를 검증한다."""
+"""실행·설정 공개 API로 모델 인자, 실패 기록, 줄별 출처를 검증한다."""
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import replace
-from datetime import datetime, timezone, timedelta
+from datetime import datetime, timezone
 import json
 import logging
 import os
-from pathlib import Path
 import sqlite3
-import sys
 from threading import Event
 import time
 from types import SimpleNamespace
@@ -20,12 +17,9 @@ import pytest
 
 from my_video_manager.app_logging import file_log_handler
 from my_video_manager.core import AppCore
-from my_video_manager.opencode_go import HTTPResponse, OpenCodeGoTranslator
-from my_video_manager.secret_store import Secret, SecretStore, SecretStoreError
 from my_video_manager.translation import TranslationError, TranslationCancelled
 from my_video_manager.subtitles import TranscriberResult, TranscriptSegment
 from my_video_manager.translation_cli import classify_cli_failure, SubscriptionCLITranslator
-from my_video_manager.translation_models import MODEL_CHOICES
 from test_translation import Media, Transcriber, Translator, source, finish
 from test_translation_cli import fake_cli
 from antigravity_failure_cases import (
@@ -34,33 +28,6 @@ from antigravity_failure_cases import (
     CREDITS_503, CREDITS_EXHAUSTED, EXECUTOR_MODEL_ERROR, INVALID_MODEL_COLON, INVALID_MODEL_PERIOD,
     MODEL_RESOURCE_EXHAUSTED, MODEL_UNSUPPORTED, UNSUPPORTED_PREVIEW_DEFAULT,
 )
-from test_opencode_go import server, LocalTransport, completion, LINES
-
-
-class HTTP:
-    def __init__(self):
-        self.requests = []
-        self.status = 200
-        self.waiting, self.release = Event(), Event()
-        self.delay = False
-
-    def request(self, method, url, **kwargs):
-        payload = json.loads(kwargs['body']) if kwargs['body'] else None
-        self.requests.append((method, url, kwargs['headers'], payload))
-        if self.delay:
-            self.waiting.set()
-            assert kwargs['cancellation'].wait(5)
-            raise TranslationCancelled
-        if self.status != 200:
-            return HTTPResponse(self.status, {'Retry-After': '120'}, b'{"error":"quota_exceeded"}')
-        if method == 'GET':
-            return HTTPResponse(200, {}, b'{"data":[{"id":"custom-model"}]}')
-        if payload.get('max_tokens') == 16:
-            return HTTPResponse(200, {}, json.dumps(completion()).encode())
-        prompt = payload['messages'][0]['content']
-        targets = json.JSONDecoder().raw_decode(prompt.split('SUBTITLE_DATA_JSON:\n')[1])[0]['targets']
-        return HTTPResponse(200, {}, json.dumps(completion(json.dumps({'lines': [
-            {'id': line['id'], 'text': 'Go ' + line['text']} for line in targets]}))).encode())
 
 
 @pytest.fixture
@@ -69,56 +36,36 @@ def connected(tmp_path):
 
 
 def _connected_at(tmp_path):
-    http, cli, store = HTTP(), Translator(), SecretStore(tmp_path / 'data')
-    clock = [datetime(2026, 10, 15, tzinfo=timezone.utc)]
+    cli = Translator()
+
     def reopen(adapter=cli):
-        return AppCore(media=Media(), clock=lambda: clock[0], database=tmp_path / 'data/library.sqlite3',
-                       transcriber=Transcriber(), translator=adapter, translation_batch_size=2,
-                       translation_secret_store=store, translation_transport=http)
+        return AppCore(media=Media(), clock=lambda: datetime(2026, 10, 15, tzinfo=timezone.utc),
+                       database=tmp_path / 'data/library.sqlite3', transcriber=Transcriber(), translator=adapter,
+                       translation_batch_size=2)
     core = reopen()
     for i in range(2):
         path = tmp_path / f'{i}.mkv'
         path.write_bytes(str(i).encode())
         core.add_file(path)
-    return core, http, cli, store, clock, reopen
+    return core, cli, reopen
 
 
-@pytest.mark.usefixtures('portable_dpapi')
-def test_model_policy_passes_contract_expiry_as_iso_date(connected):
-    # #232: 만료일은 표시용 문자열이 아니라 ISO 날짜로 넘기고 모양은 화면이 만든다.
-    core, clock = connected[0], connected[4]
-    def deepseek():
-        go = next(p for p in core.translation_settings()['providers'] if p['id'] == 'opencode_go')
-        return next(m for m in go['models'] if m['id'] == 'deepseek-v4.1-flash')
-    model = deepseek()
-    assert model['valid_until'] == '2026-10-31' and '2026' not in model['policy']
-    assert model['policy'] == '학습 미사용 · 보존 0일' and model['policy_warning'] == '' and not model['expired_warning']
-    clock[0] = datetime(2026, 11, 1, tzinfo=timezone.utc)
-    model = deepseek()
-    assert model['valid_until'] == '2026-10-31' and model['expired_warning'] and model['warning']
-    assert model['policy_warning'].startswith('주의:')
-    glm = next(m for p in core.translation_settings()['providers'] if p['id'] == 'opencode_go'
-               for m in p['models'] if m['id'] == 'glm-5.3')
-    assert glm['valid_until'] is None
-
-
-def save(core, identifier='codex', model=None, effort=None, *, fallback=True, key_action='keep', key=''):
+def save(core, identifier, model=None, effort=None):
     selections = core.translation_settings()['selections']
     selected = next(s for s in selections if s['provider'] == identifier)
     if model is not None:
         selected['model'] = model
     if effort is not None:
         selected['effort'] = effort
-    return core.save_translation_settings(identifier, selections, fallback, key_action=key_action, key=key)
+    return core.save_translation_settings(identifier, selections)
 
 
-@pytest.mark.usefixtures('portable_dpapi')
 @pytest.mark.parametrize('identifier,default', [
     ('codex', 'gpt-5.6-terra'), ('claude', 'claude-sonnet-5-5'), ('antigravity', 'gemini-4-neon-high'),
 ])
 @pytest.mark.parametrize('model,effort', [(None, ''), ('my-custom-model', 'max'), ('', ''), ('', 'low')])
 def test_actual_cli_arguments_for_unset_explicit_and_cli_default(connected, tmp_path, identifier, default, model, effort):
-    _, _, _, _, _, reopen = connected
+    *_, reopen = connected
     capture = tmp_path / 'arguments.json'
     script = '''
 import json, sys
@@ -162,7 +109,6 @@ else:
             assert '--input-format' in args and '--settings' in args and '--sandbox' in args
 
 
-@pytest.mark.usefixtures('portable_dpapi')
 def test_antigravity_suffixed_model_clears_conflicting_effort_on_save(connected):
     core = connected[0]
     notice = save(core, 'antigravity', 'gemini-4-neon-high', 'low')
@@ -175,7 +121,6 @@ def test_antigravity_suffixed_model_clears_conflicting_effort_on_save(connected)
     assert selected['model'] == 'gemini-3.8-flash-high' and selected['effort'] == ''
 
 
-@pytest.mark.usefixtures('portable_dpapi')
 @pytest.mark.parametrize('identifier,message', [
     ('codex', 'The model does not exist'),
     ('codex', 'Unsupported model custom'),
@@ -192,14 +137,12 @@ def test_cli_configuration_error_is_failed_not_held(connected, tmp_path, identif
     adapter = fake_cli(tmp_path, f'import sys\nprint({message!r}, file=sys.stderr)\nsys.exit(1)',
                        cli=identifier, timeout=CHILD_READY_TIMEOUT)
     core = reopen(adapter)
-    save(core, identifier, key_action='replace', key='test-key')
+    save(core, identifier)
     source(core, core.videos()[0].id)
     result = core.process_next_translation()
     assert result.state == 'failed' and result.retry_at is None
     assert '모델을 쓸 수 없음' in result.error
     assert message in result.error_detail
-    assert not connected[1].requests
-    assert not result.notice
 
 
 def _antigravity_error_cli(tmp_path, error, stderr='', code=1):
@@ -212,63 +155,53 @@ def _antigravity_error_cli(tmp_path, error, stderr='', code=1):
 EXECUTOR_STDERR = (f'error: {EXECUTOR_MODEL_ERROR}\nAGY_ERROR: {{"short_error":"{EXECUTOR_MODEL_ERROR}",'
                    '"status":"UNKNOWN","error_code":2,"code_kind":"grpc","retryable":false}\n')
 NEON = 'gemini-4-neon-high'
-# (진단, 저장 모델, 이어받기, 기대 상태, Go 요청 수, 재시도 시각 있음, stderr, 종료 코드, antigravity CLI 대기 행 수)
+# (진단, 저장 모델, 분류, stderr, 종료 코드)
 ANTIGRAVITY_QUEUE_CASES = [
-    (CAPACITY_503, NEON, True, 'queued', 1, False, '', 1, 0),
-    (CAPACITY_503, NEON, False, 'failed', 0, False, '', 1, 0),
-    ({'code': 503, 'status': 'UNAVAILABLE', 'message': 'The model is overloaded.'}, NEON, True, 'queued', 1, False, '', 1, 0),
-    (ACCOUNT_TEMPORARY, NEON, True, 'queued', 1, False, '', 1, 0),
-    (ACCOUNT_TEMPORARY, NEON, False, 'failed', 0, False, '', 1, 0),
-    ('UNAVAILABLE (code 503): No capacity available for model invalid-model', 'invalid-model', True, 'queued', 1, False, '', 1, 0),
-    ('UNAVAILABLE (code 503): No capacity available for models/custom-code:429', 'custom-code:429', False, 'failed', 0, False, '', 1, 0),
-    (CREDITS_EXHAUSTED, NEON, True, 'queued', 1, False, '', 1, 1),
-    (CREDITS_EXHAUSTED, NEON, False, 'held', 0, True, '', 1, 1),
-    (ACCOUNT_CREDITS, NEON, True, 'queued', 1, False, '', 1, 1),
-    (ACCOUNT_CREDITS, NEON, False, 'held', 0, True, '', 1, 1),
-    (MODEL_RESOURCE_EXHAUSTED, NEON, False, 'held', 0, True, '', 1, 1),
-    (MODEL_UNSUPPORTED, NEON, True, 'failed', 0, False, '', 1, 0),
-    ('UNAVAILABLE (code 503): model foo is not supported', 'foo', True, 'failed', 0, False, '', 1, 0),
-    (ACCOUNT_REJECTION, NEON, True, 'failed', 0, False, '', 1, 0),
-    ('unavailable model code:503', 'code:503', True, 'failed', 0, False, '', 1, 0),
-    (EXECUTOR_MODEL_ERROR, '', True, 'failed', 0, False, EXECUTOR_STDERR, 3, 0),
+    (CAPACITY_503, NEON, 'other', '', 1),
+    ({'code': 503, 'status': 'UNAVAILABLE', 'message': 'The model is overloaded.'}, NEON, 'other', '', 1),
+    (ACCOUNT_TEMPORARY, NEON, 'other', '', 1),
+    ('UNAVAILABLE (code 503): No capacity available for model invalid-model', 'invalid-model', 'other', '', 1),
+    ('UNAVAILABLE (code 503): No capacity available for models/custom-code:429', 'custom-code:429', 'other', '', 1),
+    (CREDITS_EXHAUSTED, NEON, 'usage_limit', '', 1),
+    (ACCOUNT_CREDITS, NEON, 'usage_limit', '', 1),
+    (MODEL_RESOURCE_EXHAUSTED, NEON, 'usage_limit', '', 1),
+    (MODEL_UNSUPPORTED, NEON, 'configuration', '', 1),
+    ('UNAVAILABLE (code 503): model foo is not supported', 'foo', 'configuration', '', 1),
+    (ACCOUNT_REJECTION, NEON, 'configuration', '', 1),
+    ('unavailable model code:503', 'code:503', 'configuration', '', 1),
+    (EXECUTOR_MODEL_ERROR, '', 'configuration', EXECUTOR_STDERR, 3),
     # 교차 검토 3b36b5a Major 1: 계정 거부에 구조화 stderr(retryable:false)나 'Do not retry.'가 붙어도 구성 오류다.
-    (ACCOUNT_REJECTION, NEON, True, 'failed', 0, False, ACCOUNT_REJECTION_STDERR + '\n', 3, 0),
-    (ACCOUNT_REJECTION + ' Do not retry.', NEON, True, 'failed', 0, False, '', 1, 0),
+    (ACCOUNT_REJECTION, NEON, 'configuration', ACCOUNT_REJECTION_STDERR + '\n', 3),
+    (ACCOUNT_REJECTION + ' Do not retry.', NEON, 'configuration', '', 1),
     # Major 2: 크레딧 잔액 부족은 503·403 상태가 있어도 한도(CLI 대기 행을 남긴다).
-    (CREDITS_503, NEON, True, 'queued', 1, False, '', 1, 1),
-    (CREDITS_503, NEON, False, 'held', 0, True, '', 1, 1),
-    (CREDITS_403, NEON, True, 'queued', 1, False, '', 1, 1),
-    (CREDITS_403, NEON, False, 'held', 0, True, '', 1, 1),
-    # Major 3: 이름 뒤 문장부호, 기본(CLI 기본값) 모델 이름 속 조각은 용량 부족 그대로 이어받는다. 같은 이름의 명시적 거부는 실패.
-    (INVALID_MODEL_PERIOD, 'invalid-model', True, 'queued', 1, False, '', 1, 0),
-    (INVALID_MODEL_COLON, 'invalid-model', True, 'queued', 1, False, '', 1, 0),
-    (UNSUPPORTED_PREVIEW_DEFAULT, '', True, 'queued', 1, False, '', 1, 0),
-    ('model invalid-model is not supported.', 'invalid-model', True, 'failed', 0, False, '', 1, 0),
-    ('model unsupported-preview is not recognized as a known model or custom model in settings', '', True, 'failed', 0, False, '', 1, 0),
+    (CREDITS_503, NEON, 'usage_limit', '', 1),
+    (CREDITS_403, NEON, 'usage_limit', '', 1),
+    # Major 3: 이름 뒤 문장부호, 기본(CLI 기본값) 모델 이름 속 조각은 용량 부족 그대로다. 같은 이름의 명시적 거부는 구성 오류.
+    (INVALID_MODEL_PERIOD, 'invalid-model', 'other', '', 1),
+    (INVALID_MODEL_COLON, 'invalid-model', 'other', '', 1),
+    (UNSUPPORTED_PREVIEW_DEFAULT, '', 'other', '', 1),
+    ('model invalid-model is not supported.', 'invalid-model', 'configuration', '', 1),
+    ('model unsupported-preview is not recognized as a known model or custom model in settings', '', 'configuration', '', 1),
 ]
 
 
-@pytest.mark.usefixtures('portable_dpapi')
-@pytest.mark.parametrize('error,model,fallback,state,go_requests,retry,stderr,code,backoff', ANTIGRAVITY_QUEUE_CASES,
+@pytest.mark.parametrize('error,model,classification,stderr,code', ANTIGRAVITY_QUEUE_CASES,
                          ids=[f'{i:02d}' for i in range(len(ANTIGRAVITY_QUEUE_CASES))])
-def test_antigravity_failure_queue_outcomes(connected, tmp_path, error, model, fallback, state, go_requests, retry,
-                                            stderr, code, backoff, caplog, cli_environment):
+def test_antigravity_failure_queue_outcomes(connected, tmp_path, error, model, classification, stderr, code, caplog,
+                                            cli_environment):
     caplog.set_level(logging.INFO)
     *_, reopen = connected
     core = reopen(_antigravity_error_cli(tmp_path, error, stderr, code))
-    save(core, 'antigravity', model, '', fallback=fallback, key_action='replace', key='test-key')
+    save(core, 'antigravity', model, '')
     source(core, core.videos()[0].id)
     result = core.process_next_translation()
-    assert result.state == state
-    assert len(connected[1].requests) == go_requests
-    assert (result.retry_at is not None) == retry
-    # 이어받기를 켰는데도 실패로 끝나는 것은 구성 오류뿐이다.
-    assert ('모델을 쓸 수 없음' in (result.error or '')) == (state == 'failed' and fallback)
-    if go_requests:
-        assert result.completed_lines == 2 and 'OpenCode Go로 이어서 번역' in result.notice
+    limited = classification == 'usage_limit'
+    assert result.state == ('held' if limited else 'failed') and result.completed_lines == 0
+    assert (result.retry_at is not None) == limited
+    assert ('모델을 쓸 수 없음' in result.error) == (classification == 'configuration')
     with sqlite3.connect(tmp_path / 'data/library.sqlite3') as db:
         rows = db.execute("SELECT COUNT(*) FROM translation_cli_backoff WHERE cli='antigravity'").fetchone()[0]
-    assert rows == backoff
+    assert rows == limited
     record, = failure_records(caplog)
     assert record['cli'] == 'antigravity'
     assert record['model'] == model
@@ -277,10 +210,8 @@ def test_antigravity_failure_queue_outcomes(connected, tmp_path, error, model, f
         assert json.loads(record['error']) == error
     else:
         assert record['error'] == (error.replace('unsupported-preview', 'unsupported-[가림]') if not model else error)
-    assert classify_cli_failure(record['classification_input'], cli='antigravity', model=model) == record['classification']
-    assert record['classification'] == ('usage_limit' if backoff else
-                                        'configuration' if fallback and not go_requests else 'other')
-    assert record['fallback'] is (fallback and state != 'failed')
+    assert classify_cli_failure(record['classification_input'], cli='antigravity', model=model) == classification
+    assert record['classification'] == classification
     assert len(record['stderr']) == len(stderr.splitlines())
     if stderr:
         plain, structured = record['stderr']
@@ -295,7 +226,6 @@ def failure_records(caplog):
             if record.levelno == logging.INFO and record.getMessage().startswith(prefix)]
 
 
-@pytest.mark.usefixtures('portable_dpapi')
 @pytest.mark.parametrize('cli,status', [('codex', 'turn.failed'), ('claude', 'error'), ('antigravity', 'ERROR')])
 def test_cli_failure_log_is_bounded_and_private(connected, tmp_path, cli_environment, monkeypatch, caplog, cli, status):
     caplog.set_level(logging.INFO)
@@ -326,7 +256,7 @@ print(prompt, file=sys.stderr)
 sys.exit(2)
 """
     core = connected[-1](fake_cli(tmp_path, script, cli=cli))
-    save(core, cli, 'my-custom-model', fallback=False)
+    save(core, cli, 'my-custom-model')
     source(core, core.videos()[0].id)
     assert core.process_next_translation().state == 'held'
     record, = failure_records(caplog)
@@ -335,7 +265,7 @@ sys.exit(2)
     assert record == dict(cli=cli, status=status, model='my-custom-model', exit_code=2,
                           error=long_error[:1024], stderr=[long_error[:1024]] + ['[가림]'] * 4
                           + ['error: [가림]', 'error: [가림]', '[가림]'],
-                          classification='usage_limit', fallback=False)
+                          classification='usage_limit')
     assert 'private-' not in caplog.text and 'Translate subtitle data' not in caplog.text
 
 
@@ -367,220 +297,95 @@ print('error: qZ9', file=sys.stderr)
     assert 'private-' not in caplog.text
 
 
-@pytest.mark.usefixtures('portable_dpapi')
-@pytest.mark.parametrize('identifier', ['codex', 'claude', 'antigravity'])
-@pytest.mark.parametrize('kind,attempts', [('usage_limit', 1), ('other', 1), ('format', 3)])
-def test_fallback_only_remaining_lines_persists_route_and_provenance(connected, identifier, kind, attempts, caplog):
-    caplog.set_level(logging.INFO)
-    core, http, cli, store, _, reopen = connected
-    store.save('fake-key-1234')
-    core.set_translation_cli(identifier)
-    video = core.videos()[0]
-    transcript = source(core, video.id)
-    assert core.process_next_translation().completed_lines == 2
-    cli.error = TranslationError(kind, '실패')
-    result = core.process_next_translation()
-    assert result.completed_lines == 4
-    reason = {'usage_limit': '사용량 한도', 'other': 'CLI 오류', 'format': '형식 오류 재시도 소진'}[kind]
-    assert reason in result.notice and 'OpenCode Go로 이어서 번역' in result.notice
-    assert reason in core.subtitle_queue_items()[0].error
-    assert len(cli.calls) == 1 + attempts
-    core = reopen()
-    result = core.process_next_translation()
-    assert result.state == 'completed'
-    assert reason in result.notice
-    assert reason in core.subtitle_queue_items()[0].error
-    assert len(cli.calls) == 1 + attempts
-    assert {h['x-opencode-session'] for _, _, h, _ in http.requests} == {http.requests[0][2]['x-opencode-session']}
-    assert len(http.requests) == 2
-    assert [record['fallback'] for record in failure_records(caplog)] == [False] * (attempts - 1) + [True]
-    providers = core.translation_line_providers(video.id)
-    assert [providers[line.id] for line in transcript.lines] == [identifier] * 2 + ['opencode_go'] * 3
-    assert [line.text.startswith('Go ') for line in core.translation(video.id).lines] == [False] * 2 + [True] * 3
-
-
-@pytest.mark.usefixtures('portable_dpapi')
-@pytest.mark.parametrize('registered,enabled', [(False, True), (True, False)])
-def test_fallback_requires_key_and_enabled(connected, registered, enabled):
-    core, http, cli, store, _, _ = connected
-    if registered:
-        store.save('key')
-    save(core, fallback=enabled)
-    source(core, core.videos()[0].id)
-    cli.error = TranslationError('usage_limit', '한도')
-    assert core.process_next_translation().state == 'held'
-    assert not http.requests
-
-
-@pytest.mark.usefixtures('portable_dpapi')
-def test_go_primary_all_batches_distinct_job_session_and_no_unknown_effort(connected):
-    core, http, cli, _, _, _ = connected
-    notice = save(core, 'opencode_go', 'custom-model', 'high', key_action='replace', key='test-key-1234')
-    assert '기본' in notice
-    for video in core.videos():
-        source(core, video.id)
-    finish(core)
-    assert not cli.calls and len(http.requests) == 6
-    sessions = [h['x-opencode-session'] for _, _, h, _ in http.requests]
-    assert sessions[0] == sessions[1] == sessions[2]
-    assert sessions[3] == sessions[4] == sessions[5] != sessions[0]
-    assert all(p['model'] == 'custom-model' and 'reasoning_effort' not in p for _, _, _, p in http.requests)
-
-
-@pytest.mark.usefixtures('portable_dpapi')
-def test_fallback_go_limit_honors_server_retry_time_and_resumes_go(connected):
-    core, http, cli, store, clock, _ = connected
-    store.save('key')
-    source(core, core.videos()[0].id)
-    cli.error = TranslationError('usage_limit', '한도')
-    http.status = 429
-    result = core.process_next_translation()
-    assert result.state == 'held' and result.retry_at == clock[0] + timedelta(seconds=120)
-    assert not core.translation_ready()
-    clock[0] += timedelta(seconds=121)
-    http.status = 200
-    finish(core)
-    assert len(cli.calls) == 1
-
-
-@pytest.mark.usefixtures('portable_dpapi')
-@pytest.mark.parametrize('during_go', [False, True])
-def test_user_cancel_never_falls_back_and_cleans_processing(connected, during_go):
-    core, http, cli, store, _, reopen = connected
-    store.save('key')
+def test_user_cancel_keeps_the_job_queued_and_cleans_processing(connected):
+    *_, reopen = connected
     started = Event()
     class CancelCLI:
         def translate(self, *args, cancellation, **kwargs):
             started.set()
             assert cancellation.wait(5)
             raise TranslationCancelled
-    if during_go:
-        save(core, 'opencode_go')
-        http.delay = True
-        started = http.waiting
-    else:
-        core = reopen(CancelCLI())
+    core = reopen(CancelCLI())
     source(core, core.videos()[0].id)
     with ThreadPoolExecutor() as pool:
         future = pool.submit(core.process_next_translation)
         assert started.wait(5)
         core.stop_translation_processing()
         assert future.result(2).completed_lines == 0
-    assert len(http.requests) == int(during_go)
     assert core.translation_queue()[0].state == 'queued'
 
 
-@pytest.mark.usefixtures('portable_dpapi')
-def test_model_key_edit_validation_persistence_and_no_secret_in_snapshot(connected):
-    core, _, _, store, _, reopen = connected
-    assert save(core, 'codex', 'custom-codex', 'max', key_action='replace', key='secret-1234') == ''
+def test_model_edit_validation_and_persistence(connected):
+    core, _, reopen = connected
+    assert save(core, 'codex', 'custom-codex', 'max') == ''
     save(core, 'claude', 'custom-claude', 'high')
     core = reopen()
     state = core.translation_settings()
     assert [(s['model'], s['effort']) for s in state['selections'][:2]] == [('custom-codex', 'max'), ('custom-claude', 'high')]
-    assert 'secret-1234' not in json.dumps(state) and state['key_masked'] == '****1234'
-    assert b'secret-1234' not in core.database.read_bytes()
-    assert b'secret-1234' not in store.path.read_bytes()
     with pytest.raises(ValueError):
-        save(core, 'opencode_go', '', key_action='delete')
-    assert store.read().reveal() == 'secret-1234'
-    assert core.translation_cli == 'claude'
-    save(core, key_action='delete')
-    assert not core.translation_settings()['key_masked']
-    assert not core.translation_settings()['fallback']
+        save(core, 'codex', '공백 있는 이름')
+    with pytest.raises(ValueError):
+        core.save_translation_settings('opencode_go', state['selections'])
+    assert core.translation_settings() == state and core.translation_cli == 'claude'
 
 
-def test_local_server_key_check_and_known_effort_payload(server):
-    server.reply = 200, {}, json.dumps(completion()).encode()
-    choice = replace(MODEL_CHOICES[0], reasoning_efforts=('low', 'high'))
-    adapter = OpenCodeGoTranslator(lambda: Secret('fake-key'), session_id='job', transport=LocalTransport(server.server_port),
-                                   choices=(choice,), effort='high')
-    adapter.translate(LINES, 'en')
-    assert json.loads(server.requests[-1][2])['reasoning_effort'] == 'high'
-    assert adapter.check_key().status == 'valid'
-    assert json.loads(server.requests[-1][2])['max_tokens'] == 16
-    assert server.requests[0][1]['X-Opencode-Session'] != server.requests[1][1]['X-Opencode-Session']
+def test_only_the_subscription_clis_can_be_chosen(connected):
+    core = connected[0]
+    state = core.translation_settings()
+    assert [p['id'] for p in state['providers']] == [s['provider'] for s in state['selections']] == [
+        'codex', 'claude', 'antigravity']
+    with pytest.raises(ValueError):
+        core.set_translation_cli('opencode_go')
 
 
-@pytest.mark.usefixtures('portable_dpapi')
-def test_key_storage_failure_rolls_back_settings_and_does_not_repeat_decrypt(connected, monkeypatch):
-    core, _, _, store, _, _ = connected
-    store.save('original-key-1234')
-    reads = []
-    original = store.read
-    def read():
-        reads.append(True)
-        return original()
-    monkeypatch.setattr(store, 'read', read)
-    before = core.translation_settings()
-    core.translation_settings()
-    assert len(reads) == 1
-    def fail(key):
-        raise SecretStoreError('키를 암호화해 저장하지 못했습니다.')
-    monkeypatch.setattr(store, 'save', fail)
-    with pytest.raises(SecretStoreError):
-        save(core, 'claude', 'changed-model', key_action='replace', key='new-key-5678')
-    assert core.translation_settings() == before
-    assert original().reveal() == 'original-key-1234'
+@pytest.mark.parametrize('stored', ['opencode_go', '', None, ['codex'], {'cli': 'codex'}, 7])
+def test_unregistered_stored_provider_is_read_as_codex(connected, stored):
+    core, cli, reopen = connected
+    core.settings.set('translation.cli', stored)
+    core = reopen()
+    assert core.translation_cli == core.translation_settings()['provider'] == 'codex'
+    video = core.videos()[0].id
+    source(core, video)
+    finish(core)
+    assert set(core.translation_line_providers(video).values()) == {'codex'}
 
 
-@pytest.mark.usefixtures('portable_dpapi')
-def test_unreadable_key_can_be_replaced_or_deleted(connected):
-    core, _, _, store, _, _ = connected
-    store.path.parent.mkdir(parents=True)
-    store.path.write_bytes(b'invalid encrypted data')
-    assert core.translation_settings()['key_error']
-    save(core, key_action='replace', key='recovered-key-1234')
-    assert store.read().reveal() == 'recovered-key-1234'
-    store.path.write_bytes(b'invalid encrypted data')
-    save(core, key_action='delete')
-    assert store.read() is None
+def test_job_pinned_to_an_unregistered_provider_resumes_with_codex(connected):
+    core, _, reopen = connected
+    video = core.videos()[0].id
+    transcript = source(core, video)
+    core.set_translation_cli('claude')
+    assert core.process_next_translation().completed_lines == 2
+    with sqlite3.connect(core.database) as db:
+        assert db.execute("UPDATE translation_job_options SET provider='removed_later'").rowcount == 1
+    core = reopen()
+    finish(core)
+    providers = core.translation_line_providers(video)
+    assert [providers[line.id] for line in transcript.lines] == ['claude'] * 2 + ['codex'] * 3
 
 
-@pytest.mark.usefixtures('portable_dpapi')
 def test_retranslation_keeps_old_visible_provider_until_atomic_commit(connected):
-    core, http, _, store, _, _ = connected
+    core = connected[0]
     video = core.videos()[0]
     transcript = source(core, video.id)
     finish(core)
-    store.save('key')
-    core.set_translation_cli('opencode_go')
+    core.set_translation_cli('antigravity')
     core.request_translation(video.id)
     core.process_next_translation()
     assert set(core.translation_line_providers(video.id).values()) == {'codex'}
     finish(core)
-    assert set(core.translation_line_providers(video.id).values()) == {'opencode_go'}
+    assert set(core.translation_line_providers(video.id).values()) == {'antigravity'}
     core.set_translation_cli('claude')
     core.edit_transcript_line(video.id, transcript.lines[0].id, 'edited')
     finish(core)
     provenance = core.translation_line_providers(video.id)
     assert provenance[transcript.lines[0].id] == 'claude'
-    assert {provenance[l.id] for l in transcript.lines[1:]} == {'opencode_go'}
+    assert {provenance[l.id] for l in transcript.lines[1:]} == {'antigravity'}
 
 
-@pytest.mark.usefixtures('portable_dpapi')
-@pytest.mark.parametrize('status,expected', [(401, '키 또는 접근 권한'), (503, '서버가 일시적으로')])
-def test_primary_go_error_preserves_safe_provider_specific_message(connected, status, expected):
-    core, http, _, store, _, _ = connected
-    store.save('key')
-    core.set_translation_cli('opencode_go')
-    source(core, core.videos()[0].id)
-    # 한도 응답이 아닌 실제 실패를 주입한다.
-    token = '-'.join(('sk', 'private', 'token'))
-    def fail(*args, **kwargs):
-        return HTTPResponse(status, {}, f'{{"error":"server diagnostic {token}"}}'.encode())
-    http.request = fail
-    result = core.process_next_translation()
-    assert result.state == 'failed' and result.retry_at is None
-    assert expected in result.error and token not in result.error_detail
-    assert f'HTTP {status}: server diagnostic' in result.error_detail
-
-
-@pytest.mark.usefixtures('portable_dpapi')
-@pytest.mark.parametrize('identifier', ['codex', 'claude', 'antigravity', 'opencode_go'])
-def test_running_job_freezes_provider_model_effort_across_restart(connected, identifier):
-    core, http, cli, store, _, reopen = connected
-    store.save('key')
+@pytest.mark.parametrize('identifier,other', [('codex', 'claude'), ('claude', 'antigravity'), ('antigravity', 'codex')])
+def test_running_job_freezes_provider_model_effort_across_restart(connected, identifier, other):
+    core, cli, reopen = connected
     calls = []
     original = cli.translate
     def translate(*args, **kwargs):
@@ -593,31 +398,19 @@ def test_running_job_freezes_provider_model_effort_across_restart(connected, ide
     source(core, second.id)
     core.process_next_translation()
     save(core, identifier, model='next-model', effort='low')
-    core.set_translation_cli('claude' if identifier == 'opencode_go' else 'opencode_go')
+    core.set_translation_cli(other)
     core = reopen()
     core.process_next_translation()
     core.process_next_translation()
-    if identifier == 'opencode_go':
-        assert [p['model'] for _, _, _, p in http.requests] == ['first-model'] * 3
-        assert not calls
-    else:
-        assert calls == [(identifier, 'first-model', 'high')] * 3
-        assert not http.requests
+    assert calls == [(identifier, 'first-model', 'high')] * 3
     finish(core)
-    if identifier == 'opencode_go':
-        assert all(c[0] == 'claude' for c in calls)
-    else:
-        assert len(http.requests) == 3
+    assert [call[0] for call in calls[3:]] == [other] * 3
     core.set_translation_cli(identifier)
     core.request_translation(first.id)
     finish(core)
-    if identifier == 'opencode_go':
-        assert [p['model'] for _, _, _, p in http.requests[-3:]] == ['next-model'] * 3
-    else:
-        assert calls[-3:] == [(identifier, 'next-model', 'low')] * 3
+    assert calls[-3:] == [(identifier, 'next-model', 'low')] * 3
 
 
-@pytest.mark.usefixtures('portable_dpapi')
 def test_manual_translation_removes_machine_provenance(connected):
     core = connected[0]
     video = core.videos()[0]
@@ -629,97 +422,14 @@ def test_manual_translation_removes_machine_provenance(connected):
     assert not core.translation_line_providers(video.id)[line.id]
 
 
-@pytest.mark.usefixtures('portable_dpapi')
-def test_fallback_uses_go_model_from_job_start_and_backoff_keeps_notice(connected):
-    core, http, cli, store, _, _ = connected
-    store.save('key')
-    save(core, 'opencode_go', model='first-go-model')
-    core.set_translation_cli('codex')
-    first, second = core.videos()
-    source(core, first.id)
-    core.process_next_translation()
-    save(core, 'opencode_go', model='next-go-model')
-    core.set_translation_cli('codex')
-    cli.error = TranslationError('usage_limit', 'quota')
-    finish(core)
-    assert [p['model'] for _, _, _, p in http.requests] == ['first-go-model'] * 2
-    source(core, second.id)
-    result = core.process_next_translation()
-    assert '사용량 한도' in result.notice  # 이미 보류된 CLI를 건너뛴 작업도 원인을 남긴다.
-    assert http.requests[-1][3]['model'] == 'next-go-model'
-    assert len(cli.calls) == 2
-
-@pytest.mark.usefixtures('portable_dpapi')
-@pytest.mark.parametrize('status', [400, 402, 404, 500])
-def test_go_failure_diagnostics_survive_queue_storage(connected, status):
-    core, http, _, store, _, _ = connected
-    store.save('fake-key')
-    save(core, 'opencode_go')
-    http.status = status
-    source(core, core.videos()[0].id)
-    result = core.process_next_translation()
-    assert f'HTTP {status}' in result.error_detail
-    assert result.error == result.error_detail
-    assert core.subtitle_queue_items()[0].error == result.error_detail
-
-
-@pytest.mark.usefixtures('portable_dpapi')
-@pytest.mark.parametrize('language', ['en', 'ko'])
-@pytest.mark.parametrize('persistent,batch_size', [(False, 20), (True, 20), (True, 10)])
-def test_go_response_timeout_shrinks_then_uses_existing_retry_and_recovery(tmp_path, language, persistent, batch_size):
-    class SlowHTTP(HTTP):
-        def __init__(self):
-            super().__init__()
-            self.sizes = []
-            self.persistent = persistent
-
-        def request(self, method, url, **kwargs):
-            prompt = json.loads(kwargs['body'])['messages'][0]['content']
-            targets = json.JSONDecoder().raw_decode(prompt.split('SUBTITLE_DATA_JSON:\n')[1])[0]['targets']
-            self.sizes.append(len(targets))
-            if len(targets) > 10 or self.persistent:
-                raise TimeoutError('private transport diagnostic')
-            return super().request(method, url, **kwargs)
-
-    transcriber = Transcriber()
-    transcriber.result = TranscriberResult(language, tuple(
-        TranscriptSegment(i, i + 1, f'Line {i}') for i in range(20)), model="large-v3")
-    http = SlowHTTP()
-    core = AppCore(database=tmp_path / 'data/library.sqlite3', media=Media(), transcriber=transcriber,
-                   clock=lambda: datetime(2026, 10, 15, tzinfo=timezone.utc),
-                   translation_transport=http, translation_batch_size=batch_size)
-    path = tmp_path / 'video.mkv'
-    path.write_bytes(b'video')
-    core.add_file(path)
-    save(core, 'opencode_go', key_action='replace', key='test-key')
-    video = core.videos()[0]
-    source(core, video.id)
-    result = core.process_next_translation()
-    if persistent:
-        assert http.sizes == ([20, 10] if batch_size == 20 else [10])
-        assert result.state == 'failed' and result.retry_at is None
-        assert result.error == 'OpenCode Go 응답 시간이 초과되었습니다.'
-        assert core.subtitle_queue_items()[0].error == result.error
-        assert not core.translation_ready()
-        http.persistent = False
-        core.request_translation(video.id)
-    else:
-        assert http.sizes == [20, 10]
-        assert result.state == 'queued' and result.completed_lines == 10
-    finish(core)
-    assert len(core.translation(video.id).lines) == 20
-    assert set(core.translation_line_providers(video.id).values()) == {'opencode_go'}
-
-
-@pytest.mark.usefixtures('portable_dpapi')
 @pytest.mark.parametrize('kind,detail', [
-    ('connection', 'OpenCode Go에 연결하지 못했습니다.'),
-    ('connection', 'OpenCode Go에 연결하지 못했습니다. (추가 진단)'),
-    ('connection', '별도 진단 token={}'.format('private-value')),
+    ('timeout', 'CLI 응답 시간이 초과되었습니다.'),
+    ('timeout', 'CLI 응답 시간이 초과되었습니다. (추가 진단)'),
+    ('timeout', '별도 진단 token={}'.format('private-value')),
     ('format', '응답의 줄 ID 또는 형식이 올바르지 않습니다. (추가 진단)'),
 ])
 def test_queue_error_deduplicates_summary_and_keeps_distinct_redacted_detail(connected, kind, detail):
-    core, _, cli, _, _, _ = connected
+    core, cli, _ = connected
     source(core, core.videos()[0].id)
     cli.error = TranslationError(kind, detail)
     result = core.process_next_translation()
@@ -730,41 +440,6 @@ def test_queue_error_deduplicates_summary_and_keeps_distinct_redacted_detail(con
     else:
         assert display == result.error + ' · 별도 진단 token=[가림]'
     assert 'private-value' not in display
-
-
-@pytest.mark.usefixtures('portable_dpapi')
-def test_go_queue_error_redacts_path_without_duplicate_summary(connected):
-    core, http, _, store, _, _ = connected
-    store.save('fake-key')
-    save(core, 'opencode_go')
-    message = 'Invalid URL (POST /v1/chat/completions)'
-    http.request = lambda *args, **kwargs: HTTPResponse(
-        404, {}, json.dumps({'error': {'message': message}}).encode())
-    source(core, core.videos()[0].id)
-    result = core.process_next_translation()
-    assert result.state == 'failed'
-    assert result.error == result.error_detail
-    assert message in result.error_detail
-    display = core.subtitle_queue_items()[0].error
-    assert display.count('OpenCode Go 요청에 실패했습니다.') == 1
-    assert display.count('HTTP 404: Invalid URL (POST ') == 1
-    assert display.count('[가림]') == 1
-    assert '/v1/chat/completions' not in display
-
-
-@pytest.mark.usefixtures('portable_dpapi')
-def test_go_timeout_keeps_cli_fallback_notice(connected):
-    core, http, cli, store, _, _ = connected
-    store.save('key')
-    source(core, core.videos()[0].id)
-    cli.error = TranslationError('timeout', 'CLI timeout')
-    def fail(*args, **kwargs):
-        raise TimeoutError('private diagnostic')
-    http.request = fail
-    result = core.process_next_translation()
-    assert result.state == 'failed'
-    assert 'CLI 응답 시간 초과' in result.notice
-    assert core.subtitle_queue_items()[0].error == result.error + ' · ' + result.notice
 
 
 @pytest.fixture
@@ -784,7 +459,7 @@ def test_google_error_detail_keeps_only_reason_codes(connected, tmp_path, caplog
     reason = {'reason': 'RATE_LIMIT_EXCEEDED'}
     payload = {'error': {'details': [dict(reason, metadata='private-path'), {'reason': 'private free text'}]}}
     core = connected[-1](_antigravity_error_cli(tmp_path, payload))
-    save(core, 'antigravity', NEON, fallback=False)
+    save(core, 'antigravity', NEON)
     source(core, core.videos()[0].id)
     assert core.process_next_translation().state == 'held'
     record, = failure_records(caplog)
@@ -826,7 +501,7 @@ print({error!r}, file=sys.stderr)
 sys.exit(1)
 """
     core = connected[-1](fake_cli(tmp_path, script, cli=cli))
-    save(core, cli, NEON, fallback=False)
+    save(core, cli, NEON)
     source(core, core.videos()[0].id)
     path = tmp_path / 'logs/app.log'
     handler = file_log_handler(path)
@@ -857,9 +532,9 @@ def test_diagnostic_exception_preserves_cli_backoff(connected, tmp_path, caplog,
     elif failure_point == 'write':
         monkeypatch.setattr('my_video_manager.translation_cli_diagnostic.CliFailureDiagnostic.log', fail)
     core = connected[-1](_antigravity_error_cli(tmp_path, 'Your AI credits balance is too low {{}}'))
-    save(core, 'antigravity', NEON, fallback=False)
+    save(core, 'antigravity', NEON)
     source(core, core.videos()[0].id)
-    assert core.process_next_translation().state == 'held' and not connected[1].requests
+    assert core.process_next_translation().state == 'held'
     with sqlite3.connect(tmp_path / 'data/library.sqlite3') as db:
         assert db.execute('SELECT cli FROM translation_cli_backoff').fetchall() == [('antigravity',)]
     if failure_point is None:
@@ -888,7 +563,7 @@ def test_file_log_redacts_embedded_captions_translations_and_short_secrets(
               {'type': 'turn.failed', 'error': {'message': second}}]
     script = f'import json, sys\nfor e in {events!r}: print(json.dumps(e))\nprint({stderr!r}, file=sys.stderr)\nsys.exit(1)'
     core = connected[-1](fake_cli(tmp_path, script))
-    save(core, 'codex', NEON, fallback=False)
+    save(core, 'codex', NEON)
     source(core, core.videos()[0].id)
     path = tmp_path / 'logs/app.log'
     handler = file_log_handler(path)
@@ -910,33 +585,12 @@ def test_file_log_redacts_embedded_captions_translations_and_short_secrets(
     assert classify_cli_failure(record['stderr'][-2]) == 'usage_limit'
 
 
-@pytest.mark.usefixtures('portable_dpapi')
-def test_fallback_records_route_while_go_waits(connected, tmp_path, caplog):
-    core, http, cli, store, _, _ = connected
-    store.save('test-key')
-    http.status = 429
-    save(core, 'opencode_go')
-    first, second = core.videos()
-    source(core, first.id)
-    assert core.process_next_translation().state == 'held'
-    requests = len(http.requests)
-    save(core, 'antigravity', NEON)
-    source(core, second.id)
-    cli.error = TranslationError('other', 'backend error')
-    caplog.set_level(logging.INFO)
-    assert core.process_next_translation().state == 'held'
-    record, = failure_records(caplog)
-    assert record['fallback'] is True and len(http.requests) == requests
-    with sqlite3.connect(tmp_path / 'data/library.sqlite3') as db:
-        assert db.execute("SELECT provider FROM translation_routes").fetchall() == [('opencode_go',)]
-
-
 def test_bounded_input_keeps_decisive_tail(connected, tmp_path, caplog, cli_environment):
     caplog.set_level(logging.INFO)
     tail = 'Your AI credits balance is too low'
     diagnostic = 'backend busy. ' * 700 + tail
     core = connected[-1](_antigravity_error_cli(tmp_path, diagnostic))
-    save(core, 'antigravity', NEON, fallback=False)
+    save(core, 'antigravity', NEON)
     source(core, core.videos()[0].id)
     assert core.process_next_translation().state == 'held'
     record, = failure_records(caplog)
@@ -964,7 +618,7 @@ def test_large_failure_envelope_replays(connected, tmp_path, caplog, cli_environ
         events = [{'is_error': True, 'subtype': status, 'result': error, 'extra': padding}]
     script = f'import json, sys\nfor event in {events!r}: print(json.dumps(event))\nsys.exit(1)'
     core = connected[-1](fake_cli(tmp_path, script, cli=cli))
-    save(core, cli, NEON, fallback=False)
+    save(core, cli, NEON)
     source(core, core.videos()[0].id)
     assert core.process_next_translation().state == 'held'
     record, = failure_records(caplog)
@@ -1004,7 +658,7 @@ def test_log_preserves_classification_input(connected, tmp_path, caplog, cli_env
     caplog.set_level(logging.INFO)
     script = f'import json, sys\nfor e in {events!r}: print(json.dumps(e))\nprint({stderr!r}, file=sys.stderr)\nsys.exit(1)'
     core = connected[-1](fake_cli(tmp_path, script, cli=cli))
-    save(core, cli, NEON, fallback=False)
+    save(core, cli, NEON)
     source(core, core.videos()[0].id)
     assert core.process_next_translation().state == ('held' if kind == 'usage_limit' else 'failed')
     record, = failure_records(caplog)
@@ -1031,7 +685,7 @@ def test_truncated_and_escaped_content_in_envelope_and_stderr(connected, tmp_pat
               f'HTTP 429: token={token} see {help_url}')
     script = f'import json, sys\nprint(json.dumps({{"event": "result", "result": {result!r}}}))\nprint({stderr!r}, file=sys.stderr)\nsys.exit(1)'
     core = connected[-1](fake_cli(tmp_path, script, cli='antigravity'))
-    save(core, 'antigravity', NEON, fallback=False)
+    save(core, 'antigravity', NEON)
     source(core, core.videos()[0].id)
     assert core.process_next_translation().state == 'held'
     record, = failure_records(caplog)
@@ -1084,35 +738,33 @@ def test_cli_process_failure_log(connected, tmp_path, caplog, cli_environment, m
         broken.write_bytes(b'invalid executable image')
         adapter = SubscriptionCLITranslator(tmp_path, commands={'claude': [str(broken)]})
     core = connected[-1](adapter)
-    save(core, 'claude', NEON, fallback=False)
+    save(core, 'claude', NEON)
     source(core, core.videos()[0].id)
     assert core.process_next_translation().state == 'failed'
     record, = failure_records(caplog)
     assert record['cli'] == 'claude' and record['model'] == NEON
-    assert record['classification'] == kind and not record['fallback']
+    assert record['classification'] == kind
     assert record['exit_code'] is None
     assert record['stderr'] == (['error: still waiting'] if mode == 'timeout' else [])
 
 
-@pytest.mark.usefixtures('portable_dpapi')
-@pytest.mark.parametrize('cli,model,detail,allow_fallback,state,requests,backoff,kind', [
-    ('antigravity', '', EXECUTOR_MODEL_ERROR, True, 'failed', 0, False, 'configuration'),
-    ('antigravity', NEON, CREDITS_EXHAUSTED, False, 'held', 0, True, 'usage_limit'),
-    ('antigravity', NEON, CREDITS_EXHAUSTED, True, 'queued', 1, True, 'usage_limit'),
-    ('antigravity', NEON, CAPACITY_503, True, 'queued', 1, False, 'other'),
-    ('antigravity', NEON, 'error: still waiting', False, 'failed', 0, False, 'timeout'),
-    ('codex', 'gpt-5.6-terra', CODEX_LIMIT_NOTICE, True, 'queued', 1, True, 'usage_limit'),
-    ('claude', 'claude-sonnet-5-5', 'authentication required', False, 'failed', 0, False, 'authentication'),
+@pytest.mark.parametrize('cli,model,detail,state,kind', [
+    ('antigravity', '', EXECUTOR_MODEL_ERROR, 'failed', 'configuration'),
+    ('antigravity', NEON, CREDITS_EXHAUSTED, 'held', 'usage_limit'),
+    ('antigravity', NEON, CAPACITY_503, 'failed', 'other'),
+    ('antigravity', NEON, 'error: still waiting', 'failed', 'timeout'),
+    ('codex', 'gpt-5.6-terra', CODEX_LIMIT_NOTICE, 'held', 'usage_limit'),
+    ('claude', 'claude-sonnet-5-5', 'authentication required', 'failed', 'authentication'),
 ])
 def test_failure_log_round_trip(tmp_path, caplog, cli_environment, timeout_cli,
-                               cli, model, detail, allow_fallback, state, requests, backoff, kind):
+                               cli, model, detail, state, kind):
     def run(directory, provider, selected_model, script):
         directory.mkdir()
-        _, http, _, _, _, reopen = _connected_at(directory)
+        *_, reopen = _connected_at(directory)
         adapter = (timeout_cli(directory, provider, script) if kind == 'timeout'
                    else fake_cli(directory, script, cli=provider))
         core = reopen(adapter)
-        save(core, provider, selected_model, '', fallback=allow_fallback, key_action='replace', key='test-key')
+        save(core, provider, selected_model, '')
         source(core, core.videos()[0].id)
         path = directory / 'logs/app.log'
         handler = file_log_handler(path)
@@ -1126,7 +778,7 @@ def test_failure_log_round_trip(tmp_path, caplog, cli_environment, timeout_cli,
         log_line, = (line for line in path.read_text(encoding='utf-8').splitlines() if 'subscription_cli_failure ' in line)
         with sqlite3.connect(directory / 'data/library.sqlite3') as db:
             waits = db.execute('SELECT cli, retry_at FROM translation_cli_backoff ORDER BY cli').fetchall()
-        return (result.state, len(http.requests), waits), log_line
+        return (result.state, waits), log_line
 
     caplog.set_level(logging.INFO)
     if kind == 'timeout':
@@ -1140,10 +792,10 @@ def test_failure_log_round_trip(tmp_path, caplog, cli_environment, timeout_cli,
         }[cli]
         script = f'import json, sys\nfor event in {events!r}: print(json.dumps(event))\nsys.exit(1)'
     original, line = run(tmp_path / 'original', cli, model, script)
-    assert original[:2] == (state, requests)
-    assert [entry[0] for entry in original[2]] == ([cli] if backoff else [])
+    assert original[0] == state
+    assert [entry[0] for entry in original[1]] == ([cli] if state == 'held' else [])
     record = parse_failure_log(line)
-    assert record['classification'] == kind and record['fallback'] is (allow_fallback and kind != 'configuration')
+    assert record['classification'] == kind
     timed_out = record['exit_code'] is None and record['classification'] == 'timeout'
     if timed_out:
         assert record['stderr'] == [detail] and record['classification_input'] == ''

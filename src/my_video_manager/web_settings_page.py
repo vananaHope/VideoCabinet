@@ -14,6 +14,7 @@ from .qt_keys import key_name
 from .web_settings_contract import SETTINGS
 from .web_json import encode
 from .web_page import WebPageController
+from .web_translation_data import translation_settings_data
 from .web_update_data import update_status_data
 
 
@@ -222,7 +223,7 @@ class WebSettingsPage(WebPageController):
                     recommendationPeriods=[self.recommendation_period(period) for period
                                            in self.core.recommendation_period_definitions()],
                     sceneIndexAcceleration=self.core.scene_index_acceleration(),
-                    translationCli=self.core.translation_cli, translation=self.core.translation_settings(),
+                    translationCli=self.core.translation_cli, translation=translation_settings_data(self.core),
                     heldTranslations=sum(entry.state == 'held' for entry in queue),
                     failedTranslations=sum(entry.state == 'failed' for entry in queue),
                     update=update_status_data(self.core, self.window.updates))

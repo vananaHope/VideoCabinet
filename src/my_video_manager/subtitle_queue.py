@@ -290,7 +290,7 @@ class SubtitleQueue:
                     summary = None
                 result.append(SubtitleQueueItem(video_id, title, t.state,
                                                t.completed_lines / max(1, t.total_lines),
-                                               ' · '.join(filter(None, (summary, detail, t.notice))) or None,
+                                               ' · '.join(filter(None, (summary, detail))) or None,
                                                translation_task(video["language"], source=t.source).label, queue_kind=kind))
             elif key in completed and (kind != TRANSCRIPTION or video["has_transcript"]):
                 result.append(SubtitleQueueItem(video_id, title, "completed", 1, notices.get(key),

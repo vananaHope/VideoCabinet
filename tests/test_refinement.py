@@ -2,7 +2,6 @@
 from datetime import datetime, timedelta, timezone
 import json
 import sqlite3
-import sys
 
 import pytest
 
@@ -370,30 +369,6 @@ def test_error_message_does_not_rewrite_external_detail(refinement):
     result = core.process_next_translation()
     assert result.error == 'CLI 로그인이 필요합니다.'
     assert result.error_detail == '서버 원문: 번역 CLI 인증 오류'
-
-
-from test_translation_connection import connected
-
-
-@pytest.mark.usefixtures('portable_dpapi')
-def test_refinement_fallback_notice_and_progress_survive_restart(connected):
-    core, http, cli, store, _, reopen = connected
-    store.save('fake-key')
-    vid = core.videos()[0].id
-    transcript = source(core, vid, 'ko')
-    assert core.process_next_translation().completed_lines == 2
-    cli.error = TranslationError('usage_limit', 'limit')
-    result = core.process_next_translation()
-    assert result.completed_lines == 4
-    assert 'OpenCode Go로 이어서 다듬기' in result.notice
-    core = reopen()
-    result = core.process_next_translation()
-    assert result.state == 'completed'
-    assert 'OpenCode Go로 이어서 다듬기' in result.notice
-    assert len(cli.calls) == 2
-    providers = core.translation_line_providers(vid)
-    assert [providers[l.id] for l in transcript.lines] == ['codex'] * 2 + ['opencode_go'] * 3
-    assert len(http.requests) == 2
 
 
 @pytest.mark.parametrize('query', ['한빛', '한 빛 공통'])

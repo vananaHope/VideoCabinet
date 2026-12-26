@@ -78,7 +78,7 @@ def test_classifier_alternatives_replay_both_columns(tmp_path, monkeypatch, cli,
         raw = cli_failure_detail(cli, stdout, stderr)
         record = _failure_diagnostic(cli, model, 1, stdout, stderr, '', raw, tmp_path / 'response')
         classification = classify_cli_failure(raw, cli=cli, model=model)
-        data = dict(cli=cli, **asdict(record), classification=classification, fallback=False)
+        data = dict(cli=cli, **asdict(record), classification=classification)
         try:
             row = observed_case_from_log('subscription_cli_failure ' + json.dumps(data))
         except ValueError:
@@ -92,7 +92,7 @@ def test_classifier_alternatives_replay_both_columns(tmp_path, monkeypatch, cli,
 def test_shared_provider_logs_reject_wrong_antigravity_column(cli):
     detail = 'UNAVAILABLE (code 503): model is not available for your account, try again'
     record = capture_failure('', classification_input=detail)
-    data = dict(cli=cli, **asdict(record), classification='configuration', fallback=False)
+    data = dict(cli=cli, **asdict(record), classification='configuration')
     assert observed_case_from_log('subscription_cli_failure ' + json.dumps(data))[2:4] == ('other', 'configuration')
     data['classification_input'] = detail.split(',')[0]
     with pytest.raises(ValueError, match='두 공급자 열'):
@@ -150,7 +150,7 @@ def test_real_file_keeps_serialized_authentication_diagnostic(tmp_path, caplog):
     logger.addHandler(handler)
     try:
         detail = 'Invalid bearer token'
-        capture_failure('', error=detail, classification_input=detail).log('claude', 'authentication', False)
+        capture_failure('', error=detail, classification_input=detail).log('claude', 'authentication')
     finally:
         logger.removeHandler(handler)
         handler.close()
@@ -182,7 +182,7 @@ def test_nondecisive_verbatim_subtitle_is_hidden():
 @pytest.mark.parametrize('text', ['Your AI credits balance is too low', 'usage limit reached'])
 def test_verbatim_limit_diagnostic_still_replays(text):
     record = capture_failure('', response_content=[text], error=text, classification_input='error: ' + text)
-    data = dict(cli='antigravity', **asdict(record), classification='usage_limit', fallback=False)
+    data = dict(cli='antigravity', **asdict(record), classification='usage_limit')
     assert record.error == text
     assert observed_case_from_log('subscription_cli_failure ' + json.dumps(data))[0] == 'error: ' + text
 
@@ -205,6 +205,6 @@ def test_path_components_and_private_reason_codes_are_not_diagnostics(monkeypatc
 def test_redacted_model_is_not_a_replay_identifier():
     original = r'Failed reading C:\Users\Jane Doe\app: not found'
     record = capture_failure('C:fake/private', classification_input=original)
-    data = dict(cli='antigravity', **asdict(record), classification='other', fallback=False)
+    data = dict(cli='antigravity', **asdict(record), classification='other')
     assert record.model == '[가림]'
     assert observed_case_from_log('subscription_cli_failure ' + json.dumps(data))[1:4] == ('', 'other', 'other')

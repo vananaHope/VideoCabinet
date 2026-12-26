@@ -9,7 +9,7 @@ DB와 파일은 임시 폴더에만 만든다.
 """
 import argparse
 from contextlib import closing
-from datetime import date, datetime, time, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 import json
 import os
 from pathlib import Path
@@ -44,7 +44,6 @@ from my_video_manager.app_version import current_version
 from my_video_manager.backup import create_automatic_backup
 from my_video_manager.core import AppCore, Command, CommandType, MediaInfo
 from my_video_manager.library_views import default_options
-from my_video_manager.translation_models import DEFAULT_MODEL, MODEL_POLICIES
 from my_video_manager.update_check import LAST_CHECK_KEY
 from my_video_manager.ui import MainWindow
 
@@ -145,7 +144,6 @@ if args.videos:
     for _ in range(2):
         create_automatic_backup(core.database, reason='before_restore')
     manual = core.create_backup(directory / 'manual.zip').path
-core.set_translation_cli('opencode_go')
 metrics = {'videos': args.videos, 'checks': [], 'screenshots': [], 'layout': {}}
 
 window = MainWindow(core, player_factory=Player)
@@ -381,40 +379,7 @@ def check_settings():
     metrics['update'] = want
     capture('settings-update')
     no_old_shapes('settings-update')
-    click_text('[data-category]', '번역')
-    dialogs = host.dialogs
-    # 만료 전날과 다음 날(주의 문구가 붙어 가장 길다) 정책 표시. 기본 OpenCode Go 모델의 만료일 기준이라 검사 날짜와 상관없다.
-    # 정책은 시계의 UTC 날짜로 판정하므로 로컬 정오를 쓴다(UTC±11 안에서 같은 날짜).
-    valid_until = next(p for p in MODEL_POLICIES if p.model_id == DEFAULT_MODEL).valid_until
-    noon = lambda day: datetime.combine(day, time(12)).astimezone(timezone.utc)
-    for name, moment in (('', noon(valid_until - timedelta(days=1))), ('-expired', noon(valid_until + timedelta(days=1)))):
-        clock[0] = moment
-        done = []
-
-        def run():
-            try:
-                wait(lambda: js('!!document.querySelector("[data-translation-form]")'))
-                settle(300)
-                policy = js('document.querySelector(\'[role=note][aria-label="모델 정책"]\').textContent')
-                assert f'무보존 계약 만료: {shown_date(valid_until)} (매월 갱신 확인 필요)' in policy, policy
-                assert ('주의:' in policy) == bool(name), policy
-                metrics[f'translation_policy{name}'] = policy
-                capture(f'settings-translation-policy{name}')
-                no_old_shapes(f'settings-translation-policy{name}')
-            except BaseException as error:
-                done.append(error)
-            else:
-                done.append(None)
-            finally:
-                while dialogs.active:
-                    dialogs.pop()
-        QTimer.singleShot(50, run)
-        window.translations.settings()
-        wait(lambda: bool(done))
-        if done[0] is not None:
-            raise done[0]
-    clock[0] = now
-    metrics['checks'].append('설정 백업(만든 시각·자동 백업 목록)·업데이트 마지막 확인·번역 정책 만료일(만료 전·뒤)')
+    metrics['checks'].append('설정 백업(만든 시각·자동 백업 목록)·업데이트 마지막 확인')
 
 
 def enter_korean_date(value):

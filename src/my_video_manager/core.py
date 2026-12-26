@@ -176,6 +176,15 @@ def _expected(value):
     return None if value is UNCHECKED else value
 
 
+def _remove_opencode_go_key(data_directory: Path) -> None:
+    """이전 버전이 남긴 OpenCode Go 구독 키 파일을 지운다. 지우지 못해도 시작을 막지 않고 다음 시작에 다시 한다."""
+    key = data_directory / "secrets" / "opencode-go.dpapi"
+    try:
+        key.unlink(missing_ok=True)
+    except OSError as error:
+        logging.getLogger(__name__).warning("쓰지 않는 구독 키 파일을 지우지 못했습니다: %s", error)
+
+
 class AppCore:
     # 직전에 무작위로 고른 영상 ID. 앱을 다시 켜면 잊는다.
     _last_random_video_id: int | None = None
@@ -191,8 +200,6 @@ class AppCore:
         transcriber: Transcriber | None = None,
         translator: Translator | None = None,
         translation_batch_size: int | None = None,
-        translation_secret_store=None,
-        translation_transport=None,
         reel_settings: ReelSettings | None = None,
         update_installation=None,
         random_choice: Callable[[tuple[int, ...]], int] | None = None,
@@ -225,6 +232,7 @@ class AppCore:
                                     on_registered=lambda video_id: self._auto_subtitle_rules.apply(video_id))
             # 기존 DB는 이전(과 그 직전 자동 백업)이 끝난 뒤에 바꾼다. 이전에 실패한 DB는 건드리지 않은 채로 남는다.
             self._connections.enable_wal()
+            _remove_opencode_go_key(self.database.parent)
 
             self.playback = PlaybackHub()
             self._series = SeriesStore(self._connect)
@@ -261,8 +269,7 @@ class AppCore:
             self._translation_sources.register(ONSCREEN, self._onscreen_translation.lines, queue_kind=ONSCREEN_SUBTITLE,
                                                protected_lines=self._onscreen_translation.protected_lines)
             from .translation_options import TranslationOptions
-            self._translation_options = TranslationOptions(self.settings, self._connect, self.database.parent, clock,
-                                                           secret_store=translation_secret_store, transport=translation_transport)
+            self._translation_options = TranslationOptions(self.settings, self._connect)
             self._translations = Translations(self._connect, clock, self._subtitles, self.settings, translator,
                                               batch_size=translation_batch_size, order=self._queue_order,
                                               protected_lines=self._review.protected_lines, options=self._translation_options,
@@ -607,14 +614,8 @@ class AppCore:
     def translation_settings(self):
         return self._translation_options.snapshot()
 
-    def save_translation_settings(self, provider, selections, fallback, *, key_action='keep', key=''):
-        return self._translation_options.save(provider, selections, fallback, key_action=key_action, key=key)
-
-    def check_translation_key(self, key='', *, delete=False, cancellation=None):
-        return self._translation_options.check_key(key, delete=delete, cancellation=cancellation)
-
-    def translation_models(self, key='', *, cancellation=None):
-        return self._translation_options.models(key, cancellation=cancellation)
+    def save_translation_settings(self, provider, selections):
+        return self._translation_options.save(provider, selections)
 
     def translation_line_providers(self, video_id, *, source=TRANSCRIPT):
         return self._translations.line_providers(video_id, source=source)

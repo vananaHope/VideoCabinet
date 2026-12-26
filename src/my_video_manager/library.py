@@ -155,7 +155,7 @@ def _identity(path: Path) -> tuple[int, int, int, int]:
     return info.st_size, info.st_mtime_ns, info.st_dev, info.st_ino
 
 
-LIBRARY_DB_VERSION = 19
+LIBRARY_DB_VERSION = 20
 
 
 def migrate_library(db, *, before_upgrade=None) -> None:
@@ -305,6 +305,11 @@ def migrate_library(db, *, before_upgrade=None) -> None:
             from .onscreen_checkpoint import migrate_onscreen_checkpoints
             migrate_onscreen_checkpoints(db)
             db.execute("PRAGMA user_version = 19")
+        if version < 20:
+            # OpenCode Go 번역 방식과 번역 이어받기를 없앴다. 줄별 번역 방식의 과거 기록은 남긴다.
+            from .translation_schema import remove_opencode_go
+            remove_opencode_go(db)
+            db.execute("PRAGMA user_version = 20")
         db.commit()
     except BaseException:
         db.rollback()
