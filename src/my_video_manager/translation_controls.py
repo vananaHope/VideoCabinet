@@ -1,9 +1,12 @@
 """번역 작업자·대기열과 웹 CLI 선택·재시도 진입. 정책은 AppCore에 둔다."""
 
+from threading import Event
+
 from PySide6.QtCore import QObject, QThread, QTimer, Signal
 
 from .core import CommandType
 from .key_display import display_keys
+from .translation import TranslationCancelled
 from .translation_source import ONSCREEN, TRANSCRIPT
 
 
@@ -22,19 +25,56 @@ class TranslationWorker(QThread):
             self.failed.emit(str(error))
 
 
+class ApiCheckWorker(QThread):
+    completed = Signal(object)
+    failed = Signal(str)
+
+    def __init__(self, core, parent, base_url, api_key):
+        super().__init__(parent)
+        self.core, self.base_url, self.api_key = core, base_url, api_key
+        self.cancellation = Event()
+
+    def run(self):
+        try:
+            self.completed.emit(self.core.check_translation_api(
+                base_url=self.base_url, api_key=self.api_key, cancellation=self.cancellation))
+        except TranslationCancelled:
+            pass
+        except Exception as error:
+            self.failed.emit(str(error))
+
+
 class TranslationControls(QObject):
     video_changed = Signal(int)
+    api_checked = Signal(object)  # ConnectionCheck
+    api_check_failed = Signal(str)
 
     def __init__(self, window):
         super().__init__(window)
         self.window, self.core = window, window.core
         self.worker = None
+        self.api_check = None
         self.timer = QTimer(self)
         self.timer.timeout.connect(self.process_queue)
         self.timer.start(500)
 
     def settings(self):
         self.window.web_host.dialogs.run('translation')
+
+    def check_api(self, *, base_url=None, api_key='') -> bool:
+        """범용 API 연결 확인을 뒤에서 시작한다. 이미 확인 중이면 새로 시작하지 않는다."""
+        if self.api_check:
+            return False
+        self.api_check = ApiCheckWorker(self.core, self, base_url, api_key)
+        self.api_check.completed.connect(self.api_checked)
+        self.api_check.failed.connect(self.api_check_failed)
+        self.api_check.finished.connect(self.api_check_finished)
+        self.api_check.start()
+        return True
+
+    def api_check_finished(self):
+        self.api_check.deleteLater()
+        self.api_check = None
 
     def process_queue(self):
         if self.worker or not self.core.translation_ready():
@@ -87,5 +127,8 @@ class TranslationControls(QObject):
     def shutdown(self):
         self.timer.stop()
         self.core.stop_translation_processing()
+        if self.api_check:
+            self.api_check.cancellation.set()
+            self.api_check.wait()
         if self.worker:
             self.worker.wait()

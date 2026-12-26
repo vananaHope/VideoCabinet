@@ -251,7 +251,7 @@ class _ReversibleProtector:
 def test_backup_never_contains_api_key(core, tmp_path, thumbnails):
     key = "sk-backup-key-never-archived-1234"
     store = ApiKeyStore(core.database.parent, protector=_ReversibleProtector())
-    store.save(key)
+    store.save(key, "https://api.example.com")
     encrypted = store.path.read_bytes()
     archive = core.create_backup(tmp_path / "backup.zip", include_thumbnails=thumbnails).path
     with zipfile.ZipFile(archive) as bundle:

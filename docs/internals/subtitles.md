@@ -204,6 +204,25 @@ Vertex AI 등 Google 관련 환경변수를 그대로 유지하며, `antigravity
 임시 폴더이며 실행 후 정리합니다(강제 종료 때 남은 임시 폴더는 삭제해도 됩니다).
 Windows Job으로 CLI 자식·손자 프로세스를 묶어 앱 종료 시 함께 종료합니다.
 
+### 범용 API 번역
+
+`openai_compatible` 방식은 구독 CLI와 같은 대기열·묶음 복구·줄별 방식 기록을 씁니다. 설정은 코어의
+`save_translation_api_settings`로 저장하며, 주소와 키를 입력할 화면은 아직 없습니다(#556). 그래서 번역 대화상자는
+범용 API를 이미 쓰고 있을 때만 방식 목록에 보입니다. `api_translation.py`가 설정·키·어댑터를 묶고,
+`openai_compatible.py`가 HTTP를, `api_key_store.py`가 키 파일을 맡습니다.
+
+- 프리셋, Base URL, 모델, 요청 간격, 묶음 크기는 `translation.api` 설정 하나에 JSON으로 저장합니다. 읽을 수 없는 값이면
+  설정이 없는 것으로 보고 다른 서버로 대신하지 않습니다.
+- API 키는 `<data_dir>/secrets/api-key.dpapi`에 저장한 서버(scheme·host·port)와 함께 암호화합니다. 주소를 다른 서버로
+  바꾸면 키가 없는 것으로 읽으므로 이전 키가 새 서버로 가지 않습니다. 원격 주소는 그 서버의 키가 있어야 저장됩니다.
+- 구독 CLI는 작업을 시작할 때의 모델을 끝까지 쓰지만, 범용 API는 묶음마다 지금 설정을 읽습니다. 옛 모델 이름이 새 서버에
+  없을 수 있기 때문입니다. 요청하거나 재시도를 기다리는 동안 설정이 바뀌면 옛 서버의 실패는 버리고 새 설정으로 다시 합니다.
+- 요청 최소 간격은 요청을 시작한 때부터 잽니다. 재시도와 `response_format` 폴백도 요청으로 셉니다. 연결 확인에는 적용하지 않습니다.
+- `format` 오류와 함께 `response_timeout`도 묶음을 줄여 다시 시도합니다. 재시도 뒤에도 남은 429는 CLI 한도처럼 보류하고,
+  설정을 저장하면 보류 시각과 횟수를 지웁니다.
+- 연결 확인은 `check_translation_api`가 모델 목록으로 합니다. 화면은 `TranslationControls.check_api`로 뒤에서 부르고
+  `api_checked`·`api_check_failed`로 받습니다.
+
 ### CLI 찾기와 관리형 설치
 
 아직 화면과 번역기에 연결하지 않았습니다. 번역기는 지금도 `PATH`의 CLI만 씁니다.
