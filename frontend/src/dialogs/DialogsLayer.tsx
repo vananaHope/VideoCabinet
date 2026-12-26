@@ -157,7 +157,8 @@ function DialogBody({ bridge, data, undo, drafts }: { bridge: DialogsBridge; dat
         data.warning && { tone: 'warning', message: data.warning },
         information && { tone: 'info', message: information },
       ]} />
-      {kind !== 'tag-suggestions' && undoNotice}
+      {/* 제안 창을 닫고 돌아온 태그 창에서도 이어 보인다. 태그와 상관없는 창에는 끼어들지 않는다. */}
+      {['tags', 'tag-manager'].includes(kind) && undoNotice}
     </div>
     {/* 선택한 행에 대한 작업은 왼쪽, 대화상자를 끝내는 닫기·취소 → 주 작업은 오른쪽 끝에 둔다. 순서는 그대로다. */}
     <DialogFooter start={kind === 'tags' ? <>{button('선택한 태그 떼기', 'remove', !currentSelected)}{button('모든 태그 관리', 'manage')}</>

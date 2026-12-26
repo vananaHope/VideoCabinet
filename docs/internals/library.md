@@ -157,7 +157,7 @@ CPU에서도 추론이 실패하면 저장하지 않고 그 영상을 실패로 
 
 `AppCore.attach_tag_to_videos`는 이번에 새로 붙은 영상 ID만 돌려주고, `detach_tag_from_videos`는 그 영상에서 태그를 뗍니다.
 되돌릴 수 있는 마지막 일괄 부착 하나는 `web_dialogs_undo.TagUndo`가 메모리에 8초 동안 들고 있습니다. 다음 일괄 부착이 시작되거나
-그 태그를 지우면 먼저 사라집니다. 안내는 대화상자가 열려 있으면 그 안에, 없으면 셸 안내 묶음에 보입니다(`DialogSnapshot.tag_undo`).
+그 태그를 지우면 먼저 사라집니다. 안내는 태그 대화상자가 열려 있으면 그 안에, 대화상자가 없으면 셸 안내 묶음에 보입니다(`DialogSnapshot.tag_undo`).
 
 예시와 후보는 색인이 끝난(`done = 1`) 영상뿐이고, 제외 영상은 빠지며 파일 없음 영상은 남습니다. 예시가 `SIMILAR_MIN_EXAMPLES`(2)편보다
 적으면 후보를 내지 않습니다. 후보의 점수는 가장 닮은 예시 두 편과의 코사인 평균이고, `SIMILAR_MIN_SCORE` 이상만

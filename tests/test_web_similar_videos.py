@@ -290,6 +290,11 @@ def test_undo_goes_away_when_the_tag_is_deleted_or_nothing_was_new(window_factor
         assert undo_offer(dialogs) is not None
         act(dialogs, 'close')
         wait_for(lambda: undo_notice(window, IN_DIALOG) is not None)
+        # 태그와 상관없는 창(이름 변경)에는 끼어들지 않는다.
+        act(dialogs, 'rename', selected=str(tag.id))
+        wait_for(lambda: js(window, "!!document.querySelector('[data-dialog-body=\"tag-rename\"]')"))
+        assert undo_offer(dialogs) is not None and undo_notice(window, IN_DIALOG) is None
+        act(dialogs, 'close')
         act(dialogs, 'delete', selected=str(tag.id))
         act(dialogs, 'confirm')
         assert undo_offer(dialogs) is None

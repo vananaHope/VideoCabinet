@@ -129,7 +129,7 @@ class TagUndoData(TypedDict):
 
 class DialogSnapshot(TypedDict):
     dialog: DialogData | None
-    # 대화상자가 열려 있으면 그 안에, 없으면 셸 안내에 보인다.
+    # 태그 대화상자가 열려 있으면 그 안에, 대화상자가 없으면 셸 안내에 보인다.
     tag_undo: TagUndoData | None
 
 
