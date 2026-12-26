@@ -25,6 +25,7 @@ from my_video_manager.backup import (
     backup_error_message,
     create_automatic_backup, create_backup, inspect_backup, request_backup_restore,
 )
+from my_video_manager.api_key_store import ApiKeyStore
 from my_video_manager.core import AppCore, Command, CommandType, MediaInfo
 from my_video_manager.library import migrate_library, LIBRARY_DB_VERSION
 from my_video_manager.subtitles import TranscriberResult, TranscriptSegment
@@ -236,6 +237,28 @@ def public_records(core):
         minimum_duration=core.minimum_duration, setting=core.settings.get("backup.test"),
         revisits={h.id: core.last_highlight_revisited_at(h.id) for h in core.all_highlights()},
     )
+
+
+class _ReversibleProtector:
+    def protect(self, data):
+        return bytes(reversed(data))
+
+    def unprotect(self, data):
+        return bytes(reversed(data))
+
+
+@pytest.mark.parametrize("thumbnails", [False, True])
+def test_backup_never_contains_api_key(core, tmp_path, thumbnails):
+    key = "sk-backup-key-never-archived-1234"
+    store = ApiKeyStore(core.database.parent, protector=_ReversibleProtector())
+    store.save(key)
+    encrypted = store.path.read_bytes()
+    archive = core.create_backup(tmp_path / "backup.zip", include_thumbnails=thumbnails).path
+    with zipfile.ZipFile(archive) as bundle:
+        assert not any("secrets" in name or "api-key" in name for name in bundle.namelist())
+        assert thumbnails == any(name.startswith("thumbnails/") for name in bundle.namelist())
+        contents = b"".join(bundle.read(name) for name in bundle.namelist())
+    assert key.encode() not in contents and encrypted not in contents
 
 
 @pytest.mark.parametrize("thumbnails", [False, True])

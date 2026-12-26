@@ -55,6 +55,14 @@ class TranslationError(RuntimeError):
             "configuration": "모델을 쓸 수 없음: 모델 이름 또는 추론 강도를 확인하세요.",
             "format": "응답의 줄 ID 또는 형식이 올바르지 않습니다.",
             "timeout": "CLI 응답 시간이 초과되었습니다.",
+            "api_key_missing": "API 키가 없습니다. 설정에서 API 키를 등록하세요.",
+            "api_key_rejected": "API 키가 거부되었습니다. 키와 접근 권한을 확인하세요.",
+            "api_key_storage": "저장된 API 키를 읽지 못했습니다. 키를 다시 등록하세요.",
+            "not_found": "API 주소나 모델을 찾지 못했습니다. Base URL과 모델 이름을 확인하세요.",
+            "request_rejected": "API 서버가 요청을 거부했습니다. 자세한 내용을 확인하세요.",
+            "connection": "API 서버에 연결하지 못했습니다. Base URL과 네트워크를 확인하세요.",
+            "response_timeout": "API 서버 응답 시간이 초과되었습니다.",
+            "server": "API 서버 오류로 요청에 실패했습니다. 잠시 뒤 다시 시도하세요.",
         }.get(kind, "자막 처리에 실패했습니다. 자세한 내용을 확인하세요."))
 
 
