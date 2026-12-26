@@ -73,6 +73,8 @@ class MainWindow(QMainWindow):
         self.tray = TrayControls(self)
         from .update_controls import UpdateControls
         self.updates = UpdateControls(self, **(update_check_options or {}))
+        from .cli_controls import CliControls
+        self.clis = CliControls(self)
         self.setWindowTitle(DISPLAY_NAME)
         self.resize(1100, 720)
         self.pages = QStackedWidget()
@@ -159,6 +161,7 @@ class MainWindow(QMainWindow):
         if self.folder_watch.enabled and self.core.watched_folders():
             self.library_page.scan(quiet_if_unchanged=True)
         self.updates.schedule_startup()
+        self.clis.schedule_startup()
 
     def page_changed(self, _index):
         page = self.pages.currentWidget()
@@ -774,6 +777,7 @@ class MainWindow(QMainWindow):
         from PySide6.QtCore import QThreadPool
         self.web_host.controllers["search"].preparation.shutdown()
         self.updates.wait_for_check()
+        self.clis.wait_for_workers()
         # 아래 waitForDone이 오래 걸리지 않게 대화상자의 계산을 먼저 취소한다.
         self.web_host.dialogs.cancel_work()
         QThreadPool.globalInstance().waitForDone()

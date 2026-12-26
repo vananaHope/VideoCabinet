@@ -2,9 +2,11 @@
 
 <cli>/<version>-<sha256[:12]>/{<executable>.exe, ready.json}에 버전마다 한 폴더를 두고,
 <cli>/active.json = {"active": 폴더, "previous": 폴더|null}이 어느 것을 쓸지 가리킨다.
-설치·업데이트·되돌리기는 <cli>/.install.lock으로 프로세스 사이에서도 한 번에 하나만 한다.
+설치·업데이트·되돌리기·제거는 <cli>/.install.lock으로 프로세스 사이에서도 한 번에 하나만 한다.
+쓰던 사본을 바꾸는 순간은 호출자가 넘긴 replacing 블록 안에서만 지나간다. 번역이 쉴 때까지 기다리는 자리다.
 """
 
+from contextlib import AbstractContextManager, contextmanager, nullcontext
 from dataclasses import dataclass
 import errno
 import hashlib
@@ -61,6 +63,7 @@ class ManagedCli:
 
 
 Progress = Callable[[int, int], None]
+Replacing = Callable[[], AbstractContextManager]
 
 
 def _storage_kind(error: OSError) -> str:
@@ -87,7 +90,7 @@ class ManagedClis:
         return ManagedCli(*(self._ready(cli, name) for name in names))
 
     def install(self, cli: str, *, cancellation: Event | None = None,
-                progress: Progress | None = None) -> ManagedVersion:
+                progress: Progress | None = None, replacing: Replacing = nullcontext) -> ManagedVersion:
         """최신 공식 릴리스를 받아 활성으로 바꾼다. 설치와 업데이트가 같다.
 
         실패하거나 취소하면 받던 파일만 지우고 활성 기록은 그대로 둔다.
@@ -96,48 +99,66 @@ class ManagedClis:
         cancellation = cancellation if cancellation is not None else Event()
 
         def check_cancelled():
-            if cancellation.is_set():
-                raise CliInstallError('cancelled', spec.install_guide)
+            self._check_cancelled(cli, cancellation)
 
         check_cancelled()
         try:
             release = latest_release(cli, self._http, cancellation)
         except UpdateCheckError as error:
             raise self._http_error(error, cli) from None
-        directory = self.root / cli
-        try:
-            with exclusive_file_lock(directory / '.install.lock', cancellation, check_cancelled):
-                self._remove_leftovers(directory)
-                name = self._reusable(cli, release)
-                if name is None:
-                    if shutil.disk_usage(directory).free < release.size:
-                        raise CliInstallError('disk_full', spec.install_guide)
-                    name = self._download(cli, release, cancellation, check_cancelled, progress)
-                # 폴더를 게시한 뒤에는 취소를 보지 않는다. 여기서 멈추면 쓰지 않는 사본이 남는다.
-                current = self.installed(cli)
-                old = [item.directory.name for item in (current.active, current.previous) if item]
-                previous = next((item for item in old if item != name), None)
+        with self._exclusive(cli, cancellation) as directory:
+            self._remove_leftovers(directory)
+            name = self._reusable(cli, release)
+            if name is None:
+                if shutil.disk_usage(directory).free < release.size:
+                    raise CliInstallError('disk_full', spec.install_guide)
+                name = self._download(cli, release, cancellation, check_cancelled, progress)
+            current = self.installed(cli)
+            old = [item.directory.name for item in (current.active, current.previous) if item]
+            previous = next((item for item in old if item != name), None)
+            replaces = current.active is not None and current.active.directory.name != name
+            # replacing이 취소로 끝나면 받아 둔 폴더가 남는다. 다음 설치가 다시 받지 않고 쓰거나 정리한다.
+            with replacing() if replaces else nullcontext():
                 self._write_pointer(directory, name, previous)
                 self._remove_unused(directory, {name, previous})
-        except OSError as error:
-            raise CliInstallError(_storage_kind(error), spec.install_guide) from None
         return self._ready(cli, name)
 
-    def rollback(self, cli: str) -> ManagedVersion:
+    def rollback(self, cli: str, *, cancellation: Event | None = None,
+                 replacing: Replacing = nullcontext) -> ManagedVersion:
         """네트워크 없이 active와 previous를 맞바꾼다. 다시 부르면 원래대로 돌아간다."""
-        spec = SUBSCRIPTION_CLIS[cli]
-        directory = self.root / cli
-        cancellation = Event()
-        try:
-            with exclusive_file_lock(directory / '.install.lock', cancellation, lambda: None):
-                current = self.installed(cli)
-                if current.previous is None:
-                    raise CliInstallError('no_previous', spec.install_guide)
+        with self._exclusive(cli, cancellation) as directory:
+            # 되돌릴 것이 없으면 기다리지 않고 바로 알린다. 잠금 안이라 기다리는 동안 바뀌지 않는다.
+            current = self.installed(cli)
+            if current.previous is None:
+                raise CliInstallError('no_previous', SUBSCRIPTION_CLIS[cli].install_guide)
+            with replacing():
                 self._write_pointer(directory, current.previous.directory.name,
                                     current.active.directory.name if current.active else None)
-        except OSError as error:
-            raise CliInstallError(_storage_kind(error), spec.install_guide) from None
         return current.previous
+
+    def remove(self, cli: str, *, cancellation: Event | None = None, replacing: Replacing = nullcontext) -> None:
+        """관리형 사본을 모두 지운다. 없으면 그대로 끝난다. CLI의 로그인 정보는 건드리지 않는다."""
+        with self._exclusive(cli, cancellation) as directory, replacing():
+            # 기록부터 지운다. 폴더를 다 지우지 못해도 더는 쓰지 않고 다음 설치가 남은 것을 정리한다.
+            (directory / 'active.json').unlink(missing_ok=True)
+            self._remove_leftovers(directory)
+            self._remove_unused(directory, set())
+
+    @staticmethod
+    def _check_cancelled(cli: str, cancellation: Event):
+        if cancellation.is_set():
+            raise CliInstallError('cancelled', SUBSCRIPTION_CLIS[cli].install_guide)
+
+    @contextmanager
+    def _exclusive(self, cli: str, cancellation: Event | None):
+        cancellation = cancellation if cancellation is not None else Event()
+        directory = self.root / cli
+        try:
+            with exclusive_file_lock(directory / '.install.lock', cancellation,
+                                     lambda: self._check_cancelled(cli, cancellation)):
+                yield directory
+        except OSError as error:
+            raise CliInstallError(_storage_kind(error), SUBSCRIPTION_CLIS[cli].install_guide) from None
 
     def _ready(self, cli: str, name) -> ManagedVersion | None:
         # 폴더 이름을 정규식으로 확인해 기록이 runtime/cli 밖을 가리키지 못하게 한다.

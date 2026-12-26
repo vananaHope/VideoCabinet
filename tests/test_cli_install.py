@@ -1,4 +1,5 @@
-"""앱 관리형 CLI 설치·업데이트·되돌리기. 가짜 채널만 쓰고 결과는 폴더와 공개 API로 본다."""
+"""앱 관리형 CLI 설치·업데이트·되돌리기·제거. 가짜 채널만 쓰고 결과는 폴더와 공개 API로 본다."""
+from contextlib import contextmanager
 import errno
 import hashlib
 import json
@@ -349,3 +350,67 @@ def test_pointer_write_failure_keeps_the_old_record(tmp_path, monkeypatch):
     channel.downloads.clear()
     assert managed.install('codex').version == '2.0.0'
     assert channel.downloads == []  # 이미 준비된 폴더를 다시 쓴다.
+
+
+class Gate:
+    """replacing 자리에 두고 언제 지나갔는지와 그때의 기록을 남긴다."""
+
+    def __init__(self, tmp_path, cli):
+        self.active = tmp_path / 'runtime/cli' / cli / 'active.json'
+        self.seen = []
+
+    @contextmanager
+    def __call__(self):
+        before = self.active.read_text(encoding='utf-8')
+        yield
+        self.seen.append((before, self.active.read_text(encoding='utf-8') if self.active.exists() else None))
+
+
+def test_only_replacing_a_copy_in_use_passes_the_gate(tmp_path):
+    channel = FakeChannel()
+    managed, gate = ManagedClis(tmp_path, http=channel), Gate(tmp_path, 'codex')
+    channel.publish('codex', '1.0.0', b'one')
+    managed.install('codex', replacing=gate)
+    managed.install('codex', replacing=gate)  # 같은 릴리스라 바꿀 것이 없다.
+    assert gate.seen == []
+    channel.publish('codex', '2.0.0', b'two')
+    managed.install('codex', replacing=gate)
+    managed.rollback('codex', replacing=gate)
+    managed.remove('codex', replacing=gate)
+    names = [tuple(text and json.loads(text)['active'] for text in pair) for pair in gate.seen]
+    one, two = folder('1.0.0', b'one'), folder('2.0.0', b'two')
+    assert names == [(one, two), (two, one), (one, None)]
+
+
+def test_cancelled_replacement_keeps_active_and_reuses_the_download(tmp_path):
+    channel = FakeChannel()
+    managed = ManagedClis(tmp_path, http=channel)
+    channel.publish('codex', '1.0.0', b'one')
+    managed.install('codex')
+    channel.publish('codex', '2.0.0', b'two')
+
+    @contextmanager
+    def cancelled():
+        raise CliInstallError('cancelled', '')
+        yield
+
+    with pytest.raises(CliInstallError):
+        managed.install('codex', replacing=cancelled)
+    assert managed.installed('codex').active.version == '1.0.0'
+    downloads = len(channel.downloads)
+    assert managed.install('codex').version == '2.0.0'
+    assert len(channel.downloads) == downloads
+
+
+@pytest.mark.parametrize('cli', CLIS)
+def test_remove_deletes_every_version_and_can_repeat(cli, tmp_path):
+    channel = FakeChannel()
+    managed = ManagedClis(tmp_path, http=channel)
+    for version in ('1.0.0', '2.0.0'):
+        channel.publish(cli, version, version.encode())
+        managed.install(cli)
+    managed.remove(cli)
+    assert entries(tmp_path, cli) == [] and managed.executable(cli) is None
+    managed.remove(cli)
+    assert managed.install(cli).version == '2.0.0'
+    assert managed.installed(cli).previous is None

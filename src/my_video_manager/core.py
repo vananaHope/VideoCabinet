@@ -39,6 +39,7 @@ from .onscreen_subtitles import (OcrEngine, OnScreenRegionChanged, OnScreenSubti
 from .translation_models import API_PROVIDER, provider
 from .api_key_store import ApiKeyStore
 from .api_translation import ApiTranslation
+from .cli_manager import SubscriptionClis
 from .openai_compatible import ConnectionCheck
 from .translation_source import ONSCREEN, TRANSCRIPT, TranslationSources
 from .onscreen_translation import OnScreenTranslationSource
@@ -283,6 +284,9 @@ class AppCore:
                                               protected_lines=self._review.protected_lines, options=self._translation_options,
                                               sources=self._translation_sources,
                                               translators={API_PROVIDER: self._api_translation})
+            # 구독 CLI의 찾기·설치·로그인. 화면은 이 객체를 직접 쓴다.
+            self.subscription_clis = SubscriptionClis(self.database.parent, self.settings, clock=clock,
+                                                      queue_idle=self._translations.idle)
             self._onscreen.translations = self._translations
             self._translations.enqueue_onscreen()
             self._review.translations = self._translations
