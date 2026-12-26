@@ -197,8 +197,10 @@ class Run:
             fail('이 실행이 만든 임시 폴더인지 확인할 수 없다')
         for label in ('second', 'app', 'openbox', 'xvfb'):
             pid = self.state['pids'].get(label)
+            if pid is None:
+                continue
             for number in (signal.SIGTERM, signal.SIGKILL):
-                if pid is None or not self.owned(pid):
+                if not self.owned(pid):
                     break
                 os.killpg(pid, number)
                 deadline = time.monotonic() + 5
