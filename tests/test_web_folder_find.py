@@ -1,5 +1,9 @@
 """폴더 패널의 글자로 찾기와 모두 펴기·접기의 판정을 Qt 창 없이 검사한다."""
+import pytest
+
 from test_web_highlight_rendering import check_rendering
+
+pytestmark = pytest.mark.frontend_tools
 
 
 def test_typed_text_matches_names_by_keystroke_order():

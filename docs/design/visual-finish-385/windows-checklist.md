@@ -4,7 +4,7 @@
 
 ## 1. 전체 pytest (Release 직전, #292 Further Notes)
 
-- PR과 `main` push마다 GitHub Actions `Windows tests`가 전체 pytest를 10조각으로 돈다(실창·CUDA 제외). Release 전에는 `main`의 마지막 실행이 초록인지 본다.
+- PR마다 GitHub Actions `Windows tests`가 전체 pytest를 나눠 돈다(실창·CUDA 제외). `main` push의 `Main tests`는 같은 코드가 PR에서 통과했으면 그 결과를 쓰고, 아니면 전체를 돈다. Release 전에는 `main`의 마지막 `Main tests`가 초록인지 본다.
 - 로컬 Windows에서 한 번에 돌릴 때: `powershell -ExecutionPolicy Bypass -File scripts/run_tests.ps1`(`pytest -n auto -q`). 실창 검사까지 포함하려면 `MVM_REAL_WINDOW_TESTS=1`을 켜고 데스크톱 잠금 안에서 돌린다.
 - 이번 브랜치에서 새로 생긴 테스트: `tests/test_design_doc.py`(문서 값 = 토큰), `tests/test_web_queue_page.py::test_progress_fill_stands_out_from_track_on_selected_and_resting_rows`(웹 셸이라 Windows에서만 실행).
 

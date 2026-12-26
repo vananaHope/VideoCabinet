@@ -99,5 +99,35 @@ def main():
     return status
 
 
+def exit_process(status):
+    """앱 창을 띄운 프로세스를 끝낸다. DB와 단일 실행 잠금은 main이 이미 닫았다.
+
+    보통 종료는 Qt와 웹 엔진을 해체하는데, 그 도중 Chromium 스레드가 가끔 프로세스를 0x80000003으로 죽인다.
+    페이지나 창을 먼저 지워도 남으므로, 해체가 하던 일(클립보드 넘기기, 일반 스레드 기다리기, 로그 비우기)만 하고 끝낸다.
+    """
+    import logging
+    import os
+    import threading
+    try:
+        if sys.platform == 'win32':
+            # 복사한 내용은 붙여넣을 때 이 프로세스에서 가져간다. Windows에 넘겨 두지 않으면 종료와 함께 사라진다.
+            import ctypes
+            ctypes.windll.ole32.OleFlushClipboard()
+        threading._shutdown()  # 인터프리터가 끝날 때 하는 것과 같은 대기. 쉬고 있는 executor 스레드도 끝낸다.
+        logging.shutdown()
+        for stream in (sys.stdout, sys.stderr):
+            if stream is not None:
+                stream.flush()
+    finally:
+        os._exit(status)
+
+
+def run():
+    status = main()
+    if 'PySide6.QtWidgets' in sys.modules:
+        exit_process(status)
+    raise SystemExit(status)
+
+
 if __name__ == "__main__":
-    raise SystemExit(main())
+    run()

@@ -466,7 +466,7 @@ def main():
     print(json.dumps({'text': '한국어 자막'}, ensure_ascii=False))
     print(json.dumps({'detail': '준비 필요'}, ensure_ascii=False), file=sys.stderr)
     return 0
-sys.modules['my_video_manager.__main__'] = types.SimpleNamespace(main=main)
+sys.modules['my_video_manager.__main__'] = types.SimpleNamespace(run=lambda: sys.exit(main()))
 entry=sys.argv[1]
 sys.argv=[entry, 'transcription']
 runpy.run_path(entry, run_name='__main__')
@@ -627,7 +627,7 @@ def main():
     print('windowed output', flush=True)
     print('windowed error', file=sys.stderr, flush=True)
     return 0
-sys.modules['my_video_manager.__main__'] = types.SimpleNamespace(main=main)
+sys.modules['my_video_manager.__main__'] = types.SimpleNamespace(run=lambda: sys.exit(main()))
 entry = sys.argv[1]
 sys.argv = [entry]
 sys.stdout = sys.stderr = None
@@ -908,6 +908,7 @@ def test_shipped_notices_have_no_build_machine_paths():
     assert Path.home().as_posix() not in content
 
 
+@pytest.mark.frontend_tools
 def test_web_licenses_carry_bundled_font_ofl_text(packaging, licenses, tmp_path):
     """실제 웹 프로덕션 의존성에서 번들 글꼴의 라이선스 원문(SIL OFL 1.1)을 모아 설치물 필수 경로에 둔다."""
     frontend = Path(__file__).resolve().parents[1] / 'frontend'

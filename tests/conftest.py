@@ -1,10 +1,15 @@
 """각 pytest 프로세스에서 Qt를 불러오기 전에 테스트 환경을 준비한다."""
+from collections import Counter
 import os
 import logging
 import sqlite3
 import sys
 
 import pytest
+
+from shards import Shard
+
+SHARD = pytest.StashKey()
 
 # xdist 작업자도 테스트 수집 전에 이 모듈을 읽는다. 일부 UI 모듈의
 # import 순서에 기대지 않고 offscreen과 GPU 비활성 기본값을 적용한다.
@@ -146,22 +151,37 @@ def qapp():
     app.sendPostedEvents(None, QEvent.Type.DeferredDelete)
 
 
-def pytest_collection_modifyitems(config, items):
-    """CI 조각 실행: MVM_TEST_SHARD=i/n이면 수집한 테스트 중 i번째 조각(1부터)만 남긴다.
+def pytest_configure(config):
+    shard = os.environ.get('MVM_TEST_SHARD')
+    try:
+        config.stash[SHARD] = Shard(shard) if shard else None
+    except ValueError as error:
+        raise pytest.UsageError(str(error)) from None
 
-    nodeid 순서대로 번갈아 나눠 느린 파일이 한 조각에 몰리지 않게 한다.
-    """
+
+def pytest_ignore_collect(collection_path, config):
+    """다른 조각이 맡은 테스트 파일은 import하지 않는다."""
+    shard = config.stash[SHARD]
+    return True if shard and shard.skips_file(collection_path.name) else None
+
+
+def pytest_collection_modifyitems(config, items):
+    """여러 조각이 나눠 맡은 파일에서 이 조각의 테스트만 남긴다. frontend_tools 테스트는 조각이 아니라 CI의 Linux 작업이 돌린다."""
     # 테스트가 띄우는 하위 pytest(단일 nodeid 실행)가 조각 설정을 물려받아 모두 제외되지 않게 지운다.
-    shard = os.environ.pop('MVM_TEST_SHARD', None)
+    os.environ.pop('MVM_TEST_SHARD', None)
+    shard = config.stash[SHARD]
     if not shard:
         return
-    index, count = (int(part) for part in shard.split('/'))
-    if not 1 <= index <= count:
-        raise pytest.UsageError(f'MVM_TEST_SHARD는 1/n~n/n 이어야 합니다: {shard}')
-    ordered = sorted(items, key=lambda item: item.nodeid)
-    keep = {id(item) for position, item in enumerate(ordered) if position % count == index - 1}
-    deselected = [item for item in items if id(item) not in keep]
-    items[:] = [item for item in items if id(item) in keep]
+    keep, seen = set(), Counter()
+    for item in sorted(items, key=lambda item: item.nodeid):
+        if item.get_closest_marker('frontend_tools'):
+            continue
+        name = item.path.name
+        if shard.keeps(name, seen[name]):
+            keep.add(item)
+        seen[name] += 1
+    deselected = [item for item in items if item not in keep]
+    items[:] = [item for item in items if item in keep]
     config.hook.pytest_deselected(items=deselected)
 
 

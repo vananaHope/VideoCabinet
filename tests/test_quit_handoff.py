@@ -194,7 +194,7 @@ state.update(status=status, wal=wal_files())
 report = signals / (mode + '.json')
 report.with_suffix('.tmp').write_text(json.dumps(state), encoding='utf-8')
 os.replace(report.with_suffix('.tmp'), report)
-sys.exit(status)
+__main__.exit_process(status)
 '''
 
 QUIT_ORDER = ['stopped answering', 'quitting', 'waiting for workers', 'workers done', 'database closed', 'lock released']
@@ -281,3 +281,53 @@ def test_restart_with_scheduled_restore_applies_it_in_new_process(app_process):
     assert (new['owner'], new.get('started'), new['restore'], new['titles']) == (True, True, 'applied', app_process.titles)
     assert not new['picture_before_restore']
     assert (new['events'], new['wal'], new['errors'], new['status']) == (QUIT_ORDER, [], [], 0)
+
+
+def test_app_process_waits_for_threads_and_flushes_output_but_skips_teardown(tmp_path):
+    # mpv 해제 같은 일반 스레드는 끝까지 기다리고, 쉬고 있는 executor에는 붙잡히지 않는다.
+    script = tmp_path / 'leaving.py'
+    script.write_text('''
+import atexit, sys, threading, time
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from my_video_manager import __main__
+
+def release():
+    time.sleep(0.5)
+    Path(sys.argv[1]).write_text('released')
+
+def main():
+    import PySide6.QtWidgets
+    atexit.register(print, 'torn down')
+    executor = ThreadPoolExecutor(1)
+    executor.submit(int).result()
+    threading.Thread(target=release).start()
+    sys.stdout.write('last words')
+    return 3
+
+__main__.main = main
+__main__.run()
+''', encoding='utf-8')
+    result = subprocess.run([sys.executable, str(script), str(tmp_path / 'released')], capture_output=True, text=True,
+                            timeout=CHILD_READY_TIMEOUT)
+    assert (result.returncode, result.stdout) == (3, 'last words'), result.stderr
+    assert (tmp_path / 'released').read_text() == 'released'
+
+
+@pytest.mark.skipif(sys.platform != 'win32' or not os.environ.get('CI'), reason='실제 Windows 클립보드를 덮어쓴다')
+def test_copied_text_survives_app_exit():
+    code = '''
+from PySide6.QtCore import QTimer
+from PySide6.QtWidgets import QApplication
+from my_video_manager.__main__ import exit_process
+app = QApplication([])
+QTimer.singleShot(0, lambda: app.clipboard().setText('copied before quit'))
+QTimer.singleShot(300, app.quit)
+app.exec()
+exit_process(0)
+'''
+    subprocess.run([sys.executable, '-c', code], check=True, timeout=CHILD_READY_TIMEOUT,
+                   env={**os.environ, 'QT_QPA_PLATFORM': 'windows'})
+    pasted = subprocess.run(['powershell', '-NoProfile', '-Command', 'Get-Clipboard'], capture_output=True, text=True,
+                            check=True, timeout=CHILD_READY_TIMEOUT).stdout
+    assert pasted.strip() == 'copied before quit'
