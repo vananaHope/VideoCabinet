@@ -908,6 +908,7 @@ def test_shipped_notices_have_no_build_machine_paths():
     assert Path.home().as_posix() not in content
 
 
+@pytest.mark.frontend_tools
 def test_web_licenses_carry_bundled_font_ofl_text(packaging, licenses, tmp_path):
     """실제 웹 프로덕션 의존성에서 번들 글꼴의 라이선스 원문(SIL OFL 1.1)을 모아 설치물 필수 경로에 둔다."""
     frontend = Path(__file__).resolve().parents[1] / 'frontend'
