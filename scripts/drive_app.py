@@ -73,9 +73,9 @@ def app_main(arguments):
                              sub_fonts_dir=str(QT_FONT_DIRECTORY), **options)
 
     mpv.MPV = EmbeddedMPV
-    from my_video_manager.__main__ import main
+    from my_video_manager.__main__ import run
     sys.argv = ['my_video_manager', *arguments]
-    return main()
+    run()
 
 
 def make_videos(folder):

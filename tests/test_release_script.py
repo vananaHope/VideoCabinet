@@ -41,13 +41,16 @@ def git(repository, *arguments):
                           capture_output=True, text=True, encoding="utf-8").stdout.strip()
 
 
-@pytest.fixture
-def repository(request, monkeypatch):
+@pytest.fixture(scope="session")
+def repository_template():
+    """시험마다 복사해 쓸 저장소 쌍. git·uv·키 만들기는 Windows에서 시험당 2~3초라 작업자마다 한 번만 한다."""
     # Git의 receive-pack/PowerShell 5.1은 긴 pytest basetemp에서 MAX_PATH에 걸린다.
     # 이 통합 테스트의 저장소만 짧고 독립적인 OS 임시 경로에 둔다.
-    temporary = tempfile.TemporaryDirectory(prefix='mvm-rel-')
-    request.addfinalizer(temporary.cleanup)
-    tmp_path = Path(temporary.name)
+    with tempfile.TemporaryDirectory(prefix='mvm-rel-') as temporary:
+        yield Path(temporary), *build_repository(Path(temporary))
+
+
+def build_repository(tmp_path):
     repo = tmp_path / "release repo"
     repo.mkdir()
     git(repo, "init", "-b", "main")
@@ -71,14 +74,9 @@ def repository(request, monkeypatch):
                        cwd=repo, check=True, capture_output=True, text=True, encoding="utf-8")
     else:
         (repo / "uv.lock").write_bytes(MINIMAL_UV_LOCK.encode("utf-8"))
-    monkeypatch.setenv('PYTHONPATH', os.pathsep.join((str(ROOT / 'src'), str(Path(sys.prefix) / 'Lib/site-packages'))))
-    monkeypatch.setenv('RELEASE_TEST_SOURCE_SCRIPTS', str(ROOT / 'scripts'))
-    monkeypatch.syspath_prepend(str(ROOT / 'scripts'))
-    keytool = importlib.import_module('generate_update_key')
-    key_path = tmp_path / 'keys/test.pem'
-    public = keytool.generate_key(key_path, None)
-    monkeypatch.setenv('RELEASE_TEST_KEY', str(key_path))
-    monkeypatch.setenv('RELEASE_TEST_PUBLIC', public.hex())
+    with pytest.MonkeyPatch.context() as patch:
+        patch.syspath_prepend(str(ROOT / 'scripts'))
+        public = importlib.import_module('generate_update_key').generate_key(tmp_path / 'keys/test.pem', None)
     runtime = make_runtime_fingerprint(
         dependencies={'cryptography': '50.0.2'},
         python={'implementation': 'CPython', 'version': '3.10.6', 'platform': 'win32', 'machine': 'AMD64'},
@@ -179,6 +177,30 @@ exit 0
     # 원격 읽기와 실패 복구 시험의 push 모두 임시 bare 저장소로만 보낸다.
     git(repo, "config", f"url.{remote.as_posix()}.insteadOf", url)
     git(repo, "update-ref", "refs/remotes/origin/main", "HEAD")
+    return remote, public
+
+
+@pytest.fixture
+def repository(repository_template, request, monkeypatch):
+    template, template_remote, public = repository_template
+    temporary = tempfile.TemporaryDirectory(prefix='mvm-rel-')
+    request.addfinalizer(temporary.cleanup)
+    repo, remote = Path(temporary.name) / "release repo", Path(temporary.name) / "remote.git"
+    shutil.copytree(template / "release repo", repo)
+    shutil.copytree(template_remote, remote)
+    config = repo / ".git/config"
+    text = config.read_text(encoding="utf-8")
+    assert template_remote.as_posix() in text
+    config.write_text(text.replace(template_remote.as_posix(), remote.as_posix()), encoding="utf-8", newline="\n")
+    # 키 폴더의 접근 권한(ACL)은 복사되지 않으므로 키는 틀의 것을 함께 쓰고, 키를 바꾼 시험 뒤에는 되돌린다.
+    key_path = template / 'keys/test.pem'
+    original_key = key_path.read_bytes()
+    request.addfinalizer(lambda: key_path.write_bytes(original_key))
+    monkeypatch.setenv('PYTHONPATH', os.pathsep.join((str(ROOT / 'src'), str(Path(sys.prefix) / 'Lib/site-packages'))))
+    monkeypatch.setenv('RELEASE_TEST_SOURCE_SCRIPTS', str(ROOT / 'scripts'))
+    monkeypatch.syspath_prepend(str(ROOT / 'scripts'))
+    monkeypatch.setenv('RELEASE_TEST_KEY', str(key_path))
+    monkeypatch.setenv('RELEASE_TEST_PUBLIC', public.hex())
     return repo, remote
 
 

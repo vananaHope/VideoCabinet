@@ -20,7 +20,7 @@ on:
         required: false
         default: ''
       skip_tests:
-        description: '긴급 시 10-shard Windows 테스트 생략(태그 푸시에서는 항상 실행)'
+        description: '긴급 시 Windows 테스트 생략(태그 푸시에서는 항상 실행)'
         type: boolean
         required: false
         default: false

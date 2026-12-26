@@ -54,7 +54,8 @@ def _iter_steps(doc: dict):
     for job_id, job in (doc.get('jobs') or {}).items():
         if isinstance(job, dict):
             for step in job.get('steps', ()):
-                yield (job_id, step)
+                for inner in step.get('parallel', (step,)):
+                    yield (job_id, inner)
 
 
 def _strip_pwsh_comments(script: str) -> str:
@@ -755,6 +756,27 @@ def test_every_setup_uv_step_pins_the_same_exact_uv_version():
             f'{where}: setup-uv에 정확한 X.Y.Z version 필수 (현재 {version!r})'
         )
     assert len({version for _, version in pinned}) == 1, f'setup-uv 버전 불일치: {pinned}'
+
+
+def test_main_tests_reuse_only_what_windows_tests_record():
+    windows_tests, main_tests = (_load_yaml(ROOT / f'.github/workflows/{name}.yml') for name in ('windows-tests', 'main-tests'))
+    steps = [step for scope, step in _iter_steps(windows_tests) if scope == 'pytest']
+    # read_text가 Windows checkout의 CRLF를 LF로 맞춘다.
+    tools = ''.join((ROOT / name).read_text(encoding='utf-8')
+                    for name in ('.python-version', 'scripts/install_libmpv.py', 'scripts/bundle_ffmpeg.py'))
+    expected_key = f'windows-test-tools-{hashlib.sha256(tools.encode()).hexdigest()[:12]}'
+    cache_keys = [step['with']['key'] for step in steps if str(step.get('uses', '')).startswith('actions/cache@')]
+    finder = next(step for _, step in _iter_steps(main_tests) if 'find_tested_run.py' in step.get('run', ''))
+    assert [*cache_keys, finder['env']['CACHE_KEY']] == [expected_key] * 2, '두 워크플로의 캐시 key를 이 값으로 바꾼다'
+
+    job = windows_tests['jobs']['pytest']
+    shards = job['strategy']['matrix']['shard']
+    assert shards == list(range(1, len(shards) + 1))
+    assert job['env']['MVM_TEST_SHARD'] == '${{ matrix.shard }}/' + str(len(shards))
+    uploads = [step['with']['name'] for step in steps if str(step.get('uses', '')).startswith('actions/upload-artifact@')]
+    assert uploads == ['pytest-results-${{ env.tree }}-${{ matrix.shard }}']
+    # 조각에서 빠지는 frontend_tools 테스트는 이 작업이 돌린다.
+    assert any('-m frontend_tools' in step.get('run', '') for scope, step in _iter_steps(windows_tests) if scope == 'web')
 
 
 def test_uv_lock_pins_bundle_contract_versions_and_matches_pyproject():

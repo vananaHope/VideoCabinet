@@ -295,8 +295,8 @@ reopened = open_core()
 result['saved'] = reopened.last_update_check() is not None
 reopened.close()
 print('RESULT ' + json.dumps(result), flush=True)
-import shiboken6
-shiboken6.delete(app)
+from my_video_manager.__main__ import exit_process
+exit_process(0)
 '''.replace('ACTION', repr(action)).replace('STALL_SECONDS', '45')
         .replace('CHILD_QUIT_MS', str(int(CHILD_READY_TIMEOUT * 900))), encoding='utf-8')
     result = subprocess.run([sys.executable, str(script)], capture_output=True, text=True,

@@ -131,7 +131,7 @@ GPLv3 원문은 FFmpeg와 독립적인 `licenses/GPL-3.0.txt`에도 있습니다
    ```
 3. **자동 검증·빌드·서명·Draft Release 생성**
    - **`preflight · frontend` (`ubuntu-latest`, `contents: read`)**: `X.Y.Z` 버전 형식, `v<ver>` 태그와 `pyproject.toml` 일치, 대상 커밋이 `origin/main`의 조상인지 여부, `gh api`로 동일 태그 Release 미존재(명시적 HTTP 404; 403·500은 중단), `frontend/` `lint`·`typecheck`를 검사합니다.
-   - **`Windows tests` (`workflow_call`)**: `.github/workflows/windows-tests.yml`의 10-shard 전체 pytest를 그대로 재사용합니다. 태그 푸시에서는 건너뛸 수 없습니다.
+   - **`Windows tests` (`workflow_call`)**: `.github/workflows/windows-tests.yml`의 전체 pytest를 그대로 재사용합니다. 태그 푸시에서는 건너뛸 수 없습니다.
    - **`build · sign · draft release` (`windows-latest`, `environment: release`, `contents: write`, `timeout-minutes: 60`)**:
      - `release` Environment의 Required reviewers 승인 후 실행됩니다.
      - `.python-version`(`3.10.11`)과 `astral-sh/setup-uv`의 `version`으로 Python·uv 버전 고정 + `uv sync --frozen` + Inno Setup `6.5.4`(SHA-256 검증 설치·캐시) + `scripts/install_libmpv.py`를 준비합니다.
@@ -170,7 +170,7 @@ $KeyPath = Join-Path $env:APPDATA 'my-video-manager/release-keys/update-ed25519.
 
 - `dry_run`: 기본값 `true`. `build-dry-run` 잡은 `environment: release`를 사용하지 않으므로 **Required reviewers 승인이나 Secrets 없이 `contents: read` 권한만으로** 실행됩니다.
 - `version`: 테스트할 `X.Y.Z` 버전. 비워 두면 `pyproject.toml` 버전을 사용합니다(이전 정식 Release와 같은 버전이어도 드라이런에서는 지문 비교 리허설을 허용합니다).
-- `skip_tests`: 기본값 `false`. 빠른 패키징 리허설이나 긴급 태그 재실행 시에만 `true`로 10-shard Windows 테스트를 건너뛸 수 있습니다(태그 푸시에서는 항상 전체 테스트를 실행합니다).
+- `skip_tests`: 기본값 `false`. 빠른 패키징 리허설이나 긴급 태그 재실행 시에만 `true`로 Windows 테스트를 건너뛸 수 있습니다(태그 푸시에서는 항상 전체 테스트를 실행합니다).
 - 드라이런은 서명과 GitHub Release 생성 없이 전체 빌드·`test_patch_installer.py`·패치 판정·체크섬·릴리스 노트 생성까지 수행하고 결과를 `release-dry-run-<version>` Artifact(7일 보관)로 올립니다.
 
 ### 비상용 로컬 `scripts/release.ps1`
@@ -184,7 +184,7 @@ GitHub Actions를 쓸 수 없는 비상 상황이나 로컬 `-DryRun -Build` 리
 
 실제 발행과 `-DryRun -Build`는 버전 커밋·빌드 전에 `scripts/run_tests.ps1`(전체 `pytest -n auto`)을 실행합니다.
 테스트가 실패하거나 작업 트리를 바꾸면 버전·커밋·태그·원격을 바꾸지 않고 멈춥니다. `-DryRun`만 주면 실행하지 않고 계획만 표시합니다.
-급할 때는 `-SkipTests`로 건너뛸 수 있습니다. 그때는 발행할 `main` 커밋의 [Windows tests](development.md#ci) 체크가 통과했는지 확인하세요.
+급할 때는 `-SkipTests`로 건너뛸 수 있습니다. 그때는 발행할 `main` 커밋의 [Main tests](development.md#ci) 체크가 통과했는지 확인하세요. 같은 코드가 PR에서 이미 통과했으면 그 PR 실행의 주소가 `같은 코드의 PR 검사 찾기` 작업 로그에 있습니다.
 Linux 클라우드 세션은 Windows 전용 테스트(웹 셸·트레이·실제 ACL 등)를 건너뛰고, CI는 실창 검사와 CUDA를 확인하지 않습니다.
 `run_tests.ps1`은 단독으로도 실행할 수 있으며 추가 인자는 pytest에 넘깁니다.
 

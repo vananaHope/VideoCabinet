@@ -199,6 +199,7 @@ def test_frontend_loaded_fires_once_per_load_with_multiple_pages(window_factory,
     assert notifications.count() == 2
 
 
+@pytest.mark.frontend_tools
 def test_frontend_registry_matches_all_tabs_and_qt_fallbacks():
     root = Path(__file__).resolve().parents[1]
     script = """
@@ -217,6 +218,7 @@ def test_frontend_registry_matches_all_tabs_and_qt_fallbacks():
     assert set(routes) == {tab for tab, _ in TABS}
 
 
+@pytest.mark.frontend_tools
 def test_connection_returns_only_public_page_wrappers():
     root = Path(__file__).resolve().parents[1]
     script = """
