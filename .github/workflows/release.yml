@@ -161,6 +161,7 @@ jobs:
           Write-Host "이전 Release: $($Prev.tag), $($Prev.reason)"
           $Fingerprint = if ($Prev.runtime_fingerprint) { $Prev.runtime_fingerprint } else { '' }
           "previous_fingerprint=$Fingerprint" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+          "previous_tag=$($Prev.tag)" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
 
       - name: 빌드·검증 실행
         id: build
@@ -169,6 +170,7 @@ jobs:
           version: ${{ needs.preflight.outputs.version }}
           inno_compiler: ${{ steps.setup.outputs.inno_compiler }}
           previous_fingerprint: ${{ steps.previous.outputs.previous_fingerprint }}
+          previous_tag: ${{ steps.previous.outputs.previous_tag }}
 
       - name: 작업 트리 오염 확인 및 아티팩트 스테이징
         shell: pwsh
@@ -201,7 +203,8 @@ jobs:
           name: release-build-${{ needs.preflight.outputs.version }}
           path: dist/release-artifacts/
           compression-level: 0
-          retention-days: 14
+          # 승인은 최대 30일 기다린다.
+          retention-days: 35
           if-no-files-found: error
 
   publish:
@@ -244,16 +247,20 @@ jobs:
           uv sync --frozen --no-python-downloads --python $PythonExe
           if ($LASTEXITCODE -ne 0) { throw "uv sync 실패 ($LASTEXITCODE)" }
 
-      - name: 동일 태그 초안·정식 Release 중복 확인
+      - name: 아직 새 버전인지 다시 확인
         shell: pwsh
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           RELEASE_REPOSITORY: ${{ needs.preflight.outputs.repository }}
+          RELEASE_VERSION: ${{ needs.preflight.outputs.version }}
           RELEASE_TAG: ${{ needs.preflight.outputs.tag }}
         run: |
           $ErrorActionPreference = 'Stop'
           .venv/Scripts/python.exe -X utf8 scripts/release_metadata.py check-release-absent --repository $env:RELEASE_REPOSITORY --tag $env:RELEASE_TAG --include-drafts | Out-Null
           if ($LASTEXITCODE -ne 0) { throw "동일 태그 Release 중복 확인 실패 ($LASTEXITCODE)" }
+          # 승인을 기다리는 동안 더 높은 버전이 공개됐으면 멈춘다. 공개하면 앱이 옛 버전을 최신으로 안내한다.
+          .venv/Scripts/python.exe -X utf8 scripts/release_metadata.py previous --repository $env:RELEASE_REPOSITORY --version $env:RELEASE_VERSION | Out-Null
+          if ($LASTEXITCODE -ne 0) { throw "이전 Release보다 높은 버전인지 확인 실패 ($LASTEXITCODE)" }
 
       - name: 검증된 산출물 받기
         uses: actions/download-artifact@v4

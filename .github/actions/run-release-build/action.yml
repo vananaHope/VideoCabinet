@@ -12,6 +12,10 @@ inputs:
     description: 검증된 이전 정식 Release의 런타임 지문 (없으면 빈 문자열)
     required: false
     default: ''
+  previous_tag:
+    description: 이전 정식 Release의 태그. 릴리스 노트는 그 뒤의 커밋을 적는다 (없으면 빈 문자열)
+    required: false
+    default: ''
 
 outputs:
   patch_available:
@@ -99,6 +103,7 @@ runs:
       env:
         RELEASE_VERSION: ${{ inputs.version }}
         PATCH_AVAILABLE: ${{ steps.patch.outputs.patch_available }}
+        PREVIOUS_TAG: ${{ inputs.previous_tag }}
       run: |
         $ErrorActionPreference = 'Stop'
         $Installer = "dist/installer/VideoCabinet-Setup-$($env:RELEASE_VERSION).exe"
@@ -109,6 +114,8 @@ runs:
         if ($LASTEXITCODE -ne 0) { throw "체크섬 생성 실패 ($LASTEXITCODE)" }
         $NotesArgs = @('scripts/release_metadata.py', 'notes', '--version', $env:RELEASE_VERSION, '--output', $NotesPath)
         $NotesArgs += if ($env:PATCH_AVAILABLE -eq 'true') { '--patch-available' } else { '--full-install-only' }
+        # 태그만 만들고 공개하지 못한 버전의 변경도 빠지지 않게 마지막으로 공개한 태그부터 적는다.
+        if ($env:PREVIOUS_TAG) { $NotesArgs += @('--previous-tag', $env:PREVIOUS_TAG) }
         .venv/Scripts/python.exe -X utf8 @NotesArgs | Out-Null
         if ($LASTEXITCODE -ne 0) { throw "릴리스 노트 생성 실패 ($LASTEXITCODE)" }
         "installer_path=$Installer" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append

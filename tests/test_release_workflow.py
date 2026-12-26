@@ -254,7 +254,7 @@ def assert_all_workflows_secret_boundaries(docs_by_name: dict[str, dict]) -> Non
         ('workflows/release.yml', 'preflight', 'check', 'GH_TOKEN', 'GITHUB_TOKEN'),
         ('workflows/release.yml', 'preflight', 'tested', 'GH_TOKEN', 'GITHUB_TOKEN'),
         ('workflows/release.yml', 'build', 'previous', 'GH_TOKEN', 'GITHUB_TOKEN'),
-        ('workflows/release.yml', 'publish', '동일 태그 초안·정식 Release 중복 확인', 'GH_TOKEN', 'GITHUB_TOKEN'),
+        ('workflows/release.yml', 'publish', '아직 새 버전인지 다시 확인', 'GH_TOKEN', 'GITHUB_TOKEN'),
         ('workflows/release.yml', 'publish', 'signing_key', 'MVM_UPDATE_SIGNING_KEY_PEM', 'UPDATE_SIGNING_KEY_PEM'),
         ('workflows/release.yml', 'publish', 'sign', 'MVM_UPDATE_SIGNING_PASSWORD', 'UPDATE_SIGNING_PASSWORD'),
         ('workflows/release.yml', 'publish', 'Draft GitHub Release 생성', 'GH_TOKEN', 'GITHUB_TOKEN'),
@@ -409,6 +409,9 @@ def assert_release_operational_guards(release: dict, windows_tests: dict, setup_
     absent_active = _strip_pwsh_comments(steps[absent_idx].get('run') or '')
     assert re.search(r'check-release-absent\b.*--include-drafts\b', absent_active), (
         'check-release-absent 활성 명령에 --include-drafts 누락'
+    )
+    assert re.search(r'release_metadata\.py previous\b', absent_active) and '--allow-equal-version' not in absent_active, (
+        '승인 뒤 최신 버전 재확인 누락'
     )
 
     create_active = _strip_pwsh_comments(steps[create_idx].get('run') or '')
@@ -567,6 +570,7 @@ GATE_MUTATIONS = {
     'write_host_fake_remove_item',
     'wrong_cleanup_dir',
     'comment_out_include_drafts',
+    'publish_older_version',
     'draft_false_flag',
     'comment_out_junit_no_skips',
     'step_continue_on_error_true',
@@ -673,6 +677,11 @@ def test_workflow_security_and_gate_validators_catch_regressions(mutation):
         step['run'] = step['run'].replace(' --include-drafts', ' # --include-drafts')
         with pytest.raises(AssertionError):
             assert_release_operational_guards(release, windows_tests, setup_action, build_action)
+    elif mutation == 'publish_older_version':
+        step = next(s for s in rel_steps if 'check-release-absent' in (s.get('run') or ''))
+        step['run'] = step['run'].replace('release_metadata.py previous', 'release_metadata.py check-release-absent')
+        with pytest.raises(AssertionError):
+            assert_release_operational_guards(release, windows_tests, setup_action, build_action)
     elif mutation == 'draft_false_flag':
         step = next(s for s in rel_steps if 'gh release create' in (s.get('run') or ''))
         step['run'] = step['run'].replace('--draft', '--draft=false')
@@ -700,6 +709,16 @@ def test_workflow_security_and_gate_validators_catch_regressions(mutation):
         checkout['with'].pop('persist-credentials', None)
         with pytest.raises(AssertionError):
             assert_release_operational_guards(release, windows_tests, setup_action, build_action)
+
+
+def test_release_start_can_see_tags_and_dispatch_from_main():
+    start = _load_yaml(ROOT / '.github/workflows/release-start.yml')
+    assert (start.get('on') or start.get(True)) == {'push': {'branches': ['main'], 'paths': ['pyproject.toml']}}
+    job, = start['jobs'].values()
+    assert job['permissions'] == {'contents': 'write', 'actions': 'write'}
+    checkout = next(s for s in job['steps'] if str(s.get('uses', '')).startswith('actions/checkout@'))
+    # 태그를 받지 않으면 버전이 그대로인 변경도 새 버전으로 본다.
+    assert checkout['with'] == {'fetch-depth': 0, 'persist-credentials': False}
 
 
 def test_release_ps1_uses_single_source_of_truth_from_release_metadata(release_tools):
@@ -919,6 +938,11 @@ def test_notes_skips_current_tag_on_tag_push(release_tools, tmp_path):
 
     with_patch = meta.format_release_notes(collected['subjects'], patch_available=True)
     assert meta.FULL_INSTALL_NOTE not in with_patch['notes']
+
+    # v0.10.0은 태그만 있고 공개되지 않았다. 다음 버전의 노트에 그 변경도 들어가야 한다.
+    git('commit', '--allow-empty', '-m', '빌드 실패 수정')
+    after_unpublished = meta.collect_release_subjects('0.10.1', repo=repo, previous_tag='v0.9.0')
+    assert after_unpublished['subjects'] == ['VideoCabinet 릴리스 워크플로우 추가', '빌드 실패 수정']
 
 
 def test_write_sha256_checksum_format(release_tools, tmp_path):
