@@ -1,4 +1,3 @@
-import { useLayoutEffect, type RefObject } from "react"
 import type { Tab } from "@/bridge-types"
 
 /**
@@ -156,15 +155,6 @@ export function focusPage(page: string, target: string, prepare?: () => Target |
       () => defaultFocus(page),
     ])
   })
-}
-
-/** 안의 단추에 초점이 있는 채 안내가 사라지면 초점을 그 탭으로 돌려 body로 빠지지 않게 한다. */
-export function useFocusReturn(section: RefObject<HTMLElement | null>, page: string) {
-  // 정리 함수는 요소가 문서에서 빠지기 전에 돈다.
-  useLayoutEffect(() => {
-    const element = section.current
-    return () => { if (element?.contains(document.activeElement)) focusPage(page, "resume") }
-  }, [section, page])
 }
 
 /** 셸 요청이 아닌 페이지 안 동작(검색 뒤 결과 목록 등)이 렌더가 끝난 뒤 초점을 둘 때. 보이지 않는 요소면 두지 않는다. */

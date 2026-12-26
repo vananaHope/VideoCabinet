@@ -75,6 +75,8 @@ const CARD_CHUNK = 500
 export default function LibraryPage() {
   const [bridge, setBridge] = useState<LibraryBridge | null>(null)
   const [data, setData] = useState<LibraryData | null>(null)
+  // 배너는 보기 조건과 상관없어 따로 둔다. 미뤄 둔 전체 상태(deferredView)가 그 뒤에 온 배너를 옛것으로 되돌리지 않는다.
+  const [suggestion, setSuggestion] = useState<SuggestionOfferData | null>(null)
   const [details, setDetails] = useState<DetailsData | null>(null)
   const [highlights, setHighlights] = useState<HighlightSnapshot | null>(null)
   const [detailTab, setDetailTab] = useState("info")
@@ -206,6 +208,7 @@ export default function LibraryPage() {
       if (disposed) return
       const changed = (json: string) => {
         const next: LibraryData = JSON.parse(json)
+        setSuggestion(next.suggestion)
         goneCards.current.clear()
         goneSince.current = Math.max(goneSince.current, next.generation)
         receiveCards(next.generation, next.videos, next.staleIds)
@@ -234,7 +237,7 @@ export default function LibraryPage() {
       }
       const detailsChanged = () => setDetailRevision(n => n + 1)
       const keyBindingsChanged = (json: string) => { const keyBindings: LibraryKeyBindingsData = JSON.parse(json); setData(previous => previous && { ...previous, keyBindings }) }
-      const suggestionChanged = (json: string) => { const suggestion: SuggestionOfferData | null = JSON.parse(json); setData(previous => previous && { ...previous, suggestion }) }
+      const suggestionChanged = (json: string) => setSuggestion(JSON.parse(json))
       const shellChanged = (json: string) => {
         if (JSON.parse(json).tab !== 'library' && !savedScroll.current) {
           layoutPaused.current = true
@@ -279,6 +282,7 @@ export default function LibraryPage() {
       receiveCards(initial.generation, initial.videos)
       const newView = freshView(initial)
       if (!freshData(initial)) return
+      setSuggestion(initial.suggestion)
       if (!newView) {
         setData(keepView(initial))
         return
@@ -721,7 +725,7 @@ export default function LibraryPage() {
     {/* 칩 줄은 칩이 없거나 첫 데이터 전에도 같은 높이를 차지해 아래 목록이 밀리지 않는다. */}
     <div className="flex shrink-0 gap-2">
       <LibraryFilterChips options={options} chips={data?.chips ?? entry?.chips ?? []} onChange={filter} pending={viewPending} onSuggest={data ? suggestSimilar : undefined} />
-      {data?.suggestion && <SuggestionBanner key={data.suggestion.tag} offer={data.suggestion} onOpen={() => suggestSimilar(data.suggestion!.tag)} onClose={() => closeSuggestion(data.suggestion!.tag)} />}
+      {suggestion && <SuggestionBanner key={suggestion.tag} offer={suggestion} onOpen={() => suggestSimilar(suggestion.tag)} onClose={() => closeSuggestion(suggestion.tag)} />}
     </div>
     {/* 폴더 위치 줄은 폴더를 고르지 않아도, 패널을 닫아도, 첫 데이터 전에도 같은 높이를 차지해 아래 목록이 밀리지 않는다. */}
     <FolderLocation trail={trail} folders={folders} disabled={!data} canBack={backTarget >= 0} canForward={forwardTarget >= 0}

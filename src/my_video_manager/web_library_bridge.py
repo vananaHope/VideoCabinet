@@ -3,6 +3,7 @@
 from PySide6.QtCore import QObject, QTimer
 import json
 from pathlib import Path
+import sqlite3
 
 from .web_library_data import details_data, highlights_data, tag_candidates_data
 from .web_library_contract import FOLDER_ACTIONS, MENU_ACTIONS, SCAN_LOCKED_ACTIONS, LIBRARY
@@ -125,7 +126,7 @@ class LibraryBridge(QObject):
     def closeSuggestion(self, tag_id):
         try:
             self.page.suggestion_banner.close(tag_id)
-        except (ValueError, OSError) as error:
+        except (ValueError, OSError, sqlite3.Error) as error:
             return encode({'error': str(error)})
         return encode({'ok': True})
 
