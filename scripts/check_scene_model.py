@@ -266,8 +266,19 @@ class _RecordingEncoder:
             release()
 
 
+def gpu_decodes(media, path):
+    """첫 프레임을 D3D11VA로 풀 수 있는지. 프레임이 GPU 메모리에 있어야만 되는 명령이라 ffmpeg가 말없이 CPU로 바꾸면 실패한다."""
+    return any(subprocess.run(
+        [media.ffmpeg, '-v', 'error', '-nostdin', '-hwaccel', 'd3d11va', '-hwaccel_output_format', 'd3d11', '-i', str(path),
+         '-map', '0:V:0', '-frames:v', '1', '-vf', f'hwdownload,format={pixel_format}', '-f', 'null', '-'],
+        capture_output=True).returncode == 0 for pixel_format in ('nv12', 'p010le'))
+
+
 def compare_gpu(model_directory, media, paths, *, encoder=None):
-    """(결과, 문제 목록). 영상마다 색인과 같은 간격으로 장면을 읽어 두 장치의 벡터와 실제 검색 결과를 견준다."""
+    """(결과, 문제 목록). 영상마다 색인과 같은 간격으로 장면을 읽어 두 장치의 벡터와 실제 검색 결과를 견준다.
+
+    gpu 쪽은 `자동`과 같이 GPU로 디코딩하고 GPU로 인코딩한다. cpu 쪽은 둘 다 CPU다.
+    """
     import numpy as np
     from threading import Event
 
@@ -294,20 +305,28 @@ def compare_gpu(model_directory, media, paths, *, encoder=None):
             try:
                 video_pairs, names, aborted = [], {}, False
                 for video_id, path in enumerate(paths, 1):
-                    samples = list(media.scene_frames(path, start=0.0, interval=SCENE_SAMPLE_SECONDS,
-                                                      size=SCENE_FRAME_SIZE, cancellation=Event()))
-                    if not samples:
+                    samples, decode_seconds, seconds_spent, vectors, pixels = {}, {}, {}, {}, {}
+                    # GPU를 먼저 읽는다. 나중에 읽는 쪽은 파일 캐시 덕을 보므로 GPU가 빠르다는 결과가 부풀지 않는다.
+                    for name in ('gpu', 'cpu'):
+                        started = time.perf_counter()
+                        samples[name] = list(media.scene_frames(path, start=0.0, interval=SCENE_SAMPLE_SECONDS,
+                                                                size=SCENE_FRAME_SIZE, cancellation=Event(),
+                                                                hardware=name == 'gpu'))
+                        decode_seconds[name] = round(time.perf_counter() - started, 2)
+                    if not samples['cpu']:
                         problems.append(f'{path.name}: 장면을 읽지 못했습니다.')
                         continue
-                    times = [float(seconds) for seconds, _ in samples]
-                    frames = [image for _, image in samples]
-                    pixels = np.frombuffer(b''.join(frames), dtype=np.uint8).reshape(
-                        -1, SCENE_FRAME_SIZE, SCENE_FRAME_SIZE, 3)
-                    seconds_spent, vectors = {}, {}
+                    times = [float(seconds) for seconds, _ in samples['cpu']]
+                    if times != [float(seconds) for seconds, _ in samples['gpu']]:
+                        problems.append(f"{path.name}: GPU로 읽은 장면 {len(samples['gpu'])}개와 CPU로 읽은 장면 "
+                                        f"{len(times)}개의 시각이 다릅니다.")
+                        continue
                     for name, device in (('gpu', gpu), ('cpu', cpu)):
+                        pixels[name] = np.frombuffer(b''.join(image for _, image in samples[name]), dtype=np.uint8).reshape(
+                            -1, SCENE_FRAME_SIZE, SCENE_FRAME_SIZE, 3)
                         started = time.perf_counter()
                         try:
-                            vectors[name] = device.encode_images(pixels)
+                            vectors[name] = device.encode_images(pixels[name])
                         except SceneModelError as error:
                             problems.append(f'{path.name}: {name.upper()} 비교 추론 실패: {error}')
                             aborted = True
@@ -316,7 +335,12 @@ def compare_gpu(model_directory, media, paths, *, encoder=None):
                     if aborted:
                         break
                     cosine = float(np.sum(vectors['gpu'] * vectors['cpu'], axis=1).min())
-                    result['videos'].append({'name': path.name, 'scenes': len(frames), 'min_cosine': round(cosine, 6),
+                    # 장면마다 화소 차이(0~255)의 평균을 내고 그중 가장 큰 값. 코사인이 낮을 때 디코딩 탓인지 가른다.
+                    pixel_difference = max(float(np.abs(one.astype(np.int16) - other).mean())
+                                           for one, other in zip(pixels['gpu'], pixels['cpu']))
+                    result['videos'].append({'name': path.name, 'scenes': len(times), 'min_cosine': round(cosine, 6),
+                                             'gpu_decoding': gpu_decodes(media, path), 'decode_seconds': decode_seconds,
+                                             'max_pixel_difference': round(pixel_difference, 2),
                                              'encode_seconds': seconds_spent})
                     if not cosine >= GPU_CPU_MIN_COSINE:
                         problems.append(
@@ -330,6 +354,8 @@ def compare_gpu(model_directory, media, paths, *, encoder=None):
                     video_pairs.append((video_id, fingerprint))
                     names[video_id] = path.name
 
+                if result['videos'] and not any(video['gpu_decoding'] for video in result['videos']):
+                    problems.append('GPU(D3D11VA)로 디코딩한 영상이 하나도 없습니다.')
                 if video_pairs and not aborted:
                     for query in QUERIES:
                         vector = texts[query.text]
