@@ -30,7 +30,7 @@ class ApiTranslation:
         key, key_error = None, ''
         if saved:
             try:
-                key = self._keys.masked(saved.endpoint.origin)
+                key = self._saved_key(saved.endpoint)
             except ApiKeyStoreError as error:
                 key_error = str(error)
         return dict(preset=saved.preset if saved else first.id,
@@ -38,7 +38,7 @@ class ApiTranslation:
                     model=saved.model if saved else '',
                     request_interval=saved.request_interval if saved else 0,
                     batch_size=saved.batch_size if saved else provider(API_PROVIDER).batch_size,
-                    saved=saved is not None, masked_key=key, key_error=key_error,
+                    saved=saved is not None, masked_key=key.masked() if key else None, key_error=key_error,
                     presets=[dict(id=item.id, label=item.label, base_url=item.base_url,
                                   requires_key=item.requires_key) for item in API_PRESETS])
 
@@ -73,7 +73,7 @@ class ApiTranslation:
         else:
             endpoint = parse_base_url(base_url)
         key = ApiKey(api_key) if api_key else None
-        translator = OpenAICompatibleTranslator(endpoint, lambda: key or self._keys.read(endpoint.origin))
+        translator = OpenAICompatibleTranslator(endpoint, lambda: key or self._saved_key(endpoint))
         return translator.check_connection(cancellation=cancellation)
 
     def translate(self, lines, spoken_language, *, model='', effort='', **request):
@@ -99,7 +99,16 @@ class ApiTranslation:
             current = self._current()
             if current is None or current.endpoint != endpoint:
                 raise TranslationCancelled
+            return self._saved_key(endpoint)
+
+    def _saved_key(self, endpoint):
+        """읽지 못하는 키는 키가 필요 없는 로컬 서버를 막지 않는다."""
+        try:
             return self._keys.read(endpoint.origin)
+        except ApiKeyStoreError:
+            if endpoint.local:
+                return None
+            raise
 
     def _pace(self, cancellation: Event):
         while self._last_request is not None:

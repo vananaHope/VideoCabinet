@@ -122,6 +122,8 @@ class TranslationOptions:
             name, model, effort = selection['provider'], selection['model'], selection['effort']
             check_model_id(name, model)
             if name == API_PROVIDER:
+                if name == identifier and not model.strip():
+                    raise ValueError('모델 ID를 입력하세요.')
                 api = ApiSettings.load(self.settings)
                 api = replace(api, model=model.strip()) if api and model.strip() else None
                 continue

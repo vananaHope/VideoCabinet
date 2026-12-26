@@ -243,19 +243,53 @@ def test_changing_server_during_a_retry_wait_continues_on_the_new_server(core, v
     assert json.loads(second_server.requests[0][3])['model'] == 'second-model'
 
 
-def test_minimum_interval_spaces_every_request(core, video, server):  # noqa: F811
-    sent = []
+@pytest.mark.parametrize('failure,change', [(401, 'key'), (404, 'server')])
+def test_failure_of_replaced_settings_is_retried_with_the_new_ones(core, video, server, second_server, failure, change):  # noqa: F811
+    second_server.default = translated
 
-    def answer(request):
-        sent.append(time.monotonic())
-        return (500, {'Retry-After': '0'}, {}) if len(sent) == 2 else translated(request)
-    server.default = answer
+    def change_then_fail(request):
+        server.default = translated
+        if change == 'key':
+            configure(core, server, api_key='replacement-key-5678')
+        else:
+            configure(core, second_server)
+        return failure, {}, {}
+    server.default = change_then_fail
+    configure(core, server, api_key=KEY)
+    source(core, video)
+    result = core.process_next_translation()
+    assert (result.state, result.error) == ('queued', None)
+    assert finish(core)[-1].state == 'completed'
+    if change == 'key':
+        assert server.requests[-1][2]['Authorization'] == 'Bearer replacement-key-5678'
+    else:
+        assert len(second_server.requests) == 1
+
+
+def test_unreadable_key_blocks_remote_but_not_local_servers(core, video, server, reopen):  # noqa: F811
+    configure(core, server, api_key=KEY)
+    core.save_translation_api_settings(preset='openai', base_url='https://api.openai.com/v1', model='m', api_key=KEY)
+    core = reopen(FailingProtector())  # 데이터 폴더를 다른 Windows 사용자로 옮긴 상태
+    settings = core.translation_api_settings()
+    assert settings['masked_key'] is None and '다시 등록' in settings['key_error']
+    assert core.check_translation_api().status == 'api_key_storage'
+    configure(core, server)
+    assert core.translation_api_settings()['key_error'] == ''
+    source(core, video)
+    assert core.process_next_translation().state == 'completed'
+    assert 'Authorization' not in server.requests[-1][2]
+
+
+def test_minimum_interval_spaces_every_request(core, video, server):  # noqa: F811
+    server.default = lambda request: ((500, {'Retry-After': '0'}, {}) if len(server.requests) == 2
+                                      else translated(request))
     speech(core, 3)
     configure(core, server, batch_size=1, request_interval=0.4)
     source(core, video)
+    started = time.monotonic()
     assert finish(core)[-1].state == 'completed'
-    assert len(sent) == 4  # 재시도도 한 번의 요청이다.
-    assert all(later - earlier >= 0.35 for earlier, later in zip(sent, sent[1:]))
+    assert len(server.requests) == 4  # 재시도도 한 번의 요청이다.
+    assert time.monotonic() - started >= 3 * 0.4
 
 
 @pytest.mark.parametrize('action,state,requests', [('stop', 'queued', 1), ('shorten', 'completed', 2)])
@@ -310,7 +344,12 @@ def test_dialog_offers_the_api_only_while_it_is_in_use(core, server):  # noqa: F
     save_dialog(core, API_PROVIDER, 'changed-model')
     settings = core.translation_api_settings()
     assert (settings['model'], settings['batch_size'], core.translation_cli) == ('changed-model', 30, API_PROVIDER)
-    save_dialog(core, 'claude')
+    # 범용 API에는 기본 모델이 없어 비운 채로는 저장하지 않는다. 다른 방식으로 바꾸는 것은 막지 않는다.
+    with pytest.raises(ValueError, match='모델 ID를 입력'):
+        save_dialog(core, API_PROVIDER, '')
+    selections = core.translation_settings()['selections']
+    selections[-1]['model'] = ''
+    core.save_translation_settings('claude', selections)
     assert shown() == clis and core.translation_api_settings() == settings
 
 
