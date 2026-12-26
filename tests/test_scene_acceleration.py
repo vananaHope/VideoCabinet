@@ -1,4 +1,5 @@
 """장면 색인 가속: 설정 저장, 장치 고르기, 설정을 바꿨을 때의 적용 시점, 저장한 장면 유지, 두 장치의 벡터 일치."""
+import logging
 from pathlib import Path
 from threading import Event
 
@@ -1061,6 +1062,13 @@ class Frames:
         return enumerate(image.tobytes() for image in colored(self.on_gpu if hardware else 12))
 
 
+class FallsBack(Frames):
+    def scene_frames(self, path, *, hardware, **kwargs):
+        if hardware:
+            logging.getLogger('my_video_manager.adapters').warning('CPU로 다시 읽습니다: %s', 'device removed')
+        return super().scene_frames(path, hardware=hardware, **kwargs)
+
+
 def device_encoder(directory, *, gpu_vectors=lambda vectors: vectors, gpu_device='gpu'):
     class Encoder:
         def __init__(self, directory):
@@ -1094,6 +1102,9 @@ def test_gpu_comparison_passes_close_vectors_and_fails_far_vectors_or_a_missing_
     assert any('GPU(DirectML)' in problem for problem in problems)
     _, problems = compare(media=Frames(on_gpu=11))
     assert len(problems) == 1 and '시각이 다릅니다' in problems[0]
+    result, problems = compare(media=FallsBack())
+    assert len(problems) == 1 and 'GPU(D3D11VA)' in problems[0]
+    assert 'device removed' in result['videos'][0]['decode_fallback']
     monkeypatch.setattr(check_script, 'gpu_decodes', lambda media, path: False)
     _, problems = compare()
     assert len(problems) == 1 and 'GPU(D3D11VA)' in problems[0]

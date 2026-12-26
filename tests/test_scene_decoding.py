@@ -6,6 +6,7 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 from threading import Event
 
 import pytest
@@ -29,6 +30,13 @@ sys.stderr.write(message)
 sys.exit(code)
 """
 
+KEEPS_GOING_AFTER_AN_ERROR = """
+import sys, time
+sys.stderr.write('hwaccel initialisation returned error.')
+sys.stderr.flush()
+time.sleep(40)
+"""
+
 
 class GpuDecoder:
     """D3D11VA가 되는 PC를 흉내 낸다. breaks_after를 주면 그 바이트까지만 내보내고 code와 message로 끝난다."""
@@ -36,6 +44,7 @@ class GpuDecoder:
     def __init__(self, monkeypatch):
         self.commands = []
         self.breaks_after, self.code, self.message, self.only = None, 1, 'device removed', ''
+        self.stand_in = None
         launch = subprocess.Popen
 
         def popen(command, *args, **kwargs):
@@ -46,7 +55,9 @@ class GpuDecoder:
                 at = command.index('-hwaccel')
                 assert command[at:at + 2] == HARDWARE and at < command.index('-i')
                 command = command[:at] + command[at + 2:]
-                if self.breaks_after is not None and self.only in command[command.index('-i') + 1]:
+                if self.stand_in:
+                    command = self.stand_in
+                elif self.breaks_after is not None and self.only in command[command.index('-i') + 1]:
                     command = [sys.executable, '-c', BREAKS_AFTER, str(self.breaks_after), str(self.code), self.message,
                                *command]
             return launch(command, *args, **kwargs)
@@ -116,9 +127,20 @@ def test_real_decode_error_on_the_gpu_is_noticed_and_the_rest_is_read_on_the_cpu
     frames = read(damaged, hardware=True)
     assert gpu.devices == ['gpu', 'cpu']
     assert [seconds for seconds, _ in frames] == [seconds for seconds, _ in expected]
-    stopped_at = float(re.search(r'([\d.]+)초부터 CPU로', caplog.text)[1])
-    assert 10 <= stopped_at <= 30, '손상된 가운데(20초쯤)에서 멈춘다'
+    stopped_at = float(re.search(r', ([\d.]+)초\)', caplog.text)[1])
+    assert stopped_at <= 30, '손상된 가운데(20초쯤)를 지나 끝까지 가지 않는다'
     assert frames[:5] == expected[:5] and frames[-3:] == expected[-3:]
+
+
+@needs_ffmpeg
+def test_gpu_run_ends_at_the_first_error_instead_of_reading_the_whole_video_twice(tmp_path, gpu):
+    """GPU가 못 푸는 영상(10bit H.264 등)에서 ffmpeg는 오류를 찍고 CPU로 끝까지 풀 수 있다. 그것을 기다리지 않는다."""
+    video = make_video(tmp_path / 'a.mp4', 9)
+    gpu.stand_in = [sys.executable, '-c', KEEPS_GOING_AFTER_AN_ERROR]
+    started = time.monotonic()
+    frames = read(video, hardware=True)
+    assert time.monotonic() - started < 20 and gpu.devices == ['gpu', 'cpu']
+    assert frames == read(video, hardware=False)
 
 
 @needs_ffmpeg

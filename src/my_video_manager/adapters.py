@@ -271,7 +271,7 @@ class FFmpegMediaReader:
             process.stderr.close()
 
 
-# GPU로 디코딩하고 첫 오류에서 멈춘다. -xerror가 없으면 ffmpeg는 오류가 난 구간을 앞 장면으로 메우고 끝까지 간다.
+# -xerror는 디코딩 오류에서 멈추게 한다. 없으면 ffmpeg는 오류가 난 구간을 앞 장면으로 메우고 끝까지 간다.
 SCENE_HARDWARE_DECODING = ("-hwaccel", "d3d11va", "-xerror")
 
 
@@ -308,8 +308,8 @@ def scene_frames(ffmpeg: str, path: Path, *, start: float, interval: float, size
                 yield start + sent * interval, pixels
                 sent += 1
         except RuntimeError as error:
-            logger.warning("GPU로 디코딩하지 못해 이 영상은 %.1f초부터 CPU로 읽습니다 (%s): %s",
-                           start + sent * interval, path.name, " ".join(str(error).split())[:300])
+            logger.warning("GPU로 디코딩하지 못해 이 영상은 CPU로 다시 읽습니다 (%s, %.1f초): %s",
+                           path.name, start + sent * interval, " ".join(str(error).split())[:300])
         else:
             if sent:
                 return
@@ -328,7 +328,8 @@ def scene_frames(ffmpeg: str, path: Path, *, start: float, interval: float, size
 
 
 def _scene_pixels(command: list[str], size: int, cancellation: Event, *, reject_errors: bool = False) -> Iterator[bytes]:
-    # ffmpeg는 디코딩 오류로 멈춰도 종료 코드 0으로 끝날 수 있어, reject_errors면 오류 출력이 있기만 해도 실패로 본다.
+    # reject_errors면 오류 출력이 나오는 즉시 ffmpeg를 끝내고 실패로 본다. ffmpeg는 디코딩 오류로 멈춰도 종료 코드 0으로
+    # 끝날 수 있고, GPU가 못 푸는 영상을 오류만 찍고 스스로 CPU로 끝까지 풀 수도 있어 기다리면 두 번 읽게 된다.
     flags = (subprocess.CREATE_NO_WINDOW | subprocess.BELOW_NORMAL_PRIORITY_CLASS) if sys.platform == "win32" else 0
     try:
         process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, creationflags=flags)
@@ -345,8 +346,12 @@ def _scene_pixels(command: list[str], size: int, cancellation: Event, *, reject_
                 return
 
     def drain_errors():
-        while chunk := process.stderr.read(4096):
+        # read(4096)은 그만큼 차거나 ffmpeg가 끝날 때까지 기다리므로 첫 오류를 바로 알 수 없다.
+        read = process.stderr.read1 if reject_errors else process.stderr.read
+        while chunk := read(4096):
             errors.append(chunk)
+            if reject_errors and process.poll() is None:
+                process.kill()
 
     watcher = Thread(target=watch_cancellation, name="scene-frame-cancellation")
     error_reader = Thread(target=drain_errors, name="scene-frame-stderr")
@@ -357,7 +362,7 @@ def _scene_pixels(command: list[str], size: int, cancellation: Event, *, reject_
         pixels = b""
         while not cancellation.is_set():
             pixels = process.stdout.read(frame_size)
-            if cancellation.is_set() or len(pixels) != frame_size:
+            if cancellation.is_set() or len(pixels) != frame_size or (reject_errors and errors):
                 break
             yield pixels
         code = process.wait()

@@ -17,6 +17,7 @@ GPU_CPU_MIN_COSINE 이상이고 검색어마다 실제 검색 경로(SceneStore 
 SCENE_MIN_SCORE는 바꾸지 않는다. 저장한 벡터로 직접 잰 가장 높은 점수가 그 값 위인지 아래인지만 적는다.
 """
 import argparse
+from contextlib import contextmanager
 import json
 import logging
 import math
@@ -274,6 +275,19 @@ def gpu_decodes(media, path):
         capture_output=True).returncode == 0 for pixel_format in ('nv12', 'p010le'))
 
 
+@contextmanager
+def decoding_fallbacks():
+    """그 사이 GPU 디코딩이 실패해 CPU로 바꾼 까닭을 모은다."""
+    reasons, handler = [], logging.Handler()
+    handler.emit = lambda record: reasons.append(record.getMessage())
+    adapters = logging.getLogger('my_video_manager.adapters')
+    adapters.addHandler(handler)
+    try:
+        yield reasons
+    finally:
+        adapters.removeHandler(handler)
+
+
 def compare_gpu(model_directory, media, paths, *, encoder=None):
     """(결과, 문제 목록). 영상마다 색인과 같은 간격으로 장면을 읽어 두 장치의 벡터와 실제 검색 결과를 견준다.
 
@@ -305,13 +319,15 @@ def compare_gpu(model_directory, media, paths, *, encoder=None):
             try:
                 video_pairs, names, aborted = [], {}, False
                 for video_id, path in enumerate(paths, 1):
-                    samples, decode_seconds, seconds_spent, vectors, pixels = {}, {}, {}, {}, {}
+                    samples, decode_seconds, seconds_spent, vectors, pixels, fallbacks = {}, {}, {}, {}, {}, []
                     # GPU를 먼저 읽는다. 나중에 읽는 쪽은 파일 캐시 덕을 보므로 GPU가 빠르다는 결과가 부풀지 않는다.
                     for name in ('gpu', 'cpu'):
                         started = time.perf_counter()
-                        samples[name] = list(media.scene_frames(path, start=0.0, interval=SCENE_SAMPLE_SECONDS,
-                                                                size=SCENE_FRAME_SIZE, cancellation=Event(),
-                                                                hardware=name == 'gpu'))
+                        with decoding_fallbacks() as reasons:
+                            samples[name] = list(media.scene_frames(path, start=0.0, interval=SCENE_SAMPLE_SECONDS,
+                                                                    size=SCENE_FRAME_SIZE, cancellation=Event(),
+                                                                    hardware=name == 'gpu'))
+                        fallbacks += reasons
                         decode_seconds[name] = round(time.perf_counter() - started, 2)
                     if not samples['cpu']:
                         problems.append(f'{path.name}: 장면을 읽지 못했습니다.')
@@ -339,7 +355,8 @@ def compare_gpu(model_directory, media, paths, *, encoder=None):
                     pixel_difference = max(float(np.abs(one.astype(np.int16) - other).mean())
                                            for one, other in zip(pixels['gpu'], pixels['cpu']))
                     result['videos'].append({'name': path.name, 'scenes': len(times), 'min_cosine': round(cosine, 6),
-                                             'gpu_decoding': gpu_decodes(media, path), 'decode_seconds': decode_seconds,
+                                             'gpu_decoding': not fallbacks and gpu_decodes(media, path),
+                                             'decode_fallback': ' '.join(fallbacks), 'decode_seconds': decode_seconds,
                                              'max_pixel_difference': round(pixel_difference, 2),
                                              'encode_seconds': seconds_spent})
                     if not cosine >= GPU_CPU_MIN_COSINE:
