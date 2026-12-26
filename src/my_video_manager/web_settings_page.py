@@ -11,10 +11,12 @@ from .app_version import current_version, RELEASES_URL
 from .key_bindings import KeyBindings, RESERVED_KEYS, check_command_key, normalize_key
 from .key_display import display_keys
 from .qt_keys import key_name
+from .subscription_cli import SUBSCRIPTION_CLIS
 from .translation_models import API_PROVIDER
 from .web_settings_contract import SETTINGS
 from .web_json import encode
 from .web_page import WebPageController
+from .web_translation_cli import cli_data
 from .web_update_data import update_status_data
 
 
@@ -206,6 +208,7 @@ class WebSettingsPage(WebPageController):
         self.library.scan_state_changed.connect(lambda _: self.refresh())
         self.window.translations.video_changed.connect(lambda _: self.refresh())
         self.window.updates.changed.connect(self.refresh)
+        self.window.clis.changed.connect(lambda cli: cli == self.core.translation_cli and self.refresh())
         # 한도 보류/실패처럼 video_changed가 없는 결과도 활성 화면에서 갱신한다.
         self.timer = QTimer(self)
         self.timer.setInterval(1000)
@@ -226,6 +229,8 @@ class WebSettingsPage(WebPageController):
                     translationCli=self.core.translation_cli, translation=self.core.translation_settings(),
                     translationApi=(self.core.translation_api_settings()
                                     if self.core.translation_cli == API_PROVIDER else None),
+                    translationCliStatus=(cli_data(self.window.clis, self.core.translation_cli)
+                                          if self.core.translation_cli in SUBSCRIPTION_CLIS else None),
                     heldTranslations=sum(entry.state == 'held' for entry in queue),
                     failedTranslations=sum(entry.state == 'failed' for entry in queue),
                     update=update_status_data(self.core, self.window.updates))
@@ -254,6 +259,8 @@ class WebSettingsPage(WebPageController):
 
     def activated(self):
         self.timer.start()
+        if self.core.translation_cli in SUBSCRIPTION_CLIS:
+            self.window.clis.start(self.core.translation_cli, 'status')
 
     def deactivated(self):
         self.timer.stop()

@@ -78,3 +78,45 @@ class TranslationApiCheckData(TypedDict):
     tone: str
     message: str
     models: list[str]
+
+
+class TranslationCliActionData(TypedDict):
+    """지금 누를 수 있는 구독 CLI 단추. id를 cli 동작의 command로 돌려보낸다."""
+    id: str
+    label: str
+    destructive: bool
+
+
+class TranslationCliTaskData(TypedDict):
+    """진행 중인 구독 CLI 작업. percent는 내려받는 동안만 있다. locked면 짧은 조회라 취소할 수 없고, 아니면 actions가 이 작업의 단추다."""
+    label: str
+    percent: int | None
+    locked: bool
+
+
+class TranslationCliNoticeData(TypedDict):
+    """끝난 작업의 결과. tone은 success, info, warning, error다."""
+    tone: str
+    message: str
+
+
+class TranslationCliData(TypedDict):
+    """구독 CLI 하나의 설치·로그인·업데이트 상태. 처음 조회하기 전에는 source와 login이 빈 문자열이다."""
+    id: str
+    # system(PATH), managed(앱 관리형), missing
+    source: str
+    source_label: str
+    version: str
+    # supported, outdated_unsupported, unknown
+    support: str
+    # logged_in, logged_out, unknown
+    login: str
+    login_label: str
+    # 새 버전이 있을 때만 그 버전.
+    new_version: str
+    auto_update: bool
+    hint: str
+    warning: str
+    task: TranslationCliTaskData | None
+    notice: TranslationCliNoticeData | None
+    actions: list[TranslationCliActionData]

@@ -14,11 +14,17 @@ from test_web_library_page import window_factory as base_window_factory  # noqa:
 from test_web_translation import capture, choice_options, choose, click, input_text, js, loaded, window_factory  # noqa: F401
 
 
+def unqueried_clis(core):  # noqa: F811
+    """상태를 조회한 적이 없는 구독 CLI. CLI 화면은 test_web_translation_cli.py가 본다."""
+    return SimpleNamespace(clis=core.subscription_clis, start=lambda *args: True, status=lambda cli: None,
+                           task=lambda cli: None, outcome=lambda cli: None, forget_outcome=lambda cli: None)
+
+
 @pytest.fixture
 def dialog(core, controls):  # noqa: F811
     """웹 화면 없이 번역 대화상자 모델만 연다."""
     messages, closed = [], []
-    window = SimpleNamespace(translations=controls,
+    window = SimpleNamespace(translations=controls, clis=unqueried_clis(core),
                              statusBar=lambda: SimpleNamespace(showMessage=lambda *args: messages.append(args[0])))
     owner = SimpleNamespace(core=core, window=window, publish=lambda: None, pop=lambda accepted=False: closed.append(accepted))
     model = DialogModel(owner, 'translation')

@@ -15,3 +15,5 @@
 > [ADR-0005](0005-opencode-go-subscription-translation.md)가 두었던 OpenCode Go API 예외는 2026-12-26에 없앴다. 번역은 다시 구독 CLI로만 처리한다.
 
 > [ADR-0008](0008-generic-openai-compatible-api-translation.md)이 이 결정을 넓혔다. 구독 CLI가 기본인 것은 그대로이고, 사용자가 고르면 범용 API(OpenAI 호환, 로컬 서버 포함)로도 번역한다.
+
+> [ADR-0010](0010-managed-subscription-cli-install-login-update.md)이 설치와 로그인을 앱 안으로 옮겼다. 사용자가 CLI를 미리 설치하지 않아도 된다.

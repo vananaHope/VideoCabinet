@@ -30,6 +30,7 @@ class CliStatus:
     cli: str
     mode: str
     source: Source
+    system_installed: bool  # 관리형을 쓰는 동안에도 PATH의 CLI로 돌아갈 수 있는지
     version: str | None
     minimum_version: str
     support: SupportState
@@ -88,6 +89,10 @@ class SubscriptionClis:
     def resolve(self, cli: str) -> ResolvedCli:
         return resolve_cli(cli, self.mode(cli), self._managed.executable)
 
+    @staticmethod
+    def _system_installed(cli: str) -> bool:
+        return resolve_cli(cli, 'system', lambda _: None).path is not None
+
     def status(self, cli: str) -> CliStatus:
         """버전과 로그인 상태를 CLI에 물어 최대 20초쯤 걸릴 수 있다. 네트워크는 쓰지 않는다."""
         mode, auto_update = self.mode(cli), self.auto_update(cli)
@@ -95,7 +100,7 @@ class SubscriptionClis:
         last_check = self._checker.last_result(cli)
         version = detect_version(resolved)
         return CliStatus(
-            cli=cli, mode=mode, source=resolved.source, version=version,
+            cli=cli, mode=mode, source=resolved.source, system_installed=self._system_installed(cli), version=version,
             minimum_version=SUBSCRIPTION_CLIS[cli].minimum_version, support=support_state(cli, version),
             login=detect_login(resolved),
             update=cli_update(resolved, version, last_check.latest_version if last_check else None),
@@ -117,6 +122,19 @@ class SubscriptionClis:
         cancellation = cancellation if cancellation is not None else Event()
         return self._managed.install(_known(cli), cancellation=cancellation, progress=progress,
                                      replacing=lambda: self._when_idle(cli, cancellation, waiting))
+
+    def use_managed(self, cli: str, *, cancellation: Event | None = None, progress: Progress | None = None,
+                    waiting: Callable[[], None] | None = None) -> None:
+        """번역이 관리형 사본을 쓰게 한다. 사본이 없거나 최소 버전보다 낮으면 먼저 받는다. 실패하거나 취소하면 출처는 그대로다."""
+        active = self._managed.installed(_known(cli)).active
+        if active is None or support_state(cli, active.version) == 'outdated_unsupported':
+            self.install(cli, cancellation=cancellation, progress=progress, waiting=waiting)
+        if self.resolve(cli).source != 'managed':
+            self.set_mode(cli, 'managed')
+
+    def use_system(self, cli: str) -> None:
+        """PATH의 CLI를 다시 먼저 쓴다. 관리형 사본은 남겨 둔다."""
+        self.set_mode(cli, DEFAULT_MODE)
 
     def rollback(self, cli: str, *, cancellation: Event | None = None,
                  waiting: Callable[[], None] | None = None) -> ManagedVersion:

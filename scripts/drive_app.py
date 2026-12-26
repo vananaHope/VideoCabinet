@@ -15,7 +15,9 @@
     python scripts/drive_app.py stop                  # 켠 프로세스와 데이터만 치운다. 스크린샷은 남는다
 
 `my_video_manager.__main__`을 임시 `--data-dir`로 켠다. 화면은 Xvfb, 입력은 xdotool이 보내는 X11 이벤트,
-재생은 실제 mpv(소리 출력 없음)다. `--run <이름>`을 다르게 주면 여러 앱을 동시에 켤 수 있다.
+재생은 실제 mpv(소리 출력 없음)다.
+구독 CLI의 배포처와 실행 파일은 `fake_subscription_clis.py`의 가짜다.
+`--run <이름>`을 다르게 주면 여러 앱을 동시에 켤 수 있다.
 전역 이벤트 필터는 `linux_offscreen_check.py`의 우회를 거치고 Windows 전용 기능(OCR, DPAPI, 탐색기)은 없다.
 """
 import argparse
@@ -84,6 +86,8 @@ def app_main(arguments):
 
     from my_video_manager import api_key_store
     api_key_store.WindowsDPAPI = ReversibleProtector
+    from fake_subscription_clis import install
+    install(Path(arguments[arguments.index('--data-dir') + 1]).parent / 'cli')
     from my_video_manager.__main__ import run
     sys.argv = ['my_video_manager', *arguments]
     run()

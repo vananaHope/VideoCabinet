@@ -16,6 +16,8 @@ DIALOGS = BridgeContract(
                 web_translation_data.TranslationApiPresetData, web_translation_data.TranslationApiKeyData,
                 web_translation_data.TranslationApiSettingsData, web_translation_data.TranslationApiDraftData,
                 web_translation_data.TranslationApiCheckData,
+                web_translation_data.TranslationCliActionData, web_translation_data.TranslationCliTaskData,
+                web_translation_data.TranslationCliNoticeData, web_translation_data.TranslationCliData,
                 web_dialogs_data.DialogRow, web_dialogs_data.SegmentValuesData,
                 web_dialogs_data.SegmentRowData, web_dialogs_data.DialogValues,
                 web_dialogs_data.SuggestedVideoData, web_dialogs_data.SuggestionsData,
