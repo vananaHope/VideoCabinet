@@ -23,7 +23,7 @@ permissions:
   contents: read
 
 jobs:
-  # 웹 셸은 한 번만 만들어 조각들이 받아 쓴다. npm ci는 Windows에서 20~50초, Linux에서 몇 초 걸린다.
+  # 웹 셸은 한 번만 만들어 캐시와 아티팩트로 조각들에 넘긴다. npm ci는 Windows에서 20~50초, Linux에서 몇 초 걸린다.
   web:
     name: 웹 셸 빌드 · Node 테스트
     runs-on: ubuntu-latest
@@ -39,11 +39,26 @@ jobs:
           cache: npm
           cache-dependency-path: frontend/package-lock.json
 
-      - name: 웹 셸 빌드
+      # Windows checkout은 줄바꿈이 달라 hashFiles가 다른 값을 낸다. 빌드가 읽는 파일의 git 해시는 어디서나 같다.
+      - name: 웹 셸 캐시 key
+        run: echo "web_key=web-shell-$(git rev-parse HEAD:frontend)-$(git rev-parse HEAD:src/my_video_manager/web_tokens.json)" >> "$GITHUB_ENV"
+
+      - name: 웹 셸 캐시
+        id: web
+        uses: actions/cache@v4
+        with:
+          path: src/my_video_manager/web
+          key: ${{ env.web_key }}
+          enableCrossOsArchive: true
+
+      - name: npm 패키지
         working-directory: frontend
-        run: |
-          npm ci --no-audit --no-fund
-          npm run build
+        run: npm ci --no-audit --no-fund
+
+      - name: 웹 셸 빌드
+        if: steps.web.outputs.cache-hit != 'true'
+        working-directory: frontend
+        run: npm run build
 
       - uses: actions/upload-artifact@v4
         with:
@@ -134,7 +149,24 @@ jobs:
             shell: pwsh
             run: python scripts/bundle_ffmpeg.py .runtime/ffmpeg
 
+      - name: 웹 셸 캐시 key와 트리 해시
+        shell: pwsh
+        run: |
+          $Lines = "tree=$(git rev-parse 'HEAD^{tree}')",
+            "web_key=web-shell-$(git rev-parse HEAD:frontend)-$(git rev-parse HEAD:src/my_video_manager/web_tokens.json)"
+          $Lines | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
+      # 화면 코드가 그대로면 앞선 실행의 빌드를 그대로 쓴다.
+      - name: 웹 셸 캐시
+        id: web
+        uses: actions/cache/restore@v4
+        with:
+          path: src/my_video_manager/web
+          key: ${{ env.web_key }}
+          enableCrossOsArchive: true
+
       - name: 웹 셸 받기
+        if: steps.web.outputs.cache-hit != 'true'
         uses: actions/download-artifact@v4
         with:
           # name과 달리 pattern은 아직 올라오지 않았어도 실패하지 않는다. 그때는 아래에서 직접 만든다.
@@ -160,7 +192,6 @@ jobs:
           TMP: ${{ runner.temp }}
         run: |
           $env:Path = (Resolve-Path .runtime/ffmpeg).Path + ';' + $env:Path
-          "tree=$(git rev-parse 'HEAD^{tree}')" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
           .venv/Scripts/python.exe -m pytest -n 4 --dist worksteal -q -rfEs --timeout=300 --timeout-method=thread --durations=10 --junitxml=pytest-results.xml
           exit $LASTEXITCODE
 

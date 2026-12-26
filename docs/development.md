@@ -128,7 +128,7 @@ gh run download <Windows tests 실행 번호> --dir dist/junit
 .venv/Scripts/python scripts/update_shard_weights.py dist/junit
 ```
 
-웹 셸은 Linux 작업이 한 번 빌드해 조각들이 받아 씁니다. `frontend/node_modules`가 있어야 하는 테스트에는 `@pytest.mark.frontend_tools`를 붙입니다. 이 테스트는 조각에서 빠지고 그 Linux 작업이 돌립니다.
+웹 셸은 Linux 작업이 한 번 빌드해 조각들이 받아 쓰고, `frontend/`와 `web_tokens.json`이 그대로면 앞선 실행의 빌드를 캐시에서 씁니다. `frontend/node_modules`가 있어야 하는 테스트에는 `@pytest.mark.frontend_tools`를 붙입니다. 이 테스트는 조각에서 빠지고 그 Linux 작업이 돌립니다.
 
 Claude Code 클라우드(Linux) 세션은 `.claude/hooks/session-start.sh`가 Qt 시스템 라이브러리, Python 3.10 `.venv`,
 웹 빌드를 준비하므로 바로 `pytest -n auto`와 `frontend/` 검사를 돌릴 수 있습니다.

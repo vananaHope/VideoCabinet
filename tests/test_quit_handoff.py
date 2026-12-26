@@ -312,3 +312,22 @@ __main__.run()
                             timeout=CHILD_READY_TIMEOUT)
     assert (result.returncode, result.stdout) == (3, 'last words'), result.stderr
     assert (tmp_path / 'released').read_text() == 'released'
+
+
+@pytest.mark.skipif(sys.platform != 'win32' or not os.environ.get('CI'), reason='실제 Windows 클립보드를 덮어쓴다')
+def test_copied_text_survives_app_exit():
+    code = '''
+from PySide6.QtCore import QTimer
+from PySide6.QtWidgets import QApplication
+from my_video_manager.__main__ import exit_process
+app = QApplication([])
+QTimer.singleShot(0, lambda: app.clipboard().setText('copied before quit'))
+QTimer.singleShot(300, app.quit)
+app.exec()
+exit_process(0)
+'''
+    subprocess.run([sys.executable, '-c', code], check=True, timeout=CHILD_READY_TIMEOUT,
+                   env={**os.environ, 'QT_QPA_PLATFORM': 'windows'})
+    pasted = subprocess.run(['powershell', '-NoProfile', '-Command', 'Get-Clipboard'], capture_output=True, text=True,
+                            check=True, timeout=CHILD_READY_TIMEOUT).stdout
+    assert pasted.strip() == 'copied before quit'
