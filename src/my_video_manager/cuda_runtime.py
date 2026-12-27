@@ -243,7 +243,7 @@ def group_ready(target: Path, assets, *, extracted=False, required_file=None) ->
             return False
         return all(type(size) is int and Path(name).name == name and (target / name).is_file()
                    and (target / name).stat().st_size == size for name, size in files.items())
-    except (OSError, ValueError, KeyError, TypeError):
+    except (OSError, ValueError, KeyError, TypeError, RecursionError):
         return False
 
 

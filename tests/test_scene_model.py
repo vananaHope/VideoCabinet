@@ -87,6 +87,11 @@ def test_model_ready_is_false_for_a_ready_file_of_another_shape(tmp_path, conten
     assert model_ready(tmp_path, assets) is False
 
 
+def test_unreadable_scene_record_is_not_ready(tmp_path, deeply_nested_json):
+    (tmp_path / 'ready.json').write_text(deeply_nested_json)
+    assert not model_ready(tmp_path)
+
+
 def test_model_ready_is_false_when_a_file_cannot_be_read(tmp_path, monkeypatch):
     payloads = {'visual.onnx': b'v' * 30}
     assets = assets_for(payloads)

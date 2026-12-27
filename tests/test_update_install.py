@@ -423,6 +423,8 @@ def test_patch_rejection_is_recorded_for_full_retry(core, prepared):
 
 @pytest.mark.parametrize('result,installed_version,status,reason,retry', [
     ({'exit_code': 0}, '1.0.0', 'installed', None, False),
+    ({'exit_code': False, 'error': 'installer_timeout'}, '1.0.0', 'failed', 'installer_timeout', False),
+    ({'exit_code': 0.0}, '1.0.0', 'incomplete', 'no_result', False),
     ({'exit_code': 4}, '1.0.0', 'failed', 'installer_failed', True),
     # the patch never ran: retry the same (small) patch, not the full installer
     ({'error': 'app_did_not_exit'}, '1.0.0', 'failed', 'app_did_not_exit', False),
@@ -438,6 +440,16 @@ def test_install_outcomes(core, prepared, result, installed_version, status, rea
     core.update_installation = installed(installed_version)
     outcome = finish(core, prepared, result)
     assert (outcome.status, outcome.failure_reason, outcome.retry_full) == (status, reason, retry)
+
+
+def test_unreadable_install_records_do_not_claim_success(core, prepared, deeply_nested_json):
+    core.update_installation = installed('1.0.0')
+    finish(core, prepared, None)
+    directory = core.database.parent / 'updates'
+    (directory / 'install-result.json').write_text(deeply_nested_json)
+    assert core.last_update_install().status == 'incomplete'
+    (directory / 'install.json').write_text(deeply_nested_json)
+    assert core.last_update_install() is None
 
 
 def test_full_installer_failure_does_not_offer_full_retry(core, key):

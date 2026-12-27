@@ -188,7 +188,7 @@ def model_ready(directory: Path, assets: tuple[DownloadAsset, ...] = SCENE_MODEL
             if not stat.S_ISREG(info.st_mode) or info.st_size != asset.size:
                 return False
         return True
-    except (OSError, ValueError):
+    except (OSError, ValueError, RecursionError):
         return False
 
 

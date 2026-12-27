@@ -60,7 +60,7 @@ class PreparationHistory:
             return value
         except FileNotFoundError:
             return None
-        except (OSError, ValueError) as error:
+        except (OSError, ValueError, RecursionError) as error:
             # 손상된 취소 기록을 무시해 큰 다운로드를 시작하지 않는다.
             return dict(kind='storage', message='이전 준비 결과를 읽을 수 없습니다. 다시 시도해 주세요.', detail=safe_detail(error))
 

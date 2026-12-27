@@ -451,21 +451,22 @@ def last_install(data_directory: Path, installation: Callable[[], InstalledUpdat
             return None
     except FileNotFoundError:
         return None
-    except (OSError, ValueError, KeyError, TypeError):
+    except (OSError, ValueError, KeyError, TypeError, RecursionError):
         log.warning('업데이트 설치 기록을 읽지 못했습니다')
         return None
     try:
         outcome = json.loads((directory / 'install-result.json').read_text(encoding='utf-8-sig'))
         if not isinstance(outcome, dict):
             outcome = {}
-    except (OSError, ValueError):
+    except (OSError, ValueError, RecursionError):
         outcome = {}
     code, error = outcome.get('exit_code'), outcome.get('error')
     try:
         current = installation().version
     except Exception:
         current = None
-    if code == 0 or (code is None and current == version):
+    # JSON의 false와 0.0은 Python에서 0과 같지만 설치 프로그램의 정수 종료 코드가 아니다.
+    if (type(code) is int and code == 0) or (code is None and current == version):
         return UpdateInstallOutcome(version, kind, started_at, 'installed', exit_code=code)
     if type(code) is int:
         reason = ('patch_rejected' if kind == 'patch' and code == PATCH_REJECTED_EXIT_CODE

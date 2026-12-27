@@ -503,6 +503,16 @@ def test_ready_manifest_wins_over_bad_history(tmp_path, server, history):
     assert server[0].requests == requests
 
 
+def test_unreadable_model_record_is_not_ready(tmp_path, server, deeply_nested_json):
+    service = preparation(tmp_path, server)
+    model = service.prepare().model_directory
+    requests = server[0].requests[:]
+    (model / 'ready.json').write_text(deeply_nested_json)
+    with pytest.raises(PreparationError):
+        service.prepared()
+    assert server[0].requests == requests
+
+
 def test_ready_history_write_failure_preserves_success(tmp_path, server, monkeypatch):
     from my_video_manager.subtitle_preparation_state import PreparationHistory
     save = PreparationHistory.save

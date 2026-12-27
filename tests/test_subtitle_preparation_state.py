@@ -7,6 +7,12 @@ import pytest
 from my_video_manager.subtitle_preparation_state import PreparationHistory
 
 
+def test_unreadable_preparation_record_requires_a_manual_retry(tmp_path, deeply_nested_json):
+    history = PreparationHistory(tmp_path)
+    history.path.write_text(deeply_nested_json)
+    assert history.read()['kind'] == 'storage'
+
+
 @pytest.mark.parametrize('failure', ['denied', 'collision'])
 def test_history_creation_is_attempted_once_and_preserves_existing_files(tmp_path, monkeypatch, failure):
     import my_video_manager.subtitle_preparation_state as state

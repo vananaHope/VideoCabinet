@@ -106,7 +106,7 @@ def test_forget_picture_keeps_window_place(tmp_path):
     assert last_screen.read(tmp_path) == last_screen.Saved(b'place', None, None, None)
 
 
-def test_unreadable_or_other_version_state_is_ignored(tmp_path):
+def test_unreadable_or_other_version_state_is_ignored(tmp_path, deeply_nested_json):
     state = tmp_path / 'last-screen.json'
     assert last_screen.read(tmp_path) is None
     state.write_text('not json', encoding='utf-8')
@@ -115,7 +115,7 @@ def test_unreadable_or_other_version_state_is_ignored(tmp_path):
     assert last_screen.read(tmp_path) is None
     state.write_text(json.dumps({'version': 1, 'geometry': '!!'}), encoding='utf-8')
     assert last_screen.read(tmp_path) is None
-    state.write_text('[' * 1500 + '0' + ']' * 1500, encoding='utf-8')
+    state.write_text(deeply_nested_json, encoding='utf-8')
     assert last_screen.read(tmp_path) is None
 
 

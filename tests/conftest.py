@@ -21,6 +21,13 @@ os.environ.setdefault('QTWEBENGINE_CHROMIUM_FLAGS',
 
 
 @pytest.fixture
+def deeply_nested_json():
+    """문법은 맞아도 표준 JSON 디코더가 읽을 수 없는 깊이의 저장 기록."""
+    depth = sys.getrecursionlimit() + 1
+    return '[' * depth + '0' + ']' * depth
+
+
+@pytest.fixture
 def make_directory_link():
     """일회용 폴더 안에서 Windows 정션과 POSIX 심볼릭 링크를 같은 조건으로 검사한다."""
     def create(link, target):

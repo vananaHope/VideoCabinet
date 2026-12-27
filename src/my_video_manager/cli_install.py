@@ -89,7 +89,7 @@ class ManagedClis:
                 text = (directory / 'active.json').read_text(encoding='utf-8')
             pointer = json.loads(text)
             names = (pointer['active'], pointer['previous'])
-        except (OSError, ValueError, KeyError, TypeError):
+        except (OSError, ValueError, KeyError, TypeError, RecursionError):
             return ManagedCli(None, None)
         return ManagedCli(*(self._ready(cli, name) for name in names))
 
@@ -186,7 +186,7 @@ class ManagedClis:
                     or not executable.is_file() or executable.stat().st_size != ready['size']):
                 return None
             return ManagedVersion(ready['version'], directory, ready['sha256'], executable)
-        except (OSError, ValueError, KeyError, TypeError):
+        except (OSError, ValueError, KeyError, TypeError, RecursionError):
             return None
 
     def _verified(self, cli: str, version: ManagedVersion, cancellation: Event,

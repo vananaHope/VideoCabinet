@@ -95,6 +95,18 @@ def test_cancel_during_download_removes_partial_and_keeps_active(tmp_path):
     assert pointer(tmp_path, 'claude') == {'active': folder('1.0.0', b'first version'), 'previous': None}
 
 
+@pytest.mark.parametrize('record', ['ready.json', 'active.json'])
+def test_unreadable_cli_record_never_reports_a_working_install(tmp_path, deeply_nested_json, record):
+    channel = FakeChannel()
+    channel.publish('codex', '1.0.0', b'payload')
+    managed = ManagedClis(tmp_path, http=channel)
+    version = managed.install('codex')
+    directory = version.directory if record == 'ready.json' else version.directory.parent
+    (directory / record).write_text(deeply_nested_json)
+    assert managed.executable('codex') is None
+    assert version.executable.read_bytes() == b'payload'
+
+
 def test_cancel_after_publishing_the_folder_completes_the_install(tmp_path, monkeypatch):
     channel = FakeChannel()
     channel.publish('claude', '1.0.0', b'first version')
