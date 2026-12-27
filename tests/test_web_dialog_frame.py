@@ -3,8 +3,10 @@ import json
 
 import pytest
 from PySide6.QtCore import QPoint, Qt
+from PySide6.QtGui import qGray
 from PySide6.QtQuickWidgets import QQuickWidget
 from PySide6.QtTest import QTest
+from PySide6.QtWidgets import QApplication
 
 from my_video_manager.random_continuous_play import RandomPlayScope
 from my_video_manager.web_dialogs_entries import TagManager
@@ -285,6 +287,51 @@ def test_dialog_does_not_reveal_a_previous_dialog_before_paint(qapp, monkeypatch
         owner.host.view.deleteLater()
 
 
+@pytest.mark.parametrize('scale', [1, 1.5, 2])
+def test_confirm_frame_is_a_centred_panel_on_an_empty_background(qapp, scale):
+    from PySide6.QtCore import QRectF
+    from PySide6.QtGui import QColor, QImage, QPainter
+    from my_video_manager.web_dialogs_host import has_confirm_frame
+    from my_video_manager.web_tokens import web_tokens
+
+    colors = web_tokens()['colors']
+
+    def draw(*boxes, background=colors['background']):
+        image = QImage(round(640 * scale), round(320 * scale), QImage.Format.Format_RGB32)
+        image.setDevicePixelRatio(scale)
+        image.fill(QColor(background))
+        painter = QPainter(image)
+        painter.setPen(QColor(colors['border']))
+        painter.setBrush(QColor(colors['popover']))
+        for x, y, w, h in boxes:
+            painter.drawRoundedRect(QRectF(x, y, w, h), 12, 12)
+        painter.end()
+        return image
+
+    assert not has_confirm_frame(QImage())
+    for background in (colors['background'], 'white', colors['popover']):
+        assert not has_confirm_frame(draw(background=background))
+    panel = (64, 60, 512, 200)
+    assert has_confirm_frame(draw(panel))
+    assert has_confirm_frame(draw((63, 61, 512, 200)))  # 화면 배율 때문에 조금 치우친 판
+    assert not has_confirm_frame(draw((0, 0, 639, 319)))  # 창을 채운 일반 대화상자
+    assert not has_confirm_frame(draw((16, 60, 400, 200)))  # 이전 목록처럼 한쪽에 놓인 판
+    # 뷰만 먼저 커졌을 때 오른쪽과 아래에 남는 하얀 여백
+    for strip in ((600, 0, 40, 320), (0, 300, 640, 20)):
+        image = draw(panel)
+        painter = QPainter(image)
+        painter.fillRect(QRectF(*strip), QColor('white'))
+        painter.end()
+        assert not has_confirm_frame(image)
+    # 반투명 덮개는 조각마다 색이 한 단계 다르게 그려질 수 있다.
+    image = draw(panel)
+    edge = round(620 * scale)
+    for x in range(edge, image.width()):
+        for y in range(image.height()):
+            image.setPixelColor(x, y, QColor(colors['background']).lighter(112))
+    assert image.pixel(edge, 6) != image.pixel(6, 6) and has_confirm_frame(image)
+
+
 PLAYBACK_CONFIRMS = {'onscreen-region-delete': '영역 지우기', 'video-exclude': '확인', 'scene-index': '색인 시작'}
 
 
@@ -295,7 +342,8 @@ def confirm_over_playback(window, monkeypatch):
     from my_video_manager import web_dialogs_host
     from my_video_manager.onscreen_subtitles import RegionRect
 
-    monkeypatch.setattr(web_dialogs_host, 'QApplication', SimpleNamespace(platformName=lambda: 'xcb'))
+    if QApplication.platformName() == 'offscreen':
+        monkeypatch.setattr(web_dialogs_host, 'QApplication', SimpleNamespace(platformName=lambda: 'xcb'))
     window.resize(1100, 720)
     host, core = window.web_host, window.core
     wait_for(lambda: window.loaded and 'library' in host._ready_pages)
@@ -327,19 +375,38 @@ def confirm_button(window, label):
 
 
 @pytest.mark.parametrize('kind', PLAYBACK_CONFIRMS)
-def test_confirmation_during_playback_appears_when_drawn_not_at_the_deadline(window, confirm_over_playback, kind):
-    expired = []
+def test_confirmation_during_playback_appears_when_drawn_not_at_the_deadline(
+        window, confirm_over_playback, monkeypatch, kind):
+    from my_video_manager.web_dialogs_host import DialogContainer
+    renderer = window.web_host.view.findChild(QQuickWidget)
+    reveal, revealed = DialogContainer.reveal, []
+
+    def record(container):
+        revealed.append((container.deadline.isActive(), renderer.grabFramebuffer()))
+        reveal(container)
+    monkeypatch.setattr(DialogContainer, 'reveal', record)
 
     def check(container):
-        assert container.windowOpacity() == 0
-        container.deadline.timeout.connect(lambda: expired.append(True))
         wait_for(lambda: container.windowOpacity() == 1)
-        # 보인 순간의 화면에 확인 창이 그려져 있다. 이전 목록이나 빈 화면이 아니다.
-        assert js(window, f"{OPEN}.querySelector('h2').textContent") in container.windowTitle()
+        target = confirm_button(window, PLAYBACK_CONFIRMS[kind])
+        final = renderer.grabFramebuffer()
+        (before_deadline, shown), = revealed
+        assert before_deadline
+        # 보인 순간의 화면에서 확인 단추 자리에 확인 창이 그려져 있고 둘레는 빈 바탕이다. 이전 목록이나 빈 화면이 아니다.
+        w, h, scale = shown.width(), shown.height(), shown.devicePixelRatio()
+        assert shown.size() == final.size()
+        background = qGray(final.pixel(6, 6))
+        assert all(abs(qGray(shown.pixel(x, y)) - background) <= 4 for x in (6, w - 7) for y in (6, h - 7))
+        assert qGray(shown.pixel(round(target.x() * scale), round(target.y() * scale))) - background > 8
+        revealed.clear()
     # 두 번째에는 직전에 닫은 같은 확인 창이 웹 뷰에 남아 있다.
     for _ in range(2):
         confirm_over_playback(kind, check)
-    assert not expired
+    # 확인 창은 직전 대화상자의 창 크기로 열린다. 넓은 하이라이트 창 뒤에도, 그 창을 새 확인 창으로 잘못 알지 않는다.
+    dialogs = window.web_host.dialogs
+    within(window.show_highlights, dialogs, lambda: wait_for(lambda: dialogs.container and dialogs.container.windowOpacity() == 1))
+    revealed.clear()
+    confirm_over_playback(kind, check)
 
 
 @pytest.mark.parametrize('press', ['click', 'keys'])

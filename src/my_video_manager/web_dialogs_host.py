@@ -1,12 +1,13 @@
 """기존 웹 뷰 한 개를 쓰는 모달 층과 숨은 셸의 네이티브 소유 창."""
 from time import perf_counter
 
-from PySide6.QtCore import QEventLoop, QObject, QThreadPool, QTimer, Qt, Signal, Slot
+from PySide6.QtCore import QEvent, QEventLoop, QObject, QThreadPool, QTimer, Qt, Signal, Slot
+from PySide6.QtGui import qGray
 from PySide6.QtQuickWidgets import QQuickWidget
 from PySide6.QtWidgets import QApplication, QDialog, QFileDialog, QVBoxLayout
 
 from .web_dialogs_bridge import DialogsBridge
-from .web_dialogs_models import DialogModel
+from .web_dialogs_models import CONFIRM_ONLY, DialogModel
 from .web_dialogs_undo import TagUndo
 from .web_json import encode
 from .web_return_cover import wait_for_compositor
@@ -25,12 +26,50 @@ def has_dialog_frame(image):
             and face == image.pixel(w - 7, 6) == image.pixel(6, h - 7) == image.pixel(w - 7, h - 7))
 
 
+def has_confirm_frame(image):
+    """창 가운데에 뜨는 확인 창의 판과 그 둘레의 빈 바탕이 모두 그려졌는지 확인한다."""
+    w, h = image.width(), image.height()
+    if min(w, h) < 64:
+        return False
+    # 일반 대화상자와 달리 창 가장자리까지 빈 바탕이다. 이전 목록이나 대화상자는 여기에 머리글이나 테두리가 있다.
+    # 반투명 덮개는 나눠 그린 조각마다 색이 한 단계쯤 다를 수 있어 밝기로 견준다.
+    def lighter(x, y):
+        return qGray(image.pixel(x, y)) - back
+
+    back = qGray(image.pixel(6, 6))
+    if any(abs(lighter(x, y)) > 4 for x, y in (
+            (6, 0), (0, 6), (w // 2, 6), (w - 7, 6), (6, h // 2), (w - 7, h // 2), (6, h - 7), (w - 7, h - 7))):
+        return False
+
+    def inset(points):
+        """가장자리에서 판의 테두리까지의 거리. 판의 그림자는 바탕보다 어두워 건너뛴다."""
+        return next((i for i, point in enumerate(points) if lighter(*point) > 8), None)
+
+    # 125%·150%처럼 나누어떨어지지 않는 배율에서는 가운데 놓은 판이 몇 화소 치우친다.
+    scale = image.devicePixelRatio()
+    slack = round(4 * scale)
+    left = inset((x, h // 2) for x in range(w // 2))
+    right = inset((w - 1 - x, h // 2) for x in range(w // 2))
+    if left is None or right is None or abs(left - right) > slack:
+        return False
+    # 둥근 모서리와 글자 사이의 안쪽 여백을 세로로 지난다.
+    column = left + round(16 * scale)
+    top = inset((column, y) for y in range(h // 2))
+    bottom = inset((column, h - 1 - y) for y in range(h // 2))
+    return top is not None and bottom is not None and abs(top - bottom) <= slack
+
+
+POINTER_PRESSES = (QEvent.Type.MouseButtonPress, QEvent.Type.MouseButtonDblClick, QEvent.Type.TouchBegin)
+
+
 class DialogContainer(QDialog):
     presented = Signal(object)
 
-    def __init__(self, owner):
+    def __init__(self, owner, *, confirm_only=False):
         super().__init__(owner.window)
         self.owner = owner
+        self.confirm_only = confirm_only
+        self.renderer = None
         self.setWindowModality(Qt.WindowModality.WindowModal)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
@@ -53,16 +92,25 @@ class DialogContainer(QDialog):
         if renderer is None:
             self.reveal()
             return
+        self.renderer = renderer
+        renderer.installEventFilter(self)
         self.first_frame = WebReturnFrame(self, renderer, self.frame_ready, ready=self.new_dialog_frame)
         self.deadline.start(3000)
         # showEvent 안에서 처음 읽은 그림은 새 창이 그려지기 전의 비교 기준이다.
         self.first_frame.check()
 
+    def eventFilter(self, watched, event):
+        """투명한 창도 입력을 받는다. 보이지 않는 단추를 누르거나 확인을 고르지 않게 하고 Esc 취소만 받는다."""
+        kind = event.type()
+        return kind in POINTER_PRESSES or (self.confirm_only and kind == QEvent.Type.KeyPress
+                                           and event.key() != Qt.Key.Key_Escape)
+
     def new_dialog_frame(self, image):
         # 같은 크기로 다시 열면 첫 Paint 후에도 직전 대화상자의 테두리와 본문이
         # 그대로 남아 있을 수 있다. 빈 표면을 거쳐 같은 내용으로 그려지는 경우도 받는다.
         previous, self.before_paint = self.before_paint, image
-        return previous is not None and previous != image and has_dialog_frame(image)
+        drawn = has_confirm_frame if self.confirm_only else has_dialog_frame
+        return previous is not None and previous != image and drawn(image)
 
     def frame_ready(self, image):
         self.first_frame = self.before_paint = None
@@ -100,6 +148,12 @@ class DialogContainer(QDialog):
         if self.first_frame is not None:
             self.first_frame.cancel()
             self.first_frame = None
+        renderer, self.renderer = self.renderer, None
+        if renderer is not None:
+            try:
+                renderer.removeEventFilter(self)
+            except RuntimeError:
+                pass  # 렌더러가 먼저 사라졌다.
 
     def reveal(self, *_):
         self.cancel_frame()
@@ -246,7 +300,7 @@ class WebDialogs(QObject):
             if not self.container:
                 self.restore_page()
             return
-        self.container = DialogContainer(self)
+        self.container = DialogContainer(self, confirm_only=self.stack[-1].kind in CONFIRM_ONLY)
         self.container.setWindowTitle(self.stack[-1].snapshot()['title'])
         self.resize_container(*self.content_size)
         self.host.layout().removeWidget(self.host.view)

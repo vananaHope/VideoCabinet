@@ -5,6 +5,7 @@ from datetime import datetime, tzinfo
 from enum import Enum
 import math
 import logging
+import os
 from pathlib import Path
 import sqlite3
 from threading import Lock, RLock
@@ -722,8 +723,8 @@ class AppCore:
         return self._review.onscreen_export_available(video_id, translated=translated)
 
     def write_subtitle_export(self, export: SubtitleExport, path: Path):
-        """확인한 스냅샷을 사용자가 고른 경로에만 쓴다. Windows 인식을 위해 UTF-8 BOM 사용."""
-        write_text_atomically(Path(path), export.text, encoding="utf-8-sig")
+        """확인한 스냅샷을 사용자가 고른 경로에만 쓴다. Windows 인식을 위해 UTF-8 BOM과 운영체제의 줄바꿈(CRLF) 사용."""
+        write_text_atomically(Path(path), export.text, encoding="utf-8-sig", newline=os.linesep)
 
     def review_line_position(self, video_id, line_id):
         """검수 줄(받아쓰기 원어 줄, 없으면 그 영상의 화면 자막 줄)의 시작 시각."""

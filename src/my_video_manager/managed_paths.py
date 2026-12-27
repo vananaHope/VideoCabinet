@@ -30,9 +30,9 @@ def require_plain_directories(*paths: Path) -> None:
             raise NotADirectoryError(f'링크이거나 일반 폴더가 아닙니다: {path}')
 
 
-def write_text_atomically(destination: Path, text: str, *, encoding='utf-8') -> None:
+def write_text_atomically(destination: Path, text: str, *, encoding='utf-8', newline='\n') -> None:
     """기존 파일이나 같은 이름의 링크에 직접 쓰지 않는다. 쓰기·동기화가 끝나야 교체한다."""
-    staged = NamedTemporaryFile(mode='w', encoding=encoding, newline='\n', delete=False,
+    staged = NamedTemporaryFile(mode='w', encoding=encoding, newline=newline, delete=False,
                                 dir=destination.parent, prefix='.mvm-', suffix='.tmp')
     try:
         with staged:

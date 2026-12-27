@@ -338,7 +338,7 @@ def test_export_limits_long_default_name_without_losing_language_or_splitting_ch
 
 @pytest.mark.parametrize('line_end', ['\n', '\r\n'])
 def test_export_writes_platform_line_endings(setup, tmp_path, monkeypatch, line_end):
-    """main처럼 Windows에서는 CRLF로 저장한다. 두 운영체제의 결과를 어느 쪽에서나 확인한다."""
+    """Windows에서는 CRLF로 저장한다. 두 운영체제의 결과를 어느 쪽에서나 확인한다."""
     core, vid, *_ = setup
     export = core.subtitle_export(vid)
     assert '\n' in export.text and '\r' not in export.text
