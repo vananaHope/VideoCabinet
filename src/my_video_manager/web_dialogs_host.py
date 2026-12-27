@@ -74,7 +74,7 @@ class DialogContainer(QDialog):
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         self.first_frame = None
-        self.before_paint = None
+        self.cleared = False
         self.presentation = None
         self.presented.connect(self.on_presented, Qt.ConnectionType.QueuedConnection)
         self.deadline = QTimer(self)
@@ -96,7 +96,7 @@ class DialogContainer(QDialog):
         renderer.installEventFilter(self)
         self.first_frame = WebReturnFrame(self, renderer, self.frame_ready, ready=self.new_dialog_frame)
         self.deadline.start(3000)
-        # showEvent 안에서 처음 읽은 그림은 새 창이 그려지기 전의 비교 기준이다.
+        self.owner.paint_dialog(False)
         self.first_frame.check()
 
     def eventFilter(self, watched, event):
@@ -106,14 +106,20 @@ class DialogContainer(QDialog):
                                            and event.key() != Qt.Key.Key_Escape)
 
     def new_dialog_frame(self, image):
-        # 같은 크기로 다시 열면 첫 Paint 후에도 직전 대화상자의 테두리와 본문이
-        # 그대로 남아 있을 수 있다. 빈 표면을 거쳐 같은 내용으로 그려지는 경우도 받는다.
-        previous, self.before_paint = self.before_paint, image
-        drawn = has_confirm_frame if self.confirm_only else has_dialog_frame
-        return previous is not None and previous != image and drawn(image)
+        # 직전 대화상자의 그림이 웹 뷰에 남아 있을 수 있고, 같은 대화상자를 다시 열면 새 그림이 그것과
+        # 화소까지 같다. 그래서 대화상자가 없는 화면을 한 번 본 다음에 그리게 하고 그 그림을 기다린다.
+        if image.isNull():
+            return False
+        drawn = (has_confirm_frame if self.confirm_only else has_dialog_frame)(image)
+        if self.cleared:
+            return drawn
+        if not drawn:
+            self.cleared = True
+            self.owner.paint_dialog(True)
+        return False
 
     def frame_ready(self, image):
-        self.first_frame = self.before_paint = None
+        self.first_frame = None
         if image.isNull() or QApplication.platformName() != 'windows':
             self.repaint()
             self.reveal()
@@ -144,7 +150,7 @@ class DialogContainer(QDialog):
     def cancel_frame(self):
         self.deadline.stop()
         self.presentation = None
-        self.before_paint = None
+        self.cleared = False
         if self.first_frame is not None:
             self.first_frame.cancel()
             self.first_frame = None
@@ -157,6 +163,7 @@ class DialogContainer(QDialog):
 
     def reveal(self, *_):
         self.cancel_frame()
+        self.owner.paint_dialog(True)
         self.setWindowOpacity(1)
 
     def reject(self):
@@ -313,6 +320,11 @@ class WebDialogs(QObject):
                              'scroll_capture_callback_ms': (detached - started) * 1000,
                              'native_reparent_layout_ms': (perf_counter() - detached) * 1000})
 
+    def paint_dialog(self, visible):
+        """웹 화면의 대화상자를 그리거나 지운다. 배치와 초점은 그대로다."""
+        self.host.engine_page.runJavaScript(
+            "document.body.style.removeProperty('opacity')" if visible else "document.body.style.opacity = '0'")
+
     def show_container(self):
         """옮겨 띄운 대화상자를 창 위에 보인다. 창이 숨어 있으면 감춘 채 둔다."""
         if self.container and self.window.isVisible():
@@ -360,6 +372,7 @@ class WebDialogs(QObject):
         if self.container:
             container, self.container = self.container, None
             container.hide()
+            self.paint_dialog(True)
             container.layout().removeWidget(self.host.view)
             self.host.layout().addWidget(self.host.view)
             self.host.layout().activate()

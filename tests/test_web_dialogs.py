@@ -13,7 +13,7 @@ from PySide6.QtWidgets import QApplication, QFileDialog
 
 from test_web_library_data import core
 from test_web_library_page import window_factory
-from test_review import setup, finish
+from test_review import setup, finish, srt_bytes
 from test_onscreen_subtitles import BAND
 from test_onscreen_translation import read_screen, screen
 from my_video_manager.onscreen_subtitles import RegionEdit, RegionRect
@@ -499,7 +499,7 @@ def test_successful_export_retry_clears_save_error(review_window, monkeypatch, t
         assert 'SRT 저장 실패' in state(dialogs)['warning']
         act(dialogs, 'export-original')
         wait_for(lambda: not dialogs.native_busy)
-        assert destination.read_bytes() == core.subtitle_export(video_id).text.encode('utf-8-sig')
+        assert destination.read_bytes() == srt_bytes(core.subtitle_export(video_id))
         assert not state(dialogs)['warning']
 
     within(lambda: ReviewDialog(core, video_id, window.review_jump, window.review_changed, window).exec(), dialogs, check)

@@ -215,7 +215,7 @@ def test_container_waits_for_a_full_dialog_frame():
     assert not has_dialog_frame(image)
 
 
-@pytest.mark.parametrize('finish', ['paint', 'hide', 'deadline', 'no-renderer'])
+@pytest.mark.parametrize('finish', ['paint', 'same-dialog', 'hide', 'deadline', 'no-renderer'])
 def test_dialog_does_not_reveal_a_previous_dialog_before_paint(qapp, monkeypatch, finish):
     from types import SimpleNamespace
     from PySide6.QtCore import QThreadPool
@@ -224,14 +224,16 @@ def test_dialog_does_not_reveal_a_previous_dialog_before_paint(qapp, monkeypatch
     from my_video_manager import web_dialogs_host as dialogs
 
     class Renderer(QWidget):
-        blank = False
+        unread = blank = False
 
         def grabFramebuffer(self):
-            if self.blank:
+            if self.unread:
                 return QImage()
-            # 창을 열자마자 읽으면 직전 대화상자의 온전한 테두리가 남아 있다.
             image = QImage(60, 60, QImage.Format.Format_RGB32)
             image.fill(0)
+            if self.blank:
+                return image
+            # 창을 열자마자 읽으면 직전 대화상자의 온전한 테두리가 남아 있다.
             image.setPixel(6, 0, 0xffffff)
             image.setPixel(0, 6, 0xffffff)
             return image
@@ -240,7 +242,14 @@ def test_dialog_does_not_reveal_a_previous_dialog_before_paint(qapp, monkeypatch
     monkeypatch.setattr(dialogs, 'QQuickWidget', Renderer)
     queued = []
     monkeypatch.setattr(QThreadPool, 'globalInstance', lambda: SimpleNamespace(start=queued.append))
-    owner = SimpleNamespace(window=QWidget(), host=SimpleNamespace(view=QWidget()))
+    painted = []
+
+    def paint_dialog(visible):
+        painted.append(visible)
+        if finish == 'same-dialog':  # 웹 화면이 바로 따르고, 다시 그린 대화상자가 직전 그림과 화소까지 같다.
+            renderer.blank = not visible
+
+    owner = SimpleNamespace(window=QWidget(), host=SimpleNamespace(view=QWidget()), paint_dialog=paint_dialog)
     renderer = Renderer(owner.host.view)
     container = dialogs.DialogContainer(owner)
     try:
@@ -260,10 +269,14 @@ def test_dialog_does_not_reveal_a_previous_dialog_before_paint(qapp, monkeypatch
             qapp.sendEvent(renderer, QPaintEvent(renderer.rect()))
             qapp.processEvents()
             assert container.windowOpacity() == 0
-            # 한 번 다른 화면을 거치면 이전과 같은 내용도 새로 그려진 것이다.
-            renderer.blank = True
+            # 읽지 못한 그림은 지워진 화면으로 치지 않는다.
+            renderer.unread = True
             container.first_frame.check()
-            assert container.windowOpacity() == 0
+            assert container.windowOpacity() == 0 and painted[-1] is False
+            # 대화상자가 지워진 화면을 본 다음에 그리게 하므로 이전과 같은 내용도 새로 그려진 것이다.
+            renderer.unread, renderer.blank = False, True
+            container.first_frame.check()
+            assert container.windowOpacity() == 0 and painted[-1] is True
             renderer.blank = False
             qapp.sendEvent(renderer, QPaintEvent(renderer.rect()))
             wait_for(lambda: queued or container.windowOpacity() == 1, timeout=1)
@@ -277,9 +290,15 @@ def test_dialog_does_not_reveal_a_previous_dialog_before_paint(qapp, monkeypatch
                 assert container.windowOpacity() == 0 and container.deadline.isActive()
                 container.deadline.timeout.emit()
             wait_for(lambda: container.windowOpacity() == 1, timeout=1)
+        elif finish == 'same-dialog':
+            qapp.sendEvent(renderer, QPaintEvent(renderer.rect()))
+            wait_for(lambda: queued, timeout=1)
+            assert container.deadline.isActive() and container.windowOpacity() == 0
+            queued.pop()()
+            wait_for(lambda: container.windowOpacity() == 1, timeout=1)
         elif finish == 'deadline':
             container.deadline.timeout.emit()
-        assert container.first_frame is None and container.before_paint is None and not container.deadline.isActive()
+        assert container.first_frame is None and painted[-1] is True and not container.deadline.isActive()
         assert container.windowOpacity() == 1
     finally:
         container.hide()
