@@ -277,6 +277,30 @@ def test_program_navigation_keeps_dialog_as_shell_overlay(window_factory, core, 
     assert window.pages.currentWidget() is host and host.active_tab == target
 
 
+@pytest.mark.parametrize('playback_dialog', [False, True])
+def test_shell_destroys_page_before_its_profile(core, qapp, playback_dialog):
+    from my_video_manager.ui import MainWindow
+    window = MainWindow(core)
+    host = window.web_host
+    destroyed = []
+    host.engine_page.destroyed.connect(lambda: destroyed.append('page'))
+    host.profile.destroyed.connect(lambda: destroyed.append('profile'))
+    try:
+        window.show()
+        wait_for(lambda: host._loaded_notified)
+        if playback_dialog:
+            window.pages.setCurrentWidget(window.playback_page)
+            dialogs = host.dialogs
+            within(lambda: TagManager(core, window).exec(), dialogs,
+                   lambda: wait_for(lambda: dialogs.container is not None))
+            assert host.view.parent() is host
+    finally:
+        window.tray.quit()
+        window.deleteLater()
+        qapp.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+    assert destroyed == ['page', 'profile']
+
+
 def test_modal_keys_reach_other_qt_consumers(window_factory, core):
     from PySide6.QtCore import QObject
     from PySide6.QtWidgets import QLineEdit

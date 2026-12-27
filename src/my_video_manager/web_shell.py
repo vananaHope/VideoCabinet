@@ -102,7 +102,7 @@ class WebShellHost(QWidget):
         self.view = QWebEngineView(self)
         self.view.setAccessibleName('웹 셸')
         self.setFocusProxy(self.view)
-        self.profile = QWebEngineProfile(self)  # view/page보다 나중에 파괴한다. off-the-record 프로필.
+        self.profile = QWebEngineProfile()  # off-the-record 프로필
         self.thumbnails = ThumbnailHandler(self.core, self.profile)
         self.profile.installUrlSchemeHandler(b'mvm-thumb', self.thumbnails)
         dev_url = os.environ.get('MVM_WEB_DEV_URL')
@@ -112,6 +112,9 @@ class WebShellHost(QWidget):
         self.requests = ShellRequests(Path(__file__).parent / 'web', entry, self.profile)
         self.profile.setUrlRequestInterceptor(self.requests)
         self.engine_page = ShellWebEnginePage(self.profile, self.view, entry)
+        # 재생 대화상자를 오가면 뷰가 호스트의 마지막 자식으로 옮겨진다.
+        # 페이지와 프로필을 같은 뷰에 순서대로 두어 항상 페이지부터 파괴한다.
+        self.profile.setParent(self.view)
         self.engine_page.setBackgroundColor(QColor(web_tokens()['colors']['background']))
         self.view.setPage(self.engine_page)
         self.channel = QWebChannel(self.engine_page)
