@@ -111,7 +111,7 @@ def capture(args, app, window_type):
     wait(lambda: window.web_host._frontend_ready and 'library' in window.web_host._ready_pages
          and javascript("!!document.getElementById('library-grid')"), '라이브러리')
     settle(300)
-    phases, results, images = [], [], []
+    phases, results, images = [], [], {}
     current = [None]
 
     def log(name, **values):
@@ -131,7 +131,9 @@ def capture(args, app, window_type):
         started = time.perf_counter()
         result = original_check(image)
         log('frame-content', ready=result, check_ms=(time.perf_counter() - started) * 1000)
-        images.append(image)
+        # 판정 시각은 모두 남기되, 최대화된 창의 전체 이미지는 저장할 두 장만 보관한다.
+        images.setdefault('first', image)
+        images['last'] = image
         return result
     web_return_frame.has_frame_content = checked
 
@@ -250,9 +252,8 @@ def capture(args, app, window_type):
                 process.communicate(b'q', timeout=10)
                 assert process.returncode == 0, 'FFmpeg 녹화 실패'
                 process = None
-            if images:
-                images[0].save(str(run / 'first-fbo.png'))
-                images[-1].save(str(run / 'last-fbo.png'))
+            for name, image in images.items():
+                image.save(str(run / f'{name}-fbo.png'))
             results.append(dict(run=current[0], control=control, raf=raf,
                                 playback_visible=window.playback_page.isVisible()))
             (args.output / 'results.json').write_text(json.dumps(results, indent=2), encoding='utf-8')

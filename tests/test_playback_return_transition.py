@@ -505,6 +505,40 @@ def test_window_outline_alone_does_not_look_like_a_shell():
     assert not has_frame_content(image)
 
 
+@pytest.mark.parametrize('next_step', ['paint', 'retry', 'cancel'])
+def test_empty_frame_waits_for_a_new_paint_before_requesting_one(app, next_step):
+    from my_video_manager.web_return_frame import WebReturnFrame
+
+    image = QImage(32, 32, QImage.Format.Format_RGB32)
+    image.fill(QColor('black'))
+    requests, completed = [], []
+
+    class Renderer(QObject):
+        def grabFramebuffer(self):
+            return image.copy()
+
+        def update(self):
+            requests.append(True)
+            app.sendEvent(self, QEvent(QEvent.Type.Paint))
+
+    renderer = Renderer()
+    frame = WebReturnFrame(renderer, renderer, completed.append)
+    frame.check()
+    # 빈 표면에서 다시 그리기를 즉시 요청하면 같은 프레임을 계속 읽는다.
+    assert not completed and not requests
+    image.setPixelColor(3, 3, QColor('white'))
+    if next_step == 'cancel':
+        frame.cancel()
+        QTest.qWait(160)
+        assert not completed and not requests
+        return
+    if next_step == 'paint':
+        app.sendEvent(renderer, QEvent(QEvent.Type.Paint))
+    wait_for(lambda: bool(completed))
+    assert completed == [image]
+    assert len(requests) == (1 if next_step == 'retry' else 0)
+
+
 def test_empty_frame_timeout_still_finishes_return(window, monkeypatch):
     _, _, reads = return_frame(window, monkeypatch)
     # 첫 화면이 늦게 그려져도 웹 셸의 복귀 상한 전에는 재생 화면을 먼저 걷지 않는다.

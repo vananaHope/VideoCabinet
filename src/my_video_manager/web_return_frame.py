@@ -34,20 +34,35 @@ class WebReturnFrame(QObject):
         self.completed = completed
         self.queued = False
         self.image = QImage()
+        self.retry = QTimer(self)
+        self.retry.setSingleShot(True)
+        self.retry.setInterval(80)
+        self.retry.timeout.connect(self.request_paint)
         renderer.installEventFilter(self)
         renderer.destroyed.connect(self.finish)
+
+    def request_paint(self):
+        if self.completed is None or self.queued:
+            return
+        try:
+            self.renderer.update()
+        except RuntimeError:
+            self.finish()
 
     def check(self):
         self.queued = False
         if self.completed is None:
             return
+        self.retry.stop()
         try:
             image = self.renderer.grabFramebuffer()
             if has_frame_content(image):
                 self.image = image
                 self.finish()
             else:
-                self.renderer.update()
+                # 같은 빈 표면을 연달아 그려 읽으면 Chromium이 다음 화면을 만들 기회를 잃는다.
+                # 새 Paint는 바로 확인하고, 그리기가 끊긴 경우에만 다시 요청한다.
+                self.retry.start()
         except Exception:
             # WebChannel 호출이 끝난 뒤 발생한 렌더 실패도 덮개를 남기지 않는다.
             self.finish()
@@ -69,6 +84,7 @@ class WebReturnFrame(QObject):
         if self.completed is None:
             return
         self.completed = None
+        self.retry.stop()
         try:
             self.renderer.removeEventFilter(self)
             self.renderer.destroyed.disconnect(self.finish)
