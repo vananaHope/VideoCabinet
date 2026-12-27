@@ -27,6 +27,7 @@ from typing import Callable, Literal, Protocol, Sequence
 
 from .app_version import RELEASES_URL
 from .managed_paths import linked_file, plain_directory, require_plain_directories, write_text_atomically
+from .subtitle_queue_kind import ONSCREEN_SUBTITLE
 from .update_check import MANIFEST_LIMIT, InstalledUpdateInfo, _version
 from .update_http import UpdateCheckError
 from .update_manifest import FILENAME, ManifestError, verify_manifest
@@ -82,14 +83,14 @@ class UpdateDownloadResult:
 
 @dataclass(frozen=True)
 class UpdateBusyState:
-    """blocking: work a restart would interrupt now ('playback', 'transcription',
-    'translation', 'refinement'). waiting_*: queued or held items that simply
-    resume after the restart; information for the user, not a reason to wait.
+    """blocking에는 설치로 중단되는 재생·받아쓰기·화면 자막 읽기·번역·다듬기가 들어간다.
+    waiting_*는 재시작 뒤 이어서 처리할 대기·보류 건수다. 대기 중인 작업만 있으면 설치를 묻지 않는다.
     """
 
     blocking: tuple[str, ...]
     waiting_transcriptions: int
     waiting_translations: int
+    waiting_onscreen: int = 0
 
 
 @dataclass(frozen=True)
@@ -216,18 +217,23 @@ def download_update(data_directory: Path, result, installation: Callable[[], Ins
     return UpdateDownloadResult('failed', failure_reason=reason)
 
 
-def update_busy_state(*, playing: bool, transcriptions, translations) -> UpdateBusyState:
+def update_busy_state(*, playing: bool, transcriptions, translations, onscreen=()) -> UpdateBusyState:
     blocking = []
     if playing:
         blocking.append('playback')
     if any(entry.state == 'transcribing' for entry in transcriptions):
         blocking.append('transcription')
+    if any(entry.state == 'reading' for entry in onscreen):
+        blocking.append(ONSCREEN_SUBTITLE)
     active = {'refinement' if entry.kind == 'refinement' else 'translation'
               for entry in translations if entry.state == 'translating'}
     blocking.extend(kind for kind in ('translation', 'refinement') if kind in active)
-    return UpdateBusyState(tuple(blocking),
-                           sum(entry.state == 'queued' for entry in transcriptions),
-                           sum(entry.state in ('queued', 'held') for entry in translations))
+    return UpdateBusyState(
+        blocking=tuple(blocking),
+        waiting_transcriptions=sum(entry.state == 'queued' for entry in transcriptions),
+        waiting_translations=sum(entry.state in ('queued', 'held') for entry in translations),
+        waiting_onscreen=sum(entry.state == 'queued' for entry in onscreen),
+    )
 
 
 # ASCII only: Windows PowerShell 5.1 reads BOM-less scripts in the ANSI code page.

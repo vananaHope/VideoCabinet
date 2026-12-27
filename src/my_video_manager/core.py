@@ -501,7 +501,8 @@ class AppCore:
         """설치를 위한 재시작이 지금 끊을 작업과, 재시작 뒤 이어질 대기 항목 수."""
         from .update_install import update_busy_state
         return update_busy_state(playing=self.playback.session is not None,
-                                 transcriptions=self.subtitle_queue(), translations=self.translation_queue())
+                                 transcriptions=self.subtitle_queue(), translations=self.translation_queue(),
+                                 onscreen=self.subtitle_queue(kind=ONSCREEN_SUBTITLE))
 
     def prepare_update_install(self, update, *, launcher=None, relaunch=None, pid=None, ready_timeout=None):
         """검증된 설치 파일을 앱 종료 뒤 실행할 보조 프로세스에 넘긴다. 돌아오면 호출자가 앱을 종료해야 한다.

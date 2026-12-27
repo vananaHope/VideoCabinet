@@ -441,6 +441,7 @@ try:
             return type('Entry', (), {'state': state, 'kind': kind})()
         core.busy_reasons_for_update = lambda: update_busy_state(
             playing=True, transcriptions=(entry('transcribing'), entry('queued'), entry('queued')),
+            onscreen=(entry('reading'), entry('queued')),
             translations=(entry('translating'), entry('held')))
         window.subtitles.preparation_worker = object()
         launcher.gate.clear()
@@ -448,7 +449,8 @@ try:
         wait(lambda: install.phase == 'confirm', '설치 전 확인')
         wait(lambda: '지금 설치' in dialog_text(), '확인 대화')
         text = dialog_text()
-        assert '영상 재생, 받아쓰기, 번역, 자막 기능 준비' in text and '대기 중인 받아쓰기 2개·번역·다듬기 1개' in text
+        assert '영상 재생, 받아쓰기, 화면 자막 읽기, 번역, 자막 기능 준비' in text
+        assert '중간 결과' in text and '대기 중인 받아쓰기 2개·화면 자막 1개·번역·다듬기 1개' in text
         assert js('document.activeElement.innerText') == '나중에' and window.web_host.dialogs.blocks_shell_actions
         capture('install-6-confirm-busy')
         key(Qt.Key.Key_Escape)  # 닫기는 나중에와 같다

@@ -301,10 +301,11 @@ def test_busy_state_separates_running_work_from_waiting_items(playing, transcrip
 def test_core_busy_state_reads_playback_and_queues(core, monkeypatch):
     assert core.busy_reasons_for_update().blocking == ()
     monkeypatch.setattr(core, 'playback', SimpleNamespace(session=object()))
-    monkeypatch.setattr(core, 'subtitle_queue', lambda: (entry('transcribing'),))
+    queues = {'transcription': (entry('transcribing'),), 'onscreen_subtitle': (entry('reading'),)}
+    monkeypatch.setattr(core, 'subtitle_queue', lambda *, kind='transcription': queues[kind])
     monkeypatch.setattr(core, 'translation_queue', lambda: (entry('held'),))
     state = core.busy_reasons_for_update()
-    assert state.blocking == ('playback', 'transcription') and state.waiting_translations == 1
+    assert state.blocking == ('playback', 'transcription', 'onscreen_subtitle') and state.waiting_translations == 1
 
 
 class FakeHelper:
