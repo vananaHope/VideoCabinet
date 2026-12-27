@@ -471,6 +471,101 @@ def test_revalidates_pending_request_at_startup(core, tmp_path):
     assert core.automatic_backups() == ()
 
 
+def corrupt_deflate(archive, member):
+    with zipfile.ZipFile(archive) as bundle:
+        entry = bundle.getinfo(member)
+        assert entry.compress_type == zipfile.ZIP_DEFLATED
+    with archive.open('r+b') as stream:
+        stream.seek(entry.header_offset + 26)
+        lengths = stream.read(4)
+        offset = stream.tell() + int.from_bytes(lengths[:2], 'little') + int.from_bytes(lengths[2:], 'little')
+        stream.seek(offset)
+        # 첫 블록의 BTYPE을 예약 값 11로 바꾼다. ZIP 목록은 여전히 읽을 수 있다.
+        stream.write(b'\x07')
+
+
+@pytest.mark.parametrize("member", ["manifest.json", "library.sqlite3"])
+def test_corrupt_compressed_backup_is_rejected_once(core, member):
+    archive = create_automatic_backup(core.database).path
+    core.request_backup_restore(archive)
+    pending, = core.database.parent.glob('*.restore-pending.zip')
+    corrupt_deflate(pending, member)
+    core.close()
+    before = core.database.read_bytes()
+    result = apply(core.database)
+    assert result.status == 'rejected' and result.error_kind == 'invalid_backup'
+    assert not pending.exists() and result.rejected_path.is_file()
+    assert apply(core.database) is None
+    assert core.database.read_bytes() == before
+
+
+def test_one_broken_manifest_does_not_hide_other_automatic_backups(core):
+    good = create_automatic_backup(core.database)
+    bad = create_automatic_backup(core.database)
+    corrupt_deflate(bad.path, 'manifest.json')
+    rows = {entry.path: entry for entry in core.backup_inventory().automatic}
+    assert rows[str(bad.path)].error
+    assert not rows[str(good.path)].error and rows[str(good.path)].created_at == good.metadata.created_at
+    with pytest.raises(BackupError):
+        core.inspect_backup(bad.path)
+
+
+def test_thumbnail_manifest_can_grow_with_real_zip_entries(core):
+    archive = create_automatic_backup(core.database).path
+    with zipfile.ZipFile(archive) as bundle:
+        database = bundle.read('library.sqlite3')
+        manifest = json.loads(bundle.read('manifest.json'))
+    manifest['includes_thumbnails'] = True
+    digest = hashlib.sha256(b'jpg').hexdigest()
+    with zipfile.ZipFile(archive, 'w') as bundle:
+        bundle.writestr('library.sqlite3', database)
+        for index in range(7200):
+            name = f'thumbnails/{index:064x}.640.jpg'
+            bundle.writestr(name, b'jpg')
+            manifest['files'][name] = digest
+        bundle.writestr('manifest.json', json.dumps(manifest))
+        assert bundle.getinfo('manifest.json').file_size > 1024 * 1024
+    row, = core.backup_inventory().automatic
+    assert not row.error and row.created_at == manifest['created_at']
+    # 큰 목록과 무관한 메타데이터에는 기존 크기 제한을 유지한다.
+    rewrite_archive(archive, change_manifest=lambda data: data.update(padding='x' * (1024 * 1024)))
+    with pytest.raises(BackupError, match='메타데이터가 너무'):
+        inspect_backup(archive)
+
+
+def test_restore_relinks_all_thumbnail_collisions_without_overwriting_current_files(core, tmp_path):
+    videos = core.videos()
+    for video in videos:
+        video.thumbnail.write_bytes(f'backup-{video.id}'.encode())
+    archive = tmp_path / '여러 썸네일.zip'
+    core.create_backup(archive, include_thumbnails=True)
+    for video in videos[:2]:
+        video.thumbnail.write_bytes(b'new')
+    core.request_backup_restore(archive)
+    assert apply(core.database).status == 'applied'
+
+    restored = open_core(core.database)
+    for video in videos:
+        result = restored.video(video.id).thumbnail
+        assert result.read_bytes() == f'backup-{video.id}'.encode()
+        if video in videos[:2]:
+            assert result != video.thumbnail and video.thumbnail.read_bytes() == b'new'
+        else:
+            assert result == video.thumbnail
+
+
+def test_backup_does_not_include_unrestorable_oversize_cache(core):
+    thumbnail = core.videos()[0].thumbnail
+    with thumbnail.open('wb') as output:
+        output.truncate(8 * 1024 * 1024 + 1)
+    archive = create_automatic_backup(core.database, include_thumbnails=True)
+    assert inspect_backup(archive.path) == archive.metadata
+    with zipfile.ZipFile(archive.path) as bundle:
+        assert 'thumbnails/' + thumbnail.name not in bundle.namelist()
+        assert len([name for name in bundle.namelist() if name.startswith('thumbnails/')]) == 2
+    assert thumbnail.stat().st_size == 8 * 1024 * 1024 + 1
+
+
 def test_newer_database_backup_rejects_preview_and_schedule_preserving_pending(core, tmp_path):
     from my_video_manager.library import LIBRARY_DB_VERSION
 
@@ -1041,22 +1136,30 @@ def test_offline_drive_location_is_missing_and_guidance_explains_exception(core,
     assert "다시 검사" in result.guidance
 
 
-def test_startup_cleans_only_old_internal_restore_artifacts(core):
+@pytest.mark.parametrize('prefix', ['.restore-', '.restore-request-'])
+def test_startup_cleans_only_old_internal_restore_artifacts(core, prefix):
     directory = core.database.parent
-    stale = directory / ".restore-old"
+    stale = directory / (prefix + 'a' * 32)
     stale.mkdir()
     (stale / "partial.sqlite3").write_bytes(b"temporary")
     applying = directory / "library.sqlite3.restore-pending.zip.applying"
     applying.write_bytes(b"consumed request")
-    fresh = directory / ".restore-fresh"
+    fresh = directory / (prefix + 'b' * 32)
     fresh.mkdir()
     rejected = directory / "library.sqlite3.restore-pending.zip.saved.rejected"
     rejected.write_bytes(b"keep rejected backup")
-    for path in (stale, applying, rejected):
+    unrelated = directory / '.restore-old'
+    unrelated.mkdir()
+    (unrelated / 'notes').write_bytes(b'notes')
+    unrelated_file = directory / (prefix + 'c' * 32)
+    unrelated_file.write_bytes(b'keep')
+    for path in (stale, applying, rejected, unrelated, unrelated_file):
         os.utime(path, (0, 0))
     assert apply(core.database) is None
     assert not stale.exists() and not applying.exists()
     assert fresh.exists() and rejected.exists()
+    assert (unrelated / 'notes').read_bytes() == b'notes'
+    assert unrelated_file.read_bytes() == b'keep'
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="열린 파일의 삭제를 막는 Windows 파일 잠금")

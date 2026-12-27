@@ -17,6 +17,7 @@ import tempfile
 import time
 from uuid import uuid4
 import zipfile
+import zlib
 
 
 APPLICATION = "my-video-manager"
@@ -240,18 +241,22 @@ def create_backup(database: Path, destination: Path, *, include_thumbnails=False
                 if include_thumbnails:
                     with closing(_readonly(snapshot)) as db:
                         names = {Path(row[0]).name for row in db.execute("SELECT thumbnail FROM videos")}
+                    included = set()
                     for name in sorted(names):
                         member = "thumbnails/" + name
-                        if not _valid_member(member):
+                        if not _valid_member(member) or name.casefold() in included:
                             continue  # 임시 캡처 등 지원하지 않는 캐시는 백업하지 않는다.
                         source = database.parent / "thumbnails" / name
-                        if not source.is_file() or source.is_symlink():
+                        if not source.is_file() or source.is_symlink() or source.stat().st_size > MAX_THUMBNAIL_BYTES:
                             continue
                         # 파일이 바뀌더라도 해시와 압축 내용은 같은 사본에서 만든다.
                         thumbnail = stage / "thumbnail"
                         shutil.copyfile(source, thumbnail)
+                        if thumbnail.stat().st_size > MAX_THUMBNAIL_BYTES:
+                            continue  # 복원할 수 없는 캐시 하나가 전체 백업을 무효로 만들지 않게 한다.
                         files[member] = _sha256(thumbnail)
                         bundle.write(thumbnail, member)
+                        included.add(name.casefold())
                 manifest = dict(application=APPLICATION, format_version=FORMAT_VERSION,
                                 **asdict(metadata), files=files, reason=reason)
                 bundle.writestr("manifest.json", json.dumps(manifest, ensure_ascii=False))
@@ -266,6 +271,23 @@ def _valid_member(name):
     return name == DATABASE_NAME or bool(re.fullmatch(r"thumbnails/[A-Za-z0-9_-]+(?:\.640)?\.jpg", name))
 
 
+def read_backup_manifest(bundle):
+    """목록과 복원 검사가 같은 한도를 쓴다. 파일별 SHA-256 목록은 실제 ZIP 항목 수에 비례한다."""
+    size = bundle.getinfo("manifest.json").file_size
+    if size > 1024 * 1024:
+        # 기본 정보 4 KiB에 각 ASCII 경로와 따옴표·구분자·해시(72바이트)를 허용한다.
+        limit = 4096 + sum(len(entry.filename) + 72 for entry in bundle.infolist() if _valid_member(entry.filename))
+        if size > limit:
+            raise BackupError("백업 메타데이터가 너무 큽니다.")
+    try:
+        manifest = json.loads(bundle.read("manifest.json"))
+    except (zlib.error, EOFError) as error:
+        raise BackupError("백업 메타데이터가 손상되었습니다.") from error
+    if not isinstance(manifest, dict):
+        raise BackupError("백업 메타데이터 형식이 올바르지 않습니다.")
+    return manifest
+
+
 def _extract_checked(archive, stage):
     from .library import LIBRARY_DB_VERSION
 
@@ -275,9 +297,7 @@ def _extract_checked(archive, stage):
             names = [member.filename for member in members]
             if len(names) != len({name.casefold() for name in names}) or "manifest.json" not in names:
                 raise BackupError("중복 파일이 있거나 manifest.json이 없습니다.")
-            if bundle.getinfo("manifest.json").file_size > 1024 * 1024:
-                raise BackupError("백업 메타데이터가 너무 큽니다.")
-            manifest = json.loads(bundle.read("manifest.json"))
+            manifest = read_backup_manifest(bundle)
             if manifest["application"] != APPLICATION or manifest["format_version"] != FORMAT_VERSION:
                 raise BackupError("이 앱에서 지원하는 백업이 아닙니다.")
             metadata = BackupMetadata(**{key: manifest[key] for key in BackupMetadata.__dataclass_fields__})
@@ -314,7 +334,7 @@ def _extract_checked(archive, stage):
             if _database_metadata(stage / DATABASE_NAME) != (metadata.db_version, metadata.video_count):
                 raise BackupError("DB와 백업 메타데이터가 일치하지 않습니다.")
             return metadata
-    except (KeyError, TypeError, ValueError, sqlite3.DatabaseError, zipfile.BadZipFile,
+    except (KeyError, TypeError, ValueError, sqlite3.DatabaseError, zipfile.BadZipFile, zlib.error, EOFError,
             RuntimeError, NotImplementedError) as error:
         if isinstance(error, BackupError):
             raise
@@ -531,6 +551,7 @@ def _apply_backup_restore(database: Path) -> BackupRestoreResult:
                         db.execute("DELETE FROM locations WHERE path=?", (path,))
                 thumbnails = database.parent / "thumbnails"
                 thumbnails.mkdir(exist_ok=True)
+                renamed = {}
                 for source in (stage / "thumbnails").glob("*.jpg"):
                     target = thumbnails / source.name
                     if target.exists() and _sha256(target) == _sha256(source):
@@ -538,13 +559,16 @@ def _apply_backup_restore(database: Path) -> BackupRestoreResult:
                     if target.exists():
                         suffix = ".640.jpg" if source.name.endswith(".640.jpg") else ".jpg"
                         target = thumbnails / f"restored-{uuid4().hex}{suffix}"
-                        for video_id, thumbnail in db.execute("SELECT id, thumbnail FROM videos").fetchall():
-                            if Path(thumbnail).name == source.name:
-                                db.execute("UPDATE videos SET thumbnail=? WHERE id=?",
-                                           ("thumbnails/" + target.name, video_id))
+                        renamed[source.name] = "thumbnails/" + target.name
                     os.replace(source, target)
                     added_thumbnails.append(target)
                     _sync(target)
+                # 여러 썸네일이 기존 파일과 충돌해도 영상 목록은 한 번만 읽는다.
+                if renamed:
+                    rows = db.execute("SELECT id, thumbnail FROM videos")
+                    updates = [(name, video_id) for video_id, thumbnail in rows
+                               if (name := renamed.get(Path(thumbnail).name))]
+                    db.executemany("UPDATE videos SET thumbnail=? WHERE id=?", updates)
             _sync(snapshot)
             safety = _safety_backup(database)
             # 손상 DB의 WAL/저널이 새 DB에 재생되지 않도록 격리한다.
@@ -587,18 +611,21 @@ def _cleanup_stale_restore_files(database):
     """해당 폴더 잠금 아래 오래된 내부 임시 파일만 최선 노력으로 청소한다."""
     directory = database.parent.resolve()
     pending = pending_backup_restore_path(database)
-    candidates = [*directory.glob(".restore-*"), pending.with_name(pending.name + ".applying")]
+    applying = pending.with_name(pending.name + ".applying")
+    candidates = [*directory.glob(".restore-*"), applying]
     for path in candidates:
         try:
+            if path != applying and not re.fullmatch(r"\.restore-(?:request-)?[0-9a-f]{32}", path.name):
+                continue
             # 정션/심볼릭 링크로 데이터 폴더 밖을 청소하지 않는다.
             if path.is_symlink() or path.resolve() != path.absolute() or path.resolve().parent != directory:
                 continue
             if time.time() - path.stat().st_mtime < STALE_RESTORE_SECONDS:
                 continue
-            if path.is_dir():
-                shutil.rmtree(path)
-            else:
+            if path == applying and path.is_file():
                 path.unlink()
+            elif path != applying and path.is_dir():
+                shutil.rmtree(path)
         except OSError:
             pass
 

@@ -1,10 +1,10 @@
 """백업 화면용 가벼운 조회. 목록 읽기는 압축 해제·해시 검사를 하지 않는다."""
 from dataclasses import dataclass
-import json
 from pathlib import Path
 import zipfile
 
-from .backup import AUTO_BACKUP_KEEP, BACKUP_RESTORE_GUIDANCE, automatic_backups, pending_backup_restore_path
+from .backup import (AUTO_BACKUP_KEEP, BACKUP_RESTORE_GUIDANCE, automatic_backups, pending_backup_restore_path,
+                     read_backup_manifest)
 
 
 @dataclass(frozen=True)
@@ -36,11 +36,7 @@ def backup_inventory(database: Path, *, include_automatic=True) -> BackupInvento
         try:
             size = path.stat().st_size
             with zipfile.ZipFile(path) as archive:
-                if archive.getinfo("manifest.json").file_size > 1024 * 1024:
-                    raise ValueError("백업 메타데이터가 너무 큽니다.")
-                manifest = json.loads(archive.read("manifest.json"))
-                if not isinstance(manifest, dict):
-                    raise ValueError('백업 메타데이터 형식이 올바르지 않습니다.')
+                manifest = read_backup_manifest(archive)
                 created = str(manifest["created_at"])
                 reason = reasons.get(manifest.get("reason"), reason)
         except (OSError, ValueError, KeyError, TypeError, zipfile.BadZipFile, RuntimeError, NotImplementedError):
