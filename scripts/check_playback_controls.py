@@ -243,6 +243,7 @@ def offscreen(app, directory, result):
     result['passed'].append('key-guide-close-button')
     reel(window, page, check)
     window.tray.quit()
+    core.close()
 
 
 def volume_popup(window, page, result):
@@ -553,13 +554,14 @@ def real(app, directory, result):
     wait(lambda: not window.player.paused, 'Enter로 재개')
     passed('playback-key-after-click')
 
-    # 이전·재생·다음·대사(대사 줄이 있을 때)·무작위·지점·구간·속도·음량 다음이 자막 메뉴 단추다.
-    # 직접 고른 재생은 이어 재생이 꺼져 있어 범위 이름 단추가 없다.
-    for _ in range(20):
-        if page.subtitles_button.hasFocus():
-            break
-        press(0x09)
-    assert page.subtitles_button.hasFocus(), 'Tab으로 자막 메뉴 단추 초점'
+    def tab_to_subtitles():
+        for _ in range(20):
+            if page.subtitles_button.hasFocus():
+                return
+            press(0x09)
+        assert page.subtitles_button.hasFocus(), 'Tab으로 자막 메뉴 단추 초점'
+
+    tab_to_subtitles()
     before = core.playback.position
     press(0x27, extended=True)  # →
     wait(lambda: core.playback.position >= before + 4, '단추 초점에서 → 탐색')
@@ -576,6 +578,10 @@ def real(app, directory, result):
     press(0x20)
     wait(lambda: not window.player.playback_options()[1], 'Space로 자막 메뉴 열어 자막 끄기')
     assert window.player.paused, 'Space가 재생 명령으로 갔다'
+    opened.stop()
+    # 메뉴를 닫으면 재생 키가 바로 동작하도록 영상으로 초점이 돌아간다.
+    wait(window.surface.hasFocus, '자막 메뉴를 닫고 영상으로 초점 복귀')
+    tab_to_subtitles()
     opened = when_open(page.subtitle_menu, pick_subtitles)
     press(0x20)
     wait(lambda: window.player.playback_options()[1], 'Space로 자막 메뉴 열어 자막 다시 켜기')
@@ -686,6 +692,7 @@ def real(app, directory, result):
     passed('fullscreen-list-button')
     real_reel(window, page, directory, click, press, passed)
     window.tray.quit()
+    core.close()
 
 
 def real_reel(window, page, directory, click, press, passed):

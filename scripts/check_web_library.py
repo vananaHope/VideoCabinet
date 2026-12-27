@@ -290,7 +290,8 @@ if args.verify_shell:
 
 
 DETAIL_BUTTONS = ['재생', '태그 편집', '다른 작업']
-DETAIL_MENU_ITEMS = ['자막 만들기 / 원어 지정', '자막 검수 / SRT 내보내기', '시리즈 편집', '제목 변경', '파일 다시 연결', '제외']
+DETAIL_MENU_ITEMS = ['폴더에서 보기', '자막 만들기 / 원어 지정', '자막 검수 / SRT 내보내기', '장면 색인 만들기',
+                     '시리즈 편집', '제목 변경', '파일 다시 연결', '제외']
 
 
 def library_layout():
@@ -920,3 +921,4 @@ else:
     window.deleteLater()
     app.sendPostedEvents(None, QEvent.Type.DeferredDelete)
     app.processEvents()
+core.close()

@@ -61,7 +61,7 @@ if args.source:
     core.playback.report(round(playable.duration * 0.4, 3))
     core.playback.end()
     metrics['resume_point'] = core.resume_start(playable.id)
-    for name in ('실제 A', '실제 B'):
+    for name in ('실제 pickA', '실제 pickB'):
         core.add_video_tag(playable.id, name)
 root = directory / '라이브러리'
 root.mkdir()
@@ -469,13 +469,10 @@ try:
         assert page.visible_ids == [playable.id], page.visible_ids
         # 1) ▾ → 태그에서… → 태그 둘 → 재생 → mpv → Esc 복귀
         open_dialog_by_keyboard()
-        type_text('A')  # '실제 A'
-        key(Qt.Key.Key_Down)
-        key(Qt.Key.Key_Return)
-        type_text('B')
-        key(Qt.Key.Key_Down)
-        key(Qt.Key.Key_Return)
-        assert sorted(chips()) == ['실제 A', '실제 B'], chips()
+        # 긴 이름의 합성 태그에도 A·B가 있으므로 구별되는 검색어로 고른다.
+        assert pick_by_typing('pickA') == '실제 pickA'
+        assert pick_by_typing('pickB') == '실제 pickB'
+        assert sorted(chips()) == ['실제 pickA', '실제 pickB'], chips()
         wait(lambda: status() == '후보 1개')
         capture('real-dialog')
         tab_to_play()

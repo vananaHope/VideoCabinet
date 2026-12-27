@@ -336,11 +336,12 @@ try:
     checks.append('공용 destructive 완전 종료 확인과 취소')
     if not args.offscreen:
         window.activateWindow()
+        wait(lambda: js("document.activeElement.textContent.trim() === '완전 종료'"), '취소 뒤 연 단추로 복귀')
         navigate('folders')
         key(Qt.Key.Key_S, Qt.KeyboardModifier.AltModifier)
         assert host.active_tab == 'settings'
-        assert js('document.activeElement.closest("#settings-category") !== null')
-        checks.append('Alt+S 설정 탭과 분류 포커스')
+        wait(lambda: js("document.activeElement.textContent.trim() === '완전 종료'"), '설정의 마지막 초점 복원')
+        checks.append('Alt+S 설정 탭과 마지막으로 누른 단추에 초점 복귀')
     window.play_video(first.id)
     window.activateWindow()
     settle()
@@ -400,3 +401,4 @@ finally:
     window.tray.quit()
     window.deleteLater()
     app.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+    core.close()

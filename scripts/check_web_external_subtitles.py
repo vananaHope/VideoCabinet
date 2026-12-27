@@ -4,6 +4,7 @@ python scripts/check_web_external_subtitles.py --offscreen
 desktop_lock.py run --owner issue-66 -- python scripts/check_web_external_subtitles.py --verify
 """
 import argparse
+from contextlib import closing
 import ctypes
 from datetime import datetime, timezone
 import json
@@ -47,7 +48,8 @@ if args.offscreen and os.name == 'nt':
         QFontDatabase.addApplicationFont(str(Path(os.environ['WINDIR']) / 'Fonts' / name))
 args.output = args.output.resolve()
 args.output.mkdir(parents=True, exist_ok=True)
-directory = Path(tempfile.mkdtemp(prefix='fixture-', dir=None if args.verify else args.output))
+# Windows 임시 폴더의 짧은 이름을 라이브러리가 저장한 경로와 같은 기준으로 비교한다.
+directory = Path(tempfile.mkdtemp(prefix='fixture-', dir=None if args.verify else args.output)).resolve()
 checks = []
 
 
@@ -208,7 +210,7 @@ try:
     core.scan()
 
     if os.name == 'nt':
-        with sqlite3.connect(core.database) as db:
+        with closing(sqlite3.connect(core.database)) as db, db:
             for root in ('D:/', 'E:/', '//server/share/'):
                 db.execute("INSERT INTO external_subtitle_files(video_id,path,size,mtime_ns) VALUES(?,?,0,0)",
                            (video.id, str(Path(root) / 'root.srt')))
@@ -219,7 +221,7 @@ try:
         js(f'{section}.scrollIntoView({{block: "start"}})')
         js(f"[...{section}.querySelectorAll('li')].find(e => e.textContent.includes('root.srt')).scrollIntoView({{block: 'start'}})")
         capture('detail-root-copies')
-        with sqlite3.connect(core.database) as db:
+        with closing(sqlite3.connect(core.database)) as db, db:
             db.execute("DELETE FROM external_subtitle_files WHERE video_id=? AND path LIKE '%root.srt'", (video.id,))
 
     path.with_suffix('.broken.vtt').write_bytes(b'\xff\xfeX')
@@ -243,7 +245,7 @@ try:
         return read_bytes(file)
     with patch.object(Path, 'read_bytes', fail_read):
         result = core.scan()
-    assert any(f'(원인: {cause})' in issue.message for issue in result.issues)
+    assert any(f'(원인: {cause})' in issue.message for issue in result.issues), result.issues
     window.refresh()
     wait(lambda: read(f"{section}.textContent.includes({json.dumps(cause)})"))
     assert not read(f"{section}.textContent.includes('외부 자막:')")
@@ -407,3 +409,4 @@ finally:
     window.tray.quit()
     window.deleteLater()
     app.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+    core.close()

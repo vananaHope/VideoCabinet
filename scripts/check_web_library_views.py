@@ -81,7 +81,7 @@ if args.source and args.count:
     metrics['thumbnail'] = {'source': str(args.source), 'width_before': QImage(str(old)).width(),
                             'width_after': QImage(str(playable.thumbnail)).width(), 'bytes_before': before,
                             'bytes_after': after, 'ratio': round(after / before, 3), 'delta': after - before}
-root = args.source.parent if args.source else directory / '아주 긴 감시 폴더 이름으로 말줄임을 확인하는 라이브러리'
+root = source_folder if args.source else directory / '아주 긴 감시 폴더 이름으로 말줄임을 확인하는 라이브러리'
 root.mkdir(exist_ok=True)
 core.add_watched_folder(root)
 image = QImage(640, 360, QImage.Format.Format_RGB32)
