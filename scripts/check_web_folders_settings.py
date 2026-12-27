@@ -321,7 +321,9 @@ try:
     wait(lambda: core.command_for_key('N') is not None, '키 배치 저장')
     assert core.command_for_key('N').kind == CommandType.POINT_HIGHLIGHT
     assert 'N로 지점' in window.web_host.controllers['reel'].payload()['emptyDescription']
-    assert js('document.activeElement.dataset.command') == 'point_highlight:0', js('document.activeElement.outerHTML')[:600]
+    # 코어에 반영된 뒤 브리지 응답과 React 렌더를 거쳐야 저장 단추의 비활성화가 풀리고 초점이 돌아온다.
+    wait(lambda: '키 배치를 저장했습니다' in content('[aria-label="키 배치 편집"]'), '키 배치 저장 안내')
+    wait(lambda: js('document.activeElement.dataset.command') == 'point_highlight:0', '지점 하이라이트 키 단추로 초점 복귀')
     navigate('reel')
     assert 'N로 지점' in content('[aria-label="하이라이트 모아보기"]')
     navigate('settings')
