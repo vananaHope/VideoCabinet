@@ -26,6 +26,10 @@ class WebReelControls(ReelControls):
 
     def sync(self):
         completed = self.shown is not None and self.core.reel_playback is None
+        if completed:
+            # 끝까지 재생하면 코어가 세션을 먼저 닫아 창의 end_playback이 변경을 알릴 수 없다.
+            # 목록이 다시 보일 때 새 복습 시각을 읽도록 화면 전환 전에 알린다.
+            self.window.web_host.content_changed()
         super().sync()
         if completed:
             page = self.window.web_host.controllers['reel']
