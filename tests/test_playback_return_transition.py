@@ -889,14 +889,19 @@ def test_return_raster_is_flushed_before_playback_surface_is_removed(window, mon
     assert not window.playback_page.isVisible()
 
 
+@pytest.mark.parametrize('phase', ['cover', 'window'])
 @pytest.mark.parametrize('interrupted', [False, True])
-def test_playback_stays_visible_until_raster_is_presented(window, monkeypatch, interrupted):
+def test_return_keeps_previous_surface_until_next_is_presented(window, monkeypatch, interrupted, phase):
     from my_video_manager import web_return_cover
     from PySide6.QtCore import QThreadPool
     prepare_raster_return(window, monkeypatch)
     waiting, release = Event(), Event()
+    calls = []
 
     def compositor():
+        calls.append('cover' if not calls else 'window')
+        if calls[-1] != phase:
+            return
         waiting.set()
         release.wait(3)
 
@@ -904,7 +909,7 @@ def test_playback_stays_visible_until_raster_is_presented(window, monkeypatch, i
     try:
         window.back_to_list()
         wait_for(lambda: waiting.is_set() or not window.web_host.return_pending)
-        assert waiting.is_set() and window.playback_page.isVisible()
+        assert waiting.is_set() and window.playback_page.isVisible() == (phase == 'cover')
         assert visible_return_covers()
         if interrupted:
             window.play_video(window.core.videos()[1].id)
@@ -914,6 +919,7 @@ def test_playback_stays_visible_until_raster_is_presented(window, monkeypatch, i
     assert QThreadPool.globalInstance().waitForDone(3000)
     QGuiApplication.sendPostedEvents(None, QEvent.Type.MetaCall)  # 늦게 온 표면 준비 신호도 처리한다.
     wait_for(lambda: not window.web_host.return_pending)
+    assert calls == (['cover'] if interrupted and phase == 'cover' else ['cover', 'window'])
     expected = window.playback_page if interrupted else window.web_host
     assert window.pages.currentWidget() is expected and not visible_return_covers()
 

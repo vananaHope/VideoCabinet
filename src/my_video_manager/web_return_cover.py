@@ -11,7 +11,7 @@ from .app_events import AppEventFilter
 
 
 def wait_for_compositor():
-    """덮개를 제출한 뒤 Windows 데스크톱이 다음 화면을 합성할 때까지 기다린다."""
+    """표면을 제출한 뒤 Windows 데스크톱이 다음 화면을 합성할 때까지 기다린다."""
     if sys.platform == 'win32':
         try:
             ctypes.windll.dwmapi.DwmFlush()
@@ -41,6 +41,7 @@ class WebReturnCover(QObject):
     """
 
     presented = Signal()
+    window_presented = Signal()
 
     def __init__(self, parent, image, commit, completed, *, timeout_ms=1500):
         super().__init__(parent)
@@ -59,6 +60,7 @@ class WebReturnCover(QObject):
         self.deadline.setInterval(timeout_ms)
         self.deadline.timeout.connect(self.finish)
         self.presented.connect(self.commit, Qt.ConnectionType.QueuedConnection)
+        self.window_presented.connect(self.finish, Qt.ConnectionType.QueuedConnection)
 
     def start(self):
         self.app_filter = AppEventFilter(self)
@@ -88,10 +90,10 @@ class WebReturnCover(QObject):
         except Exception:
             self.finish()
 
-    def _wait_for_presentation(self):
+    def _wait_for_presentation(self, *, window=False):
         wait_for_compositor()
         try:
-            self.presented.emit()
+            (self.window_presented if window else self.presented).emit()
         except RuntimeError:
             pass  # 기다리는 동안 새 재생 또는 창 닫기로 덮개가 이미 파괴됐다.
 
@@ -115,7 +117,9 @@ class WebReturnCover(QObject):
         if watched is self.window:
             if self.submitted and self.web_frame_ready and kind == QEvent.Type.UpdateRequest:
                 self.submitted = False
-                QTimer.singleShot(0, self.finish)
+                # 필터는 주 창을 그리기 전에 호출된다. 그린 뒤에도 DWM이 옛 재생
+                # 표면을 보여 줄 수 있어 주 창의 합성까지 덮개를 유지한다.
+                QTimer.singleShot(0, self._window_updated)
             elif kind in (QEvent.Type.Resize, QEvent.Type.Hide, QEvent.Type.Close):
                 self.finish()
         if kind in (QEvent.Type.KeyPress, QEvent.Type.MouseButtonPress, QEvent.Type.Wheel):
@@ -124,12 +128,17 @@ class WebReturnCover(QObject):
                 self.finish()
         return False
 
+    def _window_updated(self):
+        if self.completed is not None:
+            QThreadPool.globalInstance().start(lambda: self._wait_for_presentation(window=True))
+
     def frame_ready(self):
         if self.completed is None or not self.submitted:
             return
         self.web_frame_ready = True
         self.window.update()
 
+    @Slot()
     def finish(self):
         completed = self.completed
         if completed is None:
