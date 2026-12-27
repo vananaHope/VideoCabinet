@@ -2,12 +2,26 @@
 from time import perf_counter
 
 from PySide6.QtCore import QEventLoop, QObject, QTimer, Qt
-from PySide6.QtWidgets import QDialog, QFileDialog, QVBoxLayout
+from PySide6.QtQuickWidgets import QQuickWidget
+from PySide6.QtWidgets import QApplication, QDialog, QFileDialog, QVBoxLayout
 
 from .web_dialogs_bridge import DialogsBridge
 from .web_dialogs_models import DialogModel
 from .web_dialogs_undo import TagUndo
 from .web_json import encode
+from .web_return_frame import WebReturnFrame
+
+
+def has_dialog_frame(image):
+    """본문 크기로 옮긴 대화상자의 각진 테두리와 안쪽 여백이 모두 그려졌는지 확인한다."""
+    w, h = image.width(), image.height()
+    if min(w, h) < 16:
+        return False
+    # 색이나 배율에 관계없이 위·왼쪽은 같은 테두리, 네 모서리 안쪽은 같은 면이다.
+    # 뷰만 먼저 커지면 오른쪽과 아래에 하얀 여백이 남는다.
+    edge, face = image.pixel(6, 0), image.pixel(6, 6)
+    return (edge != face and edge == image.pixel(0, 6)
+            and face == image.pixel(w - 7, 6) == image.pixel(6, h - 7) == image.pixel(w - 7, h - 7))
 
 
 class DialogContainer(QDialog):
@@ -17,6 +31,40 @@ class DialogContainer(QDialog):
         self.setWindowModality(Qt.WindowModality.WindowModal)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
+        self.first_frame = None
+        self.deadline = QTimer(self)
+        self.deadline.setSingleShot(True)
+        self.deadline.timeout.connect(self.reveal)
+        if QApplication.platformName() in ('windows', 'xcb'):
+            # 숨긴 웹 뷰는 그리지 않는다. 실제 창에서 그리되 이전 목록이 보이지 않게 한다.
+            self.setWindowOpacity(0)
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        if self.windowOpacity() == 1 or self.first_frame is not None:
+            return
+        renderer = self.owner.host.view.findChild(QQuickWidget)
+        if renderer is None:
+            self.reveal()
+            return
+        self.first_frame = WebReturnFrame(self, renderer, self.reveal, ready=has_dialog_frame)
+        self.deadline.start(3000)
+        self.first_frame.check()
+
+    def hideEvent(self, event):
+        self.cancel_frame()
+        super().hideEvent(event)
+
+    def cancel_frame(self):
+        self.deadline.stop()
+        if self.first_frame is not None:
+            self.first_frame.cancel()
+            self.first_frame = None
+
+    def reveal(self, *_):
+        self.cancel_frame()
+        self.repaint()
+        self.setWindowOpacity(1)
 
     def reject(self):
         self.owner.pop()

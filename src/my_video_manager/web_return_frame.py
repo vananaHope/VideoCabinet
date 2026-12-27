@@ -28,10 +28,11 @@ def has_frame_content(image):
 class WebReturnFrame(QObject):
     """Paint 처리 뒤 readback을 확인한다. 복귀 시간 상한은 웹 셸이 한 번만 정한다."""
 
-    def __init__(self, parent, renderer, completed):
+    def __init__(self, parent, renderer, completed, *, ready=None):
         super().__init__(parent)
         self.renderer = renderer
         self.completed = completed
+        self.ready = ready or has_frame_content
         self.queued = False
         self.image = QImage()
         self.retry = QTimer(self)
@@ -56,7 +57,7 @@ class WebReturnFrame(QObject):
         self.retry.stop()
         try:
             image = self.renderer.grabFramebuffer()
-            if has_frame_content(image):
+            if self.ready(image):
                 self.image = image
                 self.finish()
             else:

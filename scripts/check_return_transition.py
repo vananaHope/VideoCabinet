@@ -149,9 +149,10 @@ def capture(args, app, window_type):
         # 창과 웹 초점이 준비됐을 때만 Esc를 딱 한 번 보낸다.
         sent = False
         last = None
+        presented = False
 
         def close_dialog(response):
-            nonlocal sent, last
+            nonlocal sent, last, presented
             if not deadline.isActive():
                 return
             container = window.web_host.dialogs.container
@@ -168,6 +169,12 @@ def capture(args, app, window_type):
             if not dialog_ready(state):
                 probe.start(25)
                 return
+            if not presented:
+                # 녹화에 실제로 보이는 대화상자를 남기고 닫기 직전에 초점을 다시 확인한다.
+                presented = True
+                log('dialog:shown')
+                probe.start(130)
+                return
             sent = True
             log('dialog:escape')
             QTest.keyClick(proxy, Qt.Key.Key_Escape)
@@ -176,7 +183,7 @@ def capture(args, app, window_type):
             # data-dialog-container는 뷰를 옮기기 전에 설정된다. 먼저 Qt 창을 확인해야
             # 이동 전 페이지 응답과 이동 후의 Qt 초점이 섞이지 않는다.
             container = window.web_host.dialogs.container
-            if not container or not container.isActiveWindow():
+            if not container or not container.isActiveWindow() or container.windowOpacity() < 1:
                 probe.start(25)
                 return
             window.web_host.engine_page.runJavaScript("""(() => {
@@ -311,9 +318,12 @@ def classify_frame(rgb):
 
 
 def failed_return(frames):
+    # 대화상자가 뜨는 동안에도 시험용 영상 위에 이전 목록의 썸네일이 노출되면 안 된다.
+    if any(f['kind'] == 'mixed' for f in frames):
+        return True
     kinds = [f['kind'] for f in frames if f['after_request']]
     # 목록이 나온 뒤에는 가운데만 비고 옆 패널이 남은 화면(inspect)도 실패다.
-    return ('library' not in kinds or 'blank' in kinds or 'mixed' in kinds
+    return ('library' not in kinds or 'blank' in kinds
             or any(kind != 'library' for kind in kinds[kinds.index('library') + 1:]))
 
 
@@ -354,10 +364,16 @@ def analyze(directory):
         if not frames:
             incomplete.append(movie.parent.name)
             continue
-        transitions = [i for i, frame in enumerate(frames) if i and frame['kind'] != frames[i-1]['kind'] and frame['after_request']]
+        transitions = [i for i, frame in enumerate(frames) if i and frame['kind'] != frames[i-1]['kind']
+                       and (frame['after_request'] or frame['kind'] == 'mixed')]
         indices = sorted({j for i in transitions for j in range(max(0, i-2), min(len(frames), i+4))})
         if not indices:
             indices = [0, len(frames)-1]
+        escape = next((item['wall_time'] for item in phases
+                       if item['run'] == movie.parent.name and item['name'] == 'dialog:escape'), None)
+        if escape is not None:
+            shown = min(range(len(frames)), key=lambda i: abs(start + frames[i]['pts'] - (escape - .05)))
+            indices = sorted(set(indices) | {shown})
         sheet = QImage(1320, 240*((len(indices)+3)//4), QImage.Format.Format_RGB32)
         sheet.fill(QColor('#555555'))
         painter = QPainter(sheet)
@@ -378,7 +394,7 @@ def analyze(directory):
         raise AssertionError('분석할 복귀 녹화가 없습니다.')
     failed = [run for run, row in summary.items() if failed_return(row['frames'])]
     if failed:
-        raise AssertionError(f'목록 복귀 중 빈 화면, 겹침, 영상 재노출 또는 목록 누락: {failed}')
+        raise AssertionError(f'대화상자 또는 목록 복귀 중 빈 화면, 겹침, 영상 재노출 또는 목록 누락: {failed}')
 
 
 if __name__ == '__main__':

@@ -50,10 +50,18 @@ def test_blank_frame_can_contain_both_the_dialog_and_window_backgrounds(tool):
     (['video', 'blank', 'library'], True), (['video', 'mixed', 'library'], True),
     (['video', 'library', 'video', 'library'], True), (['video'], True), ([], True),
 ])
-def test_only_frames_after_return_request_decide_the_result(tool, kinds, failed):
+def test_blank_before_the_request_does_not_decide_the_return_result(tool, kinds, failed):
     frames = [dict(kind='blank', after_request=False)]
     frames.extend(dict(kind=kind, after_request=True) for kind in kinds)
     assert tool.failed_return(frames) is failed
+
+
+def test_dialog_must_not_expose_old_library_before_the_return_request(tool):
+    frames = [dict(kind='video', after_request=False), dict(kind='mixed', after_request=False),
+              dict(kind='video', after_request=True), dict(kind='library', after_request=True)]
+    assert tool.failed_return(frames)
+    frames[1]['kind'] = 'video'
+    assert not tool.failed_return(frames)
 
 
 def test_dialog_content_on_a_white_frame_fails_the_recording(tool):

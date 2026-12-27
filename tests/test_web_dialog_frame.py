@@ -1,6 +1,7 @@
 """#296 공용 대화상자 틀: 어느 대화상자든 같은 면·제목·설명·단추 줄이고, 끝내는 동작은 오른쪽 아래 [취소][확인]이다."""
 import json
 
+import pytest
 from PySide6.QtCore import QPoint, Qt
 from PySide6.QtTest import QTest
 
@@ -182,6 +183,75 @@ def test_playback_container_stays_in_window_and_long_body_keeps_buttons_reachabl
     assert contained['gap'] >= 0, contained
     assert frame['end'] == [['취소', 'outline'], ['확인', 'primary']] and frame['right'] == 0 and frame['bottom'] == 0, frame
     assert core.random_continuous_scope == RandomPlayScope('tags', tag_ids=chosen)
+
+
+def test_container_waits_for_a_full_dialog_frame():
+    from PySide6.QtGui import QColor, QImage
+    from my_video_manager.web_dialogs_host import has_dialog_frame
+    from my_video_manager.web_tokens import web_tokens
+
+    colors = web_tokens()['colors']
+    image = QImage(896, 298, QImage.Format.Format_RGB32)
+    assert not has_dialog_frame(QImage())
+    for background in (colors['background'], 'white', colors['popover']):
+        image.fill(QColor(background))
+        assert not has_dialog_frame(image)
+    image.setPixelColor(0, 0, QColor(colors['border']))
+    assert not has_dialog_frame(image)
+    for x in range(image.width()):
+        image.setPixelColor(x, 0, QColor(colors['border']))
+    for y in range(image.height()):
+        image.setPixelColor(0, y, QColor(colors['border']))
+    assert has_dialog_frame(image)
+    image.setDevicePixelRatio(2)
+    assert has_dialog_frame(image)
+    # 뷰만 먼저 커졌을 때 오른쪽이나 아래쪽에는 이전 화면이 남을 수 있다.
+    image.setPixelColor(image.width() - 7, image.height() - 7, QColor('white'))
+    assert not has_dialog_frame(image)
+    image.fill(QColor('white'))
+    assert not has_dialog_frame(image)
+
+
+@pytest.mark.parametrize('painted', [True, False])
+def test_dialog_stops_waiting_on_hide_and_reveals_on_paint_or_deadline(qapp, monkeypatch, painted):
+    from types import SimpleNamespace
+    from PySide6.QtGui import QImage
+    from PySide6.QtWidgets import QWidget
+    from my_video_manager import web_dialogs_host as dialogs
+
+    class EmptyRenderer(QWidget):
+        def grabFramebuffer(self):
+            return QImage()
+
+    monkeypatch.setattr(dialogs, 'QApplication', SimpleNamespace(platformName=lambda: 'windows'))
+    monkeypatch.setattr(dialogs, 'QQuickWidget', EmptyRenderer)
+    owner = SimpleNamespace(window=QWidget(), host=SimpleNamespace(view=QWidget()))
+    renderer = EmptyRenderer(owner.host.view)
+    container = dialogs.DialogContainer(owner)
+    try:
+        container.show()
+        first = container.first_frame
+        assert first.renderer is renderer and container.windowOpacity() == 0
+        container.hide()
+        assert first.completed is None and not container.deadline.isActive()
+        container.show()
+        first.check()
+        assert container.first_frame is not first and container.windowOpacity() == 0
+        if painted:
+            image = QImage(60, 60, QImage.Format.Format_RGB32)
+            image.fill(0)
+            image.setPixel(6, 0, 0xffffff)
+            image.setPixel(0, 6, 0xffffff)
+            monkeypatch.setattr(renderer, 'grabFramebuffer', lambda: image)
+            container.first_frame.check()
+        else:
+            container.deadline.timeout.emit()
+        assert container.first_frame is None and not container.deadline.isActive()
+        assert container.windowOpacity() == 1
+    finally:
+        container.hide()
+        owner.window.deleteLater()
+        owner.host.view.deleteLater()
 
 
 def test_highlights_close_button_follows_window_resized_during_playback(window):
