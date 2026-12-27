@@ -6,7 +6,7 @@ import pytest
 
 from PySide6.QtCore import QTimer, QObject, QEvent, QPoint
 from PySide6.QtWidgets import QWidget
-from PySide6.QtGui import QImage, QColor, QGuiApplication, QBackingStore
+from PySide6.QtGui import QImage, QPaintEvent, QColor, QGuiApplication, QBackingStore
 from PySide6.QtTest import QTest
 from PySide6.QtCore import Qt
 from PySide6.QtQuickWidgets import QQuickWidget
@@ -519,21 +519,28 @@ def test_empty_frame_waits_for_a_new_paint_before_requesting_one(app, next_step)
 
         def update(self):
             requests.append(True)
-            app.sendEvent(self, QEvent(QEvent.Type.Paint))
+            app.sendEvent(self, QPaintEvent(image.rect()))
 
-    renderer = Renderer()
-    frame = WebReturnFrame(renderer, renderer, completed.append)
+    # 실제 셸처럼 호스트가 둘을 소유한다. 프레임이 참조하는 렌더러가 부모까지 겸하면
+    # 지연 삭제 중 렌더러가 해제되면서 같은 프레임을 다시 삭제할 수 있다.
+    host = QObject()
+    renderer = Renderer(host)
+    frame = WebReturnFrame(host, renderer, completed.append)
     frame.check()
     # 빈 표면에서 다시 그리기를 즉시 요청하면 같은 프레임을 계속 읽는다.
-    assert not completed and not requests
+    assert not completed and not requests and frame.retry.isActive()
     image.setPixelColor(3, 3, QColor('white'))
     if next_step == 'cancel':
         frame.cancel()
-        QTest.qWait(160)
+        # 중단 직전에 예약한 타이머와 그리기 콜백이 늦게 와도 다시 그리거나 완료를 알리지 않는다.
+        assert not frame.retry.isActive()
+        frame.retry.timeout.emit()
+        frame.check()
+        app.sendPostedEvents(frame, QEvent.Type.DeferredDelete)
         assert not completed and not requests
         return
     if next_step == 'paint':
-        app.sendEvent(renderer, QEvent(QEvent.Type.Paint))
+        app.sendEvent(renderer, QPaintEvent(image.rect()))
     wait_for(lambda: bool(completed))
     assert completed == [image]
     assert len(requests) == (1 if next_step == 'retry' else 0)
