@@ -312,23 +312,25 @@ def test_show_in_folder_goes_to_direct_group_and_asks_when_the_video_sits_in_sev
 
 def compose(window, *values):
     """조합을 끝내지 않고 입력을 이어 보낸다. 각 입력 직후 선택된 폴더를 돌려준다."""
-    return json.loads(js(window, f"""(() => {{
-      const input = {FIND}, names = [];
+    steps = json.loads(js(window, f"""(() => {{
+      const input = {FIND}, steps = [];
       if (!window.mvmComposing) input.dispatchEvent(new CompositionEvent('compositionstart', {{bubbles: true, data: ''}}));
       window.mvmComposing = true;
       for (const value of {json.dumps(values, ensure_ascii=False)}) {{
         Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, value);
         input.dispatchEvent(new InputEvent('input', {{bubbles: true, data: value, inputType: 'insertCompositionText', isComposing: true}}));
         input.dispatchEvent(new CompositionEvent('compositionupdate', {{bubbles: true, data: value}}));
-        names.push({SELECTED_FOLDER});
+        steps.push([input.value, {SELECTED_FOLDER}]);
       }}
-      return JSON.stringify(names)
+      return JSON.stringify(steps)
     }})()"""))
+    assert [value for value, _ in steps] == list(values)
+    return [name for _, name in steps]
 
 
 def test_typing_goes_to_the_folder_whose_name_starts_with_it(open_window, library):
     anime, movies = folder_id(library, '애니'), folder_id(library, '영화')
-    two, ten = folder_id(library, '애니', '2화'), folder_id(library, '애니', '10화')
+    two = folder_id(library, '애니', '2화')
     # 이어 친 글자를 붙여 읽는지 가르려고 "1"로 시작하는 폴더를 둘 둔다.
     (library.watched / '애니' / '12화').mkdir()
     (library.watched / '애니' / '12화' / 'clip 900.mkv').write_bytes(b'video 900')
@@ -514,20 +516,14 @@ def test_other_repeats_and_joined_syllables_go_where_they_went_before(open_windo
     wait_folder(window, alps)
     forgotten(window)
 
-    compose(window, 'ㄱ')
-    wait_folder(window, first)
-    compose(window, 'ㄱㄱ')
-    wait_folder(window, second)
-    compose(window, 'ㄱㄱㄱ')
+    assert compose(window, 'ㄱ', 'ㄱㄱ', 'ㄱㄱㄱ') == ['가나다', '가을', '각도']
     wait_folder(window, angle)
     end_composition(window, 'ㄱ')
     forgotten(window)
 
     click_folder(window, 'Alps')
     wait_folder(window, alps)
-    compose(window, '가')
-    wait_folder(window, first)
-    compose(window, '가가')
+    assert compose(window, '가', '가가') == ['가나다', '가을']
     wait_folder(window, second)
     end_composition(window, '가')
     forgotten(window)
@@ -582,9 +578,7 @@ def test_retyping_a_repeat_after_backspace_goes_on_from_the_selected_folder(open
     wait_folder(window, amber)
 
     from_alps_again(window, library)
-    compose(window, 'ㄱ')
-    wait_folder(window, first)
-    compose(window, 'ㄱㄱ')
+    assert compose(window, 'ㄱ', 'ㄱㄱ') == ['가나다', '가을']
     wait_folder(window, second)
     end_composition(window, 'ㄱ')
     backspace(window, 'ㄱ')
@@ -593,9 +587,7 @@ def test_retyping_a_repeat_after_backspace_goes_on_from_the_selected_folder(open
     end_composition(window, 'ㄱ')
 
     from_alps_again(window, library)
-    compose(window, '가')
-    wait_folder(window, first)
-    compose(window, '가가')
+    assert compose(window, '가', '가가') == ['가나다', '가을']
     wait_folder(window, second)
     end_composition(window, '가')
     backspace(window, '가')
@@ -605,9 +597,7 @@ def test_retyping_a_repeat_after_backspace_goes_on_from_the_selected_folder(open
     end_composition(window, '가')
 
     from_alps_again(window, library)
-    compose(window, '가')
-    wait_folder(window, first)
-    compose(window, '가가')
+    assert compose(window, '가', '가가') == ['가나다', '가을']
     wait_folder(window, second)
     end_composition(window, '가')
     backspace(window, '가')
@@ -639,10 +629,8 @@ def typing_from_alps_among_three_ga_folders(open_window, library):
 
 def test_retyping_a_hangul_syllable_after_deleting_another_one_passes_over_the_half_typed_folder_from_the_selected_one(open_window, library):
     window = typing_from_alps_among_three_ga_folders(open_window, library)
-    first, second, third = (folder_id(library, name) for name in ('가나다', '가다', '가을'))
-    compose(window, '가')
-    wait_folder(window, first)
-    compose(window, '가다')
+    second, third = folder_id(library, '가다'), folder_id(library, '가을')
+    assert compose(window, '가', '가다') == ['가나다', '가다']
     wait_folder(window, second)
     end_composition(window, '다')
     backspace(window, '가')
@@ -652,10 +640,8 @@ def test_retyping_a_hangul_syllable_after_deleting_another_one_passes_over_the_h
 
 def test_retyping_a_hangul_repeat_after_backspace_passes_over_the_half_typed_folder_from_the_selected_one(open_window, library):
     window = typing_from_alps_among_three_ga_folders(open_window, library)
-    first, second, third = (folder_id(library, name) for name in ('가나다', '가다', '가을'))
-    compose(window, '가')
-    wait_folder(window, first)
-    compose(window, '가가')
+    second, third = folder_id(library, '가다'), folder_id(library, '가을')
+    assert compose(window, '가', '가가') == ['가나다', '가다']
     wait_folder(window, second)
     end_composition(window, '가')
     backspace(window, '가')
@@ -665,38 +651,23 @@ def test_retyping_a_hangul_repeat_after_backspace_passes_over_the_half_typed_fol
 
 def test_retyping_a_hangul_repeat_after_deleting_another_syllable_inside_its_composition_goes_on_from_the_selected_folder(open_window, library):
     window = typing_from_alps_among_three_ga_folders(open_window, library)
-    first, second, third = (folder_id(library, name) for name in ('가나다', '가다', '가을'))
-    compose(window, '가')
-    wait_folder(window, first)
-    compose(window, '가다')
-    wait_folder(window, second)
-    stays(window, '가ㄷ', '가다')
-    stays(window, '가', '가다')
-    assert compose(window, '가ㄱ', '가가') == ['각도', '가을']
-    wait_folder(window, third)
+    # 조합이 끝나기 전에는 이어 치기 제한 시간이 지나지 않게 모든 입력과 중간 선택을 한 번에 대조한다.
+    assert compose(window, '가', '가다', '가ㄷ', '가', '가ㄱ', '가가') == [
+        '가나다', '가다', '가다', '가다', '각도', '가을']
+    wait_folder(window, folder_id(library, '가을'))
 
 
 def test_retyping_a_hangul_repeat_deleted_inside_its_composition_goes_on_from_the_selected_folder(open_window, library):
     window = typing_from_alps(open_window, library)
-    first, second, angle = (folder_id(library, name) for name in ('가나다', '가을', '각도'))
+    first = folder_id(library, '가나다')
 
-    compose(window, '가')
-    wait_folder(window, first)
-    compose(window, '가가')
-    wait_folder(window, second)
-    stays(window, '가ㄱ', '가을')
-    stays(window, '가', '가을')
-    assert compose(window, '가ㄱ', '가가') == ['각도', '가나다']
+    assert compose(window, '가', '가가', '가ㄱ', '가', '가ㄱ', '가가') == [
+        '가나다', '가을', '가을', '가을', '각도', '가나다']
     wait_folder(window, first)
     end_composition(window, '가')
 
     from_alps_again(window, library)
-    compose(window, '가')
-    wait_folder(window, first)
-    compose(window, '각')
-    wait_folder(window, angle)
-    stays(window, '', '각도')
-    compose(window, '가가')
+    assert compose(window, '가', '각', '', '가가') == ['가나다', '각도', '각도', '가나다']
     wait_folder(window, first)
 
 
