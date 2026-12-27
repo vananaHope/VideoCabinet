@@ -9,9 +9,10 @@ from my_video_manager.app_version import RELEASE_REPOSITORY
 NOTES_DIRECTORY = Path('docs/releases')
 REPOSITORY_URL = f'https://github.com/{RELEASE_REPOSITORY}'
 # v1.1.0부터 v1.3.0까지의 글에 모두 있던 제목이다.
-HEADINGS = ('### 이번 릴리스의 새로운 기능', '### 이전 릴리스', '### 버그 수정 및 개선', '### 설치 및 업데이트 안내',
-            '---', "## What's Changed")
-PLACEHOLDERS = ('{{install}}', '{{checksums}}', '{{release_prep}}')
+CHANGES = "## What's Changed"
+LAYOUT = ('### 이번 릴리스의 새로운 기능', '### 이전 릴리스', '### 버그 수정 및 개선', '### 설치 및 업데이트 안내',
+          '{{install}}', '{{checksums}}', '---', CHANGES, '{{release_prep}}')
+PLACEHOLDERS = tuple(item for item in LAYOUT if item.startswith('{{'))
 
 
 def notes_path(version: str) -> Path:
@@ -23,22 +24,29 @@ def pull_request_number(subject: str) -> str | None:
     return found and found[1]
 
 
+def _listed_pull_requests(text: str) -> set[str]:
+    lines = text.splitlines()
+    if CHANGES not in lines:
+        return set()
+    changes = '\n'.join(lines[lines.index(CHANGES) + 1:])
+    return set(re.findall(rf'{re.escape(REPOSITORY_URL)}/pull/(\d+)\b', changes))
+
+
 def problems(text: str, subjects: Sequence[str] = ()) -> list[str]:
-    """글을 그대로 공개할 수 없는 까닭. subjects는 버전을 올린 커밋을 뺀, 이번 버전에 든 커밋 제목이다."""
+    """글을 그대로 공개할 수 없는 까닭. subjects는 릴리스 준비에 자동으로 들어갈 커밋을 뺀 제목이다."""
     lines = text.splitlines()
     found = []
     if not lines or not lines[0].startswith('## ') or not lines[0][3:].strip():
         found.append('첫 줄이 `## 헤드라인`이 아님')
-    positions = [lines.index(heading) if heading in lines else None for heading in HEADINGS]
-    found += [f'빠진 제목: {heading}' for heading, position in zip(HEADINGS, positions) if position is None]
-    present = [position for position in positions if position is not None]
+    found += [f'빠진 제목: {item}' for item in LAYOUT if item not in PLACEHOLDERS and item not in lines]
+    present = [lines.index(item) for item in LAYOUT if item in lines]
     if present != sorted(present):
-        found.append('제목 순서가 이전 릴리스와 다름')
-    found += [f'{name}은 한 줄에 하나만 있어야 함' for name in PLACEHOLDERS if lines.count(name) != 1]
+        found.append('제목 또는 자리표시 순서가 이전 릴리스와 다름')
+    found += [f'{name}은 한 줄에 하나만 있어야 함' for name in PLACEHOLDERS if name not in lines or text.count(name) != 1]
     found += [f'모르는 자리표시: {name}' for name in sorted(set(re.findall(r'\{\{.*?\}\}', text)) - set(PLACEHOLDERS))]
     if '<!--' in text:
         found.append('틀의 설명 주석이 남아 있음')
-    listed = set(re.findall(rf'{re.escape(REPOSITORY_URL)}/pull/(\d+)', text))
+    listed = _listed_pull_requests(text)
     found += [f"What's Changed에 없는 PR: {subject}" for subject in subjects
               if (number := pull_request_number(subject)) and number not in listed]
     return found
@@ -48,7 +56,16 @@ def _mib(path: Path) -> str:
     return f'{path.stat().st_size / 2 ** 20:.2f} MiB'
 
 
-def render(text: str, *, version: str, previous_tag: str, version_subject: str | None, setup: Path, patch: Path | None) -> str:
+def _prep_item(subject: str) -> str:
+    number = pull_request_number(subject)
+    if not number:
+        return f'- {subject}'
+    title = subject.removesuffix(f' (#{number})')
+    return f'- {title} in {REPOSITORY_URL}/pull/{number}'
+
+
+def render(text: str, *, version: str, previous_tag: str, version_subject: str | None, setup: Path, patch: Path | None,
+           notes_only: Sequence[str] = ()) -> str:
     setup_file = f'**`{setup.name}` (`{_mib(setup)}`)**'
     if patch:
         install = (f'- **`{previous_tag}`에서 업데이트 (권장):** 앱 내 업데이트 확인을 통해 '
@@ -63,11 +80,12 @@ def render(text: str, *, version: str, previous_tag: str, version_subject: str |
     checksums = '\n'.join(['- **다운로드 무결성 확인 (SHA-256):**'] + [
         f'  - {label}: `{path.name}` (`{path.stat().st_size:,}` bytes · `{_mib(path)}`) — `{file_sha256(path)}`'
         for label, path in files])
-    version_subject = version_subject or f'버전 {version}'
-    number = pull_request_number(version_subject)
-    title = version_subject.removesuffix(f' (#{number})')
-    prep = (f'### 📦 릴리스 준비\n\n*제품 버전을 `{version}`으로 올렸습니다.*\n\n- {title}'
-            + (f' in {REPOSITORY_URL}/pull/{number}' if number else '')
+    listed = _listed_pull_requests(text)
+    items = [_prep_item(version_subject or f'버전 {version}')]
+    items.extend(_prep_item(subject) for subject in notes_only
+                 if (number := pull_request_number(subject)) and number not in listed)
+    prep = (f'### 📦 릴리스 준비\n\n*제품 버전을 `{version}`으로 올렸습니다.*\n\n'
+            + '\n'.join(items)
             + f'\n\n**Full Changelog**: {REPOSITORY_URL}/compare/{previous_tag}...v{version}')
     for name, value in zip(PLACEHOLDERS, (install, checksums, prep)):
         text = text.replace(name, value)

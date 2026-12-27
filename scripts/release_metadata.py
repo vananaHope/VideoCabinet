@@ -275,11 +275,18 @@ def collect_release_subjects(version: str, *, repo: Path | None = None, ref: str
                              run=subprocess.run) -> dict:
     previous_tag = previous_tag or previous_version_tag(version, repo=repo, ref=ref, run=run)
     git_range = f'{previous_tag}..{ref}' if previous_tag else ref
-    result = _git(['-c', 'i18n.logOutputEncoding=utf-8', 'log', '--reverse', '--format=%s', git_range],
+    # 제목 앞의 NUL로 커밋을 구분한다. 이름을 바꾼 파일은 삭제와 추가 모두 보여야 글만 고친 PR로 오인하지 않는다.
+    result = _git(['-c', 'i18n.logOutputEncoding=utf-8', 'log', '--reverse', '--format=%x00%s',
+                   '--name-only', '--no-renames', git_range],
                   repo=repo, run=run)
     if result.returncode:
         raise ValueError(f'Failed to read git commit subjects: {result.stderr.strip()}')
-    subjects = [line for line in result.stdout.splitlines() if line]
+    subjects, notes_only = [], []
+    for record in result.stdout.split('\0')[1:]:
+        subject, *paths = record.splitlines()
+        subjects.append(subject)
+        if [p for p in paths if p] == [release_notes.notes_path(version).as_posix()]:
+            notes_only.append(subject)
     subjects.extend(item for item in extra_subjects if item)
     # 버전을 올린 뒤 글만 고친 커밋이 따라올 수 있어, 마지막 커밋이 아니라 버전 줄을 바꾼 커밋을 찾는다.
     bump = _git(['-c', 'i18n.logOutputEncoding=utf-8', 'log', '-1', '--format=%s', '-G^version = ', git_range,
@@ -287,7 +294,7 @@ def collect_release_subjects(version: str, *, repo: Path | None = None, ref: str
     if bump.returncode:
         raise ValueError(f'Failed to find the version commit: {bump.stderr.strip()}')
     return {'previous_tag': previous_tag, 'range': git_range, 'subjects': subjects,
-            'version_subject': bump.stdout.strip() or None}
+            'version_subject': bump.stdout.strip() or None, 'notes_only': notes_only}
 
 
 def check_release_notes(repository: str, version: str, *, api=gh_api) -> None:
@@ -297,7 +304,9 @@ def check_release_notes(repository: str, version: str, *, api=gh_api) -> None:
         raise ValueError(f'{path}가 없습니다. docs/release.md의 "릴리스 글 쓰기"를 보고 쓰세요.')
     latest = api(f'repos/{repository}/releases/latest', optional=True)
     collected = collect_release_subjects(version, previous_tag=json.loads(latest)['tag_name'] if latest else None)
-    changes = [subject for subject in collected['subjects'] if subject != collected['version_subject']]
+    # 글만 보완한 PR도 병합되면 번호가 붙는다. 자기 번호를 미리 적을 필요 없이 릴리스 준비에 함께 넣는다.
+    automatic = {collected['version_subject'], *collected['notes_only']}
+    changes = [subject for subject in collected['subjects'] if subject not in automatic]
     if found := release_notes.problems(path.read_text(encoding='utf-8'), changes):
         raise ValueError(f'{path}: ' + ', '.join(found))
 
@@ -537,7 +546,8 @@ def main(argv: list[str] | None = None) -> int:
             if args.setup is not None and written.is_file() and collected['previous_tag']:
                 formatted['notes'] = release_notes.render(
                     written.read_text(encoding='utf-8'), version=args.version, previous_tag=collected['previous_tag'],
-                    version_subject=collected['version_subject'], setup=args.setup, patch=args.patch)
+                    version_subject=collected['version_subject'], notes_only=collected['notes_only'],
+                    setup=args.setup, patch=args.patch)
             result = {**collected, **formatted}
             if args.output is not None:
                 args.output.parent.mkdir(parents=True, exist_ok=True)
