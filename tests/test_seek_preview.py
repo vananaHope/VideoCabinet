@@ -263,7 +263,8 @@ def test_moved_video_with_the_same_fingerprint_reuses_frames(core, media, tmp_pa
     assert media.calls == ['a.mkv']
 
 
-@pytest.mark.parametrize('damage', ['garbage', 'format', 'times'])
+@pytest.mark.parametrize('damage', ['garbage', 'format', 'times', 'list', 'negative', 'duplicate', 'empty',
+                                    'oversized_frame', 'oversized_manifest'])
 def test_broken_or_different_saved_frames_are_rebuilt(core, media, damage):
     import json
     import zipfile
@@ -276,7 +277,23 @@ def test_broken_or_different_saved_frames_are_rebuilt(core, media, damage):
         with zipfile.ZipFile(saved) as archive:
             manifest = json.loads(archive.read('manifest.json'))
             frames = {name: archive.read(name) for name in archive.namelist() if name != 'manifest.json'}
-        manifest['format' if damage == 'format' else 'times'] = 0 if damage == 'format' else manifest['times'][:-1]
+        if damage == 'format':
+            manifest['format'] = 0
+        elif damage == 'times':
+            manifest['times'].pop()
+        elif damage == 'list':
+            manifest = []
+        elif damage == 'negative':
+            manifest['ready'][-1] = -1
+            frames['-1.jpg'] = b'wrong frame'
+        elif damage == 'duplicate':
+            manifest['ready'].append(0)
+        elif damage == 'empty':
+            frames['0.jpg'] = b''
+        elif damage == 'oversized_frame':
+            frames['0.jpg'] = b'x' * (1024 * 1024 + 1)
+        elif damage == 'oversized_manifest':
+            manifest['extra'] = 'x' * (16 * 1024)
         with zipfile.ZipFile(saved, 'w') as archive:
             archive.writestr('manifest.json', json.dumps(manifest))
             for name, data in frames.items():
@@ -387,6 +404,41 @@ def limit_to_two(monkeypatch, core):
     prepared(core, ids(core)['a.mkv'])
     size, = (path.stat().st_size for path in cache_files(core))
     monkeypatch.setattr(seek_preview, 'PREVIEW_CACHE_LIMIT', size * 2 + size // 2)
+
+
+def test_cache_limit_only_counts_and_removes_own_files(core, monkeypatch):
+    from my_video_manager import seek_preview
+    cache = seek_preview.PreviewCache(core.database.parent / 'previews')
+    cache.directory.mkdir()
+    personal = cache.directory / '여행.preview.zip'
+    personal.write_bytes(b'personal file')
+    first = core.video(ids(core)['a.mkv']).fingerprint
+    second = core.video(ids(core)['b.mkv']).fingerprint
+    cache.save(first, (1,), {1: b'a'})
+    monkeypatch.setattr(seek_preview, 'PREVIEW_CACHE_LIMIT', cache.path(first).stat().st_size)
+    cache.prune(keep=set())
+    assert personal.read_bytes() == b'personal file'
+    assert cache.path(first).exists()
+    cache.save(second, (1,), {1: b'b'})
+    assert personal.read_bytes() == b'personal file'
+    assert not cache.path(first).exists()
+    assert cache.load(second, (1,)) == {1: b'b'}
+
+
+def test_prune_leaves_links_even_if_the_name_matches(tmp_path, monkeypatch):
+    from my_video_manager import seek_preview
+    cache = seek_preview.PreviewCache(tmp_path)
+    other = tmp_path / 'other.zip'
+    other.write_bytes(b'not a cache')
+    link = cache.path('a' * 64)
+    try:
+        link.symlink_to(other)
+    except OSError:
+        pytest.skip('심볼릭 링크를 만들 수 없는 환경')
+    monkeypatch.setattr(seek_preview, 'PREVIEW_CACHE_LIMIT', 0)
+    cache.prune(keep=set())
+    assert link.is_symlink()
+    assert other.read_bytes() == b'not a cache'
 
 
 def test_cache_over_the_limit_drops_least_recently_used(three, media, monkeypatch):
