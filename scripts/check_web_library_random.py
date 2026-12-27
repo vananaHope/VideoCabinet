@@ -313,3 +313,5 @@ finally:
         # 결과 출력이 실패해도 트레이 정리는 건너뛰지 않는다.
         wait(lambda: not window.tray.quit_blocker(), 120)
         window.tray.quit()
+        core.close()
+        temporary.cleanup()

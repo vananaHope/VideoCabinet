@@ -149,6 +149,7 @@ with tempfile.TemporaryDirectory(prefix='check-', dir=args.output) as temporary:
         window.deleteLater()
         app.sendPostedEvents(None, QEvent.Type.DeferredDelete)
         app.processEvents()
+        core.close()
 result = args.output / ('offscreen.json' if args.offscreen else 'real.json')
 result.write_text(json.dumps(evidence, ensure_ascii=False, indent=2), encoding='utf-8')
 print(json.dumps(evidence, ensure_ascii=False))

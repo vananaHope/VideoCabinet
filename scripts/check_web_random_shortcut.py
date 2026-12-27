@@ -194,5 +194,6 @@ with tempfile.TemporaryDirectory(prefix='mvm-199-') as temporary:
             metrics['checks'].append('트레이 숨김 → 무작위 재생 QAction → 재생 → Esc 복귀')
     finally:
         window.tray.quit()
+        core.close()
     (args.output / f'{args.count}-metrics.json').write_text(json.dumps(metrics, ensure_ascii=False, indent=2), encoding='utf-8')
     print(json.dumps(metrics, ensure_ascii=False, indent=2))

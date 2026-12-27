@@ -1143,5 +1143,5 @@ finally:
     window.tray.quit()
     window.deleteLater()
     app.sendPostedEvents(None, QEvent.Type.DeferredDelete)
-
+    core.close()
     temporary.cleanup()

@@ -235,8 +235,8 @@ def check_folder_toggle():
     wait(lambda: page.options['folders_open'])
     assert page.options['folder'] == folder and page.visible_ids == members
     assert js(TOGGLE + '.getAttribute("aria-expanded")') == 'true'
-    reopened = AppCore(media=media, clock=lambda: datetime.now(timezone.utc), database=core.database)
-    assert reopened.library_view_options()['folders_open'] and reopened.library_view_options()['folder'] == folder
+    with closing(AppCore(media=media, clock=lambda: datetime.now(timezone.utc), database=core.database)) as reopened:
+        assert reopened.library_view_options()['folders_open'] and reopened.library_view_options()['folder'] == folder
     shown = f'일부 폴더 {len(members)}/{args.count}개가 닫아도 열어도 그대로' if args.count else '폴더 없음'
     metrics['checks'].append(f'폴더 패널 아이콘 검색 칸에서 Shift+Tab 도달·Enter 닫기(고른 폴더와 폴더 위치 줄 유지)·Space 열기·설정 저장 ({shown})')
 
@@ -506,4 +506,6 @@ finally:
     # 검사·백업 작업이 남은 채 완전 종료하면 quit_blocker 경고 대화상자가 offscreen에서 프로세스를 멈춘다.
     wait(lambda: not window.tray.quit_blocker(), 120)
     window.tray.quit()
+    core.close()
+    temporary.cleanup()
 assert 'source_folder_changed' not in metrics, f"--source 원본 폴더가 바뀜: {metrics['source_folder_changed'][:10]}"

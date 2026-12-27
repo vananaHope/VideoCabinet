@@ -415,3 +415,5 @@ finally:
     finally:
         wait(lambda: not window.tray.quit_blocker(), 120)
         window.tray.quit()
+        core.close()
+        temporary.cleanup()
