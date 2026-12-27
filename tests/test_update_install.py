@@ -454,6 +454,53 @@ def test_clear_forgets_outcome_and_removes_installers(core, prepared):
     assert not (core.database.parent / 'updates').exists()
 
 
+@pytest.mark.parametrize('action', ['startup', 'success', 'download'])
+def test_update_cleanup_preserves_other_files_and_directories(core, http, action):
+    folder = downloads(core)
+    folder.mkdir(parents=True)
+    unrelated = [folder.parent / 'note.txt', folder.parent / 'saved' / 'installer.log',
+                 folder / 'video.mp4', folder / 'other.exe', folder / 'copy' / 'item.txt']
+    for path in unrelated:
+        path.parent.mkdir(exist_ok=True)
+        path.write_bytes(b'keep')
+    previous = folder / 'VideoCabinet-Setup-1.0.0.exe'
+    previous.write_bytes(b'previous')
+    if action == 'download':
+        assert core.download_update(checked(), http=http).status == 'ready'
+    else:
+        core.clear_update_install(keep_log=action == 'startup')
+    assert not previous.exists()
+    assert all(path.read_bytes() == b'keep' for path in unrelated)
+
+
+@pytest.mark.parametrize('linked', ['updates', 'updates/download'])
+@pytest.mark.parametrize('action', ['startup', 'download', 'handoff'])
+def test_update_does_not_follow_linked_storage(core, prepared, http, tmp_path, linked, action):
+    link, outside = tmp_path / linked, tmp_path / 'separate'
+    link.rename(outside)
+    if sys.platform == 'win32':
+        subprocess.run(['cmd', '/d', '/c', 'mklink', '/J', link, outside], check=True, capture_output=True)
+    else:
+        link.symlink_to(outside, target_is_directory=True)
+    (outside / 'separate.txt').write_bytes(b'keep')
+    (outside / 'install.json').write_bytes(b'other')
+
+    def contents():
+        return {p.relative_to(outside): p.read_bytes() for p in outside.rglob('*') if p.is_file()}
+
+    before = contents()
+    if action == 'startup':
+        core.clear_update_install(keep_log=True)
+    elif action == 'download':
+        assert core.download_update(checked(), http=http).failure_reason == 'storage'
+    else:
+        launcher = FakeLauncher()
+        with pytest.raises(UpdateInstallError, match='installer_missing'):
+            core.prepare_update_install(prepared, launcher=launcher, relaunch=RELAUNCH, pid=1)
+        assert launcher.commands == []
+    assert contents() == before and link.is_dir()
+
+
 @pytest.mark.parametrize('record', ['not json', '{}', '{"version": "1.2.3", "kind": "other", '
                                     '"started_at": "2026-10-17T12:00:00+00:00"}',
                                     '{"version": "x", "kind": "patch", "started_at": "2026-10-17T12:00:00+00:00"}'])

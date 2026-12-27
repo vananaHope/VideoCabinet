@@ -11,6 +11,7 @@ PowerShell helper (HELPER_SCRIPT) outlives the app: it waits for the app
 process, runs the installer silently, records the exit code, and starts the app
 again. The app reads that record on the next start (last_install).
 """
+from contextlib import suppress
 from dataclasses import dataclass
 from datetime import datetime, timezone
 import hashlib
@@ -25,6 +26,7 @@ import time
 from typing import Callable, Literal, Protocol, Sequence
 
 from .app_version import RELEASES_URL
+from .managed_paths import plain_directory
 from .update_check import MANIFEST_LIMIT, InstalledUpdateInfo, _version
 from .update_http import UpdateCheckError
 from .update_manifest import FILENAME, ManifestError, verify_manifest
@@ -119,6 +121,15 @@ def _downloads(data_directory: Path) -> Path:
     return updates_directory(data_directory) / 'download'
 
 
+def _clear_downloads(folder: Path) -> None:
+    # 설치 파일은 한 단계 아래에만 받는다. 다른 파일과 하위 폴더는 건드리지 않는다.
+    for path in folder.iterdir():
+        if re.fullmatch(r'VideoCabinet-(?:Setup|Patch)-[0-9]+\.[0-9]+\.[0-9]+\.exe|.+\.exe\.partial',
+                        path.name, re.IGNORECASE):
+            with suppress(OSError):
+                path.unlink()
+
+
 def download_update(data_directory: Path, result, installation: Callable[[], InstalledUpdateInfo], *,
                     http: UpdateDownloadHttp, full: bool = False, progress=None,
                     cancellation=None) -> UpdateDownloadResult:
@@ -158,8 +169,10 @@ def download_update(data_directory: Path, result, installation: Callable[[], Ins
             kind, asset = 'full', manifest.full
         folder = _downloads(data_directory)
         # Only one prepared installer at a time; older downloads are leftovers.
-        shutil.rmtree(folder, ignore_errors=True)
+        if not all(plain_directory(path, missing_ok=True) for path in (folder.parent, folder)):
+            raise UpdateInstallError('storage')
         folder.mkdir(parents=True, exist_ok=True)
+        _clear_downloads(folder)
         if shutil.disk_usage(folder).free < asset.size:
             raise UpdateInstallError('disk_full')
         partial = folder / f'{asset.filename}.partial'
@@ -361,10 +374,12 @@ def start_install(data_directory: Path, update: PreparedUpdate, *, pid: int,
     app keeps running. relaunch is (program, arguments) to start afterwards.
     """
     directory = updates_directory(data_directory)
-    folder = _downloads(data_directory).resolve()
-    path = Path(update.path).resolve()
+    folder = _downloads(data_directory)
     try:
-        valid = (path.parent == folder and path.is_file() and path.stat().st_size == update.size
+        if not plain_directory(directory) or not plain_directory(folder):
+            raise UpdateInstallError('installer_missing')
+        path = Path(update.path).resolve()
+        valid = (path.parent == folder.resolve() and path.is_file() and path.stat().st_size == update.size
                  and update.kind in ('patch', 'full'))
         _version(update.version)
     except (OSError, ValueError):
@@ -429,6 +444,8 @@ def last_install(data_directory: Path, installation: Callable[[], InstalledUpdat
     """The recorded handoff, or None. Damaged records read as None."""
     directory = updates_directory(data_directory)
     try:
+        if not plain_directory(directory):
+            return None
         saved = json.loads((directory / 'install.json').read_text(encoding='utf-8-sig'))
         version, kind = saved['version'], saved['kind']
         _version(version)
@@ -474,22 +491,22 @@ def clear_install(data_directory: Path, *, keep_log: bool = False) -> None:
     the next successful install removes it.
     """
     directory = updates_directory(data_directory)
+    # 매번 시작할 때 호출된다. 링크가 가리키는 다른 폴더나 관리 대상이 아닌
+    # 항목을 재귀 삭제하지 않고, 설치가 만든 파일과 비어 있는 폴더만 지운다.
+    if not plain_directory(directory):
+        return
     (directory / 'install.json').unlink(missing_ok=True)
-    # Leftovers (e.g. an installer an antivirus still holds) are retried next time.
+    names = ['install.json.tmp', 'install-result.json', 'install-result.json.tmp', 'install-plan.json',
+             'install-plan.json.tmp', 'helper-ready', 'install-update.ps1']
     if not keep_log:
-        shutil.rmtree(directory, ignore_errors=True)
-        return
-    try:
-        entries = list(directory.iterdir())
-    except OSError:
-        return
-    for entry in entries:
-        if entry.name == INSTALLER_LOG:
-            continue
-        if entry.is_dir():
-            shutil.rmtree(entry, ignore_errors=True)
-        else:
-            try:
-                entry.unlink()
-            except OSError:
-                pass
+        names.append(INSTALLER_LOG)
+    for name in names:
+        with suppress(OSError):
+            (directory / name).unlink()
+    folder = _downloads(data_directory)
+    with suppress(OSError):
+        if plain_directory(folder):
+            _clear_downloads(folder)
+            folder.rmdir()
+    with suppress(OSError):
+        directory.rmdir()

@@ -7,7 +7,6 @@ import http.client
 import json
 from pathlib import Path, PurePosixPath
 import shutil
-import stat
 import subprocess
 import sys
 import time
@@ -17,6 +16,7 @@ import urllib.request
 import zipfile
 
 from .file_lock import exclusive_file_lock
+from .managed_paths import plain_directory
 from .runtime_assets import (CUDA_WHEELS, WHISPER_FILES, WHISPER_MODEL, WHISPER_REPOSITORY,
                              WHISPER_REVISION, DownloadAsset)
 from .subtitle_preparation_state import safe_detail, log_failure, log_notice
@@ -295,12 +295,6 @@ def cuda_runtime_directories(data_directory: Path) -> tuple[Path, ...]:
 class PreparedSubtitles:
     cuda_directories: tuple[Path, ...]
     model_directory: Path
-
-
-def plain_directory(path: Path) -> bool:
-    info = path.lstat()
-    return (stat.S_ISDIR(info.st_mode) and not stat.S_ISLNK(info.st_mode)
-            and not getattr(info, 'st_file_attributes', 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT)
 
 
 class SubtitlePreparation:
