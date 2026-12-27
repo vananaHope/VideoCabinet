@@ -23,7 +23,7 @@ from PySide6.QtWidgets import QApplication
 from my_video_manager.adapters import FFmpegMediaReader
 from my_video_manager.core import AppCore
 from my_video_manager.highlight_ui import progress_time
-from my_video_manager.time_display import timestamp
+from my_video_manager.time_display import clock
 from my_video_manager.ui import MainWindow
 from my_video_manager.web_thumbnail import register_thumbnail_scheme
 
@@ -105,8 +105,8 @@ def main():
         move_cursor(intermediate)
         pos = point(.3)
         move_cursor(pos)
-        wait_for(lambda: progress.preview.isVisible() and progress.preview.text == timestamp(target(pos)),
-                 '정확한 시각 미리보기 표시')
+        wait_for(lambda: progress.preview.isVisible() and progress.preview.text == clock(target(pos)),
+                 '진행 막대의 초 단위 시각 미리보기 표시')
         return pos
 
     def capture(name):
@@ -198,6 +198,7 @@ def main():
             json.dumps(result, ensure_ascii=False, indent=2), encoding='utf-8')
         print(json.dumps(result, ensure_ascii=False), flush=True)
         window.tray.quit()
+        core.close()
         window.deleteLater()
         app.sendPostedEvents(None, QEvent.Type.DeferredDelete)
     return 0

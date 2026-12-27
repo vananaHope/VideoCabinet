@@ -55,7 +55,7 @@ def stamp(path, moment):
 
 app = QApplication([])
 temporary = tempfile.TemporaryDirectory(prefix='mvm-193-')
-directory = Path(temporary.name)
+directory = Path(temporary.name).resolve()  # Windows의 짧은 임시 경로를 코어가 저장하는 표기와 맞춘다.
 args.output.mkdir(parents=True, exist_ok=True)
 now = datetime.now(timezone.utc)
 core = AppCore(media=FakeMedia(), clock=lambda: datetime.now(timezone.utc), database=directory / 'library.sqlite3')
@@ -407,12 +407,18 @@ def check_keyboard():
         key(Qt.Key.Key_Tab)
     assert active_label() == '수정한 날짜', active_label()
     key(Qt.Key.Key_Space)
-    wait(lambda: js("!!document.querySelector('[role=listbox]')"))
+    # 숨겨진 대기열 탭에도 listbox가 있다. 지금 연 날짜 선택 목록만 확인한다.
+    choice = f'{PANEL} [role=combobox][aria-label="수정한 날짜"]'
+    wait(lambda: js(f"""document.querySelector('{choice}')?.getAttribute('aria-expanded') === 'true' &&
+                         !!document.activeElement.closest('[role=listbox]')"""))
     key(Qt.Key.Key_End)
     key(Qt.Key.Key_Return)
     wait(lambda: page.options['modified_preset'] == 'custom')
+    # 코어의 조건 변경 뒤 목록이 닫히고 직접 지정 칸이 화면에 붙어야 Tab으로 넘어갈 수 있다.
+    wait(lambda: js(f"""document.activeElement.matches('{choice}[aria-expanded=false]') &&
+                         !!document.querySelector('{PANEL} [aria-label="수정한 날짜 시작"]')"""))
     key(Qt.Key.Key_Tab)
-    assert active_label() == '수정한 날짜 시작', active_label()
+    wait(lambda: active_label() == '수정한 날짜 시작')
     today = date.today()
     start = today - timedelta(days=10)
     if args.verify:
@@ -472,3 +478,4 @@ finally:
     print(json.dumps(metrics, ensure_ascii=False, indent=2))
     wait(lambda: not window.tray.quit_blocker(), 120)
     window.tray.quit()
+    core.close()
