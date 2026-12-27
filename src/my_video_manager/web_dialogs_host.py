@@ -122,7 +122,7 @@ class WebDialogs(QObject):
                 QTimer.singleShot(0, self.restore_focus)
 
     def sync_container(self, *_):
-        if self.window.pages.currentWidget() is self.host:
+        if self.window.logical_page() is self.host:
             self.attach()
             self.restore_page()
             return
@@ -147,8 +147,11 @@ class WebDialogs(QObject):
     def detach(self, started):
         detached = perf_counter()
         self.moving = False
-        if not self.active or self.container or self.window.pages.currentWidget() is self.host:
-            if not self.container and self.window.pages.currentWidget() is self.host:
+        # 목록 복귀 중에는 마지막 영상 프레임이 아직 앞에 있다. 늦은 분리 응답으로
+        # 이미 복원한 웹 페이지를 다시 숨기면 대화상자를 닫은 뒤 빈 화면만 남는다.
+        returning = self.window.logical_page() is self.host
+        if not self.active or self.container or returning:
+            if not self.container and returning:
                 self.restore_page()
             return
         self.container = DialogContainer(self)
@@ -223,7 +226,7 @@ class WebDialogs(QObject):
             self.host.view.show()
             container.hide()
             container.deleteLater()
-            if self.window.pages.currentWidget() is self.host:
+            if self.window.logical_page() is self.host:
                 self.restore_page()
             else:
                 # 숨은 호스트는 Qt 레이아웃을 아직 확정하지 않는다. 실제로 보일 때까지

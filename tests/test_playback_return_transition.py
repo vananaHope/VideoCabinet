@@ -404,6 +404,49 @@ def return_frame(window, monkeypatch):
     return renderer, image, reads
 
 
+@pytest.mark.parametrize('pressed', [Qt.Key.Key_Escape, Qt.Key.Key_Return])
+def test_playback_keys_are_blocked_while_dialog_moves_to_its_window(window, pressed):
+    host = window.web_host
+    wait_for(lambda: host._frontend_ready and window.isActiveWindow())
+    dialogs = host.dialogs
+    player, session = window.player, window.core.playback.session
+    before = player.paused
+    dialogs.push('highlights', video_id=session.video_id)
+    try:
+        dialogs.sync_container()
+        # 웹에서 분리 준비 응답이 오기 전에는 아직 Qt 모달 창이 없다.
+        assert dialogs.moving and dialogs.container is None
+        QTest.keyClick(window.surface, pressed)
+        assert window.core.playback.session is session and not host.return_pending
+        assert player.paused == before
+    finally:
+        dialogs.pop()
+        wait_for(lambda: not dialogs.moving)
+    QTest.keyClick(window.surface, pressed)
+    if pressed == Qt.Key.Key_Escape:
+        assert window.core.playback.session is None
+    else:
+        assert player.paused != before
+
+
+def test_late_dialog_move_does_not_hide_the_library_during_return(window):
+    host = window.web_host
+    wait_for(lambda: host._frontend_ready and 'library' in host._ready_pages)
+    dialogs = host.dialogs
+    dialogs.push('tag-manager')
+    try:
+        dialogs.sync_container()
+        assert dialogs.moving
+        window.back_to_list()
+        assert host.return_pending
+        wait_for(lambda: not dialogs.moving and not host.return_pending)
+        assert dialogs.active and dialogs.container is None and host.view.parent() is host
+    finally:
+        dialogs.pop()
+    wait_for(lambda: not javascript(window, "!!document.querySelector('[role=dialog]')"))
+    assert javascript(window, "getComputedStyle(document.getElementById('root')).visibility") == 'visible'
+
+
 def test_dialog_return_waits_for_content_and_saves_viewing_once(window, monkeypatch):
     renderer, image, reads = return_frame(window, monkeypatch)
     video = window.core.playback.session.video_id
