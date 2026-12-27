@@ -416,6 +416,30 @@ def test_remove_deletes_every_version_and_can_repeat(cli, tmp_path):
     assert managed.installed(cli).previous is None
 
 
+@pytest.mark.parametrize('parent', ['runtime', 'runtime/cli', 'runtime/cli/codex'])
+@pytest.mark.parametrize('action', ['install', 'remove', 'rollback'])
+def test_managed_cli_leaves_linked_storage_alone(tmp_path, make_directory_link, parent, action):
+    channel = FakeChannel()
+    channel.publish('codex', '3.0.0', b'new')
+    managed = ManagedClis(tmp_path, http=channel)
+    link, outside = tmp_path / parent, tmp_path / 'separate'
+    link.parent.mkdir(parents=True, exist_ok=True)
+    outside.mkdir()
+    make_directory_link(link, outside)
+    root = outside / (tmp_path / 'runtime/cli/codex').relative_to(link)
+    for name in ('2.0.0-aaaaaaaaaaaa', '1.0.0.partial'):
+        (root / name).mkdir(parents=True)
+        (root / name / 'note.txt').write_bytes(b'keep')
+    (root / 'active.json').write_bytes(b'other')
+    with pytest.raises(CliInstallError) as error:
+        getattr(managed, action)('codex')
+    assert error.value.kind == 'storage'
+    assert sorted(p.name for p in root.iterdir()) == ['1.0.0.partial', '2.0.0-aaaaaaaaaaaa', 'active.json']
+    assert (root / 'active.json').read_bytes() == b'other'
+    for name in ('2.0.0-aaaaaaaaaaaa', '1.0.0.partial'):
+        assert (root / name / 'note.txt').read_bytes() == b'keep'
+
+
 @pytest.mark.parametrize('cli', CLIS)
 def test_reinstall_repairs_same_size_damage_after_waiting_for_idle(cli, tmp_path):
     channel = FakeChannel()

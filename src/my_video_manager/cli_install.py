@@ -163,6 +163,10 @@ class ManagedClis:
         cancellation = cancellation if cancellation is not None else Event()
         directory = self.root / cli
         try:
+            # 버전 폴더가 일반 폴더여도 부모가 링크면 잠금 파일 생성부터 다른 저장소를 바꾼다.
+            for parent in (self.root.parent, self.root, directory):
+                if not plain_directory(parent, missing_ok=True):
+                    raise CliInstallError('storage', SUBSCRIPTION_CLIS[cli].install_guide)
             with exclusive_file_lock(directory / '.install.lock', cancellation,
                                      lambda: self._check_cancelled(cli, cancellation)):
                 yield directory

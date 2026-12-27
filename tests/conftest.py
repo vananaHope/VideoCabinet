@@ -3,6 +3,7 @@ from collections import Counter
 import os
 import logging
 import sqlite3
+import subprocess
 import sys
 
 import pytest
@@ -17,6 +18,18 @@ os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 # 컨테이너처럼 root로 실행하면 Chromium은 sandbox를 끄지 않으면 시작하지 않는다.
 os.environ.setdefault('QTWEBENGINE_CHROMIUM_FLAGS',
                       '--disable-gpu --no-sandbox' if getattr(os, 'geteuid', lambda: -1)() == 0 else '--disable-gpu')
+
+
+@pytest.fixture
+def make_directory_link():
+    """일회용 폴더 안에서 Windows 정션과 POSIX 심볼릭 링크를 같은 조건으로 검사한다."""
+    def create(link, target):
+        if sys.platform == 'win32':
+            subprocess.run(['cmd', '/d', '/c', 'mklink', '/J', link, target], check=True, capture_output=True)
+        else:
+            link.symlink_to(target, target_is_directory=True)
+
+    return create
 
 
 @pytest.fixture(autouse=True)

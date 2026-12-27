@@ -475,13 +475,10 @@ def test_update_cleanup_preserves_other_files_and_directories(core, http, action
 
 @pytest.mark.parametrize('linked', ['updates', 'updates/download'])
 @pytest.mark.parametrize('action', ['startup', 'download', 'handoff'])
-def test_update_does_not_follow_linked_storage(core, prepared, http, tmp_path, linked, action):
+def test_update_does_not_follow_linked_storage(core, prepared, http, tmp_path, linked, action, make_directory_link):
     link, outside = tmp_path / linked, tmp_path / 'separate'
     link.rename(outside)
-    if sys.platform == 'win32':
-        subprocess.run(['cmd', '/d', '/c', 'mklink', '/J', link, outside], check=True, capture_output=True)
-    else:
-        link.symlink_to(outside, target_is_directory=True)
+    make_directory_link(link, outside)
     (outside / 'separate.txt').write_bytes(b'keep')
     (outside / 'install.json').write_bytes(b'other')
 
