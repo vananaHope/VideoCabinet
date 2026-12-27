@@ -196,19 +196,25 @@ def test_full_exit_stops_watch_before_pending_batches_run(app, monkeypatch):
 
 
 def test_folder_page_warns_about_unwatched_folders(app):
+    from test_web_library_loading import js
     core, folder, scans, order, _, create = app
     watcher = RecordingWatcher(order)
     window = create(watcher)
     wait_for(lambda: scans == [None] and window.worker is None)
+    window.navigate_web_tab('folders')
+    # 첫 조회에 이미 감시 실패가 담기면 같은 상태의 변경 신호는 다시 오지 않는다.
+    # 변경 알림을 보려면 화면이 정상 상태를 받은 뒤에 감시 실패를 일으킨다.
+    wait_for(lambda: 'folders' in window.web_host._ready_pages)
     page = window.web_host.controllers['folders']
     bridge = page.bridge
     state = json.loads(bridge.snapshot())
     assert state['unwatched'] == [] and state['automaticDetection'] is True
     sent = []
     bridge.foldersChanged.connect(lambda payload: sent.append(json.loads(payload)))
-    window.navigate_web_tab('folders')
     watcher.failed_folders = (folder,)
     wait_for(lambda: sent and sent[-1]['unwatched'] == [str(folder)])
+    warning = 'document.body.innerText.includes("감시하지 못하는 폴더 1개")'
+    wait_for(lambda: js(window, warning))
     count = len(sent)
     settle(1300)
     assert len(sent) == count  # 바뀌지 않으면 다시 보내지 않는다.
@@ -216,6 +222,7 @@ def test_folder_page_warns_about_unwatched_folders(app):
     window.folder_watch.set_enabled(False)
     assert json.loads(bridge.snapshot())['unwatched'] == []
     assert json.loads(bridge.snapshot())['automaticDetection'] is False
+    wait_for(lambda: not js(window, warning))
 
 
 def test_start_failure_lists_all_folders_and_retries_when_enabled_again(app):
