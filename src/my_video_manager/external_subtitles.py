@@ -16,7 +16,7 @@ import re
 
 EXTENSIONS = {".srt", ".vtt", ".smi"}
 WARNING_PREFIX = "외부 자막: "
-PARSER_GENERATION = 2
+PARSER_GENERATION = 3
 PARSER_GENERATION_KEY = "external_subtitles.parser_generation"
 PENDING_REPARSE_KEY = "external_subtitles.pending_reparse_paths"
 LANGUAGES = {
@@ -145,7 +145,10 @@ def _seconds(value):
     parts = value.replace(",", ".").split(":")
     if float(parts[-1]) >= 60 or (len(parts) == 3 and int(parts[-2]) >= 60):
         raise ValueError("자막 시각의 분·초가 잘못되었습니다.")
-    return sum(float(part) * 60 ** index for index, part in enumerate(reversed(parts)))
+    seconds = sum(float(part) * 60 ** index for index, part in enumerate(reversed(parts)))
+    if not math.isfinite(seconds * 1000):
+        raise ValueError("밀리초로 표시할 수 없는 자막 시각입니다.")
+    return seconds
 
 
 def _timed_text(text, language):
@@ -219,11 +222,12 @@ class _Sami(HTMLParser):
         elif not self.hidden and tag == "sync":
             self._sync()
             value = attrs.get("start") or ""
-            if not re.fullmatch(r"-?\d+", value):
+            milliseconds = float(value) if re.fullmatch(r"-?\d+", value) else math.nan
+            if not math.isfinite(milliseconds):
                 self.skipped += 1
                 self.start = None
             else:
-                self.start = int(value) / 1000
+                self.start = milliseconds / 1000
         elif not self.hidden and tag == "p":
             self._paragraph()
             self.has_p = True
@@ -254,7 +258,7 @@ def _sami(text, language, duration):
     parser.close()
     parser._sync()
     if not parser.syncs:
-        raise _ReadError("SMI SYNC 시각을 찾을 수 없습니다.")
+        raise _ReadError("자막 형식을 해석하지 못했습니다. SMI SYNC 시각을 찾을 수 없습니다.")
     declared = {}
     for name, body in re.findall(r"\.([\w-]+)\s*\{([^}]+)\}", text):
         match = re.search(r"\blang\s*:\s*([\w-]+)", body, re.I)
@@ -388,12 +392,13 @@ class ExternalSubtitles:
             warnings = []
             unavailable = set()
             owners = {}
-            for location in sorted(locations, key=lambda row: len(Path(row["path"]).stem), reverse=True):
+            # 확장자를 뺀 뒤 casefold한 같은 기준으로 접두어 길이와 언어 위치를 잰다(ß → ss).
+            for location in sorted(locations, key=lambda row: len(Path(row["path"]).stem.casefold()), reverse=True):
                 path = Path(location["path"])
                 if path.parent not in directories:
                     try:
                         with os.scandir(path.parent) as entries:
-                            candidates = sorted((entry.name.casefold(), Path(entry.path)) for entry in entries
+                            candidates = sorted((Path(entry.name).stem.casefold(), Path(entry.path)) for entry in entries
                                                 if Path(entry.name).suffix.casefold() in EXTENSIONS
                                                 and entry.is_file(follow_symlinks=False))
                         directories[path.parent] = candidates
@@ -409,7 +414,7 @@ class ExternalSubtitles:
                 for name, candidate in islice(candidates, index, None):
                     if not name.startswith(stem):
                         break
-                    remainder = candidate.stem[len(path.stem):]
+                    remainder = name[len(stem):]
                     if remainder and remainder[0] not in "._- [(":
                         continue
                     if owners.get(candidate, len(stem)) > len(stem):
@@ -420,7 +425,7 @@ class ExternalSubtitles:
                     retry_location = (any(path.is_relative_to(root) for root in pending)
                                       and not any(path.is_relative_to(root) for root in deferred))
                     retry = retry_location or any(candidate.is_relative_to(root) for root in pending)
-                    found[(location["video_id"], str(candidate))] = (candidate, _language(candidate.stem[len(path.stem):]),
+                    found[(location["video_id"], str(candidate))] = (candidate, _language(remainder),
                                                                     location["duration"], retry)
             for key, (path, language, duration, retry) in found.items():
                 saved = previous.get(key)
