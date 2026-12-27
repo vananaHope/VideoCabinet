@@ -498,6 +498,15 @@ def test_failed_handoff_keeps_earlier_diagnostic_log(core, prepared):
     assert log.read_bytes() == b'previous'
 
 
+def test_result_temp_directory_does_not_prevent_handoff(core, prepared):
+    conflict = downloads(core).parent / 'install-result.json.tmp'
+    conflict.mkdir()
+    (conflict / 'keep').write_bytes(b'original')
+    launcher = FakeLauncher()
+    core.prepare_update_install(prepared, launcher=launcher, relaunch=RELAUNCH, pid=1)
+    assert launcher.record_existed and (conflict / 'keep').read_bytes() == b'original'
+
+
 @pytest.mark.parametrize('action', ['startup', 'success', 'download'])
 def test_update_cleanup_preserves_other_files_and_directories(core, http, action):
     folder = downloads(core)

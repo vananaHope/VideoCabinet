@@ -391,15 +391,15 @@ def start_install(data_directory: Path, update: PreparedUpdate, *, pid: int,
     process = None
     try:
         directory.mkdir(parents=True, exist_ok=True)
-        # 도우미가 덮어쓰는 이름은 먼저 분리한다. 이전 진단 로그는 설치 프로그램이
-        # 시작하지 못했을 때도 필요하므로 다른 파일과 연결된 경우에만 분리한다.
-        for leftover in (result, ready, directory / 'install-result.json.tmp'):
+        for leftover in (result, ready):
             leftover.unlink(missing_ok=True)
-        log_path = directory / INSTALLER_LOG
-        with suppress(FileNotFoundError):
-            info = log_path.lstat()
-            if not stat.S_ISREG(info.st_mode) or info.st_nlink > 1:
-                log_path.unlink()
+        # 직접 덮어쓰는 두 위치는 링크만 분리한다. 이전 로그와 같은 이름의 폴더는
+        # 남긴다. 결과 기록에 실패해도 도우미는 앱을 다시 실행할 수 있다.
+        for output in (directory / 'install-result.json.tmp', directory / INSTALLER_LOG):
+            with suppress(FileNotFoundError):
+                info = output.lstat()
+                if stat.S_ISLNK(info.st_mode) or (stat.S_ISREG(info.st_mode) and info.st_nlink > 1):
+                    output.unlink()
         write_text_atomically(script, HELPER_SCRIPT, encoding='ascii')
         _write_json(plan, {
             'app_pid': pid, 'app_exit_timeout_ms': app_exit_timeout_ms,
