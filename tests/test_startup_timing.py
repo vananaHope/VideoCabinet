@@ -39,7 +39,7 @@ def test_web_mark_name_matches_frontend():
     assert f'export const FIRST_LIST_MARK = "{FIRST_LIST_MARK}"' in source
 
 
-@pytest.mark.skipif(sys.platform != 'win32', reason='실제 앱(웹 셸)은 Windows에서만 켠다')
+@pytest.mark.skipif(sys.platform not in ('win32', 'linux'), reason='웹 셸 테스트는 Windows와 Linux에서 실행한다')
 def test_measure_script_starts_real_app_and_reads_every_stage(tmp_path):
     out = tmp_path / 'startup.json'
     completed = subprocess.run([sys.executable, str(ROOT / 'scripts/measure_startup.py'), '--videos', '3', '--runs', '1',
@@ -50,8 +50,10 @@ def test_measure_script_starts_real_app_and_reads_every_stage(tmp_path):
     result = json.loads(out.read_text(encoding='utf-8'))['3']
     baseline, = result['baseline']
     points = baseline['points']
-    assert baseline['origin'] == 'process'
-    order = ['process', 'python', 'imports', 'qt_app', 'core', 'window', 'shown', 'loaded', 'first_list']
+    order = ['python', 'imports', 'qt_app', 'core', 'window', 'shown', 'loaded', 'first_list']
+    if sys.platform == 'win32':
+        order.insert(0, 'process')  # 프로세스 생성 시각은 Windows에서만 읽는다.
+    assert baseline['origin'] == order[0]
     assert [points[name] for name in order] == sorted(points[name] for name in order), points
     assert points['core'] < points['web_document'] < points['first_list'], points
     # 첫 칠하기 기록은 새 프로필의 첫 실행에서 빠질 수 있어 단계 경계로 쓰지 않는다.

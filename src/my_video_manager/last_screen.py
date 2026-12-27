@@ -210,6 +210,7 @@ def show_cover(directory: Path):
 
 @functools.cache
 def _cover_class():
+    from .app_events import AppEventFilter
     from PySide6.QtCore import QEvent, QEventLoop, QObject, QPoint, QRect, Qt, QTimer
     from PySide6.QtGui import QPainter, QRasterWindow
     from PySide6.QtWidgets import QApplication
@@ -252,7 +253,9 @@ def _cover_class():
             self.deadline.timeout.connect(self.finish)
 
         def start(self):
-            QApplication.instance().installEventFilter(self)
+            self.app_filter = AppEventFilter(self)
+            # 앱 비활성화는 위젯에 오지 않는다. 다른 앱으로 넘어가면 그림을 남기지 않는다.
+            self.state_connection = QApplication.instance().applicationStateChanged.connect(self.finish_if_inactive)
             self.deadline.start()
             self.surface.show()
             # 이벤트 루프는 주 창을 띄운 뒤에야 돈다. 코어를 여는 동안 보이도록 지금 한 번 그린다.
@@ -268,6 +271,8 @@ def _cover_class():
             if self.done:
                 return
             self.main = window
+            # 시작 그림이 뜬 뒤 만든 주 창은 아직 초점을 받지 않았어도 이동·숨김을 감지한다.
+            self.app_filter.watch_widgets()
             self.restoring_maximized = window.isMaximized()
             if not self.aligned():
                 self.finish()
@@ -319,10 +324,6 @@ def _cover_class():
                     if self.main.isMinimized() or (
                             event.oldState() & Qt.WindowState.WindowMaximized and not self.main.isMaximized()):
                         self.finish()
-            elif (kind == QEvent.Type.ApplicationStateChange
-                    and QApplication.applicationState() != Qt.ApplicationState.ApplicationActive):
-                # 다른 앱으로 넘어가면 맨 위에 떠 있는 그림을 남기지 않는다.
-                self.finish()
             if kind in (QEvent.Type.KeyPress, QEvent.Type.MouseButtonPress, QEvent.Type.Wheel):
                 # 입력은 실제 화면에서 처리되므로 그 화면을 보인다. 입력 자체는 소비하지 않는다.
                 self.finish()
@@ -333,7 +334,8 @@ def _cover_class():
                 return
             self.done = True
             self.deadline.stop()
-            QApplication.instance().removeEventFilter(self)
+            QObject.disconnect(self.state_connection)
+            self.app_filter.stop()
             if self.load_connection is not None:
                 QObject.disconnect(self.load_connection)
                 self.load_connection = None

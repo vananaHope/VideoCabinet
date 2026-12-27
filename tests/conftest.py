@@ -35,13 +35,9 @@ def restore_app_logger():
 
 
 @pytest.fixture(autouse=True)
-def skip_web_shell_off_windows(monkeypatch):
-    """Windows가 아닌 offscreen 환경에서는 웹 셸을 만드는 테스트를 건너뛴다.
-
-    Linux 컨테이너에서는 QWebEngineView 내부 QQuick 객체의 hover 이벤트가 앱 전역
-    이벤트 필터로 들어오면서 PySide6가 세그폴트한다. 실제 확인은 Windows에서 한다.
-    """
-    if sys.platform == 'win32':
+def skip_web_shell_on_unsupported_platforms(monkeypatch):
+    """Linux는 위젯 단위로 입력을 받아 Windows와 같이 웹 셸을 검사한다."""
+    if sys.platform in ('win32', 'linux'):
         yield
         return
     from my_video_manager import web_shell
@@ -49,7 +45,7 @@ def skip_web_shell_off_windows(monkeypatch):
 
     def skip(*args, **kwargs):
         skipped.append(True)
-        pytest.skip('Windows가 아닌 offscreen 환경에서는 웹 셸이 PySide6 세그폴트를 일으킨다')
+        pytest.skip('웹 셸 테스트는 Windows와 Linux에서 실행한다')
 
     monkeypatch.setattr(web_shell.WebShellHost, '__init__', skip)
     yield

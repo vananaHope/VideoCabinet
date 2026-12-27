@@ -1,7 +1,7 @@
 """지난 화면 먼저 보이기(#518): 실제 창으로 닫을 때 저장하고, 다음 시작 그림 창이 같은 자리에 떴다가 걷힌다."""
 
 import pytest
-from PySide6.QtCore import QEvent, QPoint, QRect, Qt
+from PySide6.QtCore import QPoint, QRect, Qt
 from PySide6.QtGui import QMoveEvent, QResizeEvent
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
@@ -9,6 +9,15 @@ from PySide6.QtWidgets import QApplication
 from my_video_manager import last_screen, startup_timing
 from qt_wait import wait_for
 from test_emergency_hide_ui import app, key, play_to_twenty_seconds, window  # noqa: F401
+
+
+@pytest.fixture(autouse=True)
+def startup(monkeypatch):
+    # __main__을 거치지 않는 이 테스트도 프로세스 생성 시각이 없는 Linux에서 시작점을 갖는다.
+    monkeypatch.setattr(startup_timing, '_marks', {})
+    monkeypatch.setattr(startup_timing, '_first_list_listeners', [])
+    monkeypatch.setattr(startup_timing, 'last_report', None)
+    startup_timing.mark('python')
 
 
 def data(window):
@@ -141,7 +150,7 @@ def test_cover_during_maximized_restore(window, monkeypatch, cause):
         else:
             monkeypatch.setattr(QApplication, 'applicationState',
                                 staticmethod(lambda: Qt.ApplicationState.ApplicationInactive))
-            QApplication.sendEvent(QApplication.instance(), QEvent(QEvent.Type.ApplicationStateChange))
+            QApplication.instance().applicationStateChanged.emit(Qt.ApplicationState.ApplicationInactive)
         assert cover.done
     finally:
         cover.finish()

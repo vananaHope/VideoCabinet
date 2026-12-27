@@ -139,9 +139,11 @@ gh run download <Windows tests 실행 번호> --dir dist/junit
 
 Claude Code 클라우드(Linux) 세션은 `.claude/hooks/session-start.sh`가 Qt 시스템 라이브러리, Python 3.10 `.venv`,
 웹 빌드를 준비하므로 바로 `pytest -n auto`와 `frontend/` 검사를 돌릴 수 있습니다.
-Linux에서도 폴더 순회 순서는 `tests/conftest.py`의 대체 픽스처(`name_ordered_scandir`)로 맞추지만,
-웹 셸(Linux offscreen에서 PySide6가 세그폴트), 실제 Windows ACL·파일 잠금·DLL 탐색, Windows OCR 등을 쓰는 테스트는 건너뜁니다.
-그 테스트는 위 Windows tests 체크나 로컬 Windows에서 확인합니다.
+Linux에서도 웹 셸을 검사하고 폴더 순회 순서는 `tests/conftest.py`의 대체 픽스처(`name_ordered_scandir`)로 맞춥니다.
+앱 전체 입력을 보려면 `app_events.AppEventFilter`를 씁니다. Linux에서 `QApplication`에 Python 이벤트 필터를 직접 걸면
+WebEngine 내부 객체를 넘겨받을 때 PySide6가 충돌하므로, Linux에서는 위젯에만 필터를 겁니다.
+PR에서는 웹 셸을 빌드한 Linux 작업이 종료·재시작과 키 입력도 확인합니다.
+실제 Windows ACL·파일 잠금·DLL 탐색, Windows OCR 등을 쓰는 테스트는 Windows tests 체크나 로컬 Windows에서 확인합니다.
 
 ## 속도 재기와 작업량 예산
 

@@ -1,19 +1,11 @@
-"""Linux 클라우드 전용 우회: `check_web_*.py --offscreen`을 Linux offscreen에서 돌려 스크린샷만 얻는다.
+"""Linux에서 `check_web_*.py --offscreen`과 실제 앱 검사를 위한 글꼴과 실행 환경을 준비한다.
 
     python scripts/linux_offscreen_check.py scripts/check_web_queue.py --offscreen --output .local/shots/queue
     MVM_SHOT_MAX_DIR=.local/shots/queue-max MVM_SHOT_FONT_LOG=.local/shots/fonts.log \
         python scripts/linux_offscreen_check.py scripts/check_web_queue.py --offscreen --output .local/shots/queue
 
-**초점·키 단언은 믿을 수 없다.** 화면 검증의 기준은 Windows다(실창은 데스크톱 잠금 안에서). 이 보조는 제품 코드와
-`tests/conftest.py`를 건드리지 않고, 스크립트를 띄우기 전에 아래 세 가지만 바꾼다.
-
-1. Linux offscreen에서는 앱 전역 Python 이벤트 필터로 QWebEngine 안쪽 QQuick 객체가 넘어오면 PySide6가 세그폴트한다
-   (conftest가 웹 셸 테스트를 건너뛰는 이유). `QApplication.installEventFilter`를 위젯·창 단위 필터로 바꿔 건다.
-   그래서 전역 필터가 받던 키(긴급 탈출·Ctrl+숫자·F1)와 초점 전달은 실제 앱과 다르게 움직이고, 그에 기대는 단언은
-   실패할 수 있다. 실패 전까지 저장된 스크린샷은 정상이다.
-2. 스크립트가 offscreen에서 읽는 `%WINDIR%\\Fonts\\malgun.ttf`가 없으므로, 임시 폴더에 번들 Pretendard를 그 이름으로 둔다.
-   대체 글꼴(맑은 고딕)은 등록되지 않는다. 화면 글자는 웹 번들의 Pretendard로 그려진다.
-3. root로 실행하는 컨테이너에서 Chromium이 뜨도록 sandbox를 끈다.
+Windows 글꼴을 찾는 검사에는 번들 Pretendard를 임시 Fonts 폴더에 복사해 제공한다.
+컨테이너에서 Chromium이 뜨도록 샌드박스를 끈다. 위젯 이벤트 필터는 앱이 설치한 그대로 쓴다.
 
 환경 변수(선택):
 - `MVM_SHOT_MAX_DIR`: 스크립트가 1100px 폭 PNG를 저장할 때마다 같은 상태에서 창을 1920×1017로 키워 한 장 더 저장한다.
@@ -45,69 +37,17 @@ for source, name in (('Pretendard-Regular.ttf', 'malgun.ttf'), ('Pretendard-Semi
 os.environ.setdefault('WINDIR', str(fonts.parent))
 os.environ['QTWEBENGINE_DISABLE_SANDBOX'] = '1'
 
-from PySide6.QtCore import QCoreApplication, QEventLoop, QObject, QTimer
-from PySide6.QtGui import QGuiApplication, QImage, QPixmap
-from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication
-
-_filters = []
-_seen = {}
-_install_filter = QObject.installEventFilter
-_remove_filter = QObject.removeEventFilter
-_timer = []
-
-
-def _spread():
-    """전역 필터를 지금 있는 모든 위젯과 최상위 창에 건다. 새로 생긴 위젯은 타이머가 따라 건다."""
-    app = QApplication.instance()
-    if app is None:
-        return
-    targets = list(app.allWidgets()) + [w for w in QGuiApplication.topLevelWindows() if type(w).__name__ in ('QWindow', 'QWidgetWindow')]
-    for event_filter in list(_filters):
-        seen = _seen.setdefault(id(event_filter), set())
-        for target in targets:
-            if id(target) not in seen:
-                seen.add(id(target))
-                try:
-                    _install_filter(target, event_filter)
-                except RuntimeError:
-                    pass
-
-
-def _install(self, event_filter):
-    if not isinstance(self, QCoreApplication):
-        return _install_filter(self, event_filter)
-    if event_filter not in _filters:
-        _filters.append(event_filter)
-    _spread()
-    if not _timer:
-        _timer.append(QTimer())
-        _timer[0].timeout.connect(_spread)
-        _timer[0].start(30)
-
-
-def _remove(self, event_filter):
-    if not isinstance(self, QCoreApplication):
-        return _remove_filter(self, event_filter)
-    if event_filter in _filters:
-        _filters.remove(event_filter)
-        _seen.pop(id(event_filter), None)
-        for target in QApplication.instance().allWidgets():
-            try:
-                _remove_filter(target, event_filter)
-            except RuntimeError:
-                pass
-
-
-QObject.installEventFilter = _install
-QObject.removeEventFilter = _remove
-
 MAX_DIR = os.environ.get('MVM_SHOT_MAX_DIR')
 FONT_LOG = os.environ.get('MVM_SHOT_FONT_LOG')
 FONT_STATE = ("JSON.stringify({family: getComputedStyle(document.body).fontFamily,"
               " loaded: [400, 500, 600].map(weight => document.fonts.check(weight + ' 14px Pretendard', '가A1')),"
               " status: document.fonts.status})")
 if MAX_DIR or FONT_LOG:
+    from PySide6.QtCore import QEventLoop, QTimer
+    from PySide6.QtGui import QImage, QPixmap
+    from PySide6.QtTest import QTest
+    from PySide6.QtWidgets import QApplication
+
     _busy = [False]
     _save_pixmap = QPixmap.save
 

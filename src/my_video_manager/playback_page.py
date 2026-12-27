@@ -11,6 +11,7 @@ from PySide6.QtWidgets import (
     QApplication, QFrame, QHBoxLayout, QLabel, QMenu, QMessageBox,
     QPushButton, QSizePolicy, QToolButton, QVBoxLayout, QWidget,
 )
+from .app_events import AppEventFilter
 from .audio import next_audio_track
 from .audio_controls import AudioPanel, audio_menu, volume_icon, volume_labels
 from .core import Command, CommandType
@@ -496,7 +497,7 @@ class PlaybackPage(QWidget):
         self.details_timer.timeout.connect(self.refresh_details)
         self.details_timer.start()
         window.statusBar().messageChanged.connect(self.show_notice)
-        QApplication.instance().installEventFilter(self)
+        AppEventFilter(self)
         # 조작 줄 → 메뉴 → 머리 줄 순서다.
         order = (self.surface, *self.control_buttons, self.menu_button,
                  self.back_button,

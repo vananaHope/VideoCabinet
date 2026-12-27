@@ -18,7 +18,7 @@
 재생은 실제 mpv(소리 출력 없음)다.
 구독 CLI의 배포처와 실행 파일은 `fake_subscription_clis.py`, Gemma 로컬의 것은 `fake_gemma.py`의 가짜다.
 `--run <이름>`을 다르게 주면 여러 앱을 동시에 켤 수 있다.
-전역 이벤트 필터는 `linux_offscreen_check.py`의 우회를 거치고 Windows 전용 기능(OCR, DPAPI, 탐색기)은 없다.
+Windows 전용 기능(OCR, DPAPI, 탐색기)은 없다.
 """
 import argparse
 import json

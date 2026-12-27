@@ -78,6 +78,16 @@ jobs:
           uv sync -q --frozen --extra dev
           .venv/bin/python -m pytest -q -rs -m frontend_tools
 
+      - name: Linux offscreen에서 실제 웹 셸 종료·재시작과 키 입력 확인
+        run: >-
+          .venv/bin/python -m pytest -q -rs
+          tests/test_app_events.py
+          tests/test_update_app.py::test_real_quit_signal_does_not_wait_for_stalled_update_check
+          tests/test_web_scene_search.py::test_process_exits_while_the_search_page_waits_for_a_text_model_that_never_opens
+          tests/test_quit_handoff.py::test_relaunch_during_quit_cleanup_waits_then_starts
+          tests/test_quit_handoff.py::test_restart_with_scheduled_restore_applies_it_in_new_process
+          tests/test_web_key_guide.py::test_f1_again_and_mouse_close_the_guide
+
   pytest:
     name: pytest (${{ matrix.shard }}/16)
     runs-on: windows-latest
