@@ -256,7 +256,8 @@ try:
     long_file.write_text(cue('긴 이름 장면'), encoding='utf-8')
     core.scan()
     window.refresh()
-    wait(lambda: read(f"{section}.querySelectorAll('li').length === 5"))
+    # 검사 전에도 5개다. 새 긴 이름까지 그려져야 이전 오류 항목과 교체된 것이다.
+    wait(lambda: read(f"{section}.querySelectorAll('li').length === 5 && {section}.textContent.includes('LongFileName')"))
     js(f"[...{section}.querySelectorAll('li')].find(e => e.textContent.includes('LongFileName')).scrollIntoView({{block: 'start'}})")
     long_title = read(f"[...{section}.querySelectorAll('p[title]')].find(e => e.title.includes('LongFileName')).title")
     assert long_title == long_file.name
@@ -297,7 +298,7 @@ try:
     window.refresh()
     wait(lambda: read(f"!!document.getElementById('video-{other.id}')"))
     js(f"document.getElementById('video-{other.id}').click()")
-    wait(lambda: read(f"{section}?.textContent.includes('가져온 외부 자막이 없습니다.')"))
+    wait(lambda: read(f"{section}?.textContent.includes('가져온 외부 자막이 없습니다.') === true"))
     assert read(f"{section}.querySelectorAll('li').length === 0")
     js(f"document.getElementById('video-{video.id}').click()")
     wait(lambda: read(f"{section}?.querySelectorAll('li').length === 29"))
@@ -314,7 +315,10 @@ try:
     wait(lambda: read("document.activeElement.id === 'search-results'"))
     key(Qt.Key.Key_Down)
     capture('search-languages-selected-focus')
-    assert read("(() => { const chips = [...document.querySelectorAll('#search-result-1 span.rounded-md')]; return chips.length === 2 && chips.every(e => getComputedStyle(e).boxShadow !== 'none'); })()")
+    assert read("""(() => {
+      const chips = [...document.querySelectorAll('#search-result-1 [data-slot="status-badge"]')];
+      return chips.length === 2 && chips.every(e => getComputedStyle(e).boxShadow !== 'none');
+    })()""")
     if args.offscreen:
         # 캡처의 hover는 실제 가상 화면 포인터로 확인한다. 실창은 재생/포커스 검사에 쓴다.
         rect = read("(() => { const r = document.getElementById('search-result-2').getBoundingClientRect(); return [r.x + 10, r.y + 10]; })()")
@@ -332,7 +336,10 @@ try:
     wait(lambda: read("document.activeElement.id === 'search-results'"))
     assert read("document.getElementById('search-query').value") == '찾을장면'
     assert read("document.getElementById('search-results').getAttribute('aria-activedescendant')") == before
-    assert json.loads(window.web_host.controllers['search'].bridge.snapshot()) == expected
+    returned = json.loads(window.web_host.controllers['search'].bridge.snapshot())
+    # 전송마다 증가하는 세대를 제외하고, 검색 결과와 선택은 그대로 돌아온다.
+    assert returned.pop('generation') > expected.pop('generation')
+    assert returned == expected
     capture('search-return')
     checks.append('외부 자막 검색 ↓ 선택·Enter 장면 재생·Esc 검색어/결과/선택/포커스 보존')
     js("document.getElementById('search-result-0').click()")

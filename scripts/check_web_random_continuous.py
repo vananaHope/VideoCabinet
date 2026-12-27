@@ -132,7 +132,8 @@ with tempfile.TemporaryDirectory(prefix='check-', dir=args.output) as temporary:
             assert window.grab().save(str(image_path))
             evidence['screenshots'].append(str(image_path.resolve()))
         QTest.keyClick(window.surface, Qt.Key.Key_Escape)
-        wait(lambda: core.playback.session is None)
+        # 재생 세션을 닫은 뒤 웹 화면이 첫 프레임을 그려야 실제 페이지 전환이 끝난다.
+        wait(lambda: core.playback.session is None and not window.web_host.return_pending)
         assert not core.random_continuous_enabled
         assert window.library_page.selected_video_id() == second
         assert window.pages.currentWidget() is window.web_host

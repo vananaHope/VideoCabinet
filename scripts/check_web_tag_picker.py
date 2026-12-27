@@ -446,7 +446,8 @@ def option_names_in(scope):
 
 def immediate_and_exclude():
     """쓰는 화면이 아직 없는 즉시 실행·뺄 태그 경로를 검사 번들의 실제 TagPicker와 tagChoices로 확인한다."""
-    subprocess.run(['npm.cmd', 'exec', 'vite', 'build', '--', '--config', 'checks/tag-picker.vite.config.ts'], cwd=ROOT / 'frontend', check=True)
+    npm = 'npm.cmd' if os.name == 'nt' else 'npm'
+    subprocess.run([npm, 'exec', 'vite', 'build', '--', '--config', 'checks/tag-picker.vite.config.ts'], cwd=ROOT / 'frontend', check=True)
     js((ROOT / '.local/tag-picker-fixture/probe.js').read_text(encoding='utf-8'))
     tags, ids = json.dumps(page.tags), [t['id'] for t in page.tags]
     by_name = {t['name']: t['id'] for t in page.tags}

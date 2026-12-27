@@ -91,9 +91,13 @@ def library(name, count, title='강의'):
     folder = directory / name
     folder.mkdir()
     for index in range(count):
-        path = folder / f'{title} {index + 1:03}.mp4'
+        path = folder / f'강의 {index + 1:03}.mp4'
         path.write_bytes(bytes([index % 256]))
         core.add_file(path)
+    # 긴 제목은 파일 시스템의 한 경로 요소 길이 제한과 무관하게 앱에서 붙일 수 있다.
+    if title != '강의':
+        for index, video in enumerate(core.videos(), 1):
+            core.rename_video(video.id, f'{title} {index:03}')
     return core
 
 

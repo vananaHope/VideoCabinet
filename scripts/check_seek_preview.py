@@ -32,7 +32,7 @@ from PySide6.QtWidgets import QApplication
 
 from my_video_manager.adapters import FFmpegMediaReader, executable
 from my_video_manager.core import AppCore
-from my_video_manager.time_display import timestamp
+from my_video_manager.time_display import clock
 from my_video_manager.ui import MainWindow
 from my_video_manager.web_thumbnail import register_thumbnail_scheme
 
@@ -128,7 +128,7 @@ def main():
             settle()
             popup = progress.preview
             assert popup.isVisible() and popup.image is not None, name
-            assert popup.text == timestamp(seconds), (name, popup.text)
+            assert popup.text == clock(seconds), (name, popup.text)
             rect = QRect(popup.mapToGlobal(QPoint(0, 0)), popup.size())
             bar = QRect(progress.mapToGlobal(QPoint(0, 0)), progress.size())
             bounds = QRect(window.mapToGlobal(QPoint(0, 0)), window.size())

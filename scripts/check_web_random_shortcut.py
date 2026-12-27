@@ -175,6 +175,7 @@ with tempfile.TemporaryDirectory(prefix='mvm-199-') as temporary:
                 wait(lambda: core.playback.position > 0.2)
             start = perf_counter()
             key(Qt.Key.Key_Escape)
+            wait(lambda: not host.return_pending)
             assert core.playback.session is None and host.active_tab == 'search'
             assert window.pages.currentWidget() is host
             metrics['return_ms'] = round((perf_counter() - start) * 1000, 2)

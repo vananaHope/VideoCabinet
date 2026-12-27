@@ -512,7 +512,13 @@ def real(app, directory, result):
             QTimer.singleShot(8000, lambda: menu.isVisible() and menu.close())
 
         pick(menu, text, submenu)
-        click(button)
+        try:
+            click(button)
+            assert not any(timer.isActive() for timer in timers), f'{text}: 메뉴가 열리지 않음'
+            assert not menu.isVisible(), f'{text}: 메뉴가 닫히지 않음'
+        finally:
+            for timer in timers:
+                timer.stop()
 
     def choose_speed(text):
         """속도 목록은 재생 메뉴의 하위 메뉴다."""
@@ -536,8 +542,6 @@ def real(app, directory, result):
         timer.start()
         QTimer.singleShot(8000, lambda: menu.isVisible() and menu.close())
         return timer
-        timer.stop()
-        assert not menu.isVisible(), f'{text}: 메뉴가 닫히지 않음'
 
     window.surface.setFocus()
     click(page.pause_button)

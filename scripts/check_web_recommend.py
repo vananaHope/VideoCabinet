@@ -446,15 +446,17 @@ def screenshots():
     wait_until(lambda: not read(window, "[...document.querySelectorAll('main[aria-label=\"추천\"] button')].some(b => b.textContent === '되돌리기')"))
     core.restore_dismissed_video(int(first.removeprefix('recommendation-')))
     checks.append('탭을 떠나면 관심 없음 안내 정리')
-    # 라이브러리 탭에는 추천 영역이 없고 격자가 검색줄 바로 아래부터 시작한다.
+    # 라이브러리 탭에는 추천 영역이 없고 격자가 폴더 위치 줄 바로 아래부터 시작한다.
     window.navigate_web_tab('library')
     wait_until(lambda: read(window, "!document.querySelector('main[aria-label=\"라이브러리\"]').parentElement.hidden"))
     capture(window, 'library-without-recommendations')
     layouts['library'] = read(window, """(() => ({
       recommendation: document.querySelector('[data-page="library"]').textContent.includes('숨겨진 보석'),
+      folderBottom: Math.round(document.querySelector('nav[aria-label="폴더 위치"]').getBoundingClientRect().bottom),
       gridTop: Math.round(document.getElementById('library-grid').getBoundingClientRect().top),
       gridHeight: document.getElementById('library-grid').clientHeight}))()""")
-    assert not layouts['library']['recommendation'] and layouts['library']['gridTop'] < 160, layouts['library']
+    library_layout = layouts['library']
+    assert not library_layout['recommendation'] and 0 <= library_layout['gridTop'] - library_layout['folderBottom'] <= 16, library_layout
     close(window)
     checks.append('라이브러리 탭: 추천 영역 제거, 격자가 위로 넓어짐')
 

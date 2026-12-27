@@ -30,8 +30,8 @@ os.environ['QT_QPA_PLATFORM'] = 'offscreen' if args.offscreen else 'windows'
 if args.offscreen:
     os.environ['QTWEBENGINE_CHROMIUM_FLAGS'] = '--disable-gpu'
 
-from PySide6.QtCore import Qt, QEventLoop, QPoint, QTimer
-from PySide6.QtGui import QImage, QColor
+from PySide6.QtCore import Qt, QEvent, QEventLoop, QPoint, QTimer
+from PySide6.QtGui import QFocusEvent, QImage, QColor
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 from my_video_manager.web_thumbnail import register_thumbnail_scheme
@@ -194,6 +194,10 @@ def dialog_layout(name):
 
 
 def open_dialog_by_keyboard():
+    if args.offscreen and not js('document.hasFocus()'):
+        # offscreen은 OS 창 초점을 받지 않아 메뉴가 열린 단추를 기억할 focusin이 발생하지 않는다.
+        QApplication.sendEvent(host.view.focusProxy(), QFocusEvent(QEvent.Type.FocusIn, Qt.FocusReason.TabFocusReason))
+        wait(lambda: js('document.hasFocus()'))
     js(TRIGGER + '.focus()')
     key(Qt.Key.Key_Return)
     wait(lambda: js("!!document.querySelector('[role=menu]')"))
@@ -395,7 +399,7 @@ try:
             video_id = played.pop()
             assert not dialog_open()
             assert {t.id for t in core.video_tags(video_id)} & set(ids), video_id
-            page.return_from_playback()
+            host.return_from_playback()
             settle(400)
             state = json.loads(js("""JSON.stringify({active: document.activeElement.id, descendant: document.getElementById('library-grid').getAttribute('aria-activedescendant')})"""))
             assert page.selected_id == video_id and state == {'active': 'library-grid', 'descendant': f'video-{video_id}'}, state
@@ -439,7 +443,7 @@ try:
             video_id = played.pop()
             tag_id = next(t.id for t in core.tags() if t.name == tag_name)
             assert tag_id in {t.id for t in core.video_tags(video_id)}
-            page.return_from_playback()
+            host.return_from_playback()
             settle(400)
             metrics['checks'].append(f'상세 패널 태그 우클릭 → 이 태그에서 무작위 재생: 그 태그 영상 재생 요청(필터 밖 영상이면 기존 선택 정책)')
             view(query='영상 0002')

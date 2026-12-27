@@ -181,7 +181,8 @@ def check_play(label, *, expect=None):
     wait(lambda: len(played) == 1)
     video_id = played.pop()
     assert video_id in before and (expect is None or video_id == expect), (video_id, expect)
-    page.return_from_playback()
+    # 실제 복귀처럼 셸이 탭 전환을 알린 뒤 격자 초점을 요청해야 한다.
+    host.return_from_playback()
     settle(400)
     state = json.loads(js(f"""JSON.stringify((() => {{
       const grid = document.getElementById('library-grid'), card = document.getElementById('video-{video_id}')
@@ -223,7 +224,7 @@ def check_keyboard():
         key(Qt.Key.Key_Return)
         wait(lambda: len(played) == 1)
         assert played.pop() in page.visible_ids
-        page.return_from_playback()
+        host.return_from_playback()
         settle(400)
         metrics['checks'].append('▾ Enter → ↓ → 현재 결과에서 Enter로 재생 요청')
 

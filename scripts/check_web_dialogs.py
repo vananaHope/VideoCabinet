@@ -877,11 +877,15 @@ try:
     core.process_next_subtitle()
 
     # 제품과 같은 실제 Radix/ConfirmDialog를 별도 검사 번들로 띄운다.
-    subprocess.run(['npm.cmd', 'exec', 'vite', 'build', '--', '--config', 'checks/vite.config.ts'], cwd=ROOT / 'frontend', check=True)
+    npm = 'npm.cmd' if os.name == 'nt' else 'npm'
+    subprocess.run([npm, 'exec', 'vite', 'build', '--', '--config', 'checks/vite.config.ts'], cwd=ROOT / 'frontend', check=True)
     js((ROOT / '.local/dialog-fixture/probe.js').read_text(encoding='utf-8'))
     for kind, expected in (('popover', False), ('nonmodal', False), ('dialog', True), ('confirm', True)):
         js(f'window.dialogProbe({json.dumps(kind)})')
-        settle()
+        if expected:
+            wait(lambda: dialogs.web_modal)
+        else:
+            settle()
         assert dialogs.web_modal == expected, kind
         if kind == 'confirm':
             window.showFullScreen()

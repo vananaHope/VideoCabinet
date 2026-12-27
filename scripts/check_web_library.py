@@ -887,17 +887,21 @@ metrics['scroll_frame_ms'] = js_json('window.__scrollFrames')
 metrics['rendered_cards'] = js("document.querySelectorAll('[role=gridcell]').length")
 metrics['scroll_clock'] = 'Chromium requestAnimationFrame, 120 intervals, no polling'
 
-# 작업 관리자 세부 정보의 작업 집합(메모리)와 같은 WorkingSet64를 프로세스 트리에서 합산한다.
-memory_script = f"$all = Get-CimInstance Win32_Process; $ids = @({os.getpid()}); do {{ $next = @($all | Where-Object {{ $_.ParentProcessId -in $ids -and $_.ProcessId -notin $ids }} | ForEach-Object {{ $_.ProcessId }}); $ids += $next }} while ($next.Count); Get-Process -Id $ids -ErrorAction SilentlyContinue | Select-Object Id,ProcessName,WorkingSet64,PrivateMemorySize64 | ConvertTo-Json -Compress"
-result = subprocess.run(['powershell', '-NoProfile', '-Command', memory_script], capture_output=True, text=True)
-processes = json.loads(result.stdout)
-if isinstance(processes, dict):
-    processes = [processes]
-# 측정 도구인 powershell과 그 자식은 앱 메모리에서 제외한다.
-processes = [p for p in processes if p['ProcessName'] in ('python', 'pythonw', 'QtWebEngineProcess')]
-metrics['processes'] = processes
-metrics['working_set_mib'] = round(sum(p['WorkingSet64'] for p in processes) / 2**20, 2)
-metrics['private_commit_mib'] = round(sum(p['PrivateMemorySize64'] for p in processes) / 2**20, 2)
+if os.name == 'nt':
+    # 작업 관리자 세부 정보의 작업 집합(메모리)와 같은 WorkingSet64를 프로세스 트리에서 합산한다.
+    memory_script = f"$all = Get-CimInstance Win32_Process; $ids = @({os.getpid()}); do {{ $next = @($all | Where-Object {{ $_.ParentProcessId -in $ids -and $_.ProcessId -notin $ids }} | ForEach-Object {{ $_.ProcessId }}); $ids += $next }} while ($next.Count); Get-Process -Id $ids -ErrorAction SilentlyContinue | Select-Object Id,ProcessName,WorkingSet64,PrivateMemorySize64 | ConvertTo-Json -Compress"
+    result = subprocess.run(['powershell', '-NoProfile', '-Command', memory_script], capture_output=True, text=True)
+    processes = json.loads(result.stdout)
+    if isinstance(processes, dict):
+        processes = [processes]
+    # 측정 도구인 powershell과 그 자식은 앱 메모리에서 제외한다.
+    processes = [p for p in processes if p['ProcessName'] in ('python', 'pythonw', 'QtWebEngineProcess')]
+    metrics['processes'] = processes
+    metrics['working_set_mib'] = round(sum(p['WorkingSet64'] for p in processes) / 2**20, 2)
+    metrics['private_commit_mib'] = round(sum(p['PrivateMemorySize64'] for p in processes) / 2**20, 2)
+else:
+    # Windows 작업 관리자 지표는 Linux offscreen에서 얻을 수 없다. 0으로 기록하지 않는다.
+    metrics.update(working_set_mib=None, private_commit_mib=None)
 out = screens / f'web-{args.count}{"-verify" if args.verify else ""}.json'
 out.write_text(json.dumps(metrics, ensure_ascii=False, indent=2), encoding='utf-8')
 print(json.dumps({
