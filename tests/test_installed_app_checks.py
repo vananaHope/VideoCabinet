@@ -1,6 +1,7 @@
 """Windows 실창 검사의 판정은 창을 띄우지 않고도 확인한다."""
 from pathlib import Path
 import subprocess
+from types import SimpleNamespace
 
 import pytest
 
@@ -37,3 +38,29 @@ def test_upgrade_checks_which_version_was_actually_installed(tool, tmp_path, mon
         tool.install(setup, 'new-version', tmp_path)
     tool.install(setup, 'new-version', tmp_path)
     assert [ok for ok, *_ in tool.RESULTS] == [True]
+
+
+@pytest.mark.parametrize('closed', [True, False])
+def test_quit_needs_the_same_open_tray_popup_when_sending_keys(tool, tmp_path, monkeypatch, closed):
+    app = tool.App(tmp_path)
+    app.process = SimpleNamespace(pid=123)
+    icon = (1, 'TrayIconMessageWindow', '', False)
+    main = (2, 'Qt6102QWindowIcon', 'VideoCabinet', True)
+    menu = (3, 'Qt6102QWindowPopupSaveBits', 'my-video-manager', True)
+    cover = (4, 'Qt6102QWindowToolSaveBits', 'my-video-manager', True)
+    visible = [icon, main]
+    monkeypatch.setattr(tool, 'windows', lambda pid: visible.copy())
+    def post(*args):
+        visible.extend((cover, menu))
+        return True
+    def settled(seconds):
+        if closed:
+            visible.remove(menu)
+    monkeypatch.setattr(tool, 'user32', SimpleNamespace(SetCursorPos=lambda x, y: None, PostMessageW=post),
+                        raising=False)
+    monkeypatch.setattr(tool.time, 'sleep', settled)
+    if closed:
+        with pytest.raises(AssertionError, match='트레이 메뉴'):
+            app.tray_menu()
+    else:
+        assert app.tray_menu() == menu[0]

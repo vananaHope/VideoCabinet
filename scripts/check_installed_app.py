@@ -184,14 +184,23 @@ class App:
 
     def tray_menu(self, seconds=10):
         """트레이 아이콘을 우클릭했을 때 Windows가 보내는 알림을 보내 메뉴를 열고, 메뉴 창을 돌려준다."""
+        def popups():
+            return {handle for handle, kind, _, shown in windows(self.process.pid)
+                    if shown and 'QWindowPopup' in kind}
+
         icon = next(handle for handle, kind, *_ in windows(self.process.pid) if 'TrayIconMessageWindow' in kind)
         x, y = 1500, 800
         user32.SetCursorPos(x, y)
-        before = {handle for handle, *_, shown in windows(self.process.pid) if shown}
+        before = popups()
         user32.PostMessageW(icon, 0x8000 + 101, y << 16 | x, 0x007B)
-        opened = until(lambda: {handle for handle, *_, shown in windows(self.process.pid) if shown} - before, '트레이 메뉴', seconds)
+        opened = until(lambda: popups() - before, '트레이 메뉴', seconds)
         time.sleep(0.4)
-        return opened.pop()
+        # 다른 작업자가 창을 띄우면 메뉴가 사라진다. 사라진 창이나 시작 덮개에
+        # 종료 키를 보내고 프로세스를 기다리지 않도록 같은 팝업이 남았는지 확인한다.
+        current = opened & popups()
+        if len(current) != 1:
+            raise AssertionError('키를 누르기 전에 트레이 메뉴가 닫혔거나 바뀌었습니다.')
+        return current.pop()
 
     def quit_from_tray(self, name):
         """트레이 메뉴의 맨 아래 항목 '완전 종료'를 키로 고른다."""
@@ -773,17 +782,23 @@ def quit_worker(args):
             time.sleep(1.2 + (len(codes) % 4) * 0.4)
             for attempt in range(6):
                 try:
+                    stage = '메뉴 열기'
                     menu = app.tray_menu(3)
+                    stage = '종료 키 입력'
                     for code in (KEYS['Up'], KEYS['Return']):
-                        user32.PostMessageW(menu, 0x0100, code, 1)
-                        user32.PostMessageW(menu, 0x0101, code, 0xC0000001)
+                        if not (user32.PostMessageW(menu, 0x0100, code, 1)
+                                and user32.PostMessageW(menu, 0x0101, code, 0xC0000001)):
+                            raise AssertionError('트레이 메뉴에 키를 전달하지 못했습니다.')
                         time.sleep(0.1)
+                    stage = '종료 대기'
                     codes.append(hex(app.ended(6)[0]))
                     break
-                except (AssertionError, SystemExit):
+                except (AssertionError, SystemExit) as error:
                     # 주 창이 그대로면 종료가 시작되지 않았다. 다른 앱이 켜지며 메뉴가 닫혔거나 시작 검사 중이라는 안내가 떴다.
                     if not app.window():
                         code = app.process.poll()
+                        if code is None:
+                            print(f'ERROR {args.data.name} #{len(codes)} {stage} {attempt+1}회차: {error!r}', flush=True)
                         codes.append('종료 중 멈춤' if code is None else hex(code))
                         app.process.kill()
                         app.process.wait()
