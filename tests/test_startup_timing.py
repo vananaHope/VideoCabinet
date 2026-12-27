@@ -23,6 +23,14 @@ def test_summarize_counts_from_process_creation_and_orders_by_time():
     assert report['stages'] == {'Qt 앱까지': 600.0, '코어 준비': 50.0, '웹 셸 로드': 550.0, '첫 목록 그리기': 50.0}
 
 
+def test_list_already_painted_when_ready_arrives_keeps_both_times_without_negative_wait():
+    report = summarize({'python': 1000.0, 'core': 1100.0, 'first_list': 1300.0, 'loaded': 1324.0})
+    assert report['points']['first_list'] == 300.0
+    assert report['points']['loaded'] == 324.0
+    assert report['stages']['웹 셸 로드'] == 224.0
+    assert report['stages']['첫 목록 그리기'] == 0.0
+
+
 def test_summarize_falls_back_to_python_start_and_skips_missing_points():
     report = summarize({'process': None, 'python': 500.0, 'qt_app': 900.0, 'core': 1000.0, 'loaded': 1400.0})
     assert report['origin'] == 'python'
@@ -50,15 +58,18 @@ def test_measure_script_starts_real_app_and_reads_every_stage(tmp_path):
     result = json.loads(out.read_text(encoding='utf-8'))['3']
     baseline, = result['baseline']
     points = baseline['points']
-    order = ['python', 'imports', 'qt_app', 'core', 'window', 'shown', 'loaded', 'first_list']
+    order = ['python', 'imports', 'qt_app', 'core', 'window', 'shown', 'loaded']
     if sys.platform == 'win32':
         order.insert(0, 'process')  # 프로세스 생성 시각은 Windows에서만 읽는다.
     assert baseline['origin'] == order[0]
     assert [points[name] for name in order] == sorted(points[name] for name in order), points
+    # 웹은 준비 메시지를 보낸 뒤 그린다. Python이 메시지를 받는 시각과 그림의 순서는 정해져 있지 않다.
+    assert points['shown'] <= points['first_list'], points
     assert points['core'] < points['web_document'] < points['first_list'], points
     # 첫 칠하기 기록은 새 프로필의 첫 실행에서 빠질 수 있어 단계 경계로 쓰지 않는다.
     assert points.get('web_first_paint', points['first_list']) <= points['first_list'], points
     assert set(baseline['stages']) == {'Qt 앱까지', '코어 준비', '웹 셸 로드', '첫 목록 그리기'}
+    assert baseline['stages']['첫 목록 그리기'] == round(max(0, points['first_list'] - points['loaded']), 1)
     trial, = result['cover_trial']
     # 앞 실행이 끌 때 저장한 지난 화면(#518)이 코어를 연 뒤, 주 창보다 먼저 그려진다.
     assert trial['points']['core'] < trial['points']['cover'] < trial['points']['window'], trial['points']

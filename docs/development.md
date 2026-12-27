@@ -142,7 +142,7 @@ Claude Code 클라우드(Linux) 세션은 `.claude/hooks/session-start.sh`가 Qt
 Linux에서도 웹 셸을 검사하고 폴더 순회 순서는 `tests/conftest.py`의 대체 픽스처(`name_ordered_scandir`)로 맞춥니다.
 앱 전체 입력을 보려면 `app_events.AppEventFilter`를 씁니다. Linux에서 `QApplication`에 Python 이벤트 필터를 직접 걸면
 WebEngine 내부 객체를 넘겨받을 때 PySide6가 충돌하므로, Linux에서는 위젯에만 필터를 겁니다.
-PR에서는 웹 셸을 빌드한 Linux 작업이 종료·재시작과 키 입력도 확인합니다.
+PR에서는 웹 셸을 빌드한 Linux 작업이 시작·종료·재시작과 키 입력도 확인합니다.
 실제 Windows ACL·파일 잠금·DLL 탐색, Windows OCR 등을 쓰는 테스트는 Windows tests 체크나 로컬 Windows에서 확인합니다.
 
 ## 속도 재기와 작업량 예산
@@ -160,7 +160,9 @@ PR에서는 웹 셸을 빌드한 Linux 작업이 종료·재시작과 키 입력
 `--root`로 영상과 DB를 둘 디스크를 고를 수 있습니다.
 
 앱을 켤 때 어느 단계가 긴지는 `scripts/measure_startup.py`로 잽니다(#493). 합성 라이브러리로 실제 앱을 여러 번 켜서
-프로세스 생성 → Qt 앱 → 코어 준비 → 주 창·웹 셸 → 셸·라이브러리 준비 알림 → 첫 목록 그림의 시각을 찍습니다. 첫 실행(디스크 캐시가
+프로세스 생성, Qt 앱과 코어 준비, 주 창 표시, 웹 셸 준비 알림과 첫 목록 그림의 시각을 찍습니다.
+웹에서 목록을 그린 뒤 Python이 준비 알림을 받을 수도 있습니다. 이때도 두 시각은 그대로 남기고,
+알림 뒤 추가로 기다린 시간인 `첫 목록 그리기`는 0ms로 표시합니다. 첫 실행(디스크 캐시가
 비어 있을 수 있음)과 나머지의 중앙값을 따로 보여 줍니다. `--cover-trial`은 지난 화면 먼저 보이기(`last_screen`, #518)를 켠 실행과 그림을 지운 실행을 번갈아 잽니다. 켠 실행 결과의 `지난 화면 그림` 시각이 그림 창이 처음 그려진 때입니다.
 
 ```powershell
