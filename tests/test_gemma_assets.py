@@ -3,6 +3,7 @@ import hashlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import io
 import json
+from pathlib import Path
 import re
 import shutil
 import sys
@@ -263,6 +264,55 @@ def test_another_model_can_be_removed_during_a_download(tmp_path, channel):
 
     assert assets.install_model('light', progress=remove_quality).is_file()
     assert assets.model('quality') is None
+
+
+@pytest.mark.parametrize('kind', ['model', 'runtime'])
+def test_remove_retries_when_the_ready_marker_is_briefly_in_use(tmp_path, channel, monkeypatch, kind):
+    assets = GemmaAssets(tmp_path, presets=(preset(channel),), runtimes=(runtime(channel),))
+    if kind == 'model':
+        marker = assets.install_model('light').with_name('ready.json')
+    else:
+        marker = assets.install_runtime('cuda').with_name('ready.json')
+    unlink = Path.unlink
+    calls = []
+
+    def busy_once(path, *args, **kwargs):
+        if path == marker:
+            calls.append(path)
+            if len(calls) == 1:
+                error = PermissionError('파일 사용 중')
+                error.winerror = 32
+                raise error
+        return unlink(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, 'unlink', busy_once)
+    if kind == 'model':
+        assets.remove_model('light')
+    else:
+        assets.remove_runtime('cuda')
+    assert len(calls) == 2 and not marker.parent.exists()
+
+
+@pytest.mark.skipif(sys.platform != 'win32', reason='Windows는 열린 파일을 지우지 못한다')
+def test_remove_recovers_when_windows_ready_marker_reader_closes(tmp_path, channel, monkeypatch):
+    assets = GemmaAssets(tmp_path, presets=(preset(channel),))
+    marker = assets.install_model('light').with_name('ready.json')
+    unlink = Path.unlink
+    blocked = []
+
+    def remove_then_release(path, *args, **kwargs):
+        try:
+            return unlink(path, *args, **kwargs)
+        except PermissionError as error:
+            assert path == marker
+            blocked.append(error.winerror)
+            reader.close()
+            raise
+
+    with marker.open('rb') as reader:
+        monkeypatch.setattr(Path, 'unlink', remove_then_release)
+        assets.remove_model('light')
+    assert len(blocked) == 1 and not marker.parent.exists()
 
 
 @pytest.mark.skipif(sys.platform != 'win32', reason='Windows는 열린 파일을 지우지 못한다')

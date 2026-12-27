@@ -16,7 +16,7 @@ from threading import Event
 from .app_logging import safe_detail
 from .cuda_runtime import (PreparationError, PreparationProgress, Progress, RuntimeDownloadAdapter,
                            group_ready, plain_directory, prepare_group)
-from .file_lock import exclusive_file_lock
+from .file_lock import exclusive_file_lock, retry_windows_lock
 from .runtime_assets import GEMMA_PRESETS, LLAMA_RUNTIMES, DownloadAsset, GemmaPreset, LlamaRuntime
 
 SERVER_EXECUTABLE = 'llama-server.exe'
@@ -142,11 +142,15 @@ class GemmaAssets:
         return bundle.directory
 
     def _remove(self, bundle: _Bundle) -> None:
-        with self._exclusive(bundle, Event()):
+        def remove_files():
             # 완료 표시부터 지운다. 큰 파일을 지우지 못해도 반쯤 지운 폴더를 준비된 것으로 읽지 않는다.
             if bundle.directory.exists() and plain_directory(bundle.directory):
                 (bundle.directory / 'ready.json').unlink(missing_ok=True)
             self._remove_folders(bundle, strict=True)
+
+        with self._exclusive(bundle, Event()):
+            # 화면에서 설치 여부를 읽는 순간에는 Windows가 ready.json 삭제를 거부할 수 있다.
+            retry_windows_lock(remove_files)
 
     @contextmanager
     def _exclusive(self, bundle: _Bundle, cancellation: Event):
