@@ -3,6 +3,7 @@ import json
 
 import pytest
 from PySide6.QtCore import QPoint, Qt
+from PySide6.QtQuickWidgets import QQuickWidget
 from PySide6.QtTest import QTest
 
 from my_video_manager.random_continuous_play import RandomPlayScope
@@ -282,6 +283,105 @@ def test_dialog_does_not_reveal_a_previous_dialog_before_paint(qapp, monkeypatch
         container.hide()
         owner.window.deleteLater()
         owner.host.view.deleteLater()
+
+
+PLAYBACK_CONFIRMS = {'onscreen-region-delete': '영역 지우기', 'video-exclude': '확인', 'scene-index': '색인 시작'}
+
+
+@pytest.fixture
+def confirm_over_playback(window, monkeypatch):
+    """재생 중 확인 창만 있는 대화상자를 연다. 창을 투명하게 여는 Windows·X11의 길로 실제 웹 화면을 그린다."""
+    from types import SimpleNamespace
+    from my_video_manager import web_dialogs_host
+    from my_video_manager.onscreen_subtitles import RegionRect
+
+    monkeypatch.setattr(web_dialogs_host, 'QApplication', SimpleNamespace(platformName=lambda: 'xcb'))
+    window.resize(1100, 720)
+    host, core = window.web_host, window.core
+    wait_for(lambda: window.loaded and 'library' in host._ready_pages)
+    video = core.videos()[0]
+    core._onscreen._ocr = SimpleNamespace(language_available=lambda language: True)
+    core.add_onscreen_subtitle_region(video.id, RegionRect(0.1, 0.7, 0.8, 0.2), 'en')
+    region, = core.onscreen_subtitle_regions(video.id)
+    window.play(video.id)
+
+    def open_confirm(kind, callback):
+        context = {'region_id': region.id} if kind == 'onscreen-region-delete' else {}
+
+        def check():
+            wait_for(lambda: host.dialogs.container is not None)
+            callback(host.dialogs.container)
+        within(lambda: host.dialogs.run(kind, video_id=video.id, **context), host.dialogs, check)
+    return open_confirm
+
+
+def confirm_button(window, label):
+    """확인 창의 단추 가운데 좌표. 웹 화면이 옮긴 창 크기로 배치된 뒤에 잰다."""
+    view = window.web_host.view
+    wait_for(lambda: js(window, 'innerWidth') == view.width() and js(window, f"!!{OPEN}"))
+    settle(window)
+    return QPoint(*json.loads(js(window, f"""(() => {{
+      const box = Array.from({OPEN}.querySelectorAll('button')).find(b => b.textContent === '{label}').getBoundingClientRect()
+      return JSON.stringify([Math.round(box.left + box.width / 2), Math.round(box.top + box.height / 2)])
+    }})()""")))
+
+
+@pytest.mark.parametrize('kind', PLAYBACK_CONFIRMS)
+def test_confirmation_during_playback_appears_when_drawn_not_at_the_deadline(window, confirm_over_playback, kind):
+    expired = []
+
+    def check(container):
+        assert container.windowOpacity() == 0
+        container.deadline.timeout.connect(lambda: expired.append(True))
+        wait_for(lambda: container.windowOpacity() == 1)
+        # 보인 순간의 화면에 확인 창이 그려져 있다. 이전 목록이나 빈 화면이 아니다.
+        assert js(window, f"{OPEN}.querySelector('h2').textContent") in container.windowTitle()
+    # 두 번째에는 직전에 닫은 같은 확인 창이 웹 뷰에 남아 있다.
+    for _ in range(2):
+        confirm_over_playback(kind, check)
+    assert not expired
+
+
+@pytest.mark.parametrize('press', ['click', 'keys'])
+def test_region_is_not_deleted_before_its_confirmation_is_visible(window, confirm_over_playback, monkeypatch, press):
+    from my_video_manager import web_dialogs_host
+    core = window.core
+    video = core.videos()[0]
+    # 렌더러가 확인 창을 늦게 그리는 동안을 붙잡아 둔다.
+    monkeypatch.setattr(web_dialogs_host.DialogContainer, 'new_dialog_frame', lambda self, image: False)
+
+    def delete(target):
+        if press == 'click':
+            QTest.mouseClick(view(window), Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, target)
+        else:  # 초점은 취소에서 시작한다.
+            QTest.keyClick(view(window), Qt.Key.Key_Tab)
+            QTest.keyClick(view(window), Qt.Key.Key_Return)
+
+    def check(container):
+        target = confirm_button(window, PLAYBACK_CONFIRMS['onscreen-region-delete'])
+        wait_for(lambda: js(window, "document.activeElement.textContent") == '취소')
+        delete(target)
+        js(window, '1')  # 입력이 갔다면 웹 화면이 처리하고 지우기 요청을 보낼 때까지 기다린다.
+        QTest.qWait(200)
+        assert core.onscreen_subtitle_regions(video.id)
+        assert window.web_host.dialogs.active and container.windowOpacity() == 0
+        container.reveal()
+        delete(target)
+        wait_for(lambda: not window.web_host.dialogs.active)
+        assert not core.onscreen_subtitle_regions(video.id)
+    confirm_over_playback('onscreen-region-delete', check)
+
+
+def test_escape_cancels_a_confirmation_before_it_is_visible(window, confirm_over_playback, monkeypatch):
+    from my_video_manager import web_dialogs_host
+    monkeypatch.setattr(web_dialogs_host.DialogContainer, 'new_dialog_frame', lambda self, image: False)
+
+    def check(container):
+        confirm_button(window, '취소')
+        QTest.keyClick(view(window), Qt.Key.Key_Escape)
+        wait_for(lambda: not window.web_host.dialogs.active)
+    confirm_over_playback('onscreen-region-delete', check)
+    assert window.core.onscreen_subtitle_regions(window.core.videos()[0].id)
 
 
 def test_highlights_close_button_follows_window_resized_during_playback(window):

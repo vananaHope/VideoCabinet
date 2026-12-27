@@ -287,6 +287,11 @@ def test_whole_regeneration_warning_counts_distinct_reviewed_lines_and_cascades(
     assert set(l.id for l in lines).isdisjoint(l.id for l in core.transcript(vid).lines)
 
 
+def srt_bytes(export):
+    """이 운영체제에서 저장한 SRT 파일. UTF-8 BOM으로 시작하고 Windows의 줄바꿈은 CRLF다."""
+    return b"\xef\xbb\xbf" + export.text.replace("\n", os.linesep).encode()
+
+
 def test_partial_export_uses_saved_batches_numbering_utf8_bom_and_explicit_destination(setup, tmp_path):
     core, vid, _, _, _, _ = setup
     core.process_next_translation()
@@ -300,7 +305,7 @@ def test_partial_export_uses_saved_batches_numbering_utf8_bom_and_explicit_desti
     assert not list(tmp_path.glob("*.srt"))
     destination = tmp_path / "선택한 내보내기.srt"
     core.write_subtitle_export(translated, destination)
-    assert destination.read_bytes() == translated.text.encode("utf-8-sig")
+    assert destination.read_bytes() == srt_bytes(translated)
     assert not original.default_path.exists()
 
 
@@ -328,7 +333,24 @@ def test_export_limits_long_default_name_without_losing_language_or_splitting_ch
     assert name.endswith(".en.srt") and title.startswith(name.removesuffix(".en.srt"))
     assert core.video(vid).title == title
     core.write_subtitle_export(export, export.default_path)
-    assert export.default_path.read_bytes() == export.text.encode("utf-8-sig")
+    assert export.default_path.read_bytes() == srt_bytes(export)
+
+
+@pytest.mark.parametrize('line_end', ['\n', '\r\n'])
+def test_export_writes_platform_line_endings(setup, tmp_path, monkeypatch, line_end):
+    """main처럼 Windows에서는 CRLF로 저장한다. 두 운영체제의 결과를 어느 쪽에서나 확인한다."""
+    core, vid, *_ = setup
+    export = core.subtitle_export(vid)
+    assert '\n' in export.text and '\r' not in export.text
+    destination = tmp_path / '저장.srt'
+    monkeypatch.setattr('os.linesep', line_end)
+    core.write_subtitle_export(export, destination)
+    assert destination.read_bytes() == b'\xef\xbb\xbf' + export.text.replace('\n', line_end).encode()
+    # 저장에 실패하면 이미 저장한 파일이 그대로 남는다.
+    saved = destination.read_bytes()
+    with pytest.raises(UnicodeEncodeError):
+        core.write_subtitle_export(replace(export, text='broken \n\ud800'), destination)
+    assert destination.read_bytes() == saved
 
 
 def test_failed_export_preserves_existing_subtitle_and_leaves_no_partial_file(setup, tmp_path):
@@ -343,7 +365,7 @@ def test_failed_export_preserves_existing_subtitle_and_leaves_no_partial_file(se
     assert destination.read_bytes() == b"previous"
     assert list(folder.iterdir()) == [destination]
     core.write_subtitle_export(export, destination)
-    assert destination.read_bytes() == export.text.encode("utf-8-sig")
+    assert destination.read_bytes() == srt_bytes(export)
 
 
 @pytest.mark.parametrize("operation", ["fsync", "replace"])
