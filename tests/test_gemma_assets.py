@@ -2,6 +2,7 @@
 import hashlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import io
+import json
 import re
 import shutil
 import sys
@@ -164,14 +165,14 @@ def test_disk_space_is_checked_before_downloading(tmp_path, channel, monkeypatch
 
 
 def test_new_revision_replaces_the_old_one_only_after_it_is_ready(tmp_path, channel):
-    old, other = preset(channel), preset(channel, b'GGUFother', id='quality')
+    old, other = preset(channel, revision='a' * 40), preset(channel, b'GGUFother', id='quality')
     GemmaAssets(tmp_path, presets=(old, other)).install_model('light')
     GemmaAssets(tmp_path, presets=(old, other)).install_model('quality')
     root = tmp_path / 'models/gemma'
     broken = GemmaAssets(tmp_path, presets=(preset(channel, b'GGUFnew', revision='r2', sha256='0' * 64), other))
     with pytest.raises(GemmaAssetError):
         broken.install_model('light')
-    assert (root / 'light-r1/light-r1.gguf').is_file()
+    assert (root / f'light-{old.revision}' / old.model.name).is_file()
     current = GemmaAssets(tmp_path, presets=(preset(channel, b'GGUFnew', revision='r2'), other))
     assert current.model('light') is None  # 고정값이 바뀌면 다시 받아야 한다.
     assert current.install_model('light').read_bytes() == b'GGUFnew'
@@ -184,7 +185,7 @@ def test_remove_deletes_every_revision_of_that_item_only(tmp_path, channel):
     assets.install_model('light')
     kept = assets.install_model('quality')
     assets.install_runtime('cuda')
-    leftover = tmp_path / 'models/gemma/light-r0.partial'
+    leftover = tmp_path / 'models/gemma' / ('light-' + '0' * 40 + '.partial')
     leftover.mkdir()
     (leftover / 'light.gguf.part').write_bytes(b'x')
     assets.remove_model('light')
@@ -193,6 +194,59 @@ def test_remove_deletes_every_revision_of_that_item_only(tmp_path, channel):
     assert not leftover.exists() and assets.runtime('cuda')
     assets.remove_runtime('cuda')
     assert assets.runtime('cuda') is None and files(tmp_path / 'runtime') == []
+
+
+def test_install_and_remove_keep_unmanaged_folders_with_similar_names(tmp_path, channel):
+    assets = GemmaAssets(tmp_path, presets=(preset(channel),), runtimes=(runtime(channel),))
+    keep = [tmp_path / 'models/gemma/light-personal/mine.gguf',
+            tmp_path / 'runtime/llama/cuda-test.partial/notes.txt']
+    for path in keep:
+        path.parent.mkdir(parents=True)
+        path.write_bytes(b'personal')
+    assets.install_model('light')
+    assets.install_runtime('cuda')
+    assets.remove_model('light')
+    assets.remove_runtime('cuda')
+    assert all(path.read_bytes() == b'personal' for path in keep)
+
+
+def test_remove_does_not_delete_ready_file_through_directory_link(tmp_path, channel):
+    assets = GemmaAssets(tmp_path, presets=(preset(channel),))
+    original = tmp_path / 'elsewhere'
+    original.mkdir()
+    marker = original / 'ready.json'
+    marker.write_text('keep')
+    link = tmp_path / 'models/gemma/light-r1'
+    link.parent.mkdir(parents=True)
+    try:
+        link.symlink_to(original, target_is_directory=True)
+    except OSError:
+        pytest.skip('디렉터리 심볼릭 링크 권한 필요')
+    assets.remove_model('light')
+    assert marker.read_text() == 'keep'
+
+
+@pytest.mark.parametrize('parent', ['models', 'models/gemma'])
+@pytest.mark.parametrize('action', ['install_model', 'remove_model'])
+def test_asset_changes_do_not_delete_external_data_through_parent_links(tmp_path, channel, parent, action):
+    assets = GemmaAssets(tmp_path, presets=(preset(channel),))
+    outside = tmp_path / 'external'
+    outside.mkdir()
+    link = tmp_path / parent
+    link.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        link.symlink_to(outside, target_is_directory=True)
+    except OSError:
+        pytest.skip('디렉터리 심볼릭 링크 권한 필요')
+    current = tmp_path / 'models/gemma/light-r1'
+    current.mkdir(parents=True)
+    personal = current / 'mine.gguf'
+    personal.write_bytes(b'keep')
+    with pytest.raises(GemmaAssetError) as raised:
+        getattr(assets, action)('light')
+    assert raised.value.kind == 'storage'
+    assert personal.read_bytes() == b'keep'
+    assert not (current.parent / '.light.lock').exists()
 
 
 def test_another_model_can_be_removed_during_a_download(tmp_path, channel):
@@ -230,11 +284,36 @@ def test_damaged_model_is_not_ready(tmp_path, channel):
     assert assets.install_model('light').read_bytes() == MODEL
 
 
+@pytest.mark.parametrize('damage', ['list', 'missing_model', 'truncated'])
+def test_invalid_ready_files_are_not_reused_and_can_be_repaired(tmp_path, channel, damage):
+    assets = GemmaAssets(tmp_path, presets=(preset(channel),))
+    path = assets.install_model('light')
+    marker = path.with_name('ready.json')
+    state = json.loads(marker.read_text(encoding='utf-8'))
+    if damage == 'list':
+        state['files'] = [path.name]
+    elif damage == 'missing_model':
+        path.rename(path.with_name('other.gguf'))
+        state['files'] = {'other.gguf': len(MODEL)}
+    else:
+        path.write_bytes(b'GGUF')
+        state['files'][path.name] = 4
+    marker.write_text(json.dumps(state), encoding='utf-8')
+    assert assets.model('light') is None
+    assert assets.install_model('light').read_bytes() == MODEL
+    assert assets.model('light') == path
+
+
 def test_archive_without_the_server_is_rejected(tmp_path, channel):
+    previous = GemmaAssets(tmp_path, runtimes=(runtime(channel, backend='cpu'),))
+    installed = previous.install_runtime('cpu')
+    before = files(tmp_path)
     item = LlamaRuntime('cpu', (channel.asset('x.zip', archive({'ggml.dll': b'only a library'})),))
     with pytest.raises(GemmaAssetError) as raised:
         GemmaAssets(tmp_path, runtimes=(item,)).install_runtime('cpu')
     assert raised.value.kind == 'invalid_archive'
+    assert files(tmp_path) == before
+    assert previous.runtime('cpu') == installed
 
 
 def test_local_gguf_is_used_in_place(tmp_path):

@@ -1,4 +1,5 @@
 from pathlib import Path
+import sys
 from types import SimpleNamespace
 
 import pytest
@@ -47,3 +48,70 @@ def test_history_replace_failure_preserves_previous_and_cleans_temp(tmp_path, mo
         history.save('ready')
     assert history.read() == previous
     assert list(tmp_path.iterdir()) == [history.path]
+
+
+@pytest.mark.parametrize('code', [5, 32, 33])
+def test_transient_windows_lock_reuses_the_completed_temporary_file(tmp_path, monkeypatch, code):
+    history = PreparationHistory(tmp_path)
+    history.save('cancelled', 'previous')
+    replace = Path.replace
+    attempts = []
+
+    def busy_once(source, target):
+        assert target == history.path and history.read()['kind'] == 'cancelled'
+        attempts.append((source, source.read_bytes()))
+        if len(attempts) == 1:
+            error = PermissionError('in use')
+            error.winerror = code
+            raise error
+        return replace(source, target)
+
+    monkeypatch.setattr(Path, 'replace', busy_once)
+    history.save('interrupted')
+    assert len(attempts) == 2 and attempts[0] == attempts[1]
+    assert history.read()['kind'] == 'interrupted'
+    assert list(tmp_path.iterdir()) == [history.path]
+
+
+@pytest.mark.parametrize('code', [5, 112])
+def test_persistent_replace_error_is_bounded_and_preserves_history(tmp_path, monkeypatch, code):
+    history = PreparationHistory(tmp_path)
+    history.save('cancelled', 'previous')
+    attempts = []
+
+    def busy(source, target):
+        attempts.append(source)
+        assert len(attempts) <= 6
+        error = OSError('replace')
+        error.winerror = code
+        raise error
+
+    monkeypatch.setattr(Path, 'replace', busy)
+    with pytest.raises(OSError) as raised:
+        history.save('interrupted')
+    assert raised.value.winerror == code
+    assert len(attempts) == (6 if code == 5 else 1)
+    assert history.read()['kind'] == 'cancelled'
+    assert list(tmp_path.iterdir()) == [history.path]
+
+
+@pytest.mark.skipif(sys.platform != 'win32', reason='Windows의 열린 파일 교체 제한')
+def test_history_replace_recovers_when_windows_reader_closes(tmp_path, monkeypatch):
+    history = PreparationHistory(tmp_path)
+    history.save('cancelled')
+    replace = Path.replace
+    blocked = []
+
+    def replace_then_release(source, target):
+        try:
+            return replace(source, target)
+        except PermissionError as error:
+            blocked.append(error.winerror)
+            reader.close()
+            raise
+
+    with history.path.open('rb') as reader:
+        monkeypatch.setattr(Path, 'replace', replace_then_release)
+        history.save('interrupted')
+    assert len(blocked) == 1
+    assert history.read()['kind'] == 'interrupted'

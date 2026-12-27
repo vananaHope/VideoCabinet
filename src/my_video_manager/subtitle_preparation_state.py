@@ -4,6 +4,7 @@ import logging
 import os
 from pathlib import Path
 from threading import Lock
+import time
 from uuid import uuid4
 
 from .app_logging import safe_detail, file_log_handler
@@ -73,7 +74,16 @@ class PreparationHistory:
                 json.dump(dict(kind=kind, message=safe_detail(message), detail=safe_detail(detail)), output, ensure_ascii=False)
                 output.flush()
                 os.fsync(output.fileno())
-            temporary.replace(self.path)
+            # 앱과 받아쓰기 자식의 시작 기록이 겹치면 Windows에서 교체만 잠깐 막힐 수 있다.
+            # 같은 임시 파일을 최대 150ms 동안 다시 사용한다. 생성·쓰기 오류는 즉시 전달한다.
+            for attempt in range(6):
+                try:
+                    temporary.replace(self.path)
+                    break
+                except OSError as error:
+                    if attempt == 5 or getattr(error, 'winerror', None) not in (5, 32, 33):
+                        raise
+                    time.sleep(0.03)
         finally:
             temporary.unlink(missing_ok=True)
 

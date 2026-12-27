@@ -230,19 +230,25 @@ def group_manifest(assets):
     return {asset.name: asset.sha256 for asset in assets}
 
 
-def group_ready(target: Path, assets) -> bool:
+def group_ready(target: Path, assets, *, extracted=False, required_file=None) -> bool:
     try:
         manifest = json.loads((target / "ready.json").read_text(encoding="utf-8"))
-        return (manifest["assets"] == group_manifest(assets) and bool(manifest["files"])
-                and all(Path(name).name == name and (target / name).is_file()
-                        and (target / name).stat().st_size == size
-                        for name, size in manifest["files"].items()))
+        files = manifest["files"]
+        if manifest["assets"] != group_manifest(assets) or not isinstance(files, dict) or not files:
+            return False
+        # 모델은 원본 파일 그대로다. 기록에 빠진 파일이나 잘못된 크기를 그대로 믿지 않는다.
+        if not extracted and files != {asset.name: asset.size for asset in assets}:
+            return False
+        if required_file and not files.get(required_file):
+            return False
+        return all(type(size) is int and Path(name).name == name and (target / name).is_file()
+                   and (target / name).stat().st_size == size for name, size in files.items())
     except (OSError, ValueError, KeyError, TypeError):
         return False
 
 
 def prepare_group(adapter: RuntimeDownloadAdapter, target: Path, assets, cancellation: Event,
-                  progress: Progress | None, *, extract=None) -> Path:
+                  progress: Progress | None, *, extract=None, required_file=None) -> Path:
     """assets를 `<target>.partial`에 받아 검증한 뒤 ready.json과 함께 폴더째 target으로 바꾼다.
 
     extract가 있으면 받은 파일 대신 그것이 압축에서 푼 파일만 남긴다. 실패하면 `.partial`이 남는다.
@@ -251,7 +257,7 @@ def prepare_group(adapter: RuntimeDownloadAdapter, target: Path, assets, cancell
     # 완료 표시가 없는 파일을 재사용하지 않는다.
     if stage.exists():
         shutil.rmtree(stage)
-    if group_ready(target, assets):
+    if group_ready(target, assets, extracted=extract is not None, required_file=required_file):
         for asset in assets:
             _report(progress, cancellation, "reuse", asset.name, 1, 1)
         return target
@@ -270,7 +276,7 @@ def prepare_group(adapter: RuntimeDownloadAdapter, target: Path, assets, cancell
             partial.replace(stage / asset.name)
     _check_cancel(cancellation)
     files = {path.name: path.stat().st_size for path in stage.iterdir() if path.is_file()}
-    if not files:
+    if not files or (required_file and not files.get(required_file)):
         raise PreparationError("invalid_archive", str(target))
     (stage / "ready.json").write_text(json.dumps({"assets": group_manifest(assets), "files": files}), encoding="utf-8")
     if target.exists():
@@ -282,7 +288,7 @@ def prepare_group(adapter: RuntimeDownloadAdapter, target: Path, assets, cancell
 def cuda_runtime_directories(data_directory: Path) -> tuple[Path, ...]:
     root = Path(data_directory) / "runtime/cuda"
     return tuple(root / asset.sha256 for asset in CUDA_WHEELS
-                 if group_ready(root / asset.sha256, (asset,)))
+                 if group_ready(root / asset.sha256, (asset,), extracted=True))
 
 
 @dataclass(frozen=True)
@@ -410,7 +416,7 @@ class SubtitlePreparation:
     def prepared(self) -> PreparedSubtitles:
         """이미 검증·게시된 결과만 읽는다. 탐지·다운로드·해시 검증·쓰기는 하지 않는다."""
         directories = tuple(self.data_directory / "runtime/cuda" / asset.sha256 for asset in self.cuda_assets)
-        if all(group_ready(path, (asset,)) for path, asset in zip(directories, self.cuda_assets)):
+        if all(group_ready(path, (asset,), extracted=True) for path, asset in zip(directories, self.cuda_assets)):
             for model in self._model_directories():
                 if group_ready(model, self.model_assets):
                     return PreparedSubtitles(directories, model)
