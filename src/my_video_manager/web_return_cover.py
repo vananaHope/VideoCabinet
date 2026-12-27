@@ -1,10 +1,22 @@
 """GPU 웹 표면을 교체하는 동안 준비된 목록을 독립 raster 표면으로 표시한다."""
 
-from PySide6.QtCore import QEvent, QObject, QTimer, Qt
+import ctypes
+import sys
+
+from PySide6.QtCore import QEvent, QObject, QThreadPool, QTimer, Qt, Signal, Slot
 from PySide6.QtGui import QBackingStore, QPainter, QRegion, QSurface, QWindow
 from PySide6.QtWidgets import QWidget
 
 from .app_events import AppEventFilter
+
+
+def wait_for_compositor():
+    """덮개를 제출한 뒤 Windows 데스크톱이 다음 화면을 합성할 때까지 기다린다."""
+    if sys.platform == 'win32':
+        try:
+            ctypes.windll.dwmapi.DwmFlush()
+        except (AttributeError, OSError):
+            pass  # 합성기를 사용할 수 없으면 기존 raster flush까지만 보장한다.
 
 
 class RasterWindow(QWindow):
@@ -28,6 +40,8 @@ class WebReturnCover(QObject):
     표면이 그 사이 완성된 목록을 유지한다. expose/update가 없으면 상한으로 복귀한다.
     """
 
+    presented = Signal()
+
     def __init__(self, parent, image, commit, completed, *, timeout_ms=1500):
         super().__init__(parent)
         self.window = parent.window
@@ -44,6 +58,7 @@ class WebReturnCover(QObject):
         self.deadline.setSingleShot(True)
         self.deadline.setInterval(timeout_ms)
         self.deadline.timeout.connect(self.finish)
+        self.presented.connect(self.commit, Qt.ConnectionType.QueuedConnection)
 
     def start(self):
         self.app_filter = AppEventFilter(self)
@@ -67,10 +82,20 @@ class WebReturnCover(QObject):
             self.store.flush(region)
             if not self.painted:
                 self.painted = True
-                QTimer.singleShot(0, self.commit)
+                # flush 직후에 mpv를 숨기면 DWM이 덮개보다 배경을 먼저 보여 줄 수 있다.
+                # 합성 중에도 UI 스레드는 새 입력·종료·제한 시간을 처리한다.
+                QThreadPool.globalInstance().start(self._wait_for_presentation)
         except Exception:
             self.finish()
 
+    def _wait_for_presentation(self):
+        wait_for_compositor()
+        try:
+            self.presented.emit()
+        except RuntimeError:
+            pass  # 기다리는 동안 새 재생 또는 창 닫기로 덮개가 이미 파괴됐다.
+
+    @Slot()
     def commit(self):
         callback, self.commit_callback = self.commit_callback, None
         if self.completed is None or callback is None:

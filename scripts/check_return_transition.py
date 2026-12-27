@@ -144,17 +144,24 @@ def capture(args, app, window_type):
             if not deadline.isActive():
                 return
             container = window.web_host.dialogs.container
-            if not focused or container is None or not container.isActiveWindow():
+            proxy = window.web_host.view.focusProxy()
+            if (not focused or container is None or not container.isActiveWindow()
+                    or proxy is None or not proxy.hasFocus()):
                 probe.start(25)
                 return
             sent = True
             log('dialog:escape')
-            QTest.keyClick(window.web_host.view.focusProxy(), Qt.Key.Key_Escape)
+            QTest.keyClick(proxy, Qt.Key.Key_Escape)
 
         probe = QTimer()
         probe.setSingleShot(True)
-        probe.timeout.connect(lambda: window.web_host.engine_page.runJavaScript(
-            "!!document.activeElement.closest('[role=dialog]')?.getClientRects().length", close_dialog))
+        # 창을 옮기기 전 문서에서도 activeElement는 남는다. 이동 뒤 새 창이 실제로
+        # 입력을 받고, 대화상자가 열린 프레임에서만 키를 보낸다.
+        probe.timeout.connect(lambda: window.web_host.engine_page.runJavaScript("""(() => {
+            const dialog = document.activeElement?.closest('[role=dialog]')
+            return document.documentElement.dataset.dialogContainer === 'true' && document.hasFocus()
+                && !!dialog?.getClientRects().length && dialog.getAnimations().every(a => a.playState !== 'running')
+        })()""", close_dialog))
         deadline = QTimer()
         deadline.setSingleShot(True)
         deadline.timeout.connect(window.web_host.dialogs.pop)

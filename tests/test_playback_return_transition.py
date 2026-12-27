@@ -759,6 +759,35 @@ def test_return_raster_is_flushed_before_playback_surface_is_removed(window, mon
     assert not window.playback_page.isVisible()
 
 
+@pytest.mark.parametrize('interrupted', [False, True])
+def test_playback_stays_visible_until_raster_is_presented(window, monkeypatch, interrupted):
+    from my_video_manager import web_return_cover
+    from PySide6.QtCore import QThreadPool
+    prepare_raster_return(window, monkeypatch)
+    waiting, release = Event(), Event()
+
+    def compositor():
+        waiting.set()
+        release.wait(3)
+
+    monkeypatch.setattr(web_return_cover, 'wait_for_compositor', compositor)
+    try:
+        window.back_to_list()
+        wait_for(lambda: waiting.is_set() or not window.web_host.return_pending)
+        assert waiting.is_set() and window.playback_page.isVisible()
+        assert visible_return_covers()
+        if interrupted:
+            window.play_video(window.core.videos()[1].id)
+            assert not visible_return_covers()
+    finally:
+        release.set()
+    assert QThreadPool.globalInstance().waitForDone(3000)
+    QGuiApplication.sendPostedEvents(None, QEvent.Type.MetaCall)  # 늦게 온 표면 준비 신호도 처리한다.
+    wait_for(lambda: not window.web_host.return_pending)
+    expected = window.playback_page if interrupted else window.web_host
+    assert window.pages.currentWidget() is expected and not visible_return_covers()
+
+
 def test_rejected_web_return_releases_cover(window):
     wait_for(lambda: window.web_host._frontend_ready and 'library' in window.web_host._ready_pages)
     intercept_return_ready(window, reject=True)
