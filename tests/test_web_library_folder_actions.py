@@ -311,18 +311,19 @@ def test_show_in_folder_goes_to_direct_group_and_asks_when_the_video_sits_in_sev
 
 
 def compose(window, *values):
-    """한글 조합 중의 입력을 실제 DOM 이벤트로 넣는다. 조합은 끝내지 않는다."""
-    js(window, f"""(() => {{
-      const input = {FIND};
+    """조합을 끝내지 않고 입력을 이어 보낸다. 각 입력 직후 선택된 폴더를 돌려준다."""
+    return json.loads(js(window, f"""(() => {{
+      const input = {FIND}, names = [];
       if (!window.mvmComposing) input.dispatchEvent(new CompositionEvent('compositionstart', {{bubbles: true, data: ''}}));
       window.mvmComposing = true;
       for (const value of {json.dumps(values, ensure_ascii=False)}) {{
         Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, value);
         input.dispatchEvent(new InputEvent('input', {{bubbles: true, data: value, inputType: 'insertCompositionText', isComposing: true}}));
         input.dispatchEvent(new CompositionEvent('compositionupdate', {{bubbles: true, data: value}}));
+        names.push({SELECTED_FOLDER});
       }}
-      return true
-    }})()""")
+      return JSON.stringify(names)
+    }})()"""))
 
 
 def test_typing_goes_to_the_folder_whose_name_starts_with_it(open_window, library):
@@ -585,9 +586,8 @@ def test_retyping_a_repeat_after_backspace_goes_on_from_the_selected_folder(open
     wait_folder(window, second)
     end_composition(window, '가')
     backspace(window, '가')
-    compose(window, '가ㄱ')
-    wait_folder(window, angle)
-    compose(window, '가가')
+    # 한 글자를 조합하는 도중에 백엔드와 격자를 기다리면 이어 치기 제한 시간(1초)이 지날 수 있다.
+    assert compose(window, '가ㄱ', '가가') == ['각도', '가나다']
     wait_folder(window, first)
     end_composition(window, '가')
 
@@ -626,46 +626,40 @@ def typing_from_alps_among_three_ga_folders(open_window, library):
 
 def test_retyping_a_hangul_syllable_after_deleting_another_one_passes_over_the_half_typed_folder_from_the_selected_one(open_window, library):
     window = typing_from_alps_among_three_ga_folders(open_window, library)
-    first, second, third, angle = (folder_id(library, name) for name in ('가나다', '가다', '가을', '각도'))
+    first, second, third = (folder_id(library, name) for name in ('가나다', '가다', '가을'))
     compose(window, '가')
     wait_folder(window, first)
     compose(window, '가다')
     wait_folder(window, second)
     end_composition(window, '다')
     backspace(window, '가')
-    compose(window, '가ㄱ')
-    wait_folder(window, angle)
-    compose(window, '가가')
+    assert compose(window, '가ㄱ', '가가') == ['각도', '가을']
     wait_folder(window, third)
 
 
 def test_retyping_a_hangul_repeat_after_backspace_passes_over_the_half_typed_folder_from_the_selected_one(open_window, library):
     window = typing_from_alps_among_three_ga_folders(open_window, library)
-    first, second, third, angle = (folder_id(library, name) for name in ('가나다', '가다', '가을', '각도'))
+    first, second, third = (folder_id(library, name) for name in ('가나다', '가다', '가을'))
     compose(window, '가')
     wait_folder(window, first)
     compose(window, '가가')
     wait_folder(window, second)
     end_composition(window, '가')
     backspace(window, '가')
-    compose(window, '가ㄱ')
-    wait_folder(window, angle)
-    compose(window, '가가')
+    assert compose(window, '가ㄱ', '가가') == ['각도', '가을']
     wait_folder(window, third)
 
 
 def test_retyping_a_hangul_repeat_after_deleting_another_syllable_inside_its_composition_goes_on_from_the_selected_folder(open_window, library):
     window = typing_from_alps_among_three_ga_folders(open_window, library)
-    first, second, third, angle = (folder_id(library, name) for name in ('가나다', '가다', '가을', '각도'))
+    first, second, third = (folder_id(library, name) for name in ('가나다', '가다', '가을'))
     compose(window, '가')
     wait_folder(window, first)
     compose(window, '가다')
     wait_folder(window, second)
     stays(window, '가ㄷ', '가다')
     stays(window, '가', '가다')
-    compose(window, '가ㄱ')
-    wait_folder(window, angle)
-    compose(window, '가가')
+    assert compose(window, '가ㄱ', '가가') == ['각도', '가을']
     wait_folder(window, third)
 
 
@@ -679,9 +673,7 @@ def test_retyping_a_hangul_repeat_deleted_inside_its_composition_goes_on_from_th
     wait_folder(window, second)
     stays(window, '가ㄱ', '가을')
     stays(window, '가', '가을')
-    compose(window, '가ㄱ')
-    wait_folder(window, angle)
-    compose(window, '가가')
+    assert compose(window, '가ㄱ', '가가') == ['각도', '가나다']
     wait_folder(window, first)
     end_composition(window, '가')
 
