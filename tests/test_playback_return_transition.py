@@ -483,7 +483,13 @@ def test_cleared_dialog_area_on_white_background_is_not_a_ready_shell(scale):
         painter.fillRect(0, 0, 896, 298, QColor('#09090b'))
     image.setDevicePixelRatio(scale)
     assert not has_frame_content(image)
+    # 이전 대화상자의 제목까지 남은 프레임도 있다. 오른쪽에는 아직 아무것도 그리지 않았다.
     image.setPixelColor(round(20 * scale), round(24 * scale), QColor('#efefef'))
+    assert not has_frame_content(image)
+    image.fill(QColor('#09090b'))
+    image.setPixelColor(round(20 * scale), round(24 * scale), QColor('#efefef'))
+    assert not has_frame_content(image)
+    image.setPixelColor(image.width() - round(32 * scale), round(24 * scale), QColor('#efefef'))
     assert has_frame_content(image)
 
 

@@ -37,3 +37,10 @@ def test_only_frames_after_return_request_decide_the_result(tool, kinds, failed)
     frames = [dict(kind='blank', after_request=False)]
     frames.extend(dict(kind=kind, after_request=True) for kind in kinds)
     assert tool.failed_return(frames) is failed
+
+
+def test_dialog_content_on_a_white_frame_fails_the_recording(tool):
+    rgb = np.full((100, 192, 3), 255, dtype=np.uint8)
+    rgb[:30, :90] = (39, 39, 42)
+    rgb[3:5, 3:42] = (245, 245, 245)
+    assert tool.classify_frame(rgb)[0] == 'blank'

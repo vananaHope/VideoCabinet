@@ -282,10 +282,11 @@ def classify_frame(rgb):
     elif library > .025:
         kind = 'library'
     else:
-        # 목록에 회색 썸네일이 보일 때는 직접 확인한다. 거의 전부 검정·흰색이면 공백이다.
+        # 이전 대화상자가 한쪽에 남아도 나머지 대부분이 흰 프레임이면 공백이다.
+        # 목록에 회색 썸네일 자리가 보일 때는 직접 확인한다.
         dark = (red < 16) & (green < 16) & (blue < 16)
         white = (red > 240) & (green > 240) & (blue > 240)
-        kind = 'blank' if (dark | white).mean() > .98 else 'inspect'
+        kind = 'blank' if (dark | white).mean() > .98 or white.mean() > .5 else 'inspect'
     return kind, video, library
 
 
