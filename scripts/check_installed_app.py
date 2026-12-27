@@ -29,13 +29,14 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import drive_app
 from drive_app import VIDEOS, Web, pick, until
 
-user32, kernel32, shell32 = (ctypes.WinDLL(name, use_last_error=True) for name in ('user32', 'kernel32', 'shell32'))
-user32.SetWindowPos.argtypes = [wintypes.HWND, wintypes.HWND, *[ctypes.c_int] * 4, wintypes.UINT]
-user32.PostMessageW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
-user32.GetForegroundWindow.restype = wintypes.HWND
-kernel32.OpenProcess.restype = wintypes.HANDLE
-kernel32.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
-kernel32.GetExitCodeProcess.argtypes = [wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD)]
+if sys.platform == 'win32':
+    user32, kernel32, shell32 = (ctypes.WinDLL(name, use_last_error=True) for name in ('user32', 'kernel32', 'shell32'))
+    user32.SetWindowPos.argtypes = [wintypes.HWND, wintypes.HWND, *[ctypes.c_int] * 4, wintypes.UINT]
+    user32.PostMessageW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
+    user32.GetForegroundWindow.restype = wintypes.HWND
+    kernel32.OpenProcess.restype = wintypes.HANDLE
+    kernel32.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
+    kernel32.GetExitCodeProcess.argtypes = [wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD)]
 KEYS = dict(Return=0x0D, Escape=0x1B, Tab=0x09, space=0x20, Up=0x26, Right=0x27, Insert=0x2D, ctrl=0x11, shift=0x10)
 EXTENDED = {'Up', 'Right', 'Insert'}
 
@@ -632,9 +633,15 @@ def kept(data):
     return {table: sorted(rows(data, f'SELECT {columns} FROM {table}')) for table, columns in KEPT.items()}
 
 
-def install(setup, name):
-    code = subprocess.run([str(setup), '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', f'/LOG=.local/installed/{name}.log']).returncode
-    check(f'{name} 설치가 코드 0으로 끝남', code == 0, code)
+def install(setup, name, folder):
+    subprocess.run([str(setup), '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', f'/LOG=.local/installed/{name}.log'],
+                   check=True)
+    # 설치 프로그램만 성공하고 이전 앱이 남은 경우, 그 앱으로 DB를 다시 열어도 보존 검사가 통과할 수 있다.
+    version = subprocess.run([str(folder / 'my-video-manager.exe'), '--version'], check=True, capture_output=True,
+                             text=True, timeout=30).stdout.strip()
+    if setup.name != f'VideoCabinet-Setup-{version}.exe':
+        raise RuntimeError(f'{setup.name} 설치 후 실행 파일의 버전이 다름: {version!r}')
+    check(f'{name} 설치 후 실행 파일의 버전이 일치함', True, version)
 
 
 def seed_with(source, data, videos):
@@ -650,7 +657,7 @@ def seed_with(source, data, videos):
 @scenario
 def upgrade_keeps_library(folder, data, args):
     """지난 버전에서 쓰던 라이브러리를 새 버전으로 열기"""
-    install(args.old_setup, 'old-version')
+    install(args.old_setup, 'old-version', folder)
     use_bundled_ffmpeg(folder)
     videos = Path.home() / 'Videos/올리기 전'
     make_videos(videos)
@@ -670,7 +677,7 @@ def upgrade_keeps_library(folder, data, args):
     empty = [table for table, found in before.items() if not found]
     check('지난 버전에서 견줄 것이 모두 만들어짐', not empty, ' '.join(empty))
 
-    install(args.setup, 'new-version')
+    install(args.setup, 'new-version', folder)
     app = App(folder).start()
     app.wait('보다 만')
     shot('upgraded', app)
@@ -707,7 +714,7 @@ def in_fresh_home(args, steps):
     errors = [line for line in lines if ' ERROR ' in line] if logs else ['로그 없음']
     check('앱 로그에 오류가 없음', not errors, ' / '.join(errors[:5]))
     if args.mode == 'scenarios':
-        playback_start(lines)
+        playback_start(lines, args.turns)
     failures = sum(not passed for passed, *_ in RESULTS)
     print(f'\npassed={len(RESULTS) - failures} failures={failures}')
     if args.print_shots:
@@ -717,10 +724,10 @@ def in_fresh_home(args, steps):
     return int(failures > 0)
 
 
-def playback_start(lines):
+def playback_start(lines, turns):
     """Enter부터 첫 화면까지의 시간(#492). 러너는 GPU가 없어 PC보다 느리므로 값은 적기만 하고, 사람이 못 기다릴 만큼 느릴 때만 실패한다."""
     times = sorted(int(line.rsplit('재생 시작 시간: ', 1)[1].removesuffix('ms')) for line in lines if '재생 시작 시간: ' in line)
-    check('재생이 모두 3초 안에 시작됨', times and times[-1] < 3000,
+    check(f'재생 {turns}번 모두 3초 안에 시작됨', len(times) == turns and turns > 0 and times[-1] < 3000,
           f'{len(times)}번, 중앙값 {times[len(times) // 2]}ms, 가장 느림 {times[-1]}ms' if times else '로그에 재생 시작 시간이 없음')
 
 

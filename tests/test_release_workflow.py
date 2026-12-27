@@ -372,7 +372,10 @@ def assert_release_operational_guards(release: dict, windows_tests: dict, setup_
                 f'release.yml ({job_id}): actions/checkout에 persist-credentials: false 필수'
             )
 
-    steps = release['jobs']['publish']['steps']
+    publish = release['jobs']['publish']
+    # 태그가 달라도 최신 버전 조회부터 공개까지 한 번에 하나만 실행한다.
+    assert publish.get('concurrency') == {'group': 'release-publish', 'cancel-in-progress': False}
+    steps = publish['steps']
 
     def find_step_index(predicate, description):
         matches = [i for i, s in enumerate(steps) if predicate(s)]
@@ -417,6 +420,9 @@ def assert_release_operational_guards(release: dict, windows_tests: dict, setup_
     assert re.search(r'release_metadata\.py previous\b', absent_active) and '--allow-equal-version' not in absent_active, (
         '승인 뒤 최신 버전 재확인 누락'
     )
+    assert release['jobs']['build']['outputs']['previous_tag'] == '${{ steps.previous.outputs.previous_tag }}'
+    assert steps[absent_idx]['env']['PREVIOUS_TAG'] == '${{ needs.build.outputs.previous_tag }}'
+    assert '--expected-tag=$env:PREVIOUS_TAG' in absent_active
 
     create_active = _strip_pwsh_comments(steps[create_idx].get('run') or '')
     create_flat = re.sub(r'`\s*\n\s*', ' ', create_active)
@@ -576,6 +582,8 @@ GATE_MUTATIONS = {
     'wrong_cleanup_dir',
     'comment_out_include_drafts',
     'publish_older_version',
+    'publish_parallel_tags',
+    'publish_changed_base',
     'draft_false_flag',
     'comment_out_junit_no_skips',
     'step_continue_on_error_true',
@@ -685,6 +693,15 @@ def test_workflow_security_and_gate_validators_catch_regressions(mutation):
     elif mutation == 'publish_older_version':
         step = next(s for s in rel_steps if 'check-release-absent' in (s.get('run') or ''))
         step['run'] = step['run'].replace('release_metadata.py previous', 'release_metadata.py check-release-absent')
+        with pytest.raises(AssertionError):
+            assert_release_operational_guards(release, windows_tests, setup_action, build_action)
+    elif mutation == 'publish_parallel_tags':
+        release['jobs']['publish']['concurrency']['group'] = 'release-${{ github.ref }}'
+        with pytest.raises(AssertionError):
+            assert_release_operational_guards(release, windows_tests, setup_action, build_action)
+    elif mutation == 'publish_changed_base':
+        step = next(s for s in rel_steps if 'check-release-absent' in (s.get('run') or ''))
+        step['run'] = step['run'].replace('--expected-tag=$env:PREVIOUS_TAG', '')
         with pytest.raises(AssertionError):
             assert_release_operational_guards(release, windows_tests, setup_action, build_action)
     elif mutation == 'draft_false_flag':
@@ -1138,6 +1155,17 @@ def test_check_junit_no_skips_and_python_build_signature_verification(release_to
 
     with pytest.raises(ValueError, match='3.10.11'):
         meta.check_python_version(py_file, actual='3.10.6', sys_version='3.10.6', allow_non_ci_build=True)
+
+
+@pytest.mark.parametrize('expected, current', [('v1.3.0', 'v1.4.0'), ('v1.3.0', None), ('', 'v1.3.0')])
+def test_publish_requires_the_release_used_for_the_build(release_tools, monkeypatch, capsys, expected, current):
+    meta, _, _ = release_tools
+    monkeypatch.setattr(meta, 'previous_release', lambda *args: {'tag': current})
+    command = ['previous', '--repository', RELEASE_REPOSITORY, '--version', '1.5.0']
+    assert meta.main([*command, f'--expected-tag={current or ""}']) == 0
+    with pytest.raises(SystemExit) as error:
+        meta.main([*command, f'--expected-tag={expected}'])
+    assert error.value.code == 1 and '빌드' in capsys.readouterr().err
 
 
 def test_previous_release_allow_equal_only_for_dry_run(release_tools, monkeypatch):

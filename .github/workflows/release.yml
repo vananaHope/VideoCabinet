@@ -130,6 +130,7 @@ jobs:
       contents: read
     outputs:
       previous_fingerprint: ${{ steps.previous.outputs.previous_fingerprint }}
+      previous_tag: ${{ steps.previous.outputs.previous_tag }}
     env:
       PYTHONUTF8: '1'
       PYTHONIOENCODING: utf-8
@@ -220,6 +221,10 @@ jobs:
 
   publish:
     name: 승인 · 서명 · 공개
+    # 태그별 빌드는 병렬로 하되, 최신 버전 재확인부터 공개까지는 다른 버전과 겹치지 않게 한다.
+    concurrency:
+      group: release-publish
+      cancel-in-progress: false
     needs: [preflight, build, app-check]
     if: >-
       !cancelled() &&
@@ -266,13 +271,14 @@ jobs:
           RELEASE_REPOSITORY: ${{ needs.preflight.outputs.repository }}
           RELEASE_VERSION: ${{ needs.preflight.outputs.version }}
           RELEASE_TAG: ${{ needs.preflight.outputs.tag }}
+          PREVIOUS_TAG: ${{ needs.build.outputs.previous_tag }}
         run: |
           $ErrorActionPreference = 'Stop'
           .venv/Scripts/python.exe -X utf8 scripts/release_metadata.py check-release-absent --repository $env:RELEASE_REPOSITORY --tag $env:RELEASE_TAG --include-drafts | Out-Null
           if ($LASTEXITCODE -ne 0) { throw "동일 태그 Release 중복 확인 실패 ($LASTEXITCODE)" }
-          # 승인을 기다리는 동안 더 높은 버전이 공개됐으면 멈춘다. 공개하면 앱이 옛 버전을 최신으로 안내한다.
-          .venv/Scripts/python.exe -X utf8 scripts/release_metadata.py previous --repository $env:RELEASE_REPOSITORY --version $env:RELEASE_VERSION | Out-Null
-          if ($LASTEXITCODE -ne 0) { throw "이전 Release보다 높은 버전인지 확인 실패 ($LASTEXITCODE)" }
+          # 더 높은 버전이 공개됐거나 패치와 릴리스 글의 기준 버전이 바뀌었으면 서명하지 않는다.
+          .venv/Scripts/python.exe -X utf8 scripts/release_metadata.py previous --repository $env:RELEASE_REPOSITORY --version $env:RELEASE_VERSION "--expected-tag=$env:PREVIOUS_TAG" | Out-Null
+          if ($LASTEXITCODE -ne 0) { throw "빌드 기준 버전 재확인 실패 ($LASTEXITCODE)" }
 
       - name: 검증된 산출물 받기
         uses: actions/download-artifact@v4

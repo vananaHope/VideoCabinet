@@ -118,11 +118,32 @@ def test_missing_or_incomplete_release_notes_stop_before_tagging(tool, repo, spo
     assert github.posts == []
 
 
-def test_notes_fixed_after_the_version_commit_start_the_release(tool, repo):
-    """버전 PR은 글에 없어도 된다. 그 번호는 공개할 때 채운다."""
-    commit = repo[1]
+def test_notes_fixed_after_the_version_commit_start_the_release(tool, repo, tmp_path):
+    """글만 보완한 PR도 병합될 때 번호가 붙는다. 글에 미리 자기 번호를 쓰지 않아도 된다."""
+    import release_metadata
+    git, commit = repo
     commit('버전을 1.4.0으로 올림 (#9998)', version='1.4.0')
-    head, github = commit('릴리스 글 보완'), GitHub()
+    git('add', 'docs/releases/v1.4.0.md')
+    head, github = commit('릴리스 글 보완 (#9999)'), GitHub()
     start(tool, '1.4.0', github)
     assert github.posts[0][1]['object'] == head
     assert github.posts[-1] == DISPATCH
+
+    setup, output = tmp_path / 'setup.exe', tmp_path / 'result.md'
+    setup.write_bytes(b'setup')
+    assert release_metadata.main(['notes', '--version', '1.4.0', '--setup', str(setup), '--output', str(output)]) == 0
+    prep = output.read_text(encoding='utf-8').split('### 📦 릴리스 준비')[1]
+    assert '버전을 1.4.0으로 올림 in https://github.com/vananaHope/VideoCabinet/pull/9998' in prep
+    assert '릴리스 글 보완 in https://github.com/vananaHope/VideoCabinet/pull/9999' in prep
+
+
+def test_fixing_notes_and_code_still_requires_listing_the_pull_request(tool, repo):
+    git, commit = repo
+    commit('버전 변경 (#9998)', version='1.4.0')
+    Path('app.py').write_text('print(1)')
+    git('add', 'docs/releases/v1.4.0.md', 'app.py')
+    commit('릴리스 글과 앱 보완 (#9999)')
+    github = GitHub()
+    with pytest.raises(ValueError, match='9999'):
+        start(tool, '1.4.0', github)
+    assert github.posts == []

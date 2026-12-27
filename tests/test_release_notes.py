@@ -31,6 +31,8 @@ def test_current_version_has_publishable_notes(tool, monkeypatch):
     ('### 이전 릴리스', '### 지난 릴리스'),
     ('{{checksums}}\n', ''),
     ('{{install}}', '{{install}}\n{{size}}'),
+    ('{{install}}', '{{install}}\n중복 {{install}}'),
+    ('{{install}}', '설치 방법은 {{install}}'),
     ('## 말로', '# 말로'),
     ('- 🔎', '<!-- 설명 -->\n- 🔎'),
 ])
@@ -43,6 +45,26 @@ def test_every_merged_pull_request_must_be_listed(tool, written):
     listed, missing = '장면 검색 (#543) (#572)', '빠진 변경 (#543) (#9999)'
     assert tool.problems(written, [listed, 'PR 없는 커밋']) == []
     assert missing in tool.problems(written, [listed, missing])[0]
+
+
+def test_links_outside_whats_changed_do_not_count(tool, written):
+    missing = '누락된 변경 (#9999)'
+    linked = written.replace('### 이전 릴리스', f'{PULL}/9999\n\n### 이전 릴리스')
+    assert tool.problems(linked, [missing]) == [f"What's Changed에 없는 PR: {missing}"]
+
+
+def test_installation_and_checksums_must_be_in_the_install_section(tool, written):
+    misplaced = written.replace('{{checksums}}', '').replace('{{release_prep}}', '{{checksums}}\n{{release_prep}}')
+    assert tool.problems(misplaced)
+
+
+def test_notes_fix_already_listed_is_not_repeated(tool, written, tmp_path):
+    setup = tmp_path / 'setup.exe'
+    setup.write_bytes(b'setup')
+    text = tool.render(written, version='1.4.0', previous_tag='v1.3.0', version_subject='버전 변경 (#596)',
+                       setup=setup, patch=None, notes_only=['이미 적은 변경 (#572)', 'PR 없는 커밋'])
+    assert text.count(f'{PULL}/572') == 1
+    assert 'PR 없는 커밋' not in text
 
 
 def rendered(tool, written, tmp_path, *, patch):
