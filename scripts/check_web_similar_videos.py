@@ -283,7 +283,7 @@ def offscreen():
         wait(lambda: js(f"document.activeElement === {first_check}"))
         for checked in ('true', 'false'):
             QTest.keyClick(host.view.focusProxy(), Qt.Key.Key_Space)
-            wait(lambda: js(f"{first_check}?.getAttribute('aria-checked') === '{checked}'"))
+            wait(lambda expected=checked: js(f"{first_check}?.getAttribute('aria-checked') === '{expected}'"))
         for identifier in (first, second):
             js(f"(document.querySelector('[data-suggestion=\"{identifier}\"] img').click(), true)")
         settle()

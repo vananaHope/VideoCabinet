@@ -133,6 +133,43 @@ def capture(args, app, window_type):
         images.append(image)
         return result
     web_return_frame.has_frame_content = checked
+
+    def close_highlights_dialog():
+        # 녹화 중에는 웹 뷰를 대화상자 창으로 옮기는 데 400ms 넘게 걸리기도 한다.
+        # 창과 웹 초점이 준비됐을 때만 Esc를 딱 한 번 보낸다.
+        sent = False
+
+        def close_dialog(focused):
+            nonlocal sent
+            if not deadline.isActive():
+                return
+            container = window.web_host.dialogs.container
+            if not focused or container is None or not container.isActiveWindow():
+                probe.start(25)
+                return
+            sent = True
+            log('dialog:escape')
+            QTest.keyClick(window.web_host.view.focusProxy(), Qt.Key.Key_Escape)
+
+        probe = QTimer()
+        probe.setSingleShot(True)
+        probe.timeout.connect(lambda: window.web_host.engine_page.runJavaScript(
+            "!!document.activeElement.closest('[role=dialog]')?.getClientRects().length", close_dialog))
+        deadline = QTimer()
+        deadline.setSingleShot(True)
+        deadline.timeout.connect(window.web_host.dialogs.pop)
+        deadline.start(8000)
+        probe.start(400)
+        try:
+            window.show_highlights()
+            assert sent, '대화상자 초점 준비 실패'
+            assert deadline.isActive(), '대화상자 Esc 닫기 실패'
+            assert core.playback.session is not None and not window.web_host.return_pending, 'Esc가 재생까지 닫음'
+        finally:
+            probe.stop()
+            deadline.stop()
+        log('dialog:closed')
+
     process = None
     try:
         for index in range(args.count):
@@ -172,38 +209,7 @@ def capture(args, app, window_type):
                         scroll:document.getElementById('library-grid')?.scrollTop});requestAnimationFrame(trace)}
                     requestAnimationFrame(trace)""")
                 if args.kind == 'dialog':
-                    # 녹화 중에는 웹 뷰를 대화상자 창으로 옮기는 데 400ms 넘게 걸리기도 한다.
-                    # 창과 웹 초점이 준비됐을 때만 Esc를 딱 한 번 보낸다.
-                    sent = False
-                    def close_dialog(focused):
-                        nonlocal sent
-                        if not deadline.isActive():
-                            return
-                        container = window.web_host.dialogs.container
-                        if not focused or container is None or not container.isActiveWindow():
-                            probe.start(25)
-                            return
-                        sent = True
-                        log('dialog:escape')
-                        QTest.keyClick(window.web_host.view.focusProxy(), Qt.Key.Key_Escape)
-                    probe = QTimer()
-                    probe.setSingleShot(True)
-                    probe.timeout.connect(lambda: window.web_host.engine_page.runJavaScript(
-                        "!!document.activeElement.closest('[role=dialog]')?.getClientRects().length", close_dialog))
-                    deadline = QTimer()
-                    deadline.setSingleShot(True)
-                    deadline.timeout.connect(window.web_host.dialogs.pop)
-                    deadline.start(8000)
-                    probe.start(400)
-                    try:
-                        window.show_highlights()
-                        assert sent, '대화상자 초점 준비 실패'
-                        assert deadline.isActive(), '대화상자 Esc 닫기 실패'
-                        assert core.playback.session is not None and not window.web_host.return_pending, 'Esc가 재생까지 닫음'
-                    finally:
-                        probe.stop()
-                        deadline.stop()
-                    log('dialog:closed')
+                    close_highlights_dialog()
                 control = 'esc' if args.kind == 'esc' or (args.kind == 'dialog' and index % 2) else 'button'
                 log('return:start', control=control)
                 if control == 'esc':

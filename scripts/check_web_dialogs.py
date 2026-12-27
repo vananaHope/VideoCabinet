@@ -822,7 +822,7 @@ try:
             selected_tag = js(f"{tags}.querySelectorAll('[role=option]')[{index}].id")
             assert selected_tag
             QTest.keyClick(host.view.focusProxy(), Qt.Key.Key_Down if index else Qt.Key.Key_Home)
-            wait(lambda: js(selected) == selected_tag)
+            wait(lambda expected=selected_tag: js(selected) == expected)
         click('모든 태그 관리')
         click('이름 변경')
         capture('tag-rename')

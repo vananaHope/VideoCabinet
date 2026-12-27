@@ -577,7 +577,7 @@ if args.verify:
         window.pages.setCurrentWidget(host)
         QTest.qWait(80)
         QTest.keyClick(host.view.focusProxy(), Qt.Key.Key_1 + index, Qt.KeyboardModifier.ControlModifier)
-        wait_until(lambda: host.active_tab == tab and window.pages.currentWidget() is host)
+        wait_until(lambda expected=tab: host.active_tab == expected and window.pages.currentWidget() is host)
     window.navigate_web_tab('library')
     page.focus_content()
     QTest.qWait(100)
