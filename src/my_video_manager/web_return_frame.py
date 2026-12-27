@@ -6,21 +6,23 @@ from PySide6.QtGui import QImage
 
 def has_frame_content(image):
     """고정 머리글의 앱 이름과 오른쪽 키 안내가 모두 그려졌는지 확인한다."""
-    if image.isNull():
+    # 고배율 창의 맨 끝 화소에 남을 수 있는 외곽선은 머리글에 포함하지 않는다.
+    inside = image.rect().adjusted(2, 2, -2, -2)
+    if inside.isEmpty():
         return False
     # 대화상자를 닫고 나면 왼쪽 위에 이전 창의 제목이 남고 나머지가 흰 프레임도 온다.
     # 머리글의 양 끝은 배경이 같고 두 곳 모두 글자나 아이콘이 있어야 한다.
-    background = image.pixelColor(0, 0)
-    if image.pixelColor(image.width() - 1, 0) != background:
+    background = image.pixelColor(inside.topLeft())
+    if image.pixelColor(inside.topRight()) != background:
         return False
     scale = image.devicePixelRatio()
-    width = min(image.width(), round(128 * scale))
-    height = min(image.height(), round(48 * scale))
+    width = min(inside.width(), round(128 * scale))
+    height = min(inside.height(), round(48 * scale))
     blank = QImage(width, height, image.format())
     blank.setDevicePixelRatio(scale)
     blank.fill(background)
-    return (image.copy(0, 0, width, height) != blank
-            and image.copy(image.width() - width, 0, width, height) != blank)
+    return (image.copy(inside.left(), inside.top(), width, height) != blank
+            and image.copy(inside.right() - width + 1, inside.top(), width, height) != blank)
 
 
 class WebReturnFrame(QObject):

@@ -491,6 +491,18 @@ def test_cleared_dialog_area_on_white_background_is_not_a_ready_shell(scale):
     assert not has_frame_content(image)
     image.setPixelColor(image.width() - round(32 * scale), round(24 * scale), QColor('#efefef'))
     assert has_frame_content(image)
+    # 고배율 창을 캡처할 때 마지막 한 열에 생긴 테두리는 준비 여부와 관계없다.
+    image.setPixelColor(image.width() - 1, 0, QColor('#585a5d'))
+    assert has_frame_content(image)
+
+
+def test_window_outline_alone_does_not_look_like_a_shell():
+    from my_video_manager.web_return_frame import has_frame_content
+    image = QImage(1100, 720, QImage.Format.Format_RGB32)
+    image.fill(QColor('#09090b'))
+    for x in range(image.width()):
+        image.setPixelColor(x, 0, QColor('#585a5d'))
+    assert not has_frame_content(image)
 
 
 def test_empty_frame_timeout_still_finishes_return(window, monkeypatch):
