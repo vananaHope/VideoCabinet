@@ -5,30 +5,30 @@ from PySide6.QtGui import QImage
 
 
 def has_frame_content(image):
-    """셸에는 항상 탭 줄 또는 오류 문구가 있다. 단색은 아직 내용 없는 FBO다."""
+    """앱 이름이 항상 보이는 웹 셸의 왼쪽 위가 그려졌는지 확인한다."""
     if image.isNull():
         return False
-    blank = QImage(image.size(), image.format())
-    blank.setDevicePixelRatio(image.devicePixelRatio())
-    blank.fill(image.pixelColor(0, 0))
-    return image != blank
+    # 대화상자에서 돌아오면 원래 창 크기만 배경색이고 나머지는 흰 프레임도 온다.
+    # 전체 화면을 단색과 비교하면 이 프레임이 통과하고 최대화 때 매번 큰 복사본도 필요하다.
+    scale = image.devicePixelRatio()
+    title = image.copy(0, 0, min(image.width(), round(128 * scale)), min(image.height(), round(48 * scale)))
+    blank = QImage(title.size(), title.format())
+    blank.setDevicePixelRatio(scale)
+    blank.fill(title.pixelColor(0, 0))
+    return title != blank
 
 
 class WebReturnFrame(QObject):
-    """Paint 처리 뒤 readback을 확인한다. 시간은 성공 조건이 아닌 실패 상한이다."""
+    """Paint 처리 뒤 readback을 확인한다. 복귀 시간 상한은 웹 셸이 한 번만 정한다."""
 
-    def __init__(self, parent, renderer, completed, *, timeout_ms=1500):
+    def __init__(self, parent, renderer, completed):
         super().__init__(parent)
         self.renderer = renderer
         self.completed = completed
         self.queued = False
         self.image = QImage()
-        self.deadline = QTimer(self)
-        self.deadline.setSingleShot(True)
-        self.deadline.timeout.connect(self.finish)
         renderer.installEventFilter(self)
         renderer.destroyed.connect(self.finish)
-        self.deadline.start(timeout_ms)
 
     def check(self):
         self.queued = False
@@ -62,7 +62,6 @@ class WebReturnFrame(QObject):
         if self.completed is None:
             return
         self.completed = None
-        self.deadline.stop()
         try:
             self.renderer.removeEventFilter(self)
             self.renderer.destroyed.disconnect(self.finish)

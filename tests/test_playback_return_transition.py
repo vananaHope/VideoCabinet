@@ -472,12 +472,31 @@ def test_dialog_return_waits_for_content_and_saves_viewing_once(window, monkeypa
     assert len(window.core.viewings(video)) == count
 
 
+@pytest.mark.parametrize('scale', [1.0, 1.5])
+def test_cleared_dialog_area_on_white_background_is_not_a_ready_shell(scale):
+    from PySide6.QtGui import QPainter
+    from my_video_manager.web_return_frame import has_frame_content
+    # 최대화한 창으로 웹 뷰를 옮기고 나서 이전 대화상자 영역만 배경색으로 지워진 한 프레임.
+    image = QImage(1920, 1009, QImage.Format.Format_ARGB32)
+    image.fill(QColor('white'))
+    with QPainter(image) as painter:
+        painter.fillRect(0, 0, 896, 298, QColor('#09090b'))
+    image.setDevicePixelRatio(scale)
+    assert not has_frame_content(image)
+    image.setPixelColor(round(20 * scale), round(24 * scale), QColor('#efefef'))
+    assert has_frame_content(image)
+
+
 def test_empty_frame_timeout_still_finishes_return(window, monkeypatch):
     _, _, reads = return_frame(window, monkeypatch)
+    # 첫 화면이 늦게 그려져도 웹 셸의 복귀 상한 전에는 재생 화면을 먼저 걷지 않는다.
+    expired = []
+    window.web_host._return_deadline.timeout.connect(lambda: expired.append(True))
     window.back_to_list()
     wait_for(lambda: bool(reads))
     assert window.playback_page.isVisible()
     wait_for(lambda: not window.web_host.return_pending)
+    assert expired
     assert window.pages.currentWidget() is window.web_host
     assert not window.playback_page.isVisible()
     assert window.playback_page.isEnabled()
