@@ -6,10 +6,12 @@ import importlib
 import json
 from pathlib import Path
 import platform
+import shlex
 import shutil
 import subprocess
 import tempfile
 import sys
+import sysconfig
 
 from wait_helpers import CHILD_READY_TIMEOUT
 
@@ -67,7 +69,8 @@ def build_repository(tmp_path):
     (repo / ".gitignore").write_bytes(b"dist/\n.venv/\n")
     python = repo / '.venv/Scripts/python.exe'
     python.parent.mkdir(parents=True)
-    shutil.copyfile(sys.executable, python)
+    # PowerShell 7을 쓰는 Linux에서도 uv가 복사한 인터프리터를 실행할 수 있어야 한다.
+    shutil.copy(sys.executable, python)
     shutil.copyfile(Path(sys.prefix) / 'pyvenv.cfg', repo / '.venv/pyvenv.cfg')
     if UV:
         subprocess.run([UV, "lock", "--no-python-downloads", "--python", str(python)],
@@ -196,7 +199,7 @@ def repository(repository_template, request, monkeypatch):
     key_path = template / 'keys/test.pem'
     original_key = key_path.read_bytes()
     request.addfinalizer(lambda: key_path.write_bytes(original_key))
-    monkeypatch.setenv('PYTHONPATH', os.pathsep.join((str(ROOT / 'src'), str(Path(sys.prefix) / 'Lib/site-packages'))))
+    monkeypatch.setenv('PYTHONPATH', os.pathsep.join((str(ROOT / 'src'), sysconfig.get_path('purelib'))))
     monkeypatch.setenv('RELEASE_TEST_SOURCE_SCRIPTS', str(ROOT / 'scripts'))
     monkeypatch.syspath_prepend(str(ROOT / 'scripts'))
     monkeypatch.setenv('RELEASE_TEST_KEY', str(key_path))
@@ -739,6 +742,20 @@ def test_uv_lock_failure_preserves_external_edits(repository, edit_mode):
     assert '다른 작업 파일 변경이 있어 자동 복구하지 않습니다' in result.stdout
 
 
+def write_git_wrapper(directory, real_git, hook=None):
+    """테스트 저장소 전용 git. hash-object 직전에만 외부 편집을 재현하고 표준 입력은 git에 남긴다."""
+    if os.name == 'nt':
+        command = (f'if "%~1"=="hash-object" "{sys.executable}" "{hook}" %* < NUL\n' if hook else '')
+        (directory / 'git.cmd').write_text(
+            f'@echo off\n{command}"{real_git}" %*\n', encoding='ascii', newline='\r\n')
+    else:
+        command = (f'if [ "$1" = hash-object ]; then {shlex.join([sys.executable, str(hook)])} "$@" </dev/null; fi\n'
+                   if hook else '')
+        wrapper = directory / 'git'
+        wrapper.write_text(f'#!/bin/sh\n{command}exec {shlex.quote(real_git)} "$@"\n', encoding='utf-8')
+        wrapper.chmod(0o755)
+
+
 def test_precommit_external_uv_lock_edit_is_preserved_not_overwritten(repository, tmp_path):
     repo, remote = repository
     before = snapshot(repository)
@@ -747,7 +764,7 @@ def test_precommit_external_uv_lock_edit_is_preserved_not_overwritten(repository
     dup_dir = tmp_path / 'dup-git'
     dup_dir.mkdir()
     if real_git:
-        (dup_dir / 'git.cmd').write_text(f'@"{real_git}" %*\r\n', encoding='ascii')
+        write_git_wrapper(dup_dir, real_git)
     result = run_release(
         repository, dry_run=False, external_lock_edit=True,
         extra_path_entries=[dup_dir] if real_git else None,
@@ -831,14 +848,7 @@ def test_external_staged_edit_before_hash_object_is_preserved(repository, tmp_pa
         '    fired.write_text("fired", encoding="utf-8")\n',
         encoding='utf-8',
     )
-    (shim_dir / 'git.cmd').write_text(
-        '@echo off\r\n'
-        'if "%~1"=="hash-object" (\r\n'
-        f'    "{sys.executable}" "{hook_script}" %* < NUL\r\n'
-        ')\r\n'
-        f'"{real_git}" %*\r\n',
-        encoding='ascii',
-    )
+    write_git_wrapper(shim_dir, real_git, hook_script)
     result = run_release(
         repository, dry_run=False, publish=True,
         extra_path_entries=[shim_dir],

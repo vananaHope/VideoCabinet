@@ -48,10 +48,17 @@ type Dimensions = { columns: number; rowHeight: number; visibleRows: number }
  */
 type Place = { cards: { id: CardKey; offset: number }[]; top: number }
 
+// Chromium은 scrollTop을 기기 픽셀 단위로 잘라낸다. 폭을 계속 바꿀 때마다 그 차이가 쌓이지 않도록
+// 자리를 기억할 때와 되살릴 때 모두 줄 시작과 기준점을 각각 같은 기기 픽셀에 맞추고 거리를 구한다.
+function rowDistance(rowTop: number, from: number) {
+  const scale = window.devicePixelRatio
+  return (Math.round(rowTop * scale) - Math.round(from * scale)) / scale
+}
+
 function placeOf(ids: readonly CardKey[], selectedId: CardKey | null, { columns, rowHeight }: Dimensions, top: number, height: number): Place | null {
   if (!ids.length) return null
   const rowTop = (index: number) => Math.floor(index / columns) * rowHeight
-  const card = (index: number) => ({ id: ids[index], offset: rowTop(index) - top })
+  const card = (index: number) => ({ id: ids[index], offset: rowDistance(rowTop(index), top) })
   const first = Math.min(ids.length - 1, Math.floor(top / rowHeight) * columns)
   const last = Math.min(ids.length, Math.ceil((top + height) / rowHeight) * columns)
   const cards = Array.from({ length: last - first }, (_, index) => card(first + index))
@@ -73,8 +80,9 @@ export function shownCardOffset(grid: HTMLElement | null, ids: readonly CardKey[
   const columns = Number(grid.getAttribute("aria-colcount")) || 1
   const rowHeight = parseFloat(grid.style.getPropertyValue("--grid-row-height")) * parseFloat(getComputedStyle(document.documentElement).fontSize)
   if (!Number.isFinite(rowHeight)) return null
-  const offset = Math.floor(index / columns) * rowHeight - grid.scrollTop
-  return offset + rowHeight > 0 && offset < grid.clientHeight ? offset : null
+  const rowTop = Math.floor(index / columns) * rowHeight
+  const offset = rowTop - grid.scrollTop
+  return offset + rowHeight > 0 && offset < grid.clientHeight ? rowDistance(rowTop, grid.scrollTop) : null
 }
 
 const noFolders: readonly LibraryFolderCard[] = []
@@ -135,7 +143,7 @@ export function LibraryGrid({ cardSize, ids: videoIds, folders = noFolders, card
     // 보이던 카드가 모두 결과에서 빠지면 맨 위가 아니라 이전 스크롤 근처에 남는다.
     // 같은 세로 위치에 두려면 스크롤이 0보다 작거나 끝보다 커야 할 때(예: 열이 늘어 선택 카드가 새 첫 줄이 됨)는
     // 목록 위아래에 빈 여백을 만들지 않고 브라우저가 가능한 범위로 깎게 둔다. 그 차이는 깎인 만큼뿐이고 카드는 계속 보인다.
-    element.scrollTop = anchor ? Math.floor(indexes.get(anchor.id)! / columns) * rowHeight - anchor.offset : place.top
+    element.scrollTop = anchor ? rowDistance(Math.floor(indexes.get(anchor.id)! / columns) * rowHeight, anchor.offset) : place.top
     shown.current.top = element.scrollTop
   }
   useLayoutEffect(() => {
@@ -189,7 +197,7 @@ export function LibraryGrid({ cardSize, ids: videoIds, folders = noFolders, card
       // 기록한 카드가 결과에 있으면 픽셀이 아니라 그 카드 기준으로 되살린다. 그사이 패널·카드 크기·창 폭으로 열 수가 달라져도 카드가 같은 높이에 온다.
       const { columns, rowHeight } = before.dimensions
       const index = scrollRequest.anchor ? ids.indexOf(scrollRequest.anchor.id) : -1
-      scroll.current.scrollTop = index >= 0 ? Math.floor(index / columns) * rowHeight - scrollRequest.anchor!.offset : scrollRequest.top
+      scroll.current.scrollTop = index >= 0 ? rowDistance(Math.floor(index / columns) * rowHeight, scrollRequest.anchor!.offset) : scrollRequest.top
       shown.current.top = scroll.current.scrollTop
       return
     }

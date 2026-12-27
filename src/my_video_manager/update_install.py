@@ -11,6 +11,7 @@ PowerShell helper (HELPER_SCRIPT) outlives the app: it waits for the app
 process, runs the installer silently, records the exit code, and starts the app
 again. The app reads that record on the next start (last_install).
 """
+from contextlib import suppress
 from dataclasses import dataclass
 from datetime import datetime, timezone
 import hashlib
@@ -25,6 +26,8 @@ import time
 from typing import Callable, Literal, Protocol, Sequence
 
 from .app_version import RELEASES_URL
+from .managed_paths import linked_file, plain_directory, require_plain_directories, write_text_atomically
+from .subtitle_queue_kind import ONSCREEN_SUBTITLE
 from .update_check import MANIFEST_LIMIT, InstalledUpdateInfo, _version
 from .update_http import UpdateCheckError
 from .update_manifest import FILENAME, ManifestError, verify_manifest
@@ -80,14 +83,14 @@ class UpdateDownloadResult:
 
 @dataclass(frozen=True)
 class UpdateBusyState:
-    """blocking: work a restart would interrupt now ('playback', 'transcription',
-    'translation', 'refinement'). waiting_*: queued or held items that simply
-    resume after the restart; information for the user, not a reason to wait.
+    """blocking에는 설치로 중단되는 재생·받아쓰기·화면 자막 읽기·번역·다듬기가 들어간다.
+    waiting_*는 재시작 뒤 이어서 처리할 대기·보류 건수다. 대기 중인 작업만 있으면 설치를 묻지 않는다.
     """
 
     blocking: tuple[str, ...]
     waiting_transcriptions: int
     waiting_translations: int
+    waiting_onscreen: int = 0
 
 
 @dataclass(frozen=True)
@@ -117,6 +120,15 @@ def updates_directory(data_directory: Path) -> Path:
 
 def _downloads(data_directory: Path) -> Path:
     return updates_directory(data_directory) / 'download'
+
+
+def _clear_downloads(folder: Path) -> None:
+    # 설치 파일은 한 단계 아래에만 받는다. 다른 파일과 하위 폴더는 건드리지 않는다.
+    for path in folder.iterdir():
+        if re.fullmatch(r'VideoCabinet-(?:Setup|Patch)-[0-9]+\.[0-9]+\.[0-9]+\.exe|.+\.exe\.partial',
+                        path.name, re.IGNORECASE):
+            with suppress(OSError):
+                path.unlink()
 
 
 def download_update(data_directory: Path, result, installation: Callable[[], InstalledUpdateInfo], *,
@@ -158,8 +170,9 @@ def download_update(data_directory: Path, result, installation: Callable[[], Ins
             kind, asset = 'full', manifest.full
         folder = _downloads(data_directory)
         # Only one prepared installer at a time; older downloads are leftovers.
-        shutil.rmtree(folder, ignore_errors=True)
+        require_plain_directories(folder.parent, folder)
         folder.mkdir(parents=True, exist_ok=True)
+        _clear_downloads(folder)
         if shutil.disk_usage(folder).free < asset.size:
             raise UpdateInstallError('disk_full')
         partial = folder / f'{asset.filename}.partial'
@@ -204,18 +217,23 @@ def download_update(data_directory: Path, result, installation: Callable[[], Ins
     return UpdateDownloadResult('failed', failure_reason=reason)
 
 
-def update_busy_state(*, playing: bool, transcriptions, translations) -> UpdateBusyState:
+def update_busy_state(*, playing: bool, transcriptions, translations, onscreen=()) -> UpdateBusyState:
     blocking = []
     if playing:
         blocking.append('playback')
     if any(entry.state == 'transcribing' for entry in transcriptions):
         blocking.append('transcription')
+    if any(entry.state == 'reading' for entry in onscreen):
+        blocking.append(ONSCREEN_SUBTITLE)
     active = {'refinement' if entry.kind == 'refinement' else 'translation'
               for entry in translations if entry.state == 'translating'}
     blocking.extend(kind for kind in ('translation', 'refinement') if kind in active)
-    return UpdateBusyState(tuple(blocking),
-                           sum(entry.state == 'queued' for entry in transcriptions),
-                           sum(entry.state in ('queued', 'held') for entry in translations))
+    return UpdateBusyState(
+        blocking=tuple(blocking),
+        waiting_transcriptions=sum(entry.state == 'queued' for entry in transcriptions),
+        waiting_translations=sum(entry.state in ('queued', 'held') for entry in translations),
+        waiting_onscreen=sum(entry.state == 'queued' for entry in onscreen),
+    )
 
 
 # ASCII only: Windows PowerShell 5.1 reads BOM-less scripts in the ANSI code page.
@@ -343,9 +361,7 @@ def powershell_executable() -> str:
 
 
 def _write_json(path: Path, value: dict) -> None:
-    temporary = path.with_name(path.name + '.tmp')
-    temporary.write_text(json.dumps(value, ensure_ascii=True), encoding='ascii')
-    temporary.replace(path)
+    write_text_atomically(path, json.dumps(value, ensure_ascii=True), encoding='ascii')
 
 
 def start_install(data_directory: Path, update: PreparedUpdate, *, pid: int,
@@ -361,10 +377,12 @@ def start_install(data_directory: Path, update: PreparedUpdate, *, pid: int,
     app keeps running. relaunch is (program, arguments) to start afterwards.
     """
     directory = updates_directory(data_directory)
-    folder = _downloads(data_directory).resolve()
-    path = Path(update.path).resolve()
+    folder = _downloads(data_directory)
     try:
-        valid = (path.parent == folder and path.is_file() and path.stat().st_size == update.size
+        if not plain_directory(directory) or not plain_directory(folder):
+            raise UpdateInstallError('installer_missing')
+        path = Path(update.path).resolve()
+        valid = (path.parent == folder.resolve() and path.is_file() and path.stat().st_size == update.size
                  and update.kind in ('patch', 'full'))
         _version(update.version)
     except (OSError, ValueError):
@@ -380,7 +398,12 @@ def start_install(data_directory: Path, update: PreparedUpdate, *, pid: int,
         directory.mkdir(parents=True, exist_ok=True)
         for leftover in (result, ready):
             leftover.unlink(missing_ok=True)
-        script.write_text(HELPER_SCRIPT, encoding='ascii')
+        # 직접 덮어쓰는 두 위치는 링크만 분리한다. 이전 로그와 같은 이름의 폴더는
+        # 남긴다. 결과 기록에 실패해도 도우미는 앱을 다시 실행할 수 있다.
+        for output in (directory / 'install-result.json.tmp', directory / INSTALLER_LOG):
+            if linked_file(output):
+                output.unlink(missing_ok=True)
+        write_text_atomically(script, HELPER_SCRIPT, encoding='ascii')
         _write_json(plan, {
             'app_pid': pid, 'app_exit_timeout_ms': app_exit_timeout_ms,
             'installer': str(path), 'sha256': update.sha256, 'installer_timeout_ms': installer_timeout_ms,
@@ -429,6 +452,8 @@ def last_install(data_directory: Path, installation: Callable[[], InstalledUpdat
     """The recorded handoff, or None. Damaged records read as None."""
     directory = updates_directory(data_directory)
     try:
+        if not plain_directory(directory):
+            return None
         saved = json.loads((directory / 'install.json').read_text(encoding='utf-8-sig'))
         version, kind = saved['version'], saved['kind']
         _version(version)
@@ -437,21 +462,22 @@ def last_install(data_directory: Path, installation: Callable[[], InstalledUpdat
             return None
     except FileNotFoundError:
         return None
-    except (OSError, ValueError, KeyError, TypeError):
+    except (OSError, ValueError, KeyError, TypeError, RecursionError):
         log.warning('업데이트 설치 기록을 읽지 못했습니다')
         return None
     try:
         outcome = json.loads((directory / 'install-result.json').read_text(encoding='utf-8-sig'))
         if not isinstance(outcome, dict):
             outcome = {}
-    except (OSError, ValueError):
+    except (OSError, ValueError, RecursionError):
         outcome = {}
     code, error = outcome.get('exit_code'), outcome.get('error')
     try:
         current = installation().version
     except Exception:
         current = None
-    if code == 0 or (code is None and current == version):
+    # JSON의 false와 0.0은 Python에서 0과 같지만 설치 프로그램의 정수 종료 코드가 아니다.
+    if (type(code) is int and code == 0) or (code is None and current == version):
         return UpdateInstallOutcome(version, kind, started_at, 'installed', exit_code=code)
     if type(code) is int:
         reason = ('patch_rejected' if kind == 'patch' and code == PATCH_REJECTED_EXIT_CODE
@@ -474,22 +500,22 @@ def clear_install(data_directory: Path, *, keep_log: bool = False) -> None:
     the next successful install removes it.
     """
     directory = updates_directory(data_directory)
+    # 매번 시작할 때 호출된다. 링크가 가리키는 다른 폴더나 관리 대상이 아닌
+    # 항목을 재귀 삭제하지 않고, 설치가 만든 파일과 비어 있는 폴더만 지운다.
+    if not plain_directory(directory):
+        return
     (directory / 'install.json').unlink(missing_ok=True)
-    # Leftovers (e.g. an installer an antivirus still holds) are retried next time.
+    names = ['install.json.tmp', 'install-result.json', 'install-result.json.tmp', 'install-plan.json',
+             'install-plan.json.tmp', 'helper-ready', 'install-update.ps1']
     if not keep_log:
-        shutil.rmtree(directory, ignore_errors=True)
-        return
-    try:
-        entries = list(directory.iterdir())
-    except OSError:
-        return
-    for entry in entries:
-        if entry.name == INSTALLER_LOG:
-            continue
-        if entry.is_dir():
-            shutil.rmtree(entry, ignore_errors=True)
-        else:
-            try:
-                entry.unlink()
-            except OSError:
-                pass
+        names.append(INSTALLER_LOG)
+    for name in names:
+        with suppress(OSError):
+            (directory / name).unlink()
+    folder = _downloads(data_directory)
+    with suppress(OSError):
+        if plain_directory(folder):
+            _clear_downloads(folder)
+            folder.rmdir()
+    with suppress(OSError):
+        directory.rmdir()

@@ -36,7 +36,6 @@ from my_video_manager.web_thumbnail import register_thumbnail_scheme
 register_thumbnail_scheme()
 from my_video_manager.adapters import FFmpegMediaReader, executable
 from my_video_manager.core import AppCore
-from my_video_manager.library_views import default_options
 from my_video_manager.random_play import NO_CANDIDATE_MESSAGE
 from my_video_manager.ui import MainWindow
 
@@ -149,14 +148,8 @@ def save_keys(**changes):
     settle(250)
 
 
-def view(**changes):
-    result = json.loads(page.bridge.view(json.dumps({**default_options(), **changes})))
-    assert 'error' not in result, result
-    page.selection_changed()
-    settle()
-
-
-TRIGGER = 'button[aria-label="무작위 재생 범위"]'
+SEARCH = 'input[aria-label="영상 제목 빠른 검색"]'
+NO_RESULTS = 'abcdef'
 BUTTON = "[...document.querySelectorAll('button')].find(b => b.textContent === '무작위 재생')"
 
 
@@ -175,11 +168,30 @@ def menu_state():
     })()""")
 
 
-def open_menu():
-    js(f"document.querySelector({json.dumps(TRIGGER)}).focus()")
+def open_menu(*, empty_results=False):
+    # 격자는 첫 데이터보다 먼저 그려진다. 스크립트로 단추에 초점을 두면
+    # 뒤늦은 첫 격자 초점이 Enter를 가져가므로 실제 클릭과 Tab으로 이동한다.
+    wait(lambda: js(f"!!document.querySelector('{SEARCH}:enabled')"))
+    click(SEARCH)
+    wait(lambda: js(f"document.activeElement.matches('{SEARCH}')"))
+    if empty_results:
+        type_text(NO_RESULTS)
+        wait(lambda: page.options['query'] == NO_RESULTS and page.visible_ids == []
+             and js("document.querySelector('[aria-label=\"라이브러리 등록·표시 개수\"]')?.textContent.endsWith('표시 0개')"))
+    for label in ('카드 크기', '정렬', '정렬 방향', '필터', '무작위 재생', '무작위 재생 범위'):
+        QTest.keyClick(host.view.focusProxy(), Qt.Key.Key_Tab)
+        wait(lambda: js("document.activeElement.getAttribute('aria-label') || document.activeElement.textContent") == label)
     key(Qt.Key.Key_Return)
-    wait(lambda: js("!!document.querySelector('[role=menu]')"))
+    wait(lambda: js("document.activeElement.matches('[role=menuitem]')"))
     settle(200)
+
+
+def play_from_all():
+    open_menu(empty_results=True)
+    wait(lambda: js("document.activeElement.textContent") == '현재 결과에서')
+    key(Qt.Key.Key_Down)
+    wait(lambda: js("document.activeElement.textContent.startsWith('영상 전체에서')"))
+    key(Qt.Key.Key_Return)
 
 
 def close_menu():
@@ -243,14 +255,7 @@ def check_library():
     save_keys(random_play=['Ctrl+Shift+R'], point_highlight=['Insert'], range_highlight=['Delete'])
 
     # 검색 조건과 상관없이 영상 전체에서 고른다. 후보가 없으면 정보 안내다.
-    view(query='없는 제목 abcdef')
-    assert page.visible_ids == []
-    open_menu()
-    for _ in range(3):
-        if js("document.activeElement.textContent").startswith('영상 전체에서'):
-            break
-        key(Qt.Key.Key_Down)
-    key(Qt.Key.Key_Return)
+    play_from_all()
     if args.count:
         wait(lambda: len(played) == 1)
         scope, video_id = played.pop()
@@ -263,7 +268,10 @@ def check_library():
         assert played == []
         capture('whole-empty')
         metrics['checks'].append(f'영상 0개에서 영상 전체에서: 정보 안내 "{NO_CANDIDATE_MESSAGE}"·재생 안 함')
-    view()
+    click(SEARCH)
+    key(Qt.Key.Key_A, Qt.KeyboardModifier.ControlModifier)
+    key(Qt.Key.Key_Backspace)
+    wait(lambda: not page.options['query'])
 
 
 def open_recommend():
@@ -375,24 +383,20 @@ def check_recommend():
 
 def verify():
     assert QTest.qWaitForWindowActive(window, 5000)
-    wait(lambda: js("!!document.getElementById('library-grid')"))
-    view(query='없는 제목 abcdef')
-    assert page.visible_ids == []
-    open_menu()
-    for _ in range(3):
-        if js("document.activeElement.textContent").startswith('영상 전체에서'):
-            break
-        key(Qt.Key.Key_Down)
-    key(Qt.Key.Key_Return)
+    wait(lambda: js("document.hasFocus() && document.activeElement.id === 'library-grid'"))
+    play_from_all()
     wait(lambda: window.pages.currentWidget() is window.playback_page)
     wait(lambda: core.playback.position > 0.2)
     all_ids = tuple(video.id for video in core.videos())
     assert core.playback.session.video_id in all_ids and window.playback_list == all_ids
     metrics['mpv_time_pos'] = getattr(getattr(window.player, '_player', None), 'time_pos', None)
+    window.activateWindow()
+    assert QTest.qWaitForWindowActive(window, 5000)
     window.playback_page.focus_content()
+    wait(window.surface.hasFocus)
     QTest.keyClick(window.surface, Qt.Key.Key_Escape)
-    wait(lambda: window.pages.currentWidget() is host)
-    assert core.playback.session is None and page.options['query'] == '없는 제목 abcdef'
+    wait(lambda: window.pages.currentWidget() is host and not host.return_pending)
+    assert core.playback.session is None and page.options['query'] == NO_RESULTS
     metrics['checks'].append('실창: 검색 결과 0개 → ▾ 영상 전체에서 Enter → mpv 재생(위치 진행) → Esc 라이브러리 복귀')
 
 
@@ -415,3 +419,5 @@ finally:
     finally:
         wait(lambda: not window.tray.quit_blocker(), 120)
         window.tray.quit()
+        core.close()
+        temporary.cleanup()

@@ -46,7 +46,8 @@ d shot downloading
 d key Tab Return
 d wait '내려받기를 취소했습니다.'
 test -z "$(find "$gemma/../data" -name '*.partial')"
-button '모델과 실행 파일 내려받기'
+# 실행 파일이 이미 완료됐으면 남은 모델만 다시 받는다.
+button '내려받기 ('
 d wait '내려받는 중'
 d key Escape
 d wait '번역 방식 / 재시도' --gone

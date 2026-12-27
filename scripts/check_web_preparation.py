@@ -257,4 +257,5 @@ finally:
     window.deleteLater()
     app.sendPostedEvents(None, QEvent.Type.DeferredDelete)
     app.processEvents()
+    core.close()
     temporary.cleanup()

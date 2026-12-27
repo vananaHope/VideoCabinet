@@ -1,11 +1,24 @@
-"""여러 프로세스가 같은 폴더를 동시에 바꾸지 않도록 잠그는 공용 파일 잠금."""
+"""여러 프로세스에서 쓰는 파일의 잠금과 Windows의 일시적인 공유 위반 처리."""
 
 from contextlib import contextmanager
 import errno
 from pathlib import Path
 import sys
 from threading import Event
+import time
 from typing import Callable
+
+
+def retry_windows_lock(operation: Callable[[], object]) -> None:
+    """Windows에서 잠깐 막힐 수 있는 교체·삭제만 30ms 간격으로 최대 5회 더 시도한다."""
+    for attempt in range(6):
+        try:
+            operation()
+            return
+        except OSError as error:
+            if attempt == 5 or getattr(error, 'winerror', None) not in (5, 32, 33):
+                raise
+            time.sleep(0.03)
 
 
 @contextmanager

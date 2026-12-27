@@ -243,6 +243,7 @@ def offscreen(app, directory, result):
     result['passed'].append('key-guide-close-button')
     reel(window, page, check)
     window.tray.quit()
+    core.close()
 
 
 def volume_popup(window, page, result):
@@ -479,6 +480,11 @@ def real(app, directory, result):
               f' qtFocusWindow={QGuiApplication.focusWindow()!r} qtFocusWidget={QApplication.focusWidget()!r}'
               f' state={QGuiApplication.applicationState()}', flush=True)
 
+    def popup_shown(menu):
+        # QMenu.show 직후에는 보인다고 해도 Windows가 아직 항목 클릭을 받을 수 없다.
+        handle = menu.windowHandle()
+        return menu.isVisible() and handle is not None and handle.isExposed()
+
     def choose(button, menu, text, *submenu):
         """단추로 연 메뉴에서 항목을 Windows 마우스로 고른다. submenu(하위 메뉴, 항목)를 주면 이어서 고른다.
 
@@ -489,7 +495,7 @@ def real(app, directory, result):
 
         def pick(menu, text, rest):
             def run():
-                if not menu.isVisible():
+                if not popup_shown(menu):
                     return
                 timer.stop()
                 if menu is page.speed_menu:
@@ -512,7 +518,13 @@ def real(app, directory, result):
             QTimer.singleShot(8000, lambda: menu.isVisible() and menu.close())
 
         pick(menu, text, submenu)
-        click(button)
+        try:
+            click(button)
+            assert not any(timer.isActive() for timer in timers), f'{text}: 메뉴가 열리지 않음'
+            assert not menu.isVisible(), f'{text}: 메뉴가 닫히지 않음'
+        finally:
+            for timer in timers:
+                timer.stop()
 
     def choose_speed(text):
         """속도 목록은 재생 메뉴의 하위 메뉴다."""
@@ -526,7 +538,7 @@ def real(app, directory, result):
     def when_open(menu, during):
         """키로 연 메뉴는 exec 안에서 열리므로, 메뉴가 보이면 타이머에서 during을 부른다. 돌려준 타이머를 잡아 둔다."""
         def run():
-            if menu.isVisible():
+            if popup_shown(menu):
                 timer.stop()
                 during()
 
@@ -536,8 +548,6 @@ def real(app, directory, result):
         timer.start()
         QTimer.singleShot(8000, lambda: menu.isVisible() and menu.close())
         return timer
-        timer.stop()
-        assert not menu.isVisible(), f'{text}: 메뉴가 닫히지 않음'
 
     window.surface.setFocus()
     click(page.pause_button)
@@ -549,13 +559,14 @@ def real(app, directory, result):
     wait(lambda: not window.player.paused, 'Enter로 재개')
     passed('playback-key-after-click')
 
-    # 이전·재생·다음·대사(대사 줄이 있을 때)·무작위·지점·구간·속도·음량 다음이 자막 메뉴 단추다.
-    # 직접 고른 재생은 이어 재생이 꺼져 있어 범위 이름 단추가 없다.
-    for _ in range(20):
-        if page.subtitles_button.hasFocus():
-            break
-        press(0x09)
-    assert page.subtitles_button.hasFocus(), 'Tab으로 자막 메뉴 단추 초점'
+    def tab_to_subtitles():
+        for _ in range(20):
+            if page.subtitles_button.hasFocus():
+                return
+            press(0x09)
+        assert page.subtitles_button.hasFocus(), 'Tab으로 자막 메뉴 단추 초점'
+
+    tab_to_subtitles()
     before = core.playback.position
     press(0x27, extended=True)  # →
     wait(lambda: core.playback.position >= before + 4, '단추 초점에서 → 탐색')
@@ -572,6 +583,10 @@ def real(app, directory, result):
     press(0x20)
     wait(lambda: not window.player.playback_options()[1], 'Space로 자막 메뉴 열어 자막 끄기')
     assert window.player.paused, 'Space가 재생 명령으로 갔다'
+    opened.stop()
+    # 메뉴를 닫으면 재생 키가 바로 동작하도록 영상으로 초점이 돌아간다.
+    wait(window.surface.hasFocus, '자막 메뉴를 닫고 영상으로 초점 복귀')
+    tab_to_subtitles()
     opened = when_open(page.subtitle_menu, pick_subtitles)
     press(0x20)
     wait(lambda: window.player.playback_options()[1], 'Space로 자막 메뉴 열어 자막 다시 켜기')
@@ -600,7 +615,8 @@ def real(app, directory, result):
     # 하이라이트 단추는 재생 메뉴 항목으로 옮겼다.
     choose(page.menu_button, page.menu, menu_item(page.point_button))
     wait(lambda: len(core.highlights(video_id)) == 1, '재생 메뉴로 지점 하이라이트')
-    assert window.surface.hasFocus(), '하이라이트 메뉴 항목이 영상 초점을 가져감'
+    # 저장은 메뉴 동작에서 끝나고 초점은 메뉴가 닫힌 뒤 다음 이벤트에서 돌아온다.
+    wait(window.surface.hasFocus, '하이라이트 메뉴를 닫고 영상으로 초점 복귀')
     choose(page.menu_button, page.menu, menu_item(page.range_button))
     wait(lambda: core.open_highlight_start is not None, '재생 메뉴로 구간 시작')
     assert page.range_button.isChecked() and page.range_button.label == '구간 끝내기'
@@ -629,7 +645,8 @@ def real(app, directory, result):
         wait(lambda: page.speed_button.label == '속도 2.25×', '목록 밖 속도 표시')
         choose_speed('1×')
         wait(lambda: window.player.playback_options()[0] == 1, '속도 목록에서 1×')
-        assert window.surface.hasFocus(), '속도 목록 뒤 영상 초점'
+        # 하위 메뉴와 부모 메뉴의 aboutToHide가 예약한 초점 복원까지 기다린다.
+        wait(window.surface.hasFocus, '속도 목록 뒤 영상 초점')
         passed('speed-list-choose')
     except AssertionError:
         # 키가 닿지 않은 까닭(#359)을 가리게, 실패한 순간의 전경 창을 남긴다. 통과하면 아무것도 찍지 않는다.
@@ -642,7 +659,8 @@ def real(app, directory, result):
         wait(lambda: QApplication.activePopupWidget() is window.settings_menu, f'{name}: 재생 메뉴의 설정')
         press(0x1B)  # Esc: 설정 메뉴만 닫는다.
         wait(lambda: not window.settings_menu.isVisible(), f'{name}: 설정 메뉴 닫기')
-        assert core.playback.session is not None and window.surface.hasFocus(), f'{name}: 재생 세션·초점'
+        wait(window.surface.hasFocus, f'{name}: 설정 메뉴 뒤 영상 초점')
+        assert core.playback.session is not None, f'{name}: 재생 세션'
         passed(name)
 
     settings_from_menu('playback-menu-settings-window')
@@ -654,9 +672,10 @@ def real(app, directory, result):
     wait(page.bottom_bar.isVisible, '전체 화면 조작 줄 표시')
     settings_from_menu('playback-menu-settings-fullscreen')
     assert window.isFullScreen(), '설정 메뉴 뒤 전체 화면 유지'
-    settle(300)
-    page.hide_temporary_bar()
-    assert not page.bottom_bar.isVisible()
+    # 메뉴를 닫아도 포인터가 조작 줄 위에 있으면 줄은 유지된다. 영상 위로 옮겨 자동 숨김을 확인한다.
+    x, y = point(page.surface)
+    user32.SetCursorPos(x - 60, y - 60)
+    wait(lambda: not page.bottom_bar.isVisible(), '전체 화면에서 마우스를 멈추면 조작 줄 자동 숨김')
     x, y = point(page.surface)
     user32.SetCursorPos(x + 30, y + 30)
     wait(page.bottom_bar.isVisible, '마우스 움직임으로 조작 줄 표시')
@@ -682,6 +701,7 @@ def real(app, directory, result):
     passed('fullscreen-list-button')
     real_reel(window, page, directory, click, press, passed)
     window.tray.quit()
+    core.close()
 
 
 def real_reel(window, page, directory, click, press, passed):

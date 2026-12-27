@@ -60,6 +60,26 @@ def test_roundtrip_replace_delete_with_injected_protector(tmp_path):
     roundtrip(tmp_path, ReversibleProtector())
 
 
+@pytest.mark.parametrize('operation', ['read', 'save', 'delete'])
+def test_linked_store_does_not_use_another_folder(tmp_path, make_directory_link, operation):
+    other = ApiKeyStore(tmp_path / 'other', protector=ReversibleProtector())
+    other.save(KEY, ORIGIN)
+    saved = other.path.read_bytes()
+    store = ApiKeyStore(tmp_path, protector=ReversibleProtector())
+    make_directory_link(store.path.parent, other.path.parent)
+
+    with pytest.raises(ApiKeyStoreError) as raised:
+        if operation == 'read':
+            store.read(ORIGIN)
+        elif operation == 'save':
+            store.save('replacement-key-9876', ORIGIN)
+        else:
+            store.delete()
+    assert_safe(raised.value)
+    assert other.path.read_bytes() == saved
+    assert list(other.path.parent.iterdir()) == [other.path]
+
+
 def test_key_is_only_returned_for_the_server_it_was_saved_for(tmp_path):
     store = ApiKeyStore(tmp_path, protector=ReversibleProtector())
     store.save(KEY, ORIGIN)

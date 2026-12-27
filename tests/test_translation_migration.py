@@ -131,6 +131,23 @@ def test_v20_keeps_a_supported_choice_and_replaces_any_other(connected, stored, 
         assert db.execute("SELECT value FROM settings WHERE key='translation.cli'").fetchone()[0] == expected
 
 
+def test_legacy_cleanup_never_deletes_files_in_a_linked_folder(connected, make_directory_link, tmp_path):
+    core, _, reopen = connected
+    other = tmp_path / 'other'
+    other.mkdir()
+    key = other / 'opencode-go.dpapi'
+    key.write_bytes(b'keep')
+    make_directory_link(core.database.parent / 'secrets', other)
+    core.close()
+
+    reopened = reopen()
+    try:
+        assert reopened.translation_cli == 'codex'
+        assert key.read_bytes() == b'keep'
+    finally:
+        reopened.close()
+
+
 def test_key_file_that_cannot_be_deleted_does_not_stop_startup(connected, caplog):
     core, _, reopen = connected
     key = core.database.parent / 'secrets' / 'opencode-go.dpapi'

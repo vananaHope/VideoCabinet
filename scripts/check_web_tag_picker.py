@@ -298,10 +298,14 @@ def offscreen():
     by_name = {t['name']: t['id'] for t in page.tags}
     assert page.options['tags'] == [by_name['액션']], page.options
     assert js(f"document.querySelector('{SEARCH}').value") == ''
+    # 검색어를 지운 뒤에도 앞에서 펼친 '모두 보기'가 유지된다. 접고 자주 쓴 태그에서 고른다.
+    key(Qt.Key.Key_Escape)
+    assert option_names() == expected, option_names()
     js(f"document.querySelector('{PANEL} [role=listbox] [role=option]').click()")
     settle()
     js(f"[...document.querySelectorAll('{PANEL} button')].find(b => b.textContent.startsWith('모두 보기')).click()")
     settle()
+    assert len(option_names()) == 300
     js(f"[...document.querySelectorAll('{PANEL} [role=option]')].find(o => o.title === 'Straße').click()")
     settle()
     # 코어가 저장할 때 태그 ID를 정렬한다.
@@ -446,7 +450,8 @@ def option_names_in(scope):
 
 def immediate_and_exclude():
     """쓰는 화면이 아직 없는 즉시 실행·뺄 태그 경로를 검사 번들의 실제 TagPicker와 tagChoices로 확인한다."""
-    subprocess.run(['npm.cmd', 'exec', 'vite', 'build', '--', '--config', 'checks/tag-picker.vite.config.ts'], cwd=ROOT / 'frontend', check=True)
+    npm = 'npm.cmd' if os.name == 'nt' else 'npm'
+    subprocess.run([npm, 'exec', 'vite', 'build', '--', '--config', 'checks/tag-picker.vite.config.ts'], cwd=ROOT / 'frontend', check=True)
     js((ROOT / '.local/tag-picker-fixture/probe.js').read_text(encoding='utf-8'))
     tags, ids = json.dumps(page.tags), [t['id'] for t in page.tags]
     by_name = {t['name']: t['id'] for t in page.tags}

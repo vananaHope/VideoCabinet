@@ -41,5 +41,5 @@ class BackupData(TypedDict):
     automatic: list[AutomaticBackupData]
     folder: str
     dbVersion: int
-    keep: int
+    keep: int | None
     guidance: str

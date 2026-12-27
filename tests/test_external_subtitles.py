@@ -419,6 +419,38 @@ def test_filename_prefix_requires_a_separator(library):
     assert not core.search("체중이동").results
 
 
+@pytest.mark.parametrize("stem, subtitle, matches", [
+    ("Straße", "STRASSE.ko.srt", True),
+    ("STRASSE", "Straße2.ko.srt", False),
+    ("lesson.srt", "lesson.srt", False),
+])
+def test_matching_uses_casefolded_stems_without_file_extensions(library, stem, subtitle, matches):
+    core, video = library
+    video = video.rename(video.with_name(f"{stem}.mkv"))
+    (video.parent / subtitle).write_text(srt(), encoding="utf-8")
+    core.add_file(video)
+    items = core.external_subtitles(core.videos()[0].id)
+    if matches:
+        item, = items
+        assert item.subtitles[0].language == "ko"
+    else:
+        assert items == ()
+
+
+def test_longest_casefolded_stem_owns_sidecar_after_rescan(library):
+    core, video = library
+    short = video.with_name("SSSSSS.mkv")
+    long = video.with_name("ßßß.a.mkv")
+    for path in (short, long):
+        path.write_bytes(path.name.encode())
+    (video.parent / "SSSSSS.a.ko.srt").write_text(srt(), encoding="utf-8")
+    core.add_file(short)
+    core.add_file(long)
+    core.scan()
+    match, = core.search("체중이동").results
+    assert match.video_id == next(item.id for item in core.videos() if item.title == long.stem)
+
+
 @pytest.mark.parametrize("separator", [".", "_", "-", " ", "[", "("])
 def test_filename_prefix_accepts_each_separator(library, separator):
     core, video = library
@@ -470,6 +502,7 @@ def test_smi_next_sync_is_per_language(library, english_start, closing):
     "2\n00:00:20,000 --> 00:00:20,000\n버릴 줄",
     "끝 잔여 블록",
     "2\n00:00:20,50 --> 00:00:21,000\n버릴 줄",
+    "2\n00:00:20,000 --> " + "9" * 310 + ":00:00,000\n버릴 줄",
     "큐 글자 사이의 빈 줄 뒤 텍스트",
 ])
 def test_malformed_srt_block_preserves_good_cues_and_warning(library, bad, monkeypatch):
@@ -494,7 +527,7 @@ def test_malformed_srt_block_preserves_good_cues_and_warning(library, bad, monke
     assert core.external_subtitles(file.video_id)[0].warning == file.warning
 
 
-@pytest.mark.parametrize("bad", ["<SYNC Start=1000ms>", "<SYNC>"])
+@pytest.mark.parametrize("bad", ["<SYNC Start=1000ms>", "<SYNC>", "<SYNC Start=" + "9" * 320 + ">"])
 def test_malformed_smi_block_preserves_good_syncs(library, bad):
     core, video = library
     video.with_suffix(".smi").write_text(
@@ -939,7 +972,7 @@ def test_windows_directory_device_failure_is_not_permission_failure(library, mon
     assert str(video.parent) not in issue.message
 
 
-@pytest.mark.parametrize('old_generation', [None, 1])
+@pytest.mark.parametrize('old_generation', [None, 1, 2])
 def test_parser_generation_recovers_silent_loss_then_caches(library, monkeypatch, old_generation):
     core, video = library
     sidecar = video.with_suffix('.smi')
@@ -967,7 +1000,7 @@ def test_parser_generation_recovers_silent_loss_then_caches(library, monkeypatch
     core.scan()
     assert reads == [sidecar]
     assert core.search('P없는대사').results[0].start == 2
-    assert core.settings.get('external_subtitles.parser_generation') == 2
+    assert core.settings.get('external_subtitles.parser_generation') == 3
     core = make_core(video.parent.parent)
     core.scan()
     assert reads == [sidecar]
@@ -1000,7 +1033,7 @@ def test_partial_scan_does_not_finish_parser_generation(library, monkeypatch):
     reads.clear()
     core.scan()
     assert set(reads) == set(sidecars) and len(reads) == 2
-    assert core.settings.get('external_subtitles.parser_generation') == 2
+    assert core.settings.get('external_subtitles.parser_generation') == 3
     reads.clear()
     core.scan()
     assert reads == []
@@ -1030,7 +1063,7 @@ def test_interrupted_scan_does_not_finish_parser_generation(library, monkeypatch
     monkeypatch.setattr(Path, 'read_bytes', original)
     core = make_core(video.parent.parent)
     core.scan()
-    assert core.settings.get('external_subtitles.parser_generation') == 2
+    assert core.settings.get('external_subtitles.parser_generation') == 3
     assert len(core.search('체중이동').results) == 2
 
 
@@ -1062,14 +1095,14 @@ def test_inaccessible_scan_defers_only_failed_paths(library, monkeypatch, blocke
             video.parent.rename(moved)
         try:
             assert core.scan().issues
-            assert core.settings.get('external_subtitles.parser_generation') == 2
+            assert core.settings.get('external_subtitles.parser_generation') == 3
             pending = core.settings.get('external_subtitles.pending_reparse_paths')
             assert str(sidecar if blocked == 'file' else video.parent) in pending
         finally:
             if blocked == 'disconnected':
                 moved.rename(video.parent)
     core.scan()
-    assert core.settings.get('external_subtitles.parser_generation') == 2
+    assert core.settings.get('external_subtitles.parser_generation') == 3
     assert core.settings.get('external_subtitles.pending_reparse_paths') == []
     assert core.search('체중이동').results
 
@@ -1105,7 +1138,7 @@ def test_disconnected_parser_generation_recovers_only_pending_folder(library, mo
     core.scan()
     assert reads == [sidecars[0]]
     assert len(core.search('복구대사').results) == 1
-    assert core.settings.get('external_subtitles.parser_generation') == 2
+    assert core.settings.get('external_subtitles.parser_generation') == 3
     assert core.settings.get('external_subtitles.pending_reparse_paths') == [str(other_folder)]
     core = make_core(video.parent.parent)
     reads.clear()
@@ -1158,7 +1191,7 @@ def test_access_failure_does_not_reparse_healthy_subtitles(library, monkeypatch,
             patch.setattr(Path, 'stat', denied_stat)
         assert core.scan().issues
         assert healthy in reads
-        assert core.settings.get('external_subtitles.parser_generation') == 2
+        assert core.settings.get('external_subtitles.parser_generation') == 3
         assert str(sidecar if failure == 'subtitle' else video) in core.settings.get('external_subtitles.pending_reparse_paths')
         reads.clear()
         assert core.scan().issues

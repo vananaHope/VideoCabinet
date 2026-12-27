@@ -26,6 +26,8 @@ TITLES = {
     'onscreen-region-delete': '화면 자막 영역 지우기', 'segments': '오프닝·엔딩 구간',
     'tag-suggestions': '비슷한 영상 제안',
 }
+# 확인 창 하나만 있는 대화상자. 웹 화면은 DialogsLayer.tsx가 같은 종류를 ConfirmDialog로 그린다.
+CONFIRM_ONLY = ('video-exclude', 'onscreen-region-delete', 'scene-index')
 RANDOM_SCOPE_CHOICES = (('all', '영상 전체'), ('list', '재생을 시작한 목록'), ('tags', '태그 고르기'))
 # 검수 화면의 SRT 저장 작업 → (번역 자막인가, 번역 출처).
 EXPORT_ACTIONS = {'export-original': (False, TRANSCRIPT), 'export-translation': (True, TRANSCRIPT),
@@ -682,7 +684,7 @@ class DialogModel:
         if action == 'cancel-confirm':
             self.keep_pending = None
             self.pending, self.confirmation = None, ''
-            if kind in ('video-exclude', 'onscreen-region-delete', 'scene-index'):
+            if kind in CONFIRM_ONLY:
                 self.owner.pop()
             return
         if self.pending:

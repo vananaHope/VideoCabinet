@@ -184,14 +184,25 @@ class App:
 
     def tray_menu(self, seconds=10):
         """트레이 아이콘을 우클릭했을 때 Windows가 보내는 알림을 보내 메뉴를 열고, 메뉴 창을 돌려준다."""
-        icon = next(handle for handle, kind, *_ in windows(self.process.pid) if 'TrayIconMessageWindow' in kind)
+        def popups():
+            return {handle for handle, kind, _, shown in windows(self.process.pid)
+                    if shown and 'QWindowPopup' in kind}
+
+        icon = next((handle for handle, kind, *_ in windows(self.process.pid) if 'TrayIconMessageWindow' in kind), None)
+        if icon is None:
+            raise AssertionError('앱의 트레이 아이콘이 없습니다.')
         x, y = 1500, 800
         user32.SetCursorPos(x, y)
-        before = {handle for handle, *_, shown in windows(self.process.pid) if shown}
+        before = popups()
         user32.PostMessageW(icon, 0x8000 + 101, y << 16 | x, 0x007B)
-        opened = until(lambda: {handle for handle, *_, shown in windows(self.process.pid) if shown} - before, '트레이 메뉴', seconds)
+        opened = until(lambda: popups() - before, '트레이 메뉴', seconds)
         time.sleep(0.4)
-        return opened.pop()
+        # 다른 작업자가 창을 띄우면 메뉴가 사라진다. 사라진 창이나 시작 덮개에
+        # 종료 키를 보내고 프로세스를 기다리지 않도록 같은 팝업이 남았는지 확인한다.
+        current = opened & popups()
+        if len(current) != 1:
+            raise AssertionError('키를 누르기 전에 트레이 메뉴가 닫혔거나 바뀌었습니다.')
+        return current.pop()
 
     def quit_from_tray(self, name):
         """트레이 메뉴의 맨 아래 항목 '완전 종료'를 키로 고른다."""
@@ -763,6 +774,8 @@ SKIPPED = '끄지 못해 건너뜀'
 
 def quit_worker(args):
     """켜고 트레이 메뉴로 끝내기를 되풀이한다. 창 여럿이 함께 떠 있으므로 키도 메뉴 창에 직접 보낸다."""
+    from PySide6.QtCore import QLockFile
+    menu_lock = QLockFile(str(args.data.parent / 'tray-menu.lock'))
     app, deadline, codes = App(args.app, args.data), time.monotonic() + args.seconds, []
     while time.monotonic() < deadline and codes[:3] != [SKIPPED] * 3:
         started = False
@@ -773,17 +786,33 @@ def quit_worker(args):
             time.sleep(1.2 + (len(codes) % 4) * 0.4)
             for attempt in range(6):
                 try:
-                    menu = app.tray_menu(3)
-                    for code in (KEYS['Up'], KEYS['Return']):
-                        user32.PostMessageW(menu, 0x0100, code, 1)
-                        user32.PostMessageW(menu, 0x0101, code, 0xC0000001)
-                        time.sleep(0.1)
+                    # 네 작업자가 같은 데스크톱에서 서로의 팝업을 닫지 않도록 메뉴 조작만 차례로 한다.
+                    stage = '메뉴 열기'
+                    if not menu_lock.tryLock(12000):
+                        raise AssertionError('다른 작업자의 트레이 조작이 끝나지 않았습니다.')
+                    try:
+                        menu = app.tray_menu(3)
+                        stage = '종료 키 입력'
+                        for code in (KEYS['Up'], KEYS['Return']):
+                            if not user32.PostMessageW(menu, 0x0100, code, 1):
+                                raise AssertionError('트레이 메뉴에 키를 전달하지 못했습니다.')
+                            # Enter를 누른 순간 메뉴가 사라질 수 있다. 키를 떼지 못해도 종료 코드는 기다린다.
+                            if not user32.PostMessageW(menu, 0x0101, code, 0xC0000001) and code != KEYS['Return']:
+                                raise AssertionError('트레이 메뉴에서 키를 떼지 못했습니다.')
+                            time.sleep(0.1)
+                    finally:
+                        menu_lock.unlock()
+                    stage = '종료 대기'
                     codes.append(hex(app.ended(6)[0]))
                     break
-                except (AssertionError, SystemExit):
+                except (AssertionError, SystemExit) as error:
                     # 주 창이 그대로면 종료가 시작되지 않았다. 다른 앱이 켜지며 메뉴가 닫혔거나 시작 검사 중이라는 안내가 떴다.
                     if not app.window():
                         code = app.process.poll()
+                        if stage != '종료 대기' and code is not None:
+                            raise  # Enter를 보내기도 전에 스스로 종료된 경우다.
+                        if code is None:
+                            print(f'ERROR {args.data.name} #{len(codes)} {stage} {attempt+1}회차: {error!r}', flush=True)
                         codes.append('종료 중 멈춤' if code is None else hex(code))
                         app.process.kill()
                         app.process.wait()

@@ -4,6 +4,7 @@ python scripts/check_web_external_subtitles.py --offscreen
 desktop_lock.py run --owner issue-66 -- python scripts/check_web_external_subtitles.py --verify
 """
 import argparse
+from contextlib import closing
 import ctypes
 from datetime import datetime, timezone
 import json
@@ -47,7 +48,8 @@ if args.offscreen and os.name == 'nt':
         QFontDatabase.addApplicationFont(str(Path(os.environ['WINDIR']) / 'Fonts' / name))
 args.output = args.output.resolve()
 args.output.mkdir(parents=True, exist_ok=True)
-directory = Path(tempfile.mkdtemp(prefix='fixture-', dir=None if args.verify else args.output))
+# Windows 임시 폴더의 짧은 이름을 라이브러리가 저장한 경로와 같은 기준으로 비교한다.
+directory = Path(tempfile.mkdtemp(prefix='fixture-', dir=None if args.verify else args.output)).resolve()
 checks = []
 
 
@@ -208,7 +210,7 @@ try:
     core.scan()
 
     if os.name == 'nt':
-        with sqlite3.connect(core.database) as db:
+        with closing(sqlite3.connect(core.database)) as db, db:
             for root in ('D:/', 'E:/', '//server/share/'):
                 db.execute("INSERT INTO external_subtitle_files(video_id,path,size,mtime_ns) VALUES(?,?,0,0)",
                            (video.id, str(Path(root) / 'root.srt')))
@@ -219,7 +221,7 @@ try:
         js(f'{section}.scrollIntoView({{block: "start"}})')
         js(f"[...{section}.querySelectorAll('li')].find(e => e.textContent.includes('root.srt')).scrollIntoView({{block: 'start'}})")
         capture('detail-root-copies')
-        with sqlite3.connect(core.database) as db:
+        with closing(sqlite3.connect(core.database)) as db, db:
             db.execute("DELETE FROM external_subtitle_files WHERE video_id=? AND path LIKE '%root.srt'", (video.id,))
 
     path.with_suffix('.broken.vtt').write_bytes(b'\xff\xfeX')
@@ -243,7 +245,7 @@ try:
         return read_bytes(file)
     with patch.object(Path, 'read_bytes', fail_read):
         result = core.scan()
-    assert any(f'(원인: {cause})' in issue.message for issue in result.issues)
+    assert any(f'(원인: {cause})' in issue.message for issue in result.issues), result.issues
     window.refresh()
     wait(lambda: read(f"{section}.textContent.includes({json.dumps(cause)})"))
     assert not read(f"{section}.textContent.includes('외부 자막:')")
@@ -256,7 +258,8 @@ try:
     long_file.write_text(cue('긴 이름 장면'), encoding='utf-8')
     core.scan()
     window.refresh()
-    wait(lambda: read(f"{section}.querySelectorAll('li').length === 5"))
+    # 검사 전에도 5개다. 새 긴 이름까지 그려져야 이전 오류 항목과 교체된 것이다.
+    wait(lambda: read(f"{section}.querySelectorAll('li').length === 5 && {section}.textContent.includes('LongFileName')"))
     js(f"[...{section}.querySelectorAll('li')].find(e => e.textContent.includes('LongFileName')).scrollIntoView({{block: 'start'}})")
     long_title = read(f"[...{section}.querySelectorAll('p[title]')].find(e => e.title.includes('LongFileName')).title")
     assert long_title == long_file.name
@@ -297,7 +300,7 @@ try:
     window.refresh()
     wait(lambda: read(f"!!document.getElementById('video-{other.id}')"))
     js(f"document.getElementById('video-{other.id}').click()")
-    wait(lambda: read(f"{section}?.textContent.includes('가져온 외부 자막이 없습니다.')"))
+    wait(lambda: read(f"{section}?.textContent.includes('가져온 외부 자막이 없습니다.') === true"))
     assert read(f"{section}.querySelectorAll('li').length === 0")
     js(f"document.getElementById('video-{video.id}').click()")
     wait(lambda: read(f"{section}?.querySelectorAll('li').length === 29"))
@@ -314,7 +317,10 @@ try:
     wait(lambda: read("document.activeElement.id === 'search-results'"))
     key(Qt.Key.Key_Down)
     capture('search-languages-selected-focus')
-    assert read("(() => { const chips = [...document.querySelectorAll('#search-result-1 span.rounded-md')]; return chips.length === 2 && chips.every(e => getComputedStyle(e).boxShadow !== 'none'); })()")
+    assert read("""(() => {
+      const chips = [...document.querySelectorAll('#search-result-1 [data-slot="status-badge"]')];
+      return chips.length === 2 && chips.every(e => getComputedStyle(e).boxShadow !== 'none');
+    })()""")
     if args.offscreen:
         # 캡처의 hover는 실제 가상 화면 포인터로 확인한다. 실창은 재생/포커스 검사에 쓴다.
         rect = read("(() => { const r = document.getElementById('search-result-2').getBoundingClientRect(); return [r.x + 10, r.y + 10]; })()")
@@ -332,7 +338,10 @@ try:
     wait(lambda: read("document.activeElement.id === 'search-results'"))
     assert read("document.getElementById('search-query').value") == '찾을장면'
     assert read("document.getElementById('search-results').getAttribute('aria-activedescendant')") == before
-    assert json.loads(window.web_host.controllers['search'].bridge.snapshot()) == expected
+    returned = json.loads(window.web_host.controllers['search'].bridge.snapshot())
+    # 전송마다 증가하는 세대를 제외하고, 검색 결과와 선택은 그대로 돌아온다.
+    assert returned.pop('generation') > expected.pop('generation')
+    assert returned == expected
     capture('search-return')
     checks.append('외부 자막 검색 ↓ 선택·Enter 장면 재생·Esc 검색어/결과/선택/포커스 보존')
     js("document.getElementById('search-result-0').click()")
@@ -400,3 +409,4 @@ finally:
     window.tray.quit()
     window.deleteLater()
     app.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+    core.close()

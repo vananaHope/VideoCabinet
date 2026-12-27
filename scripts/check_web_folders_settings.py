@@ -106,7 +106,8 @@ def js(script):
 def click(selector):
     window.activateWindow()
     host.view.setFocus()
-    point = json.loads(js(f'JSON.stringify((() => {{ const e = document.querySelector({json.dumps(selector)}); if (!e) throw new Error("missing element"); e.scrollIntoView({{block:"nearest"}}); const r=e.getBoundingClientRect(); return [r.x+r.width/2,r.y+r.height/2]; }})())'))
+    # 키 배치 하단에 잠시 뜨는 작업 알림과 겹치지 않도록 편집할 행을 가운데로 보낸다.
+    point = json.loads(js(f'JSON.stringify((() => {{ const e = document.querySelector({json.dumps(selector)}); if (!e) throw new Error("missing element"); e.scrollIntoView({{block:"center"}}); const r=e.getBoundingClientRect(); return [r.x+r.width/2,r.y+r.height/2]; }})())'))
     QTest.mouseClick(host.view.focusProxy(), Qt.MouseButton.LeftButton, pos=QPoint(*map(int, point)))
     settle()
 
@@ -320,7 +321,9 @@ try:
     wait(lambda: core.command_for_key('N') is not None, '키 배치 저장')
     assert core.command_for_key('N').kind == CommandType.POINT_HIGHLIGHT
     assert 'N로 지점' in window.web_host.controllers['reel'].payload()['emptyDescription']
-    assert js('document.activeElement.dataset.command') == 'point_highlight:0', js('document.activeElement.outerHTML')[:600]
+    # 코어에 반영된 뒤 브리지 응답과 React 렌더를 거쳐야 저장 단추의 비활성화가 풀리고 초점이 돌아온다.
+    wait(lambda: '키 배치를 저장했습니다' in content('[aria-label="키 배치 편집"]'), '키 배치 저장 안내')
+    wait(lambda: js('document.activeElement.dataset.command') == 'point_highlight:0', '지점 하이라이트 키 단추로 초점 복귀')
     navigate('reel')
     assert 'N로 지점' in content('[aria-label="하이라이트 모아보기"]')
     navigate('settings')
@@ -335,11 +338,12 @@ try:
     checks.append('공용 destructive 완전 종료 확인과 취소')
     if not args.offscreen:
         window.activateWindow()
+        wait(lambda: js("document.activeElement.textContent.trim() === '완전 종료'"), '취소 뒤 연 단추로 복귀')
         navigate('folders')
         key(Qt.Key.Key_S, Qt.KeyboardModifier.AltModifier)
         assert host.active_tab == 'settings'
-        assert js('document.activeElement.closest("#settings-category") !== null')
-        checks.append('Alt+S 설정 탭과 분류 포커스')
+        wait(lambda: js("document.activeElement.textContent.trim() === '완전 종료'"), '설정의 마지막 초점 복원')
+        checks.append('Alt+S 설정 탭과 마지막으로 누른 단추에 초점 복귀')
     window.play_video(first.id)
     window.activateWindow()
     settle()
@@ -399,3 +403,4 @@ finally:
     window.tray.quit()
     window.deleteLater()
     app.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+    core.close()

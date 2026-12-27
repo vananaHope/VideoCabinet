@@ -119,10 +119,12 @@ def build(root, *, count, tags):
 
 
 def close(window):
+    core = window.core
     window.tray.quit()
     window.deleteLater()
     app.sendPostedEvents(None, QEvent.Type.DeferredDelete)
     app.processEvents()
+    core.close()
 
 
 def js(window, code):

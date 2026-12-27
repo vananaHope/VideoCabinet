@@ -98,7 +98,8 @@ export function BackupSettings({ bridge, active }: { bridge: SettingsBridge; act
       <dl className="grid grid-cols-2 gap-x-6 gap-y-1 text-body"><div><dt className="text-muted-foreground">만든 시각</dt><dd>{formatDateTime(data.preview.created_at)}</dd></div><div><dt className="text-muted-foreground">영상 수</dt><dd>{data.preview.video_count.toLocaleString()}개</dd></div><div><dt className="text-muted-foreground">앱 / DB 버전</dt><dd>{data.preview.app_version} / {data.preview.db_version}</dd></div><div><dt className="text-muted-foreground">썸네일</dt><dd>{data.preview.includes_thumbnails ? '포함' : '제외'}</dd></div></dl>
       <Notice tone="info">{data.preview.version_message}</Notice>
     </SettingsCard>}
-    <SettingsCard aria-label="자동 백업" title="자동 백업" description={`최근 ${data.keep}개 보관`}
+    <SettingsCard aria-label="자동 백업" title="자동 백업"
+      description={data.keep === null ? '자동으로 삭제하지 않습니다. 오래된 백업은 직접 정리하세요.' : `최근 ${data.keep}개 보관`}
       control={<><Button variant="outline" disabled={busy} onClick={() => void action('refresh')}>새로고침</Button><Button variant="outline" disabled={busy} onClick={() => void action('openFolder')}>폴더 열기</Button></>}
       note={<span className="break-all">{data.folder}</span>}>
       {data.automatic.length === 0 ? <p className="py-2 text-body text-muted-foreground">자동 백업이 아직 없습니다. 백업 복원이나 DB 형식 변경 전에 자동으로 만듭니다.</p>

@@ -1,6 +1,7 @@
 """지난 화면 저장 파일(#518)을 읽고 쓰는 규칙. Qt 없이 돈다."""
 
 import json
+import os
 
 from my_video_manager import last_screen
 
@@ -105,7 +106,7 @@ def test_forget_picture_keeps_window_place(tmp_path):
     assert last_screen.read(tmp_path) == last_screen.Saved(b'place', None, None, None)
 
 
-def test_unreadable_or_other_version_state_is_ignored(tmp_path):
+def test_unreadable_or_other_version_state_is_ignored(tmp_path, deeply_nested_json):
     state = tmp_path / 'last-screen.json'
     assert last_screen.read(tmp_path) is None
     state.write_text('not json', encoding='utf-8')
@@ -114,14 +115,31 @@ def test_unreadable_or_other_version_state_is_ignored(tmp_path):
     assert last_screen.read(tmp_path) is None
     state.write_text(json.dumps({'version': 1, 'geometry': '!!'}), encoding='utf-8')
     assert last_screen.read(tmp_path) is None
+    state.write_text(deeply_nested_json, encoding='utf-8')
+    assert last_screen.read(tmp_path) is None
 
 
 def test_bad_picture_place_drops_only_the_picture(tmp_path):
     (tmp_path / 'last-screen.png').write_bytes(b'png')
-    for rect, ratio in (([0, 0, 0, 10], 1.0), ([0, 0, 10], 1.0), ([0, 0, 10, 10.5], 1.0), ([0, 0, 10, 10], 0)):
+    for rect, ratio in (([0, 0, 0, 10], 1.0), ([0, 0, 10], 1.0), ([0, 0, 10, 10.5], 1.0),
+                        ([0, 0, 10, 10], 0), ([0, 0, 10, 10], 10 ** 320), ([0, 0, 10, 10], float('inf')),
+                        ([2 ** 32, 0, 10, 10], 1.0)):
         (tmp_path / 'last-screen.json').write_text(
             json.dumps({'version': 1, 'geometry': 'AQ==', 'rect': rect, 'ratio': ratio}), encoding='utf-8')
         assert last_screen.read(tmp_path) == last_screen.Saved(b'\x01', None, None, None), (rect, ratio)
+
+
+def test_snapshot_does_not_overwrite_other_files_linked_to_staging_names(tmp_path):
+    for name in (last_screen.PICTURE, last_screen.STATE):
+        other = tmp_path / ('other-' + name)
+        other.write_bytes(b'keep')
+        os.link(other, tmp_path / (name + '.tmp'))
+
+    last_screen.Snapshot(tmp_path, b'place', Image(), (0, 0, 10, 10), 1.0).write()
+
+    assert last_screen.read(tmp_path).picture.read_bytes() == b'png'
+    assert (tmp_path / 'other-last-screen.png').read_bytes() == b'keep'
+    assert (tmp_path / 'other-last-screen.json').read_bytes() == b'keep'
 
 
 def test_forget_picture_also_removes_half_written_picture(tmp_path):

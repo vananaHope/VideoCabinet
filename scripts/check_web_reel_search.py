@@ -219,6 +219,7 @@ def make_window(core):
 
 def show_results(window, core, text):
     expected = len(core.search(text).results)
+    wait_until(lambda: window.web_host.controllers['search'].query == text)
     wait_until(lambda: read(window, f"document.querySelectorAll('#search-results [role=\"option\"]').length === {expected} && document.getElementById('search-results').getAttribute('aria-busy') === 'false'"))
 
 
@@ -227,7 +228,9 @@ def capture_page(core, label, tab, text='', preparing=False, failed=False, compl
         return
     window = make_window(core)
     window.navigate_web_tab(tab)
+    wait_until(lambda: read(window, f"!document.querySelector('main[aria-label=\"{'검색' if tab == 'search' else '하이라이트 모아보기'}\"]').parentElement.hidden"))
     if tab == 'search':
+        wait_until(lambda: 'search' in window.web_host._ready_pages)
         page = window.web_host.controllers['search']
         if preparing:
             page.preparation = SimpleNamespace(ready=lambda: False)
@@ -240,8 +243,7 @@ def capture_page(core, label, tab, text='', preparing=False, failed=False, compl
             query(window, previous)
             show_results(window, core, previous)
             page.refresh = lambda: None
-        else:
-            page.bridge.find(text)
+        # 검색 칸을 통해서만 요청한다. 초안이 바뀌기 전에 보낸 응답은 화면에서 무시된다.
         query(window, text)
         if previous is not None:
             wait_until(lambda: read(window, "document.querySelector('main[aria-label=\"검색\"] [data-slot=pending-status]').textContent === '검색 중…'"))
@@ -259,7 +261,6 @@ def capture_page(core, label, tab, text='', preparing=False, failed=False, compl
             assert set(sources) <= shown, (label, sources, shown)
             if core.search(text).truncated:
                 assert read(window, "document.querySelector('main[aria-label=\"검색\"] [role=\"status\"]').textContent.includes('500개')")
-    wait_until(lambda: read(window, f"!document.querySelector('main[aria-label=\"{'검색' if tab == 'search' else '하이라이트 모아보기'}\"]').parentElement.hidden"))
     if completed:
         last = core.reel_entries()[-1].highlight
         core.start_reel(highlight_id=last.id)

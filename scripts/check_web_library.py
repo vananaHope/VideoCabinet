@@ -290,7 +290,8 @@ if args.verify_shell:
 
 
 DETAIL_BUTTONS = ['재생', '태그 편집', '다른 작업']
-DETAIL_MENU_ITEMS = ['자막 만들기 / 원어 지정', '자막 검수 / SRT 내보내기', '시리즈 편집', '제목 변경', '파일 다시 연결', '제외']
+DETAIL_MENU_ITEMS = ['폴더에서 보기', '자막 만들기 / 원어 지정', '자막 검수 / SRT 내보내기', '장면 색인 만들기',
+                     '시리즈 편집', '제목 변경', '파일 다시 연결', '제외']
 
 
 def library_layout():
@@ -432,7 +433,8 @@ if args.verify:
     QTest.keyClick(host.view.focusProxy(), Qt.Key.Key_F10, Qt.KeyboardModifier.ShiftModifier)
     wait_until(open_menu_items)
     card_items = open_menu_items()
-    expected_card = DETAIL_BUTTONS[:2] + layout['detailMenuItems']
+    # 카드에서는 '폴더에서 보기'가 재생 바로 뒤, 상세에서는 '다른 작업'의 첫 항목이다.
+    expected_card = ['재생', '폴더에서 보기', '태그 편집', *layout['detailMenuItems'][1:]]
     assert card_items == expected_card, f'Shift+F10 카드 메뉴 순서: 기대 {expected_card}, 실제 {card_items}'
     layout['cardMenuItems'] = card_items
     metrics['checks'].append(f'다른 작업 메뉴 {len(DETAIL_MENU_ITEMS)}항목 방향키 접근·제외 위험 표시·Esc 초점 복귀·Shift+F10 카드 메뉴 순서 일치')
@@ -559,8 +561,13 @@ if args.verify:
     QTest.keyClick(host.view.focusProxy(), Qt.Key.Key_Tab)
     wait_until(lambda: js('document.activeElement.getAttribute("aria-label")') == '무작위 재생 범위')
     QTest.keyClick(host.view.focusProxy(), Qt.Key.Key_Tab)
+    wait_until(lambda: js('document.activeElement.getAttribute("aria-label")') == '영상 전체의 하위 폴더')
+    QTest.keyClick(host.view.focusProxy(), Qt.Key.Key_Tab)
+    if page.options['folders_open']:
+        wait_until(lambda: js('document.activeElement.id') == 'library-folder-find')
+        QTest.keyClick(host.view.focusProxy(), Qt.Key.Key_Tab)
     wait_until(lambda: js('document.activeElement.id') == 'library-grid')
-    metrics['checks'].append('Tab 검색 → 필터 → 무작위 재생·범위 → 격자')
+    metrics['checks'].append('Tab 검색 → 필터 → 무작위 재생·범위 → 하위 폴더 → 격자')
     from my_video_manager.web_contract import TABS
     for index, (tab, _) in enumerate(TABS):
         window.raise_()
@@ -570,9 +577,7 @@ if args.verify:
         window.pages.setCurrentWidget(host)
         QTest.qWait(80)
         QTest.keyClick(host.view.focusProxy(), Qt.Key.Key_1 + index, Qt.KeyboardModifier.ControlModifier)
-        route = host.routes[tab]
-        target = host
-        wait_until(lambda: window.pages.currentWidget() is target)
+        wait_until(lambda expected=tab: host.active_tab == expected and window.pages.currentWidget() is host)
     window.navigate_web_tab('library')
     page.focus_content()
     QTest.qWait(100)
@@ -887,17 +892,21 @@ metrics['scroll_frame_ms'] = js_json('window.__scrollFrames')
 metrics['rendered_cards'] = js("document.querySelectorAll('[role=gridcell]').length")
 metrics['scroll_clock'] = 'Chromium requestAnimationFrame, 120 intervals, no polling'
 
-# 작업 관리자 세부 정보의 작업 집합(메모리)와 같은 WorkingSet64를 프로세스 트리에서 합산한다.
-memory_script = f"$all = Get-CimInstance Win32_Process; $ids = @({os.getpid()}); do {{ $next = @($all | Where-Object {{ $_.ParentProcessId -in $ids -and $_.ProcessId -notin $ids }} | ForEach-Object {{ $_.ProcessId }}); $ids += $next }} while ($next.Count); Get-Process -Id $ids -ErrorAction SilentlyContinue | Select-Object Id,ProcessName,WorkingSet64,PrivateMemorySize64 | ConvertTo-Json -Compress"
-result = subprocess.run(['powershell', '-NoProfile', '-Command', memory_script], capture_output=True, text=True)
-processes = json.loads(result.stdout)
-if isinstance(processes, dict):
-    processes = [processes]
-# 측정 도구인 powershell과 그 자식은 앱 메모리에서 제외한다.
-processes = [p for p in processes if p['ProcessName'] in ('python', 'pythonw', 'QtWebEngineProcess')]
-metrics['processes'] = processes
-metrics['working_set_mib'] = round(sum(p['WorkingSet64'] for p in processes) / 2**20, 2)
-metrics['private_commit_mib'] = round(sum(p['PrivateMemorySize64'] for p in processes) / 2**20, 2)
+if os.name == 'nt':
+    # 작업 관리자 세부 정보의 작업 집합(메모리)와 같은 WorkingSet64를 프로세스 트리에서 합산한다.
+    memory_script = f"$all = Get-CimInstance Win32_Process; $ids = @({os.getpid()}); do {{ $next = @($all | Where-Object {{ $_.ParentProcessId -in $ids -and $_.ProcessId -notin $ids }} | ForEach-Object {{ $_.ProcessId }}); $ids += $next }} while ($next.Count); Get-Process -Id $ids -ErrorAction SilentlyContinue | Select-Object Id,ProcessName,WorkingSet64,PrivateMemorySize64 | ConvertTo-Json -Compress"
+    result = subprocess.run(['powershell', '-NoProfile', '-Command', memory_script], capture_output=True, text=True)
+    processes = json.loads(result.stdout)
+    if isinstance(processes, dict):
+        processes = [processes]
+    # 측정 도구인 powershell과 그 자식은 앱 메모리에서 제외한다.
+    processes = [p for p in processes if p['ProcessName'] in ('python', 'pythonw', 'QtWebEngineProcess')]
+    metrics['processes'] = processes
+    metrics['working_set_mib'] = round(sum(p['WorkingSet64'] for p in processes) / 2**20, 2)
+    metrics['private_commit_mib'] = round(sum(p['PrivateMemorySize64'] for p in processes) / 2**20, 2)
+else:
+    # Windows 작업 관리자 지표는 Linux offscreen에서 얻을 수 없다. 0으로 기록하지 않는다.
+    metrics.update(working_set_mib=None, private_commit_mib=None)
 out = screens / f'web-{args.count}{"-verify" if args.verify else ""}.json'
 out.write_text(json.dumps(metrics, ensure_ascii=False, indent=2), encoding='utf-8')
 print(json.dumps({
@@ -916,3 +925,4 @@ else:
     window.deleteLater()
     app.sendPostedEvents(None, QEvent.Type.DeferredDelete)
     app.processEvents()
+core.close()

@@ -7,6 +7,7 @@ from threading import Lock
 from uuid import uuid4
 
 from .app_logging import safe_detail, file_log_handler
+from .file_lock import retry_windows_lock
 
 
 _log_lock = Lock()
@@ -59,7 +60,7 @@ class PreparationHistory:
             return value
         except FileNotFoundError:
             return None
-        except (OSError, ValueError) as error:
+        except (OSError, ValueError, RecursionError) as error:
             # 손상된 취소 기록을 무시해 큰 다운로드를 시작하지 않는다.
             return dict(kind='storage', message='이전 준비 결과를 읽을 수 없습니다. 다시 시도해 주세요.', detail=safe_detail(error))
 
@@ -73,7 +74,9 @@ class PreparationHistory:
                 json.dump(dict(kind=kind, message=safe_detail(message), detail=safe_detail(detail)), output, ensure_ascii=False)
                 output.flush()
                 os.fsync(output.fileno())
-            temporary.replace(self.path)
+            # 앱과 받아쓰기 자식의 시작 기록이 겹치면 Windows에서 교체만 잠깐 막힐 수 있다.
+            # 같은 임시 파일을 최대 150ms 동안 다시 사용한다. 생성·쓰기 오류는 즉시 전달한다.
+            retry_windows_lock(lambda: temporary.replace(self.path))
         finally:
             temporary.unlink(missing_ok=True)
 

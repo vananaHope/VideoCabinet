@@ -1,10 +1,14 @@
 """구독 CLI 어댑터. 도구 실행을 요청하지 않고 자막 데이터만 한국어로 번역한다."""
 
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor, wait
+from contextlib import suppress
 from dataclasses import replace
 import json
+import os
 from pathlib import Path
 import shutil
+import signal
 import subprocess
 import sys
 from uuid import uuid4
@@ -331,44 +335,49 @@ class SubscriptionCLITranslator:
         self._signed_in = resolved.path
 
     def _run(self, arguments, directory, prompt, cancellation, *, cli="codex", managed=False):
-        job, process = None, None
+        flags = 0
+        if sys.platform == "win32":
+            from .windows_job import WindowsJob
+            flags = subprocess.CREATE_NO_WINDOW | subprocess.BELOW_NORMAL_PRIORITY_CLASS | 0x4
+        environment = cli_environment(cli, managed=managed)
         try:
-            flags = 0
-            if sys.platform == "win32":
-                from .windows_job import WindowsJob
-                job = WindowsJob()
-                flags = subprocess.CREATE_NO_WINDOW | subprocess.BELOW_NORMAL_PRIORITY_CLASS | 0x4
-            environment = cli_environment(cli, managed=managed)
+            process = subprocess.Popen(arguments, cwd=directory, stdin=subprocess.PIPE,
+                                       stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                                       encoding="utf-8", errors="replace", env=environment, creationflags=flags,
+                                       start_new_session=os.name == "posix")
+        except FileNotFoundError as error:
+            raise TranslationError("missing_cli", str(error)) from error
+        with process, ThreadPoolExecutor(max_workers=1, thread_name_prefix="cli-io") as io:
+            job = None
             try:
-                process = subprocess.Popen(arguments, cwd=directory, stdin=subprocess.PIPE,
-                                           stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
-                                           encoding="utf-8", errors="replace", env=environment, creationflags=flags)
-            except FileNotFoundError as error:
-                raise TranslationError("missing_cli", str(error)) from error
-            if job:
-                job.attach_and_resume(process.pid)
-            deadline = time.monotonic() + self.timeout
-            first = True
-            while True:
+                if sys.platform == "win32":
+                    job = WindowsJob()
+                    job.attach_and_resume(process.pid)
                 if cancellation.is_set():
                     raise TranslationCancelled
-                if time.monotonic() >= deadline:
-                    break  # 종료 전까지의 출력은 아래에서 회수한다.
-                try:
-                    output, error = process.communicate(input=prompt if first else None, timeout=0.1)
+                # communicate에 짧은 시간 제한을 걸어 재호출하면 POSIX에서 아직 쓰지 못한
+                # 입력이 남고, Windows에서는 입력 쓰기 자체가 막혀 취소를 확인할 수 없다.
+                deadline = time.monotonic() + self.timeout
+                response = io.submit(process.communicate, input=prompt)
+                while True:
                     if cancellation.is_set():
                         raise TranslationCancelled
-                    return output, error, process.returncode
-                except subprocess.TimeoutExpired:
-                    first = False
-        finally:
-            if job:
-                job.close()
-            if process:
-                if process.poll() is None:
-                    process.kill()
-                output, error = process.communicate()
-                for stream in (process.stdin, process.stdout, process.stderr):
-                    if stream:
-                        stream.close()
-        return output, error, None  # 제한 시간 초과에는 CLI 자체의 종료 코드가 없다.
+                    if response.done():
+                        output, error = response.result()
+                        return output, error, process.returncode
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        break
+                    wait((response,), timeout=min(remaining, 0.1))
+            finally:
+                # 파이프를 물려받은 자식까지 먼저 닫아야 입출력 스레드가 끝난다.
+                if job:
+                    job.close()
+                if process.returncode is None:
+                    if os.name == "posix":
+                        with suppress(ProcessLookupError):
+                            os.killpg(process.pid, signal.SIGKILL)
+                    elif process.poll() is None:
+                        process.kill()
+            output, error = response.result()
+            return output, error, None  # 시간 초과 전의 진단 출력도 보존한다.

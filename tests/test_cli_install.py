@@ -95,6 +95,18 @@ def test_cancel_during_download_removes_partial_and_keeps_active(tmp_path):
     assert pointer(tmp_path, 'claude') == {'active': folder('1.0.0', b'first version'), 'previous': None}
 
 
+@pytest.mark.parametrize('record', ['ready.json', 'active.json'])
+def test_unreadable_cli_record_never_reports_a_working_install(tmp_path, deeply_nested_json, record):
+    channel = FakeChannel()
+    channel.publish('codex', '1.0.0', b'payload')
+    managed = ManagedClis(tmp_path, http=channel)
+    version = managed.install('codex')
+    directory = version.directory if record == 'ready.json' else version.directory.parent
+    (directory / record).write_text(deeply_nested_json)
+    assert managed.executable('codex') is None
+    assert version.executable.read_bytes() == b'payload'
+
+
 def test_cancel_after_publishing_the_folder_completes_the_install(tmp_path, monkeypatch):
     channel = FakeChannel()
     channel.publish('claude', '1.0.0', b'first version')
@@ -414,6 +426,30 @@ def test_remove_deletes_every_version_and_can_repeat(cli, tmp_path):
     managed.remove(cli, replacing=lambda: pytest.fail('지울 사본이 없는데 기다렸다'))
     assert managed.install(cli).version == '2.0.0'
     assert managed.installed(cli).previous is None
+
+
+@pytest.mark.parametrize('parent', ['runtime', 'runtime/cli', 'runtime/cli/codex'])
+@pytest.mark.parametrize('action', ['install', 'remove', 'rollback'])
+def test_managed_cli_leaves_linked_storage_alone(tmp_path, make_directory_link, parent, action):
+    channel = FakeChannel()
+    channel.publish('codex', '3.0.0', b'new')
+    managed = ManagedClis(tmp_path, http=channel)
+    link, outside = tmp_path / parent, tmp_path / 'separate'
+    link.parent.mkdir(parents=True, exist_ok=True)
+    outside.mkdir()
+    make_directory_link(link, outside)
+    root = outside / (tmp_path / 'runtime/cli/codex').relative_to(link)
+    for name in ('2.0.0-aaaaaaaaaaaa', '1.0.0.partial'):
+        (root / name).mkdir(parents=True)
+        (root / name / 'note.txt').write_bytes(b'keep')
+    (root / 'active.json').write_bytes(b'other')
+    with pytest.raises(CliInstallError) as error:
+        getattr(managed, action)('codex')
+    assert error.value.kind == 'storage'
+    assert sorted(p.name for p in root.iterdir()) == ['1.0.0.partial', '2.0.0-aaaaaaaaaaaa', 'active.json']
+    assert (root / 'active.json').read_bytes() == b'other'
+    for name in ('2.0.0-aaaaaaaaaaaa', '1.0.0.partial'):
+        assert (root / name / 'note.txt').read_bytes() == b'keep'
 
 
 @pytest.mark.parametrize('cli', CLIS)

@@ -148,16 +148,25 @@ def test_line_buttons_are_disabled_in_the_highlight_reel(window):
     assert window.player.statuses[-1] == ("모아보기에서는 대사 이동을 쓸 수 없습니다", 1.5)
 
 
-def test_repeat_waits_while_emergency_hide_holds_the_engine(window):
+@pytest.mark.parametrize('next_position', [None, 25.5])
+def test_repeat_waits_while_emergency_hide_holds_the_engine(window, next_position):
     play_to(window, 21, seeked=True)
     window.playback_page.run_command(Command(CommandType.TOGGLE_LINE_REPEAT))
+    # 자동 폴링이 먼저 탐색한 뒤 가짜 엔진에서 탐색 전 위치를 다시 보내지 않도록 순서를 직접 정한다.
+    window.position_timer.stop()
     window.player.paused = True
     window._hold = TransitionHold(window.player, window.core.playback.session)
     play_to(window, 25.3)
     assert window.player.seeks == [] and window.player.paused
     window.player.paused = False  # 사용자가 다시 재생했다.
     play_to(window, 25.4)
-    play_to(window, 25.5)
+    if next_position is None:
+        window.poll_position()  # 새 보고보다 타이머가 먼저 온 경우
+    else:
+        play_to(window, next_position)
+    assert seeks(window) == [(19.8, False)]
+    play_to(window, 19.8, seeked=True)
+    window.poll_position()
     assert seeks(window) == [(19.8, False)]
 
 

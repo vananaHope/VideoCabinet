@@ -186,6 +186,7 @@ class Run:
                                    env={**os.environ, **environment, MARK: self.state['temp']}, start_new_session=True)
         self.state['pids'][label] = process.pid
         self.save()
+        return process
 
     def close(self):
         # state.json의 경로만 믿고 다른 실행이나 사용자 폴더를 지우지 않는다.
@@ -296,13 +297,14 @@ def start(run, args):
 def launch(run, label='app'):
     if label == 'app':
         run.state['started'] = time.time()
-    run.spawn(label, [sys.executable, 'scripts/linux_offscreen_check.py', 'scripts/drive_app.py', '_app',
-                      '--data-dir', run.state['data']],
-              DISPLAY=run.state['display'], TMPDIR=run.state['temp'], QT_QPA_PLATFORM='xcb', QT_SCALE_FACTOR=str(run.state['scale']),
-              QTWEBENGINE_REMOTE_DEBUGGING=f'127.0.0.1:{run.state["port"]}',
-              QTWEBENGINE_CHROMIUM_FLAGS='--disable-gpu --no-sandbox --remote-allow-origins=*')
+    command = [sys.executable, 'scripts/linux_offscreen_check.py', 'scripts/drive_app.py', '_app',
+               '--data-dir', run.state['data']]
+    process = run.spawn(label, command, DISPLAY=run.state['display'], TMPDIR=run.state['temp'],
+                        QT_QPA_PLATFORM='xcb', QT_SCALE_FACTOR=str(run.state['scale']),
+                        QTWEBENGINE_REMOTE_DEBUGGING=f'127.0.0.1:{run.state["port"]}',
+                        QTWEBENGINE_CHROMIUM_FLAGS='--disable-gpu --no-sandbox --remote-allow-origins=*')
     if label == 'app':
-        until(lambda: page_address(run), '앱의 웹 화면', 60)
+        until(lambda: page_address(run, starting=process), '앱의 웹 화면', 60)
 
 
 def reopen(run, args):
@@ -360,8 +362,11 @@ def doctor(run, args):
 
 # ── 웹 화면 읽기(CDP) ──────────────────────────────────────────────────────────────────────────────────────
 
-def page_address(run):
+def page_address(run, *, starting=None):
     if not run.owned(run.state['pids']['app']):
+        # 실행 직후 /proc에서 표식을 아직 못 읽어도 실제 자식이 살아 있으면 다음 확인까지 기다린다.
+        if starting is not None and starting.poll() is None:
+            return None
         fail(f'앱이 시작하다 죽었다: {run.out.relative_to(ROOT)}/app.log')
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
     try:
@@ -380,9 +385,7 @@ class Web:
         from PySide6.QtNetwork import QNetworkProxy
         from PySide6.QtWebSockets import QWebSocket
         run.need()
-        address = page_address(run)
-        if address is None:
-            fail('웹 화면에 붙지 못했다. doctor를 실행한다')
+        address = until(lambda: page_address(run), '앱의 웹 화면 연결 주소', 10)
         self.app = QCoreApplication.instance() or QCoreApplication([])
         self.answers, self.number = {}, 0
         self.socket = QWebSocket()
@@ -492,7 +495,8 @@ def click(run, args):
     else:
         fail('이름이나 --at X Y가 필요하다')
     scale = run.need()['scale']
-    x11(run, 'mousemove', '--sync', '--window', window(run), round(x * scale), round(y * scale))
+    # 같은 자리를 다시 누를 때 --sync는 일어나지 않을 마우스 이동을 기다린다.
+    x11(run, 'mousemove', '--window', window(run), round(x * scale), round(y * scale))
     x11(run, 'click', '--repeat', 2 if args.double else 1, '--delay', 80, 3 if args.right else 1)
     time.sleep(0.4)
     print(f'눌렀다: {x:.0f}, {y:.0f}')

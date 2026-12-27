@@ -6,7 +6,7 @@ python scripts/check_seek_preview.py --offscreen
 --offscreen은 ffmpeg로 만든 가로 영상과 회전 정보가 있는 세로 영상을 실제 ffmpeg 어댑터로 등록하고, 가짜 플레이어로
 1100×720 재생 화면을 띄운다. 미리보기 장면이 준비되면 진행 막대 가운데·왼쪽 끝·오른쪽 끝(가로 영상)과 가운데(세로 영상)에
 마우스를 올려 팝업이 막대 바로 위, 창 안에 그림과 시각을 함께 그리는지 확인하고 창 이미지 위에 팝업을 겹친 캡처를 남긴다.
-데이터는 임시 폴더에 만들고 지운다.
+세로 영상은 손상된 저장분에서 시작한다. 데이터는 임시 폴더에 만들고 지운다.
 """
 
 import argparse
@@ -18,6 +18,7 @@ import shutil
 import subprocess
 import tempfile
 import time
+import zipfile
 
 parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
 parser.add_argument('--offscreen', action='store_true', required=True)
@@ -32,7 +33,8 @@ from PySide6.QtWidgets import QApplication
 
 from my_video_manager.adapters import FFmpegMediaReader, executable
 from my_video_manager.core import AppCore
-from my_video_manager.time_display import timestamp
+from my_video_manager.seek_preview import PreviewCache
+from my_video_manager.time_display import clock
 from my_video_manager.ui import MainWindow
 from my_video_manager.web_thumbnail import register_thumbnail_scheme
 
@@ -128,7 +130,7 @@ def main():
             settle()
             popup = progress.preview
             assert popup.isVisible() and popup.image is not None, name
-            assert popup.text == timestamp(seconds), (name, popup.text)
+            assert popup.text == clock(seconds), (name, popup.text)
             rect = QRect(popup.mapToGlobal(QPoint(0, 0)), popup.size())
             bar = QRect(progress.mapToGlobal(QPoint(0, 0)), progress.size())
             bounds = QRect(window.mapToGlobal(QPoint(0, 0)), window.size())
@@ -149,6 +151,10 @@ def main():
         shoot(landscape, 30, 'middle')
         shoot(landscape, 0, 'left-end')
         shoot(landscape, landscape.duration, 'right-end')
+        cache = PreviewCache(core.database.parent / 'previews')
+        cache.directory.mkdir(exist_ok=True)
+        with zipfile.ZipFile(cache.path(portrait.fingerprint), 'w') as archive:
+            archive.writestr('manifest.json', '[]')
         shoot(portrait, 30, 'portrait')
         assert result['portrait']['image'][0] < result['portrait']['image'][1], result['portrait']
         assert result['middle']['image'][0] > result['middle']['image'][1], result['middle']

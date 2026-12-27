@@ -113,6 +113,26 @@ def lines(core, video_id):
             for line in subtitle.lines]
 
 
+def test_update_asks_only_while_a_screen_subtitle_is_being_read(setup):
+    core, media, _, (a, b) = setup
+    for video in (a, b):
+        core.set_onscreen_subtitle_regions(video.id, [(BAND, 'en')])
+    queued = core.busy_reasons_for_update()
+    during = []
+    def inspect_first_frame(index):
+        if index == 0:
+            during.append(core.busy_reasons_for_update())
+
+    media.hook = inspect_first_frame
+    assert core.process_next_onscreen_subtitle().state == 'completed'
+    reading, = during
+    assert reading.blocking == (ONSCREEN_SUBTITLE,)
+    assert reading.waiting_onscreen == 1 and reading.waiting_transcriptions == 0
+    assert queued.blocking == () and queued.waiting_onscreen == 2
+    after = core.busy_reasons_for_update()
+    assert after.blocking == () and after.waiting_onscreen == 1
+
+
 def test_same_text_frames_merge_into_lines_within_quarter_second_and_survive_restart(setup):
     from test_onscreen_translation import Translator
     core, media, ocr, (a, _) = setup

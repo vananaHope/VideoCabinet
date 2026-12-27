@@ -243,12 +243,16 @@ def real(app, directory, result):
     wait(lambda: window.player.paused, '메뉴를 닫은 뒤 한 번 클릭')
     passed('click-after-menu')
 
-    # 속도 목록(#238)이 열려 있으면 영상 클릭은 목록만 닫는다. 재생 메뉴와 같은 이유로 popup으로 연다.
+    # 속도 목록은 재생 메뉴의 하위 메뉴다. 상위 메뉴를 연 뒤 오른쪽 키로 들어간다.
     speed = window.player.playback_options()[0]
-    page.speed_menu.popup(page.menu_anchor_point(page.speed_menu))
+    page.update_menu_actions()
+    page.menu.popup(page.menu_anchor_point(page.menu))
+    wait(page.menu.isVisible, '속도 목록을 여는 재생 메뉴')
+    page.menu.setActiveAction(page.speed_action)
+    press(0x27, extended=True)
     wait(page.speed_menu.isVisible, '속도 목록 열기')
     click_video(corner)
-    wait(lambda: not page.speed_menu.isVisible(), '영상 클릭으로 속도 목록 닫기')
+    wait(lambda: not page.speed_menu.isVisible() and not page.menu.isVisible(), '영상 클릭으로 속도 목록 닫기')
     wait_interval()
     assert window.player.paused and not window.isFullScreen(), '속도 목록을 닫은 클릭이 재생을 조작했다'
     assert window.player.playback_options()[0] == speed, '속도 목록을 닫은 클릭이 속도를 바꿨다'
@@ -285,6 +289,7 @@ def real(app, directory, result):
     passed('emergency-hide-drops-pending-click')
     result['surface_presses'] = presses.count
     window.tray.quit()
+    core.close()
 
 
 def main():

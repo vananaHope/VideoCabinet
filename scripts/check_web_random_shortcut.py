@@ -175,6 +175,7 @@ with tempfile.TemporaryDirectory(prefix='mvm-199-') as temporary:
                 wait(lambda: core.playback.position > 0.2)
             start = perf_counter()
             key(Qt.Key.Key_Escape)
+            wait(lambda: not host.return_pending)
             assert core.playback.session is None and host.active_tab == 'search'
             assert window.pages.currentWidget() is host
             metrics['return_ms'] = round((perf_counter() - start) * 1000, 2)
@@ -193,5 +194,6 @@ with tempfile.TemporaryDirectory(prefix='mvm-199-') as temporary:
             metrics['checks'].append('트레이 숨김 → 무작위 재생 QAction → 재생 → Esc 복귀')
     finally:
         window.tray.quit()
+        core.close()
     (args.output / f'{args.count}-metrics.json').write_text(json.dumps(metrics, ensure_ascii=False, indent=2), encoding='utf-8')
     print(json.dumps(metrics, ensure_ascii=False, indent=2))

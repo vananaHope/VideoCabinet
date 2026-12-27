@@ -5,6 +5,7 @@ from threading import Lock
 from uuid import uuid4
 
 from .library import _fingerprint, _signature
+from .managed_paths import plain_directory
 from .resolution import ResolutionResult
 
 THUMBNAIL_SUFFIX = '.640.jpg'
@@ -36,6 +37,8 @@ class ThumbnailBackfill:
             self.lock.release()
 
     def _step(self, cancellation):
+        if not plain_directory(self.directory):
+            return ResolutionResult(None, 'exhausted')  # 다른 폴더의 옛 썸네일은 교체하거나 삭제하지 않는다.
         with self.connect() as db:
             db.execute('PRAGMA busy_timeout=50')
             row = db.execute("""SELECT id, fingerprint, thumbnail, duration FROM videos

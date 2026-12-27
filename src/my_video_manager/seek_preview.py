@@ -12,13 +12,17 @@ import logging
 import math
 import os
 from pathlib import Path
+import re
+import stat
 from threading import Event, Lock, Thread
 import time
 from typing import Protocol
 from uuid import uuid4
 import zipfile
+import zlib
 
 from .library import _fingerprint
+from .managed_paths import linked_file, plain_directory, require_plain_directories
 
 # 영상 길이와 상관없이 최대 장수와 장면 사이 최소 간격. 짧은 영상은 촘촘하고, 긴 영상도 준비 시간이 묶인다.
 PREVIEW_FRAME_LIMIT = 100
@@ -97,14 +101,34 @@ class PreviewCache:
     def _manifest(self, times: tuple[float, ...]) -> dict:
         return {'format': PREVIEW_CACHE_FORMAT, 'size': PREVIEW_SIZE, 'times': list(times)}
 
+    @staticmethod
+    def _read(archive: zipfile.ZipFile, name: str, limit: int) -> bytes:
+        entry = archive.getinfo(name)
+        if not 0 < entry.file_size <= limit:
+            raise ValueError(f'미리보기 저장분 크기가 잘못됨: {name}')
+        return archive.read(entry)
+
     def load(self, fingerprint: str, times: tuple[float, ...]) -> dict[float, bytes]:
         path = self.path(fingerprint)
+        # 읽어도 수정 시각을 바꾸거나 손상된 파일을 지우므로 연결된 저장소는 건드리지 않는다.
+        try:
+            if not plain_directory(self.directory) or linked_file(path):
+                return {}
+        except OSError:
+            return {}
         try:
             with zipfile.ZipFile(path) as archive:
-                manifest = json.loads(archive.read('manifest.json'))
-                if {key: manifest.get(key) for key in ('format', 'size', 'times')} != self._manifest(times):
+                # 최대 100개 시각·장면 번호와 긴 변 160px짜리 JPEG에 여유를 둔 읽기 한도.
+                manifest = json.loads(self._read(archive, 'manifest.json', 16 * 1024))
+                if not isinstance(manifest, dict) or any(
+                        manifest.get(key) != value for key, value in self._manifest(times).items()):
                     raise ValueError('형식이 다른 저장분')
-                images = {times[index]: archive.read(f'{index}.jpg') for index in manifest['ready']}
+                ready = manifest['ready']
+                if (not isinstance(ready, list) or len(ready) > len(times)
+                        or any(type(i) is not int or not 0 <= i < len(times) for i in ready)
+                        or len(set(ready)) != len(ready)):
+                    raise ValueError('미리보기 장면 번호가 잘못됨')
+                images = {times[i]: self._read(archive, f'{i}.jpg', 1024 * 1024) for i in ready}
             try:
                 os.utime(path)  # 수정 시각을 "최근에 씀"으로 쓴다.
             except OSError:
@@ -112,7 +136,7 @@ class PreviewCache:
             return images
         except FileNotFoundError:
             return {}
-        except (OSError, ValueError, KeyError, TypeError, IndexError, zipfile.BadZipFile) as error:
+        except (OSError, ValueError, KeyError, TypeError, RuntimeError, EOFError, zlib.error, zipfile.BadZipFile) as error:
             logger.info('미리보기 저장분을 버리고 다시 만듦 (%s): %s', path.name, error)
             try:
                 path.unlink(missing_ok=True)
@@ -131,6 +155,7 @@ class PreviewCache:
         keep()이 None이면 지울 수 없는 영상이 아직 정해지지 않은 것이라 정리를 다음 저장으로 미룬다.
         latest()가 거짓이면 같은 영상의 더 새 준비가 생긴 것이라, 그 저장분을 덮지 않고 이 저장을 건너뛰어 False를 낸다.
         """
+        require_plain_directories(self.directory)
         self.directory.mkdir(parents=True, exist_ok=True)
         target = self.path(fingerprint)
         temporary = target.with_name(uuid4().hex + '.tmp')
@@ -153,14 +178,19 @@ class PreviewCache:
         return True
 
     def prune(self, *, keep: set[Path]) -> None:
-        """폴더 전체가 상한을 넘으면 가장 오래 쓰지 않은 저장분부터 지운다. keep(재생 중인 영상)은 남긴다."""
+        """캐시가 상한을 넘으면 가장 오래 쓰지 않은 저장분부터 지운다. keep(재생 중인 영상)은 남긴다."""
+        if not plain_directory(self.directory):
+            return
         entries = []
         for path in self.directory.glob('*' + PREVIEW_CACHE_SUFFIX):
+            if not re.fullmatch('[0-9a-f]{64}', path.name.removesuffix(PREVIEW_CACHE_SUFFIX)):
+                continue
             try:
-                stat = path.stat()
+                info = path.lstat()
             except OSError:
                 continue
-            entries.append((stat.st_mtime_ns, path.name, stat.st_size, path))
+            if stat.S_ISREG(info.st_mode) and info.st_nlink == 1:
+                entries.append((info.st_mtime_ns, path.name, info.st_size, path))
         total = sum(entry[2] for entry in entries)
         for _, _, size, path in sorted(entries):
             if total <= PREVIEW_CACHE_LIMIT:

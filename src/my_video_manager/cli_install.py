@@ -15,13 +15,13 @@ import os
 from pathlib import Path
 import re
 import shutil
-import stat
 from threading import Event, Lock
 from typing import Callable
 from uuid import uuid4
 
 from .cli_releases import CliRelease, CliReleaseHttp, ReleaseHttp, latest_release
 from .file_lock import exclusive_file_lock
+from .managed_paths import plain_directory, require_plain_directories
 from .subscription_cli import SUBSCRIPTION_CLIS
 from .update_http import UpdateCheckError
 
@@ -89,7 +89,7 @@ class ManagedClis:
                 text = (directory / 'active.json').read_text(encoding='utf-8')
             pointer = json.loads(text)
             names = (pointer['active'], pointer['previous'])
-        except (OSError, ValueError, KeyError, TypeError):
+        except (OSError, ValueError, KeyError, TypeError, RecursionError):
             return ManagedCli(None, None)
         return ManagedCli(*(self._ready(cli, name) for name in names))
 
@@ -163,6 +163,8 @@ class ManagedClis:
         cancellation = cancellation if cancellation is not None else Event()
         directory = self.root / cli
         try:
+            # 버전 폴더가 일반 폴더여도 부모가 링크면 잠금 파일 생성부터 다른 저장소를 바꾼다.
+            require_plain_directories(self.root.parent, self.root, directory)
             with exclusive_file_lock(directory / '.install.lock', cancellation,
                                      lambda: self._check_cancelled(cli, cancellation)):
                 yield directory
@@ -175,7 +177,7 @@ class ManagedClis:
             return None
         directory = self.root / cli / name
         try:
-            if not _plain_directory(directory):
+            if not plain_directory(directory):
                 return None
             ready = json.loads((directory / 'ready.json').read_text(encoding='utf-8'))
             executable = directory / ready['executable']
@@ -184,7 +186,7 @@ class ManagedClis:
                     or not executable.is_file() or executable.stat().st_size != ready['size']):
                 return None
             return ManagedVersion(ready['version'], directory, ready['sha256'], executable)
-        except (OSError, ValueError, KeyError, TypeError):
+        except (OSError, ValueError, KeyError, TypeError, RecursionError):
             return None
 
     def _verified(self, cli: str, version: ManagedVersion, cancellation: Event,
@@ -265,7 +267,7 @@ class ManagedClis:
                 return name
             if target.exists():
                 # 준비된 같은 파일이면 위에서 재사용했다. 여기 있는 것은 준비되지 않은 잔여물이다.
-                if not _plain_directory(target):
+                if not plain_directory(target):
                     raise CliInstallError('storage', SUBSCRIPTION_CLIS[cli].install_guide)
                 shutil.rmtree(target)
             stage.replace(target)
@@ -290,7 +292,7 @@ class ManagedClis:
     def _remove_leftovers(self, directory: Path):
         """중단된 이전 실행이 남긴 받던 폴더와 임시 기록. 잠금 안에서만 부른다."""
         for path in directory.iterdir():
-            if _PARTIAL.fullmatch(path.name) and _plain_directory(path):
+            if _PARTIAL.fullmatch(path.name) and plain_directory(path):
                 shutil.rmtree(path)
             elif path.name.startswith('active.json.') and path.name.endswith('.tmp'):
                 path.unlink()
@@ -300,7 +302,7 @@ class ManagedClis:
         for path in directory.iterdir():
             if _FOLDER.fullmatch(path.name) and path.name not in keep:
                 try:
-                    if _plain_directory(path):
+                    if plain_directory(path):
                         shutil.rmtree(path)
                 except OSError:
                     pass
@@ -310,9 +312,3 @@ class ManagedClis:
         kind = {'cancelled': 'cancelled', 'network': 'network', 'timeout': 'network',
                 'invalid_response': 'network', 'storage': 'storage'}.get(error.kind, 'channel_unavailable')
         return CliInstallError(kind, SUBSCRIPTION_CLIS[cli].install_guide)
-
-
-def _plain_directory(path: Path) -> bool:
-    info = path.lstat()
-    return (stat.S_ISDIR(info.st_mode) and not stat.S_ISLNK(info.st_mode)
-            and not getattr(info, 'st_file_attributes', 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT)

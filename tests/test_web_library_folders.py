@@ -290,14 +290,21 @@ def test_panel_width_changes_by_keys_and_drag_and_is_saved(open_window, library)
     js(window, f'{GRID}.focus(); true')
     QTest.keyClick(view(window), Qt.Key.Key_Tab, Qt.KeyboardModifier.ShiftModifier)
     wait_for(lambda: js(window, "document.activeElement?.getAttribute('aria-label')") == '폴더 패널 폭')
-    for _ in range(2):
+    # 중간 폭도 적용된 뒤 다음 키를 누른다. 3열→3열→2열→3열을 반복해도 소수 픽셀이 쌓이지 않는다.
+    for _ in range(3):
         QTest.keyClick(view(window), Qt.Key.Key_Right)
-    wait_for(lambda: page.options['folder_panel_width'] == FOLDER_PANEL_WIDTH['default'] + 1)
-    wait_for(lambda: width() == FOLDER_PANEL_WIDTH['default'] + 1)
-    assert library.library_view_options()['folder_panel_width'] == FOLDER_PANEL_WIDTH['default'] + 1
-    # 폭이 바뀌어 열 수가 달라져도 고른 카드는 같은 세로 위치에 남는다(#263).
-    wait_for(lambda: place(window, selected)['columns'] == 2)
-    assert near(place(window, selected)['y'], before['y']) and page.selected_id == selected
+        wait_for(lambda: width() == FOLDER_PANEL_WIDTH['default'] + .5)
+        wait_for(lambda: place(window, selected)['top'] != before['top'])
+        QTest.keyClick(view(window), Qt.Key.Key_Right)
+        wait_for(lambda: page.options['folder_panel_width'] == FOLDER_PANEL_WIDTH['default'] + 1)
+        wait_for(lambda: width() == FOLDER_PANEL_WIDTH['default'] + 1)
+        assert library.library_view_options()['folder_panel_width'] == FOLDER_PANEL_WIDTH['default'] + 1
+        wait_for(lambda: place(window, selected)['columns'] == 2)
+        assert near(place(window, selected)['y'], before['y']) and page.selected_id == selected
+        QTest.keyClick(view(window), Qt.Key.Key_Return)
+        wait_for(lambda: page.options['folder_panel_width'] == FOLDER_PANEL_WIDTH['default'])
+        wait_for(lambda: place(window, selected)['columns'] == 3)
+        assert place(window, selected)['top'] == before['top']
 
     # 최소 폭보다 좁아지지 않는다. Enter는 기본 폭으로 되돌린다.
     for _ in range(12):

@@ -3,6 +3,7 @@
 from dataclasses import dataclass, replace
 from contextlib import nullcontext
 import math
+import os
 from pathlib import Path
 import re
 from uuid import uuid4
@@ -297,12 +298,21 @@ class Review:
 
     def _export_path(self, video_id, title, suffix):
         filename = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", title).rstrip(". ") or "영상"
+        # Windows의 예약 장치 이름은 확장자를 붙여도 파일 이름으로 쓸 수 없다.
+        if re.fullmatch(r"CON|PRN|AUX|NUL|CONIN\$|CONOUT\$|(?:COM|LPT)[1-9¹²³]",
+                        filename.split(".", 1)[0].rstrip(), re.I):
+            filename = "_" + filename
+        # 언어와 확장자 자리를 남겨 둔다. 경계에 걸린 글자는 통째로 뺀다.
+        ending = f".{suffix}.srt"
+        encoding, limit = ("utf-16-le", 510) if os.name == "nt" else ("utf-8", 255)
+        available = limit - len(ending.encode(encoding))
+        filename = filename.encode(encoding)[:available].decode(encoding, errors="ignore").rstrip(". ")
         # 파일 없음 영상도 검수·내보내기는 가능하다. 위치가 없으면 홈 폴더를 제안한다.
         try:
             folder = self._playback_location(video_id).path.parent
         except (ValueError, FileNotFoundError):
             folder = Path.home()
-        return folder / f"{filename}.{suffix}.srt"
+        return folder / (filename + ending)
 
 
 def _pending_retranslation(db, video_id, source):

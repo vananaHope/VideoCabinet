@@ -1,5 +1,6 @@
 """실창 검증 도구의 경로 검사는 X11 없이도 확인한다."""
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -63,3 +64,22 @@ def test_stop_removes_only_its_own_temporary_data(driver, tmp_path, monkeypatch)
     run.save()
     driver.Run('main').close()
     assert not temp.exists() and not run.file.exists() and run.out.is_dir()
+
+
+def test_launch_waits_for_live_child_marker_without_contacting_an_unverified_process(driver, monkeypatch):
+    run = driver.Run('starting')
+    run.state = dict(pids={'app': 1234}, data='data', display=':0', temp='temp', port=9999, scale=1)
+    process = SimpleNamespace(poll=lambda: None)
+    monkeypatch.setattr(run, 'spawn', lambda *args, **kwargs: process)
+    monkeypatch.setattr(run, 'owned', lambda pid: False)
+    monkeypatch.setattr(driver.urllib.request, 'build_opener', lambda *args: pytest.fail('소유권 확인 전 연결'))
+
+    def wait(probe, label, seconds):
+        assert probe() is None
+        process.poll = lambda: 1
+        with pytest.raises(SystemExit):
+            probe()
+
+    monkeypatch.setattr(driver, 'until', wait)
+    monkeypatch.setattr(driver, 'ROOT', run.out.parent)
+    driver.launch(run)

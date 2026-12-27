@@ -250,6 +250,25 @@ def test_unresponsive_server_is_network(tmp_path, server, monkeypatch, stall):
     assert timeouts == [10]
 
 
+@pytest.mark.parametrize('parent', ['runtime', 'runtime/cuda', 'models', 'models/large-v3-turbo'])
+def test_preparation_keeps_other_partial_downloads_behind_links(tmp_path, server, make_directory_link, parent):
+    service = preparation(tmp_path, server)
+    link, outside = tmp_path / parent, tmp_path / 'external'
+    link.parent.mkdir(parents=True, exist_ok=True)
+    outside.mkdir()
+    make_directory_link(link, outside)
+    target = (tmp_path / 'runtime/cuda' / service.cuda_assets[0].sha256 if parent.startswith('runtime')
+              else tmp_path / 'models/large-v3-turbo/test-revision')
+    other = outside / target.with_name(target.name + '.partial').relative_to(link) / 'other.txt'
+    other.parent.mkdir(parents=True)
+    other.write_bytes(b'keep')
+    with pytest.raises(PreparationError) as error:
+        service.prepare()
+    assert error.value.kind == 'storage'
+    assert other.read_bytes() == b'keep'
+    assert not target.exists()
+
+
 def test_matching_hf_cache_is_hashed_and_reused_without_model_download(tmp_path, server):
     service = preparation(tmp_path, server)
     legacy = legacy_model_files(tmp_path)
@@ -271,6 +290,32 @@ def test_matching_hf_cache_is_hashed_and_reused_without_model_download(tmp_path,
     events.clear()
     assert service.prepare(progress=events.append) == result
     assert not any(event.phase == "verify" for event in events)
+
+
+def test_reusing_cache_preserves_an_unrelated_staging_file(tmp_path, server):
+    service = preparation(tmp_path, server)
+    cached = service._model_directories()[1]
+    cached.mkdir(parents=True)
+    (cached / 'model.bin').write_bytes(server[0].bodies['/model.bin'])
+    note = cached / 'ready.json.part'
+    note.write_bytes(b'keep')
+    assert service.prepare().model_directory == cached
+    assert note.read_bytes() == b'keep'
+    assert service.prepared().model_directory == cached
+
+
+def test_linked_hf_cache_is_not_written_to(tmp_path, server, make_directory_link):
+    service = preparation(tmp_path, server)
+    cached = service._model_directories()[1]
+    cached.parent.mkdir(parents=True)
+    external = tmp_path / 'external'
+    external.mkdir()
+    (external / 'model.bin').write_bytes(server[0].bodies['/model.bin'])
+    make_directory_link(cached, external)
+    with pytest.raises(PreparationError) as error:
+        service.prepare()
+    assert error.value.kind == 'storage'
+    assert list(external.iterdir()) == [external / 'model.bin']
 
 
 @pytest.mark.parametrize("wrong", [b"x", b"bad whisper!"])
@@ -455,6 +500,16 @@ def test_ready_manifest_wins_over_bad_history(tmp_path, server, history):
     requests = server[0].requests[:]
     (tmp_path / 'subtitle-preparation.json').write_text(history)
     assert service.status()['kind'] == 'ready'
+    assert server[0].requests == requests
+
+
+def test_unreadable_model_record_is_not_ready(tmp_path, server, deeply_nested_json):
+    service = preparation(tmp_path, server)
+    model = service.prepare().model_directory
+    requests = server[0].requests[:]
+    (model / 'ready.json').write_text(deeply_nested_json)
+    with pytest.raises(PreparationError):
+        service.prepared()
     assert server[0].requests == requests
 
 

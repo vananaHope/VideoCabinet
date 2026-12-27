@@ -94,7 +94,7 @@ def shown_date(value):
 QLocale.setDefault(QLocale(QLocale.Language.English, QLocale.Country.UnitedStates))
 app = QApplication([])
 temporary = tempfile.TemporaryDirectory(prefix='mvm-232-')
-directory = Path(temporary.name)
+directory = Path(temporary.name).resolve()  # Windows의 짧은 임시 경로를 코어가 저장하는 표기와 맞춘다.
 args.output.mkdir(parents=True, exist_ok=True)
 now = (args.now or datetime.now(timezone.utc)).astimezone(timezone.utc).replace(microsecond=0)
 clock = [now]
@@ -431,3 +431,5 @@ finally:
     (args.output / name).write_text(json.dumps(metrics, ensure_ascii=False, indent=2), encoding='utf-8')
     print(json.dumps(metrics, ensure_ascii=False, indent=2))
     wait(lambda: not window.tray.quit_blocker(), 120)
+    window.tray.quit()
+    core.close()

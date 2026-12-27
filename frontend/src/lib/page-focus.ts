@@ -141,11 +141,12 @@ export function focusPage(page: string, target: string, prepare?: () => Target |
     if (pending.get(page) !== id) return
     pending.delete(page)
     const first = prepare?.() ?? undefined
-    if (movedByUser(page)) return
+    // 첫 진입·탭 복귀 요청이 대화상자보다 늦을 수 있다. 창이 비활성이면 초점이
+    // 밖으로 나가도 focusin이 오지 않아 대화상자가 되돌릴 수 없다.
+    if (modalOpen() || movedByUser(page)) return
     // 숨기기 전 초점이 아직 보이면(페이지·머리글 어디든) 그대로 둔다. 숨은 탭에 남은 초점은 아니다.
-    // 대화상자가 열려 있으면 초점은 그 대화상자의 것이므로 건드리지 않는다(닫을 때 연 자리로 돌아간다).
     const active = document.activeElement
-    if (target === "resume" && (modalOpen() || (focusable(active) && (pageOf(active) ?? page) === page))) return
+    if (target === "resume" && focusable(active) && (pageOf(active) ?? page) === page) return
     const kept = remembered.get(page)
     focusFirst([
       first,
@@ -159,7 +160,9 @@ export function focusPage(page: string, target: string, prepare?: () => Target |
 
 /** 셸 요청이 아닌 페이지 안 동작(검색 뒤 결과 목록 등)이 렌더가 끝난 뒤 초점을 둘 때. 보이지 않는 요소면 두지 않는다. */
 export function focusAfterRender(element: Resolve) {
-  requestAnimationFrame(() => requestAnimationFrame(() => { focusFirst([element]) }))
+  requestAnimationFrame(() => requestAnimationFrame(() => {
+    if (!modalOpen()) focusFirst([element])
+  }))
 }
 
 export type FocusOrigin = { origin: Element | null; trigger: HTMLElement | null }

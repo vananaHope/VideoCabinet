@@ -2,6 +2,7 @@
 import re
 from typing import TypedDict
 
+from .subtitle_queue_kind import ONSCREEN_SUBTITLE
 from .update_check import announces_update, offers_update
 
 
@@ -155,8 +156,8 @@ INSTALL_RESULT_MESSAGES = {
     'no_result': '설치가 끝났는지 확인하지 못했습니다. 버전이 그대로라 다시 시도할 수 있습니다.',
 }
 
-BUSY_LABELS = {'playback': '영상 재생', 'transcription': '받아쓰기', 'translation': '번역',
-               'refinement': '자막 다듬기', 'preparation': '자막 기능 준비'}
+BUSY_LABELS = {'playback': '영상 재생', 'transcription': '받아쓰기', ONSCREEN_SUBTITLE: '화면 자막 읽기',
+               'translation': '번역', 'refinement': '자막 다듬기', 'preparation': '자막 기능 준비'}
 
 
 def failure_message(reason: str) -> str:
@@ -237,7 +238,10 @@ def busy_confirmation(busy) -> str:
     parts = [f'지금 설치하면 진행 중인 작업을 멈추고 앱을 닫습니다: {labels}. 설치가 끝나면 앱을 다시 실행합니다.']
     if 'transcription' in busy.blocking:
         parts.append('받아쓰던 영상은 다시 실행한 뒤 처음부터 다시 받아씁니다.')
+    if ONSCREEN_SUBTITLE in busy.blocking:
+        parts.append('화면 자막은 저장된 중간 결과가 있으면 그 지점부터 이어서 읽습니다.')
     waiting = [f'{name} {count}개' for name, count in (('받아쓰기', busy.waiting_transcriptions),
+                                                      ('화면 자막', busy.waiting_onscreen),
                                                       ('번역·다듬기', busy.waiting_translations)) if count]
     if waiting:
         parts.append(f'대기 중인 {"·".join(waiting)}는 다시 실행한 뒤 이어서 처리합니다.')

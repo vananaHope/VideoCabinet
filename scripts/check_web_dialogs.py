@@ -814,9 +814,15 @@ try:
         for key in (Qt.Key.Key_2, Qt.Key.Key_8): QTest.keyClick(host.view.focusProxy(), key, Qt.KeyboardModifier.ControlModifier)
         QTest.keyClick(host.view.focusProxy(), Qt.Key.Key_S, Qt.KeyboardModifier.AltModifier)
         assert host.active_tab == 'library' and not window.settings_menu.isVisible()
-        js("document.querySelector('[aria-label=\"붙은 태그\"]').focus()")
-        for _ in range(3): QTest.keyClick(host.view.focusProxy(), Qt.Key.Key_Down)
-        selected_tag = js("document.querySelector('[aria-label=\"붙은 태그\"] [role=option][aria-selected=true]').id")
+        tags = """document.querySelector('[aria-label="붙은 태그"]')"""
+        selected = f"{tags}?.querySelector('[role=option][aria-selected=true]')?.id"
+        js(f"{tags}.focus()")
+        # Qt가 키를 보낸 직후에는 Chromium이 이전 선택을 보고할 수 있다.
+        for index in range(4):
+            selected_tag = js(f"{tags}.querySelectorAll('[role=option]')[{index}].id")
+            assert selected_tag
+            QTest.keyClick(host.view.focusProxy(), Qt.Key.Key_Down if index else Qt.Key.Key_Home)
+            wait(lambda expected=selected_tag: js(selected) == expected)
         click('모든 태그 관리')
         click('이름 변경')
         capture('tag-rename')
@@ -825,7 +831,7 @@ try:
         QTest.keyClick(host.view.focusProxy(), Qt.Key.Key_Return)
         wait(lambda: any(tag.name == '이름 변경 검증' for tag in core.tags()))
         click('닫기')
-        assert js("document.querySelector('[aria-label=\"붙은 태그\"] [role=option][aria-selected=true]').id") == selected_tag
+        wait(lambda: js(selected) == selected_tag)
         metrics['checks'].append('태그 IME composition·Esc 검색어 먼저·없는 이름 Enter 새 태그·셸 단축키')
         metrics['checks'].append('이름 변경 Enter 저장·중첩 대화상자 선택 복원')
     web_modal('tags', {'video_id': video.id}, tag_keys, lambda: TagEditor(core, video_id=video.id, parent=window).exec())
@@ -877,11 +883,15 @@ try:
     core.process_next_subtitle()
 
     # 제품과 같은 실제 Radix/ConfirmDialog를 별도 검사 번들로 띄운다.
-    subprocess.run(['npm.cmd', 'exec', 'vite', 'build', '--', '--config', 'checks/vite.config.ts'], cwd=ROOT / 'frontend', check=True)
+    npm = 'npm.cmd' if os.name == 'nt' else 'npm'
+    subprocess.run([npm, 'exec', 'vite', 'build', '--', '--config', 'checks/vite.config.ts'], cwd=ROOT / 'frontend', check=True)
     js((ROOT / '.local/dialog-fixture/probe.js').read_text(encoding='utf-8'))
     for kind, expected in (('popover', False), ('nonmodal', False), ('dialog', True), ('confirm', True)):
         js(f'window.dialogProbe({json.dumps(kind)})')
-        settle()
+        if expected:
+            wait(lambda: dialogs.web_modal)
+        else:
+            settle()
         assert dialogs.web_modal == expected, kind
         if kind == 'confirm':
             window.showFullScreen()
@@ -1103,8 +1113,10 @@ try:
             wait(lambda: core.playback.position > paused_position + .1)
         web_modal('review', review_context, native_save_cancel, window.show_review)
         window.back_to_list()
-        settle(400)
-        assert js("document.getElementById('library-grid').scrollTop") == scroll_before
+        # 마지막 영상이 앞을 덮고 있는 중간 상태에서 복원된 위치를 판정하지 않는다.
+        wait(lambda: not host.return_pending)
+        scroll_after = js("document.getElementById('library-grid').scrollTop")
+        assert scroll_after == scroll_before, (scroll_before, scroll_after)
         assert host.controllers['library'].selected_id == selected_before
         metrics.update(before_working_set_mib=baseline, after_working_set_mib=memory(), reparent=dialogs.metrics)
         metrics['checks'].append('단일 웹 뷰·mpv 진행·재생 키 복귀·라이브러리 선택/스크롤')
@@ -1126,9 +1138,12 @@ try:
     else:
         window.pages.setCurrentWidget(window.playback_page)
     web_modal('review', review_context, lambda: click('닫기'))
-    if args.real: window.back_to_list()
-    else: window.pages.setCurrentWidget(host)
-    settle(400)
+    if args.real:
+        window.back_to_list()
+        wait(lambda: not host.return_pending)
+    else:
+        window.pages.setCurrentWidget(host)
+        settle(400)
     assert js(search_state) == search_before, (search_before, js(search_state))
     metrics['checks'].append('검색어·결과·선택·스크롤의 재생 중 검수 왕복 보존')
     metrics['checks'].append('웹 대화상자 전체·0개/많음/긴 텍스트')
@@ -1139,5 +1154,5 @@ finally:
     window.tray.quit()
     window.deleteLater()
     app.sendPostedEvents(None, QEvent.Type.DeferredDelete)
-
+    core.close()
     temporary.cleanup()

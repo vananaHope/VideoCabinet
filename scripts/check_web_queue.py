@@ -257,9 +257,9 @@ try:
         wait(window.isActiveWindow)
         keys(Qt.Key.Key_1, Qt.KeyboardModifier.ControlModifier)
         assert host.active_tab == 'library' and not page.timer.isActive(), (host.active_tab, window.isActiveWindow())
-        keys(Qt.Key.Key_4, Qt.KeyboardModifier.ControlModifier)
+        keys(Qt.Key.Key_5, Qt.KeyboardModifier.ControlModifier)
         assert host.active_tab == 'queue'
-        metrics['checks'].append('예=기존 영상 포함, 키보드 규칙 해제, Ctrl+1/4 왕복')
+        metrics['checks'].append('예=기존 영상 포함, 키보드 규칙 해제, Ctrl+1/5 왕복')
         click_text('처리 상태')
 
     # 스크린샷·성능용 명시적 반환값: 실제 300개 공개 조회 비용에 UI 상태만 덧씌운다.

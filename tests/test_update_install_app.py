@@ -239,6 +239,7 @@ def test_dismissed_failure_brings_the_notice_back(app):
 @pytest.mark.parametrize('busy,expected', [
     (dict(playing=True), ('playback',)),
     (dict(transcribing=True), ('transcription',)),
+    (dict(reading=True), ('onscreen_subtitle',)),
     (dict(translating='translation'), ('translation',)),
     (dict(translating='refinement'), ('refinement',)),
     (dict(preparing=True), ('preparation',)),
@@ -252,6 +253,7 @@ def test_running_work_is_confirmed_before_install(app, monkeypatch, busy, expect
     monkeypatch.setattr(app.core, 'busy_reasons_for_update', lambda: update_busy_state(
         playing=bool(busy.get('playing')),
         transcriptions=(entry('transcribing' if busy.get('transcribing') else 'queued'), entry('queued')),
+        onscreen=(entry('reading'), entry('queued')) if busy.get('reading') else (),
         translations=(*((entry('translating', translating),) if translating else ()), entry('held'))))
     if busy.get('preparing'):
         window.subtitles.preparation_worker = object()
@@ -261,6 +263,9 @@ def test_running_work_is_confirmed_before_install(app, monkeypatch, busy, expect
         assert window.updates.install.busy.blocking == expected and app.launcher.commands == []
         text = shell(window)['install']['confirmation']
         assert '대기 중인 받아쓰기' in text and '번역·다듬기 1개' in text and '이어서 처리합니다' in text
+        if busy.get('reading'):
+            assert '화면 자막 읽기' in text and '화면 자막 1개' in text and '중간 결과' in text
+            assert '처음부터 다시 받아씁니다' not in text
         # 나중에: 받은 파일은 남고, 지금 설치를 다시 고르면 다시 묻는다.
         assert act(window, 'later')['install']['phase'] == 'ready'
         assert downloads(app.core) == ['VideoCabinet-Patch-1.2.3.exe'] and app.launcher.commands == []

@@ -23,7 +23,7 @@ if args.offscreen:
     os.environ['QTWEBENGINE_CHROMIUM_FLAGS'] = '--disable-gpu'
 
 from PySide6.QtCore import QEvent, QEventLoop, QPoint, Qt, QTimer
-from PySide6.QtGui import QColor, QFontDatabase, QImage
+from PySide6.QtGui import QColor, QFocusEvent, QFontDatabase, QImage
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 from my_video_manager.web_thumbnail import register_thumbnail_scheme
@@ -123,6 +123,7 @@ def make_window(core):
 
 def close(window):
     window.tray.quit()
+    window.core.close()
     window.deleteLater()
     app.sendPostedEvents(None, QEvent.Type.DeferredDelete)
     windows.remove(window)
@@ -331,6 +332,10 @@ def verify():
     window = make_window(core)
     host = window.web_host
     try:
+        if args.offscreen and not read(window, 'document.hasFocus()'):
+            # 탭을 떠날 때 마지막 입력 칸을 기억하려면 브라우저가 focusin을 받아야 한다.
+            QApplication.sendEvent(host.view.focusProxy(), QFocusEvent(QEvent.Type.FocusIn, Qt.FocusReason.TabFocusReason))
+            wait_until(lambda: read(window, 'document.hasFocus()'), '오프스크린 창 초점')
         key(window, Qt.Key.Key_2, Qt.KeyboardModifier.ControlModifier)
         wait_until(lambda: host.active_tab == 'recommend' and [row['kind'] for row in host.controllers['recommend'].rows] == ['new_arrivals'])
         key(window, Qt.Key.Key_8, Qt.KeyboardModifier.ControlModifier)
@@ -354,10 +359,14 @@ def verify():
         checks.append('실창 Ctrl+8 → Tab·Enter로 추천 절 → 새로 추가됨 5 입력 후 Enter 저장, 초점 유지')
         key(window, Qt.Key.Key_2, Qt.KeyboardModifier.ControlModifier)
         wait_until(lambda: host.active_tab == 'recommend' and host.controllers['recommend'].rows == [], 'Ctrl+2 반영')
-        assert read(window, "document.querySelector('main[aria-label=\"추천\"] section h2')?.textContent") == '지금은 추천할 영상이 없어요'
+        wait_until(lambda: read(window, "document.querySelector('main[aria-label=\"추천\"] section h2')?.textContent ?? ''")
+                   == '지금은 추천할 영상이 없어요', '추천 목록 빈 상태')
         checks.append('실창 Ctrl+2: 새 기간으로 다시 계산해 새로 추가됨 줄이 사라짐')
         key(window, Qt.Key.Key_8, Qt.KeyboardModifier.ControlModifier)
-        wait_until(lambda: host.active_tab == 'settings' and read(window, "document.activeElement.closest('#settings-category') !== null"))
+        # 첫 진입 때는 분류 목록, 다른 탭에서 돌아온 뒤에는 직전에 쓰던 입력 칸으로 복귀한다.
+        wait_until(lambda: host.active_tab == 'settings'
+                   and read(window, "document.activeElement.id") == 'settings-recommend-new_arrivals',
+                   'Ctrl+8 추천 기간 입력 칸 초점 복원')
         assert read(window, "document.querySelector('#settings-category [aria-current=true]').dataset.category") == 'recommend'
         for _ in range(40):
             if read(window, "document.activeElement.getAttribute('aria-label')") == '새로 추가됨 기본값':

@@ -5,6 +5,7 @@ from datetime import datetime, tzinfo
 from enum import Enum
 import math
 import logging
+import os
 from pathlib import Path
 import sqlite3
 from threading import Lock, RLock
@@ -13,6 +14,7 @@ from typing import Callable, Iterable, Mapping
 from .library import (Library, Location, MediaInfo, MediaReader, ScanIssue, ScanIssueKind, ScanResult, Video,
                       WatchedFolder)
 from .database import ThreadConnections
+from .managed_paths import plain_directory, write_text_atomically
 from .settings import Settings
 from .audio import AudioTrack, AudioTrackChoice, AudioTrackMemory, PlaybackAudio, match_audio_track
 from .highlights import Highlight, Highlights
@@ -189,7 +191,8 @@ def _remove_opencode_go_key(data_directory: Path) -> None:
     """이전 버전이 남긴 OpenCode Go 구독 키 파일을 지운다. 지우지 못해도 시작을 막지 않고 다음 시작에 다시 한다."""
     key = data_directory / "secrets" / "opencode-go.dpapi"
     try:
-        key.unlink(missing_ok=True)
+        if plain_directory(key.parent):
+            key.unlink(missing_ok=True)
     except OSError as error:
         logging.getLogger(__name__).warning("쓰지 않는 구독 키 파일을 지우지 못했습니다: %s", error)
 
@@ -499,7 +502,8 @@ class AppCore:
         """설치를 위한 재시작이 지금 끊을 작업과, 재시작 뒤 이어질 대기 항목 수."""
         from .update_install import update_busy_state
         return update_busy_state(playing=self.playback.session is not None,
-                                 transcriptions=self.subtitle_queue(), translations=self.translation_queue())
+                                 transcriptions=self.subtitle_queue(), translations=self.translation_queue(),
+                                 onscreen=self.subtitle_queue(kind=ONSCREEN_SUBTITLE))
 
     def prepare_update_install(self, update, *, launcher=None, relaunch=None, pid=None, ready_timeout=None):
         """검증된 설치 파일을 앱 종료 뒤 실행할 보조 프로세스에 넘긴다. 돌아오면 호출자가 앱을 종료해야 한다.
@@ -719,8 +723,8 @@ class AppCore:
         return self._review.onscreen_export_available(video_id, translated=translated)
 
     def write_subtitle_export(self, export: SubtitleExport, path: Path):
-        """확인한 스냅샷을 사용자가 고른 경로에만 쓴다. Windows 인식을 위해 UTF-8 BOM 사용."""
-        Path(path).write_text(export.text, encoding="utf-8-sig")
+        """확인한 스냅샷을 사용자가 고른 경로에만 쓴다. Windows 인식을 위해 UTF-8 BOM과 운영체제의 줄바꿈(CRLF) 사용."""
+        write_text_atomically(Path(path), export.text, encoding="utf-8-sig", newline=os.linesep)
 
     def review_line_position(self, video_id, line_id):
         """검수 줄(받아쓰기 원어 줄, 없으면 그 영상의 화면 자막 줄)의 시작 시각."""

@@ -9,13 +9,15 @@ from dataclasses import dataclass, replace
 import errno
 from functools import partial
 from pathlib import Path, PurePosixPath
+import re
 import shutil
 from threading import Event
 
 from .app_logging import safe_detail
 from .cuda_runtime import (PreparationError, PreparationProgress, Progress, RuntimeDownloadAdapter,
-                           group_ready, plain_directory, prepare_group)
-from .file_lock import exclusive_file_lock
+                           group_ready, prepare_group)
+from .file_lock import exclusive_file_lock, retry_windows_lock
+from .managed_paths import plain_directory, require_plain_directories
 from .runtime_assets import GEMMA_PRESETS, LLAMA_RUNTIMES, DownloadAsset, GemmaPreset, LlamaRuntime
 
 SERVER_EXECUTABLE = 'llama-server.exe'
@@ -48,6 +50,7 @@ class _Bundle:
     name: str
     pin: str
     assets: tuple[DownloadAsset, ...]
+    executable: str | None = None
 
     @property
     def directory(self) -> Path:
@@ -55,7 +58,8 @@ class _Bundle:
 
     @property
     def ready(self) -> bool:
-        return group_ready(self.directory, self.assets)
+        return group_ready(self.directory, self.assets, extracted=self.executable is not None,
+                           required_file=self.executable)
 
 
 def _server_file(name: str) -> bool:
@@ -90,7 +94,8 @@ class GemmaAssets:
         data_directory = Path(data_directory).resolve()
         self._adapter = adapter if adapter is not None else RuntimeDownloadAdapter()
         runtime_root, model_root = data_directory / 'runtime/llama', data_directory / 'models/gemma'
-        self._runtimes = {item.backend: _Bundle(runtime_root, item.backend, item.assets[0].sha256, item.assets)
+        self._runtimes = {item.backend: _Bundle(runtime_root, item.backend, item.assets[0].sha256, item.assets,
+                                                SERVER_EXECUTABLE)
                           for item in runtimes}
         self.runtimes, self.presets = runtimes, presets
         self._models = {item.id: _Bundle(model_root, item.id, item.revision, (item.model,)) for item in presets}
@@ -131,17 +136,22 @@ class GemmaAssets:
         with self._exclusive(bundle, cancellation):
             try:
                 prepare_group(self._adapter, bundle.directory, bundle.assets, cancellation,
-                              _overall(progress, bundle.assets), extract=extract)
+                              _overall(progress, bundle.assets), extract=extract, required_file=bundle.executable)
             finally:
                 # 실패했으면 받던 파일을, 성공했으면 옛 고정값의 폴더를 지운다.
                 self._remove_folders(bundle, keep=bundle.directory, partial_only=not bundle.ready)
         return bundle.directory
 
     def _remove(self, bundle: _Bundle) -> None:
-        with self._exclusive(bundle, Event()):
+        def remove_files():
             # 완료 표시부터 지운다. 큰 파일을 지우지 못해도 반쯤 지운 폴더를 준비된 것으로 읽지 않는다.
-            (bundle.directory / 'ready.json').unlink(missing_ok=True)
+            if bundle.directory.exists() and plain_directory(bundle.directory):
+                (bundle.directory / 'ready.json').unlink(missing_ok=True)
             self._remove_folders(bundle, strict=True)
+
+        with self._exclusive(bundle, Event()):
+            # 화면에서 설치 여부를 읽는 순간에는 Windows가 ready.json 삭제를 거부할 수 있다.
+            retry_windows_lock(remove_files)
 
     @contextmanager
     def _exclusive(self, bundle: _Bundle, cancellation: Event):
@@ -150,6 +160,9 @@ class GemmaAssets:
                 raise GemmaAssetError(getattr(cancellation, 'reason', 'cancelled'))
 
         try:
+            # 잠금 파일을 만들기 전부터 확인한다. 상위 폴더가 정션이면 그 아래는
+            # 일반 디렉터리여도 앱이 관리하지 않는 위치의 파일을 지울 수 있다.
+            require_plain_directories(bundle.root.parent, bundle.root)
             with exclusive_file_lock(bundle.root / f'.{bundle.name}.lock', cancellation, check_cancelled):
                 yield
         except PreparationError as error:
@@ -160,9 +173,14 @@ class GemmaAssets:
 
     @staticmethod
     def _remove_folders(bundle: _Bundle, *, keep: Path | None = None, partial_only=False, strict=False) -> None:
+        # 모델 폴더에는 revision이, 실행 파일 폴더에는 첫 압축 파일의 SHA-256이 붙는다.
+        pin_pattern = r'[0-9a-f]{64}' if bundle.executable else r'[0-9a-f]{40}'
         for path in bundle.root.iterdir():
             if (not path.name.startswith(bundle.name + '-') or path == keep
                     or partial_only and not path.name.endswith('.partial')):
+                continue
+            pin = path.name.removeprefix(bundle.name + '-').removesuffix('.partial')
+            if pin != bundle.pin and not re.fullmatch(pin_pattern, pin):
                 continue
             try:
                 if plain_directory(path):

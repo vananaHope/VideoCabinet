@@ -301,10 +301,11 @@ def test_busy_state_separates_running_work_from_waiting_items(playing, transcrip
 def test_core_busy_state_reads_playback_and_queues(core, monkeypatch):
     assert core.busy_reasons_for_update().blocking == ()
     monkeypatch.setattr(core, 'playback', SimpleNamespace(session=object()))
-    monkeypatch.setattr(core, 'subtitle_queue', lambda: (entry('transcribing'),))
+    queues = {'transcription': (entry('transcribing'),), 'onscreen_subtitle': (entry('reading'),)}
+    monkeypatch.setattr(core, 'subtitle_queue', lambda *, kind='transcription': queues[kind])
     monkeypatch.setattr(core, 'translation_queue', lambda: (entry('held'),))
     state = core.busy_reasons_for_update()
-    assert state.blocking == ('playback', 'transcription') and state.waiting_translations == 1
+    assert state.blocking == ('playback', 'transcription', 'onscreen_subtitle') and state.waiting_translations == 1
 
 
 class FakeHelper:
@@ -423,6 +424,8 @@ def test_patch_rejection_is_recorded_for_full_retry(core, prepared):
 
 @pytest.mark.parametrize('result,installed_version,status,reason,retry', [
     ({'exit_code': 0}, '1.0.0', 'installed', None, False),
+    ({'exit_code': False, 'error': 'installer_timeout'}, '1.0.0', 'failed', 'installer_timeout', False),
+    ({'exit_code': 0.0}, '1.0.0', 'incomplete', 'no_result', False),
     ({'exit_code': 4}, '1.0.0', 'failed', 'installer_failed', True),
     # the patch never ran: retry the same (small) patch, not the full installer
     ({'error': 'app_did_not_exit'}, '1.0.0', 'failed', 'app_did_not_exit', False),
@@ -440,6 +443,16 @@ def test_install_outcomes(core, prepared, result, installed_version, status, rea
     assert (outcome.status, outcome.failure_reason, outcome.retry_full) == (status, reason, retry)
 
 
+def test_unreadable_install_records_do_not_claim_success(core, prepared, deeply_nested_json):
+    core.update_installation = installed('1.0.0')
+    finish(core, prepared, None)
+    directory = core.database.parent / 'updates'
+    (directory / 'install-result.json').write_text(deeply_nested_json)
+    assert core.last_update_install().status == 'incomplete'
+    (directory / 'install.json').write_text(deeply_nested_json)
+    assert core.last_update_install() is None
+
+
 def test_full_installer_failure_does_not_offer_full_retry(core, key):
     core.update_installation = installed(fingerprint=None)
     update = core.download_update(checked('full'), http=FakeHttp(key)).update
@@ -452,6 +465,91 @@ def test_clear_forgets_outcome_and_removes_installers(core, prepared):
     core.clear_update_install()
     assert core.last_update_install() is None
     assert not (core.database.parent / 'updates').exists()
+
+
+@pytest.mark.parametrize('name', ['install-update.ps1', 'install-plan.json.tmp', 'install.json.tmp'])
+def test_handoff_does_not_overwrite_another_copy_of_a_linked_file(core, prepared, tmp_path, name):
+    other = tmp_path / 'other.txt'
+    other.write_bytes(b'keep')
+    os.link(other, downloads(core).parent / name)
+    launcher = FakeLauncher()
+    core.prepare_update_install(prepared, launcher=launcher, relaunch=RELAUNCH, pid=1)
+    assert launcher.record_existed and other.read_bytes() == b'keep'
+
+
+@pytest.mark.parametrize('name', ['install-result.json.tmp', 'installer.log'])
+def test_handoff_does_not_let_helper_outputs_replace_other_files(core, prepared, tmp_path, name):
+    other = tmp_path / 'keep.txt'
+    other.write_bytes(b'keep')
+    output = downloads(core).parent / name
+    os.link(other, output)
+    launcher = FakeLauncher()
+    core.prepare_update_install(prepared, launcher=launcher, relaunch=RELAUNCH, pid=1)
+    # 도우미가 결과 임시 파일을 쓰고 설치 프로그램이 /LOG 위치에 로그를 쓴다.
+    output.write_bytes(b'new')
+    assert other.read_bytes() == b'keep'
+
+
+def test_failed_handoff_keeps_earlier_diagnostic_log(core, prepared):
+    log = downloads(core).parent / 'installer.log'
+    log.write_bytes(b'previous')
+    launcher = FakeLauncher(ready=False, exit_code=1)
+    with pytest.raises(UpdateInstallError, match='^helper_failed$'):
+        core.prepare_update_install(prepared, launcher=launcher, relaunch=RELAUNCH, pid=1)
+    assert log.read_bytes() == b'previous'
+
+
+def test_result_temp_directory_does_not_prevent_handoff(core, prepared):
+    conflict = downloads(core).parent / 'install-result.json.tmp'
+    conflict.mkdir()
+    (conflict / 'keep').write_bytes(b'original')
+    launcher = FakeLauncher()
+    core.prepare_update_install(prepared, launcher=launcher, relaunch=RELAUNCH, pid=1)
+    assert launcher.record_existed and (conflict / 'keep').read_bytes() == b'original'
+
+
+@pytest.mark.parametrize('action', ['startup', 'success', 'download'])
+def test_update_cleanup_preserves_other_files_and_directories(core, http, action):
+    folder = downloads(core)
+    folder.mkdir(parents=True)
+    unrelated = [folder.parent / 'note.txt', folder.parent / 'saved' / 'installer.log',
+                 folder / 'video.mp4', folder / 'other.exe', folder / 'copy' / 'item.txt']
+    for path in unrelated:
+        path.parent.mkdir(exist_ok=True)
+        path.write_bytes(b'keep')
+    previous = folder / 'VideoCabinet-Setup-1.0.0.exe'
+    previous.write_bytes(b'previous')
+    if action == 'download':
+        assert core.download_update(checked(), http=http).status == 'ready'
+    else:
+        core.clear_update_install(keep_log=action == 'startup')
+    assert not previous.exists()
+    assert all(path.read_bytes() == b'keep' for path in unrelated)
+
+
+@pytest.mark.parametrize('linked', ['updates', 'updates/download'])
+@pytest.mark.parametrize('action', ['startup', 'download', 'handoff'])
+def test_update_does_not_follow_linked_storage(core, prepared, http, tmp_path, linked, action, make_directory_link):
+    link, outside = tmp_path / linked, tmp_path / 'separate'
+    link.rename(outside)
+    make_directory_link(link, outside)
+    (outside / 'separate.txt').write_bytes(b'keep')
+    (outside / 'install.json').write_bytes(b'other')
+
+    def contents():
+        return {p.relative_to(outside): p.read_bytes() for p in outside.rglob('*') if p.is_file()}
+
+    before = contents()
+    if action == 'startup':
+        core.clear_update_install(keep_log=True)
+    elif action == 'download':
+        assert core.download_update(checked(), http=http).failure_reason == 'storage'
+    else:
+        launcher = FakeLauncher()
+        with pytest.raises(UpdateInstallError, match='installer_missing'):
+            core.prepare_update_install(prepared, launcher=launcher, relaunch=RELAUNCH, pid=1)
+        assert launcher.commands == []
+    assert contents() == before and link.is_dir()
 
 
 @pytest.mark.parametrize('record', ['not json', '{}', '{"version": "1.2.3", "kind": "other", '

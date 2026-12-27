@@ -130,13 +130,19 @@ def test_reel_filter_selection_missing_and_current_keys(window_factory, core):
     assert snapshot(page)['tagId'] == 0
 
 
-def test_reel_reuses_playback_auto_advance_repeat_and_records_only_revisit(window_factory, core):
+@pytest.mark.parametrize('page_ready', [False, True])
+def test_reel_reuses_playback_auto_advance_repeat_and_records_only_revisit(window_factory, core, page_ready):
     video = core.videos()[0]
     first, second = mark(core, video, 10, 15), mark(core, video, 30, 35)
     window = window_factory()
     window.player_factory = ReelPlayer
     window.navigate_web_tab('reel')
     page = window.web_host.controllers['reel']
+    if page_ready:
+        # 웹 시작 중에는 첫 조회가 복귀와 겹쳐 오래된 복습 시각을 가려 준다.
+        wait_for(lambda: 'reel' in window.web_host._ready_pages)
+        page.bridge.refresh()
+        assert not page.outdated and all(e['lastRevisitedAt'] is None for e in snapshot(page)['entries'])
     assert json.loads(page.bridge.play(0)) == {'ok': True}
     assert 'error' in json.loads(page.bridge.play(0))
     QApplication.processEvents()
@@ -159,6 +165,7 @@ def test_reel_reuses_playback_auto_advance_repeat_and_records_only_revisit(windo
     assert window.pages.currentWidget() is window.web_host
     assert window.web_host.active_tab == 'reel'
     # #232: 마지막 복습은 시간대가 붙은 ISO 시각으로 넘기고 모양은 화면이 만든다.
+    assert all(entry.last_revisited_at for entry in core.reel_entries())
     assert all(datetime.fromisoformat(e['lastRevisitedAt']).tzinfo for e in snapshot(page)['entries'])
     assert snapshot(page)['status'] == '모아보기를 마쳤습니다. 다시 재생할 하이라이트를 고르세요.'
     assert core.viewings(video.id) == ()

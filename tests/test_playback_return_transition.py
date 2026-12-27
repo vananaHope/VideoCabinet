@@ -6,7 +6,7 @@ import pytest
 
 from PySide6.QtCore import QTimer, QObject, QEvent, QPoint
 from PySide6.QtWidgets import QWidget
-from PySide6.QtGui import QImage, QColor, QGuiApplication, QBackingStore
+from PySide6.QtGui import QImage, QPaintEvent, QColor, QGuiApplication, QBackingStore
 from PySide6.QtTest import QTest
 from PySide6.QtCore import Qt
 from PySide6.QtQuickWidgets import QQuickWidget
@@ -404,6 +404,49 @@ def return_frame(window, monkeypatch):
     return renderer, image, reads
 
 
+@pytest.mark.parametrize('pressed', [Qt.Key.Key_Escape, Qt.Key.Key_Return])
+def test_playback_keys_are_blocked_while_dialog_moves_to_its_window(window, pressed):
+    host = window.web_host
+    wait_for(lambda: host._frontend_ready and window.isActiveWindow())
+    dialogs = host.dialogs
+    player, session = window.player, window.core.playback.session
+    before = player.paused
+    dialogs.push('highlights', video_id=session.video_id)
+    try:
+        dialogs.sync_container()
+        # 웹에서 분리 준비 응답이 오기 전에는 아직 Qt 모달 창이 없다.
+        assert dialogs.moving and dialogs.container is None
+        QTest.keyClick(window.surface, pressed)
+        assert window.core.playback.session is session and not host.return_pending
+        assert player.paused == before
+    finally:
+        dialogs.pop()
+        wait_for(lambda: not dialogs.moving)
+    QTest.keyClick(window.surface, pressed)
+    if pressed == Qt.Key.Key_Escape:
+        assert window.core.playback.session is None
+    else:
+        assert player.paused != before
+
+
+def test_late_dialog_move_does_not_hide_the_library_during_return(window):
+    host = window.web_host
+    wait_for(lambda: host._frontend_ready and 'library' in host._ready_pages)
+    dialogs = host.dialogs
+    dialogs.push('tag-manager')
+    try:
+        dialogs.sync_container()
+        assert dialogs.moving
+        window.back_to_list()
+        assert host.return_pending
+        wait_for(lambda: not dialogs.moving and not host.return_pending)
+        assert dialogs.active and dialogs.container is None and host.view.parent() is host
+    finally:
+        dialogs.pop()
+    wait_for(lambda: not javascript(window, "!!document.querySelector('[role=dialog]')"))
+    assert javascript(window, "getComputedStyle(document.getElementById('root')).visibility") == 'visible'
+
+
 def test_dialog_return_waits_for_content_and_saves_viewing_once(window, monkeypatch):
     renderer, image, reads = return_frame(window, monkeypatch)
     video = window.core.playback.session.video_id
@@ -429,15 +472,145 @@ def test_dialog_return_waits_for_content_and_saves_viewing_once(window, monkeypa
     assert len(window.core.viewings(video)) == count
 
 
+@pytest.mark.parametrize('scale', [1.0, 1.5])
+def test_cleared_dialog_area_on_white_background_is_not_a_ready_shell(scale):
+    from PySide6.QtGui import QPainter
+    from my_video_manager.web_return_frame import has_frame_content
+    # 최대화한 창으로 웹 뷰를 옮기고 나서 이전 대화상자 영역만 배경색으로 지워진 한 프레임.
+    image = QImage(1920, 1009, QImage.Format.Format_ARGB32)
+    image.fill(QColor('white'))
+    with QPainter(image) as painter:
+        painter.fillRect(0, 0, 896, 298, QColor('#09090b'))
+    image.setDevicePixelRatio(scale)
+    assert not has_frame_content(image)
+    # 이전 대화상자의 제목까지 남은 프레임도 있다. 오른쪽에는 아직 아무것도 그리지 않았다.
+    image.setPixelColor(round(20 * scale), round(24 * scale), QColor('#efefef'))
+    assert not has_frame_content(image)
+    image.fill(QColor('#09090b'))
+    image.setPixelColor(round(20 * scale), round(24 * scale), QColor('#efefef'))
+    assert not has_frame_content(image)
+    image.setPixelColor(image.width() - round(32 * scale), round(24 * scale), QColor('#efefef'))
+    assert has_frame_content(image)
+    # 고배율 창을 캡처할 때 마지막 한 열에 생긴 테두리는 준비 여부와 관계없다.
+    image.setPixelColor(image.width() - 1, 0, QColor('#585a5d'))
+    assert has_frame_content(image)
+
+
+def test_window_outline_alone_does_not_look_like_a_shell():
+    from my_video_manager.web_return_frame import has_frame_content
+    image = QImage(1100, 720, QImage.Format.Format_RGB32)
+    image.fill(QColor('#09090b'))
+    for x in range(image.width()):
+        image.setPixelColor(x, 0, QColor('#585a5d'))
+    assert not has_frame_content(image)
+
+
+@pytest.mark.parametrize('next_step', ['paint', 'retry', 'cancel'])
+def test_empty_frame_waits_for_a_new_paint_before_requesting_one(app, next_step):
+    from my_video_manager.web_return_frame import WebReturnFrame
+
+    image = QImage(32, 32, QImage.Format.Format_RGB32)
+    image.fill(QColor('black'))
+    requests, completed = [], []
+
+    class Renderer(QObject):
+        def grabFramebuffer(self):
+            return image.copy()
+
+        def update(self):
+            requests.append(True)
+            app.sendEvent(self, QPaintEvent(image.rect()))
+
+    # 실제 셸처럼 호스트가 둘을 소유한다. 프레임이 참조하는 렌더러가 부모까지 겸하면
+    # 지연 삭제 중 렌더러가 해제되면서 같은 프레임을 다시 삭제할 수 있다.
+    host = QObject()
+    renderer = Renderer(host)
+    frame = WebReturnFrame(host, renderer, completed.append)
+    frame.check()
+    # 빈 표면에서 다시 그리기를 즉시 요청하면 같은 프레임을 계속 읽는다.
+    assert not completed and not requests and frame.retry.isActive()
+    image.setPixelColor(3, 3, QColor('white'))
+    if next_step == 'cancel':
+        frame.cancel()
+        # 중단 직전에 예약한 타이머와 그리기 콜백이 늦게 와도 다시 그리거나 완료를 알리지 않는다.
+        assert not frame.retry.isActive()
+        frame.retry.timeout.emit()
+        frame.check()
+        app.sendPostedEvents(frame, QEvent.Type.DeferredDelete)
+        assert not completed and not requests
+        return
+    if next_step == 'paint':
+        app.sendEvent(renderer, QPaintEvent(image.rect()))
+    wait_for(lambda: bool(completed))
+    assert completed == [image]
+    assert len(requests) == (1 if next_step == 'retry' else 0)
+
+
 def test_empty_frame_timeout_still_finishes_return(window, monkeypatch):
     _, _, reads = return_frame(window, monkeypatch)
+    # 첫 화면이 늦게 그려져도 웹 셸의 복귀 상한 전에는 재생 화면을 먼저 걷지 않는다.
+    expired = []
+    window.web_host._return_deadline.timeout.connect(lambda: expired.append(True))
     window.back_to_list()
     wait_for(lambda: bool(reads))
     assert window.playback_page.isVisible()
     wait_for(lambda: not window.web_host.return_pending)
+    assert expired
     assert window.pages.currentWidget() is window.web_host
     assert not window.playback_page.isVisible()
     assert window.playback_page.isEnabled()
+
+
+@pytest.mark.parametrize('maximized', [False, True])
+def test_only_maximized_windows_waits_one_extra_frame_cycle_after_web_reply(window, monkeypatch, maximized):
+    from types import SimpleNamespace
+    from my_video_manager import web_shell
+
+    _, _, reads = return_frame(window, monkeypatch)
+    host = window.web_host
+    window.back_to_list()
+    wait_for(lambda: bool(reads))
+    timer = host._return_deadline
+    assert timer.isActive() and timer.interval() == 3000
+    with monkeypatch.context() as platform:
+        platform.setattr(web_shell, 'QApplication', SimpleNamespace(platformName=lambda: 'windows'))
+        patch_method_for(platform, window, 'isMaximized', lambda: maximized)
+        timer.timeout.emit()
+        if maximized:
+            assert host.return_pending and window.playback_page.isVisible()
+            assert timer.isActive() and timer.interval() == 1000
+            timer.timeout.emit()
+    assert not host.return_pending and not timer.isActive()
+    assert window.pages.currentWidget() is host
+
+
+@pytest.mark.parametrize('maximized,release', [(False, False), (True, True), (True, False)])
+def test_return_deadline_during_raster_presentation(window, monkeypatch, maximized, release):
+    from my_video_manager.web_return_cover import WebReturnCover
+    prepare_raster_return(window, monkeypatch)
+    host = window.web_host
+    patch_method_for(monkeypatch, window, 'isMaximized', lambda: maximized)
+    # 마지막 웹 화면이 3초 직전에 도착하고 DWM이 합성하기 전에 셸의 타이머가 만료되는 순서.
+    commit = WebReturnCover.commit
+    waiting = []
+    monkeypatch.setattr(WebReturnCover, 'commit', lambda self: waiting.append(self))
+    window.back_to_list()
+    wait_for(lambda: bool(waiting))
+    timer = host._return_deadline
+    assert host._return_frame is None and host._return_cover is waiting[0]
+    assert timer.interval() == 3000 and visible_return_covers()
+    timer.timeout.emit()
+    if maximized:
+        assert host.return_pending and window.playback_page.isVisible() and visible_return_covers()
+        assert timer.isActive() and timer.interval() == 1000
+        if release:
+            commit(waiting[0])
+            assert waiting[0].submitted
+            wait_for(lambda: not host.return_pending)
+        else:
+            timer.timeout.emit()
+    assert not host.return_pending and not timer.isActive()
+    assert window.pages.currentWidget() is host and not visible_return_covers()
 
 
 def test_new_playback_cancels_wait_for_frame_content(window, monkeypatch):
@@ -714,6 +887,41 @@ def test_return_raster_is_flushed_before_playback_surface_is_removed(window, mon
     assert events.index('raster-flush') < events.index('page-changed')
     assert not visible_return_covers()
     assert not window.playback_page.isVisible()
+
+
+@pytest.mark.parametrize('phase', ['cover', 'window'])
+@pytest.mark.parametrize('interrupted', [False, True])
+def test_return_keeps_previous_surface_until_next_is_presented(window, monkeypatch, interrupted, phase):
+    from my_video_manager import web_return_cover
+    from PySide6.QtCore import QThreadPool
+    prepare_raster_return(window, monkeypatch)
+    waiting, release = Event(), Event()
+    calls = []
+
+    def compositor():
+        calls.append('cover' if not calls else 'window')
+        if calls[-1] != phase:
+            return
+        waiting.set()
+        release.wait(3)
+
+    monkeypatch.setattr(web_return_cover, 'wait_for_compositor', compositor)
+    try:
+        window.back_to_list()
+        wait_for(lambda: waiting.is_set() or not window.web_host.return_pending)
+        assert waiting.is_set() and window.playback_page.isVisible() == (phase == 'cover')
+        assert visible_return_covers()
+        if interrupted:
+            window.play_video(window.core.videos()[1].id)
+            assert not visible_return_covers()
+    finally:
+        release.set()
+    assert QThreadPool.globalInstance().waitForDone(3000)
+    QGuiApplication.sendPostedEvents(None, QEvent.Type.MetaCall)  # 늦게 온 표면 준비 신호도 처리한다.
+    wait_for(lambda: not window.web_host.return_pending)
+    assert calls == (['cover'] if interrupted and phase == 'cover' else ['cover', 'window'])
+    expected = window.playback_page if interrupted else window.web_host
+    assert window.pages.currentWidget() is expected and not visible_return_covers()
 
 
 def test_rejected_web_return_releases_cover(window):

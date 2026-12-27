@@ -755,25 +755,22 @@ class MainWindow(QMainWindow):
                     or event.isAutoRepeat()):
                 self.random_play()
             return True
+        # 재생 위에 웹 대화상자를 열면 Qt 모달 창이 생기기 전에도 이미 대화상자 입력이다.
+        # 이때 Esc·Enter 등이 뒤쪽 재생 명령으로 넘어가지 않게 하고 웹과 Qt에 맡긴다.
+        if self.web_host.dialogs.blocks_shell_actions:
+            return super().eventFilter(watched, event)
         if (self.logical_page() is self.web_host and event.key() == Qt.Key.Key_F1
                 and event.modifiers() == Qt.KeyboardModifier.NoModifier):
-            # 대화상자가 열려 있으면 웹에 넘긴다. 열린 키 안내는 F1로 닫히고 다른 대화상자에는 F1 동작이 없다.
-            if self.web_host.dialogs.blocks_shell_actions:
-                return super().eventFilter(watched, event)
             if not (self._composing_widget is not None or event.isAutoRepeat()):
                 self.web_host.open_key_guide()
             return True
         if (event.modifiers() == Qt.KeyboardModifier.ControlModifier
                 and Qt.Key.Key_1 <= event.key() <= Qt.Key.Key_8):
-            if self.web_host.dialogs.blocks_shell_actions:
-                return super().eventFilter(watched, event)
             if not event.isAutoRepeat():
                 from .web_contract import TABS
                 self.navigate_web_tab(TABS[event.key() - Qt.Key.Key_1][0])
             return True
         if event.modifiers() == Qt.KeyboardModifier.AltModifier and event.key() == Qt.Key.Key_S:
-            if self.web_host.dialogs.blocks_shell_actions:
-                return super().eventFilter(watched, event)
             if not event.isAutoRepeat():
                 self.show_fullscreen_settings_menu()
             return True

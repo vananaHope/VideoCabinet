@@ -30,8 +30,8 @@ os.environ['QT_QPA_PLATFORM'] = 'offscreen' if args.offscreen else 'windows'
 if args.offscreen:
     os.environ['QTWEBENGINE_CHROMIUM_FLAGS'] = '--disable-gpu'
 
-from PySide6.QtCore import Qt, QEventLoop, QPoint, QTimer
-from PySide6.QtGui import QImage, QColor
+from PySide6.QtCore import Qt, QEvent, QEventLoop, QPoint, QTimer
+from PySide6.QtGui import QFocusEvent, QImage, QColor
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 from my_video_manager.web_thumbnail import register_thumbnail_scheme
@@ -61,7 +61,7 @@ if args.source:
     core.playback.report(round(playable.duration * 0.4, 3))
     core.playback.end()
     metrics['resume_point'] = core.resume_start(playable.id)
-    for name in ('실제 A', '실제 B'):
+    for name in ('실제 pickA', '실제 pickB'):
         core.add_video_tag(playable.id, name)
 root = directory / '라이브러리'
 root.mkdir()
@@ -194,6 +194,10 @@ def dialog_layout(name):
 
 
 def open_dialog_by_keyboard():
+    if args.offscreen and not js('document.hasFocus()'):
+        # offscreen은 OS 창 초점을 받지 않아 메뉴가 열린 단추를 기억할 focusin이 발생하지 않는다.
+        QApplication.sendEvent(host.view.focusProxy(), QFocusEvent(QEvent.Type.FocusIn, Qt.FocusReason.TabFocusReason))
+        wait(lambda: js('document.hasFocus()'))
     js(TRIGGER + '.focus()')
     key(Qt.Key.Key_Return)
     wait(lambda: js("!!document.querySelector('[role=menu]')"))
@@ -395,7 +399,7 @@ try:
             video_id = played.pop()
             assert not dialog_open()
             assert {t.id for t in core.video_tags(video_id)} & set(ids), video_id
-            page.return_from_playback()
+            host.return_from_playback()
             settle(400)
             state = json.loads(js("""JSON.stringify({active: document.activeElement.id, descendant: document.getElementById('library-grid').getAttribute('aria-activedescendant')})"""))
             assert page.selected_id == video_id and state == {'active': 'library-grid', 'descendant': f'video-{video_id}'}, state
@@ -439,7 +443,7 @@ try:
             video_id = played.pop()
             tag_id = next(t.id for t in core.tags() if t.name == tag_name)
             assert tag_id in {t.id for t in core.video_tags(video_id)}
-            page.return_from_playback()
+            host.return_from_playback()
             settle(400)
             metrics['checks'].append(f'상세 패널 태그 우클릭 → 이 태그에서 무작위 재생: 그 태그 영상 재생 요청(필터 밖 영상이면 기존 선택 정책)')
             view(query='영상 0002')
@@ -465,13 +469,10 @@ try:
         assert page.visible_ids == [playable.id], page.visible_ids
         # 1) ▾ → 태그에서… → 태그 둘 → 재생 → mpv → Esc 복귀
         open_dialog_by_keyboard()
-        type_text('A')  # '실제 A'
-        key(Qt.Key.Key_Down)
-        key(Qt.Key.Key_Return)
-        type_text('B')
-        key(Qt.Key.Key_Down)
-        key(Qt.Key.Key_Return)
-        assert sorted(chips()) == ['실제 A', '실제 B'], chips()
+        # 긴 이름의 합성 태그에도 A·B가 있으므로 구별되는 검색어로 고른다.
+        assert pick_by_typing('pickA') == '실제 pickA'
+        assert pick_by_typing('pickB') == '실제 pickB'
+        assert sorted(chips()) == ['실제 pickA', '실제 pickB'], chips()
         wait(lambda: status() == '후보 1개')
         capture('real-dialog')
         tab_to_play()
@@ -522,3 +523,5 @@ finally:
     finally:
         wait(lambda: not window.tray.quit_blocker(), 120)
         window.tray.quit()
+        core.close()
+        temporary.cleanup()

@@ -1,8 +1,12 @@
 """#296 공용 대화상자 틀: 어느 대화상자든 같은 면·제목·설명·단추 줄이고, 끝내는 동작은 오른쪽 아래 [취소][확인]이다."""
 import json
 
+import pytest
 from PySide6.QtCore import QPoint, Qt
+from PySide6.QtGui import qGray
+from PySide6.QtQuickWidgets import QQuickWidget
 from PySide6.QtTest import QTest
+from PySide6.QtWidgets import QApplication
 
 from my_video_manager.random_continuous_play import RandomPlayScope
 from my_video_manager.web_dialogs_entries import TagManager
@@ -182,3 +186,313 @@ def test_playback_container_stays_in_window_and_long_body_keeps_buttons_reachabl
     assert contained['gap'] >= 0, contained
     assert frame['end'] == [['취소', 'outline'], ['확인', 'primary']] and frame['right'] == 0 and frame['bottom'] == 0, frame
     assert core.random_continuous_scope == RandomPlayScope('tags', tag_ids=chosen)
+
+
+def test_container_waits_for_a_full_dialog_frame():
+    from PySide6.QtGui import QColor, QImage
+    from my_video_manager.web_dialogs_host import has_dialog_frame
+    from my_video_manager.web_tokens import web_tokens
+
+    colors = web_tokens()['colors']
+    image = QImage(896, 298, QImage.Format.Format_RGB32)
+    assert not has_dialog_frame(QImage())
+    for background in (colors['background'], 'white', colors['popover']):
+        image.fill(QColor(background))
+        assert not has_dialog_frame(image)
+    image.setPixelColor(0, 0, QColor(colors['border']))
+    assert not has_dialog_frame(image)
+    for x in range(image.width()):
+        image.setPixelColor(x, 0, QColor(colors['border']))
+    for y in range(image.height()):
+        image.setPixelColor(0, y, QColor(colors['border']))
+    assert has_dialog_frame(image)
+    image.setDevicePixelRatio(2)
+    assert has_dialog_frame(image)
+    # 뷰만 먼저 커졌을 때 오른쪽이나 아래쪽에는 이전 화면이 남을 수 있다.
+    image.setPixelColor(image.width() - 7, image.height() - 7, QColor('white'))
+    assert not has_dialog_frame(image)
+    image.fill(QColor('white'))
+    assert not has_dialog_frame(image)
+
+
+@pytest.mark.parametrize('finish', ['paint', 'same-dialog', 'hide', 'deadline', 'no-renderer'])
+def test_dialog_does_not_reveal_a_previous_dialog_before_paint(qapp, monkeypatch, finish):
+    from types import SimpleNamespace
+    from PySide6.QtCore import QThreadPool
+    from PySide6.QtGui import QImage, QPaintEvent
+    from PySide6.QtWidgets import QWidget
+    from my_video_manager import web_dialogs_host as dialogs
+
+    class Renderer(QWidget):
+        unread = blank = False
+
+        def grabFramebuffer(self):
+            if self.unread:
+                return QImage()
+            image = QImage(60, 60, QImage.Format.Format_RGB32)
+            image.fill(0)
+            if self.blank:
+                return image
+            # 창을 열자마자 읽으면 직전 대화상자의 온전한 테두리가 남아 있다.
+            image.setPixel(6, 0, 0xffffff)
+            image.setPixel(0, 6, 0xffffff)
+            return image
+
+    monkeypatch.setattr(dialogs, 'QApplication', SimpleNamespace(platformName=lambda: 'windows'))
+    monkeypatch.setattr(dialogs, 'QQuickWidget', Renderer)
+    queued = []
+    monkeypatch.setattr(QThreadPool, 'globalInstance', lambda: SimpleNamespace(start=queued.append))
+    painted = []
+
+    def paint_dialog(visible):
+        painted.append(visible)
+        if finish == 'same-dialog':  # 웹 화면이 바로 따르고, 다시 그린 대화상자가 직전 그림과 화소까지 같다.
+            renderer.blank = not visible
+
+    owner = SimpleNamespace(window=QWidget(), host=SimpleNamespace(view=QWidget()), paint_dialog=paint_dialog)
+    renderer = Renderer(owner.host.view)
+    container = dialogs.DialogContainer(owner)
+    try:
+        container.show()
+        first = container.first_frame
+        assert container.windowOpacity() == 0 and first.renderer is renderer
+        container.hide()
+        assert first.completed is None and not container.deadline.isActive()
+        if finish == 'no-renderer':
+            renderer.setParent(owner.window)
+        container.show()
+        first.check()
+        if finish != 'no-renderer':
+            assert container.first_frame is not first and container.windowOpacity() == 0
+        if finish in ('paint', 'hide'):
+            # 첫 Paint에서도 같은 크기의 옛 대화상자가 올 수 있다.
+            qapp.sendEvent(renderer, QPaintEvent(renderer.rect()))
+            qapp.processEvents()
+            assert container.windowOpacity() == 0
+            # 읽지 못한 그림은 지워진 화면으로 치지 않는다.
+            renderer.unread = True
+            container.first_frame.check()
+            assert container.windowOpacity() == 0 and painted[-1] is False
+            # 대화상자가 지워진 화면을 본 다음에 그리게 하므로 이전과 같은 내용도 새로 그려진 것이다.
+            renderer.unread, renderer.blank = False, True
+            container.first_frame.check()
+            assert container.windowOpacity() == 0 and painted[-1] is True
+            renderer.blank = False
+            qapp.sendEvent(renderer, QPaintEvent(renderer.rect()))
+            wait_for(lambda: queued or container.windowOpacity() == 1, timeout=1)
+            assert container.windowOpacity() == 0 and len(queued) == 1
+            if finish == 'hide':
+                container.hide()
+                container.show()
+            queued.pop()()
+            if finish == 'hide':
+                qapp.processEvents()
+                assert container.windowOpacity() == 0 and container.deadline.isActive()
+                container.deadline.timeout.emit()
+            wait_for(lambda: container.windowOpacity() == 1, timeout=1)
+        elif finish == 'same-dialog':
+            qapp.sendEvent(renderer, QPaintEvent(renderer.rect()))
+            wait_for(lambda: queued, timeout=1)
+            assert container.deadline.isActive() and container.windowOpacity() == 0
+            queued.pop()()
+            wait_for(lambda: container.windowOpacity() == 1, timeout=1)
+        elif finish == 'deadline':
+            container.deadline.timeout.emit()
+        assert container.first_frame is None and painted[-1] is True and not container.deadline.isActive()
+        assert container.windowOpacity() == 1
+    finally:
+        container.hide()
+        owner.window.deleteLater()
+        owner.host.view.deleteLater()
+
+
+@pytest.mark.parametrize('scale', [1, 1.5, 2])
+def test_confirm_frame_is_a_centred_panel_on_an_empty_background(qapp, scale):
+    from PySide6.QtCore import QRectF
+    from PySide6.QtGui import QColor, QImage, QPainter
+    from my_video_manager.web_dialogs_host import has_confirm_frame
+    from my_video_manager.web_tokens import web_tokens
+
+    colors = web_tokens()['colors']
+
+    def draw(*boxes, background=colors['background']):
+        image = QImage(round(640 * scale), round(320 * scale), QImage.Format.Format_RGB32)
+        image.setDevicePixelRatio(scale)
+        image.fill(QColor(background))
+        painter = QPainter(image)
+        painter.setPen(QColor(colors['border']))
+        painter.setBrush(QColor(colors['popover']))
+        for x, y, w, h in boxes:
+            painter.drawRoundedRect(QRectF(x, y, w, h), 12, 12)
+        painter.end()
+        return image
+
+    assert not has_confirm_frame(QImage())
+    for background in (colors['background'], 'white', colors['popover']):
+        assert not has_confirm_frame(draw(background=background))
+    panel = (64, 60, 512, 200)
+    assert has_confirm_frame(draw(panel))
+    assert has_confirm_frame(draw((63, 61, 512, 200)))  # 화면 배율 때문에 조금 치우친 판
+    assert not has_confirm_frame(draw((0, 0, 639, 319)))  # 창을 채운 일반 대화상자
+    assert not has_confirm_frame(draw((16, 60, 400, 200)))  # 이전 목록처럼 한쪽에 놓인 판
+    # 뷰만 먼저 커졌을 때 오른쪽과 아래에 남는 하얀 여백
+    for strip in ((600, 0, 40, 320), (0, 300, 640, 20)):
+        image = draw(panel)
+        painter = QPainter(image)
+        painter.fillRect(QRectF(*strip), QColor('white'))
+        painter.end()
+        assert not has_confirm_frame(image)
+    # 반투명 덮개는 조각마다 색이 한 단계 다르게 그려질 수 있다.
+    image = draw(panel)
+    edge = round(620 * scale)
+    for x in range(edge, image.width()):
+        for y in range(image.height()):
+            image.setPixelColor(x, y, QColor(colors['background']).lighter(112))
+    assert image.pixel(edge, 6) != image.pixel(6, 6) and has_confirm_frame(image)
+
+
+PLAYBACK_CONFIRMS = {'onscreen-region-delete': '영역 지우기', 'video-exclude': '확인', 'scene-index': '색인 시작'}
+
+
+@pytest.fixture
+def confirm_over_playback(window, monkeypatch):
+    """재생 중 확인 창만 있는 대화상자를 연다. 창을 투명하게 여는 Windows·X11의 길로 실제 웹 화면을 그린다."""
+    from types import SimpleNamespace
+    from my_video_manager import web_dialogs_host
+    from my_video_manager.onscreen_subtitles import RegionRect
+
+    if QApplication.platformName() == 'offscreen':
+        monkeypatch.setattr(web_dialogs_host, 'QApplication', SimpleNamespace(platformName=lambda: 'xcb'))
+    window.resize(1100, 720)
+    host, core = window.web_host, window.core
+    wait_for(lambda: window.loaded and 'library' in host._ready_pages)
+    video = core.videos()[0]
+    core._onscreen._ocr = SimpleNamespace(language_available=lambda language: True)
+    core.add_onscreen_subtitle_region(video.id, RegionRect(0.1, 0.7, 0.8, 0.2), 'en')
+    region, = core.onscreen_subtitle_regions(video.id)
+    window.play(video.id)
+
+    def open_confirm(kind, callback):
+        context = {'region_id': region.id} if kind == 'onscreen-region-delete' else {}
+
+        def check():
+            wait_for(lambda: host.dialogs.container is not None)
+            callback(host.dialogs.container)
+        within(lambda: host.dialogs.run(kind, video_id=video.id, **context), host.dialogs, check)
+    return open_confirm
+
+
+def confirm_button(window, label):
+    """확인 창의 단추 가운데 좌표. 웹 화면이 옮긴 창 크기로 배치된 뒤에 잰다."""
+    view = window.web_host.view
+    wait_for(lambda: js(window, 'innerWidth') == view.width() and js(window, f"!!{OPEN}"))
+    settle(window)
+    return QPoint(*json.loads(js(window, f"""(() => {{
+      const box = Array.from({OPEN}.querySelectorAll('button')).find(b => b.textContent === '{label}').getBoundingClientRect()
+      return JSON.stringify([Math.round(box.left + box.width / 2), Math.round(box.top + box.height / 2)])
+    }})()""")))
+
+
+@pytest.mark.parametrize('kind', PLAYBACK_CONFIRMS)
+def test_confirmation_during_playback_appears_when_drawn_not_at_the_deadline(
+        window, confirm_over_playback, monkeypatch, kind):
+    from my_video_manager.web_dialogs_host import DialogContainer
+    renderer = window.web_host.view.findChild(QQuickWidget)
+    reveal, revealed = DialogContainer.reveal, []
+
+    def record(container):
+        revealed.append((container.deadline.isActive(), renderer.grabFramebuffer()))
+        reveal(container)
+    monkeypatch.setattr(DialogContainer, 'reveal', record)
+
+    def check(container):
+        wait_for(lambda: container.windowOpacity() == 1)
+        target = confirm_button(window, PLAYBACK_CONFIRMS[kind])
+        final = renderer.grabFramebuffer()
+        (before_deadline, shown), = revealed
+        assert before_deadline
+        # 보인 순간의 화면에서 확인 단추 자리에 확인 창이 그려져 있고 둘레는 빈 바탕이다. 이전 목록이나 빈 화면이 아니다.
+        w, h, scale = shown.width(), shown.height(), shown.devicePixelRatio()
+        assert shown.size() == final.size()
+        background = qGray(final.pixel(6, 6))
+        assert all(abs(qGray(shown.pixel(x, y)) - background) <= 4 for x in (6, w - 7) for y in (6, h - 7))
+        assert qGray(shown.pixel(round(target.x() * scale), round(target.y() * scale))) - background > 8
+        revealed.clear()
+    # 두 번째에는 직전에 닫은 같은 확인 창이 웹 뷰에 남아 있다.
+    for _ in range(2):
+        confirm_over_playback(kind, check)
+    # 확인 창은 직전 대화상자의 창 크기로 열린다. 넓은 하이라이트 창 뒤에도, 그 창을 새 확인 창으로 잘못 알지 않는다.
+    dialogs = window.web_host.dialogs
+    within(window.show_highlights, dialogs, lambda: wait_for(lambda: dialogs.container and dialogs.container.windowOpacity() == 1))
+    revealed.clear()
+    confirm_over_playback(kind, check)
+
+
+@pytest.mark.parametrize('press', ['click', 'keys'])
+def test_region_is_not_deleted_before_its_confirmation_is_visible(window, confirm_over_playback, monkeypatch, press):
+    from my_video_manager import web_dialogs_host
+    core = window.core
+    video = core.videos()[0]
+    # 렌더러가 확인 창을 늦게 그리는 동안을 붙잡아 둔다.
+    monkeypatch.setattr(web_dialogs_host.DialogContainer, 'new_dialog_frame', lambda self, image: False)
+
+    def delete(target):
+        if press == 'click':
+            QTest.mouseClick(view(window), Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, target)
+        else:  # 초점은 취소에서 시작한다.
+            QTest.keyClick(view(window), Qt.Key.Key_Tab)
+            QTest.keyClick(view(window), Qt.Key.Key_Return)
+
+    def check(container):
+        target = confirm_button(window, PLAYBACK_CONFIRMS['onscreen-region-delete'])
+        wait_for(lambda: js(window, "document.activeElement.textContent") == '취소')
+        delete(target)
+        js(window, '1')  # 입력이 갔다면 웹 화면이 처리하고 지우기 요청을 보낼 때까지 기다린다.
+        QTest.qWait(200)
+        assert core.onscreen_subtitle_regions(video.id)
+        assert window.web_host.dialogs.active and container.windowOpacity() == 0
+        container.reveal()
+        delete(target)
+        wait_for(lambda: not window.web_host.dialogs.active)
+        assert not core.onscreen_subtitle_regions(video.id)
+    confirm_over_playback('onscreen-region-delete', check)
+
+
+def test_escape_cancels_a_confirmation_before_it_is_visible(window, confirm_over_playback, monkeypatch):
+    from my_video_manager import web_dialogs_host
+    monkeypatch.setattr(web_dialogs_host.DialogContainer, 'new_dialog_frame', lambda self, image: False)
+
+    def check(container):
+        confirm_button(window, '취소')
+        QTest.keyClick(view(window), Qt.Key.Key_Escape)
+        wait_for(lambda: not window.web_host.dialogs.active)
+    confirm_over_playback('onscreen-region-delete', check)
+    assert window.core.onscreen_subtitle_regions(window.core.videos()[0].id)
+
+
+def test_highlights_close_button_follows_window_resized_during_playback(window):
+    window.resize(1100, 720)
+    host = window.web_host
+    wait_for(lambda: window.loaded and 'library' in host._ready_pages)
+    window.play(window.core.videos()[0].id)
+
+    def close_highlights():
+        wait_for(lambda: host.dialogs.container is not None and host.dialogs.container.isVisible())
+        wait_for(lambda: js(window, "!!document.querySelector('[data-dialog-frame] footer button')"))
+        # 이동 전 뷰에서 온 응답이 현재 창의 모양을 대신하지 않게 한다.
+        width = min(window.width(), 896)
+        wait_for(lambda: host.view.width() == width and js(window, 'innerWidth') == width)
+        layout = json.loads(js(window, CONTAINED))
+        assert layout['frame'][2:] == [width, host.view.height()]
+        point = QPoint(*layout['confirm'])
+        assert host.view.rect().contains(point)
+        # 창이 보이기 전의 클릭은 앱이 막는다.
+        wait_for(lambda: host.dialogs.container.windowOpacity() == 1)
+        QTest.mouseClick(view(window), Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, point)
+        wait_for(lambda: not host.dialogs.active)
+
+    # 첫 창을 닫고 계속 재생해도 다음 창은 바뀐 주 창 너비를 따라야 한다.
+    for width in (780, 1100):
+        window.resize(width, 590)
+        within(window.show_highlights, host.dialogs, close_highlights)
+        assert window.core.playback.session is not None
