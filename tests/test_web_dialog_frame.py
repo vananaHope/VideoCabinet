@@ -486,6 +486,8 @@ def test_highlights_close_button_follows_window_resized_during_playback(window):
         assert layout['frame'][2:] == [width, host.view.height()]
         point = QPoint(*layout['confirm'])
         assert host.view.rect().contains(point)
+        # 창이 보이기 전의 클릭은 앱이 막는다.
+        wait_for(lambda: host.dialogs.container.windowOpacity() == 1)
         QTest.mouseClick(view(window), Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, point)
         wait_for(lambda: not host.dialogs.active)
 
