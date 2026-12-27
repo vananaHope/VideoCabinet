@@ -72,11 +72,16 @@ jobs:
           version: '0.14.0'
           enable-cache: false
 
-      - name: Node 테스트
+      - name: Linux 테스트 환경
         run: |
-          sudo apt-get install -y -q libegl1 libgl1 libxkbcommon0 libfontconfig1 libdbus-1-3 libnss3 >/dev/null
+          sudo apt-get update -q >/dev/null
+          sudo apt-get install -y -q --no-install-recommends libegl1 libgl1 libxkbcommon0 libfontconfig1 libdbus-1-3 libnss3 ffmpeg >/dev/null
+          command -v ffmpeg
+          command -v ffprobe
           uv sync -q --frozen --extra dev
-          .venv/bin/python -m pytest -q -rs -m frontend_tools
+
+      - name: Node 테스트
+        run: .venv/bin/python -m pytest -q -rs -m frontend_tools
 
       - name: Linux offscreen에서 실제 웹 셸 시작·종료·재시작과 키 입력 확인
         run: >-

@@ -1,5 +1,6 @@
 """#493 앱 시작 단계별 시간: 시각을 단계로 바꾸는 규칙과, 실제 앱을 켜서 재는 스크립트가 끝까지 도는지 본다."""
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -45,6 +46,15 @@ def test_summarize_falls_back_to_python_start_and_skips_missing_points():
 def test_web_mark_name_matches_frontend():
     source = (ROOT / 'frontend/src/lib/startup-timing.ts').read_text(encoding='utf-8')
     assert f'export const FIRST_LIST_MARK = "{FIRST_LIST_MARK}"' in source
+
+
+def test_offscreen_measurement_reports_missing_ffprobe_before_launching_app(tmp_path):
+    # PATH와 Windows의 winget 대체 경로를 함께 비워도 숨은 오류 창을 기다리지 않는다.
+    env = {**os.environ, 'PATH': str(tmp_path), 'LOCALAPPDATA': str(tmp_path)}
+    result = subprocess.run([sys.executable, str(ROOT / 'scripts/measure_startup.py'), '--offscreen',
+                             '--videos', '3', '--runs', '1', '--root', str(tmp_path)],
+                            env=env, capture_output=True, timeout=30)
+    assert result.returncode == 2 and b'ffprobe' in result.stderr, result.stderr
 
 
 @pytest.mark.skipif(sys.platform not in ('win32', 'linux'), reason='웹 셸 테스트는 Windows와 Linux에서 실행한다')
