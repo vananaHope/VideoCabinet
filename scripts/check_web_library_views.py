@@ -476,7 +476,7 @@ try:
         capture('real-playback-return')
         if not args.playback_only:
             options = dict(page.options)
-            QTest.keyClick(host.view.focusProxy(), Qt.Key.Key_2, Qt.KeyboardModifier.ControlModifier)
+            QTest.keyClick(host.view.focusProxy(), Qt.Key.Key_3, Qt.KeyboardModifier.ControlModifier)
             wait(lambda: host.active_tab == 'reel')
             QTest.keyClick(host.view.focusProxy(), Qt.Key.Key_1, Qt.KeyboardModifier.ControlModifier)
             wait(lambda: host.active_tab == 'library')
@@ -486,7 +486,7 @@ try:
             window.tray.open()
             wait(window.isVisible)
             assert host.active_tab == 'library' and page.options == options
-            metrics['checks'].append('Ctrl+2/1 탭 왕복·트레이 숨김/열기에서 라이브러리 조건 유지 (OS 트레이 클릭 제외)')
+            metrics['checks'].append('Ctrl+3/1 탭 왕복·트레이 숨김/열기에서 라이브러리 조건 유지 (OS 트레이 클릭 제외)')
     metrics['result'] = 'passed'
 except Exception as error:
     metrics['result'] = 'failed'

@@ -433,7 +433,8 @@ if args.verify:
     QTest.keyClick(host.view.focusProxy(), Qt.Key.Key_F10, Qt.KeyboardModifier.ShiftModifier)
     wait_until(open_menu_items)
     card_items = open_menu_items()
-    expected_card = DETAIL_BUTTONS[:2] + layout['detailMenuItems']
+    # 카드에서는 '폴더에서 보기'가 재생 바로 뒤, 상세에서는 '다른 작업'의 첫 항목이다.
+    expected_card = ['재생', '폴더에서 보기', '태그 편집', *layout['detailMenuItems'][1:]]
     assert card_items == expected_card, f'Shift+F10 카드 메뉴 순서: 기대 {expected_card}, 실제 {card_items}'
     layout['cardMenuItems'] = card_items
     metrics['checks'].append(f'다른 작업 메뉴 {len(DETAIL_MENU_ITEMS)}항목 방향키 접근·제외 위험 표시·Esc 초점 복귀·Shift+F10 카드 메뉴 순서 일치')

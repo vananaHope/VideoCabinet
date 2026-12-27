@@ -639,7 +639,8 @@ def real(app, directory, result):
         wait(lambda: page.speed_button.label == '속도 2.25×', '목록 밖 속도 표시')
         choose_speed('1×')
         wait(lambda: window.player.playback_options()[0] == 1, '속도 목록에서 1×')
-        assert window.surface.hasFocus(), '속도 목록 뒤 영상 초점'
+        # 하위 메뉴와 부모 메뉴의 aboutToHide가 예약한 초점 복원까지 기다린다.
+        wait(window.surface.hasFocus, '속도 목록 뒤 영상 초점')
         passed('speed-list-choose')
     except AssertionError:
         # 키가 닿지 않은 까닭(#359)을 가리게, 실패한 순간의 전경 창을 남긴다. 통과하면 아무것도 찍지 않는다.
@@ -652,7 +653,8 @@ def real(app, directory, result):
         wait(lambda: QApplication.activePopupWidget() is window.settings_menu, f'{name}: 재생 메뉴의 설정')
         press(0x1B)  # Esc: 설정 메뉴만 닫는다.
         wait(lambda: not window.settings_menu.isVisible(), f'{name}: 설정 메뉴 닫기')
-        assert core.playback.session is not None and window.surface.hasFocus(), f'{name}: 재생 세션·초점'
+        wait(window.surface.hasFocus, f'{name}: 설정 메뉴 뒤 영상 초점')
+        assert core.playback.session is not None, f'{name}: 재생 세션'
         passed(name)
 
     settings_from_menu('playback-menu-settings-window')
