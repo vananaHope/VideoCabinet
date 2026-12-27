@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+from threading import Event
 import time
 
 from wait_helpers import CHILD_READY_TIMEOUT
@@ -12,7 +13,7 @@ from wait_helpers import CHILD_READY_TIMEOUT
 import pytest
 
 from my_video_manager.subtitles import TranscriptLine
-from my_video_manager.translation import TranslationError
+from my_video_manager.translation import TranslationCancelled, TranslationError
 from my_video_manager.translation_cli_diagnostic import capture_failure
 from my_video_manager.translation_cli import (
     SubscriptionCLITranslator, classify_cli_failure, cli_failure_detail,
@@ -607,6 +608,36 @@ def test_cli_timeout_fails_instead_of_hanging_queue(setup, tmp_path):
     source(core, core.videos()[0].id)
     result = core.process_next_translation()
     assert result.state == "failed" and "시간" in result.error
+
+
+def test_slow_cli_gets_complete_input_after_cancellation_poll(tmp_path):
+    # 입력을 읽기 전에 기존 취소 확인 주기(100ms)를 넘긴다. 파이프가 가득 차도
+    # UTF-8 프롬프트가 잘리거나 두 번 전달되어서는 안 된다.
+    prompt = "자막" * 200_000
+    script = "import sys,time; time.sleep(.3); print(len(sys.stdin.buffer.read()))"
+    adapter = SubscriptionCLITranslator(tmp_path, timeout=CHILD_READY_TIMEOUT)
+    output, error, code = adapter._run([sys.executable, "-c", script], tmp_path, prompt, Event())
+    assert (output.strip(), error, code) == (str(len(prompt.encode())), "", 0)
+
+
+@pytest.mark.parametrize("via_launcher", [False, True])
+def test_cancel_while_cli_does_not_read_stdin(tmp_path, via_launcher):
+    # Windows에서는 입력 쓰기 자체가 막힐 수 있다. CLI가 읽기 전에도 중지는 작동해야 한다.
+    ready = tmp_path / "ready"
+    script = "from pathlib import Path; import time; Path('ready').write_text('ok'); time.sleep(15)"
+    if via_launcher:
+        # 실행기를 거치면 실제 CLI가 물려받은 입출력 파이프도 함께 닫혀야 한다.
+        script = f"import subprocess, sys; subprocess.run([sys.executable, '-c', {script!r}])"
+    cancel = Event()
+    adapter = SubscriptionCLITranslator(tmp_path, timeout=CHILD_READY_TIMEOUT)
+    with ThreadPoolExecutor() as pool:
+        future = pool.submit(adapter._run, [sys.executable, "-c", script], tmp_path, "a" * 1_200_000, cancel)
+        try:
+            wait_file(ready)
+        finally:
+            cancel.set()
+        with pytest.raises(TranslationCancelled):
+            future.result(timeout=5)
 
 
 TREE_SCRIPT = '''
