@@ -370,6 +370,14 @@ def cancel_backup_restore(database: Path) -> None:
     pending_backup_restore_path(database).unlink(missing_ok=True)
 
 
+def automatic_backup_limit(directory: Path) -> int | None:
+    """연결된 폴더이거나 종류를 확인할 수 없으면 기존 백업을 자동으로 지우지 않는다."""
+    try:
+        return AUTO_BACKUP_KEEP if plain_directory(directory, missing_ok=True) else None
+    except OSError:
+        return None
+
+
 def automatic_backups(database: Path) -> tuple[Path, ...]:
     directory = Path(database).resolve().parent / "backups"
     paths = (path for path in directory.glob("auto-*.zip")
@@ -393,11 +401,10 @@ def create_automatic_backup(database: Path, *, include_thumbnails=False, reason=
         if "full" in str(error).lower():
             raise _storage_error(OSError(errno.ENOSPC, str(error))) from error
         raise
-    # 다른 라이브러리의 보관 폴더와 연결된 경우에는 어느 백업을 지워도 되는지
-    # 알 수 없다. 새 사본은 이미 만들었으므로 기존 사본은 그대로 둔다.
-    if not plain_directory(directory):
+    keep = automatic_backup_limit(directory)
+    if keep is None:
         return result
-    for path in automatic_backups(database)[AUTO_BACKUP_KEEP:]:
+    for path in automatic_backups(database)[keep:]:
         try:
             path.unlink()
         except OSError:

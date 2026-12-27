@@ -3,8 +3,8 @@ from dataclasses import dataclass
 from pathlib import Path
 import zipfile
 
-from .backup import (AUTO_BACKUP_KEEP, BACKUP_RESTORE_GUIDANCE, automatic_backups, pending_backup_restore_path,
-                     read_backup_manifest)
+from .backup import (BACKUP_RESTORE_GUIDANCE, automatic_backup_limit, automatic_backups,
+                     pending_backup_restore_path, read_backup_manifest)
 
 
 @dataclass(frozen=True)
@@ -23,7 +23,7 @@ class BackupInventory:
     pending_path: str
     pending: bool
     db_version: int
-    keep: int = AUTO_BACKUP_KEEP
+    keep: int | None
     guidance: str = BACKUP_RESTORE_GUIDANCE
 
 
@@ -43,5 +43,6 @@ def backup_inventory(database: Path, *, include_automatic=True) -> BackupInvento
             error = "백업 정보를 읽을 수 없습니다. 복원 전에 파일 검사가 필요합니다."
         rows.append(AutomaticBackupEntry(str(path), created, size, reason, error))
     pending = pending_backup_restore_path(database)
-    return BackupInventory(tuple(rows), str(Path(database).resolve().parent / "backups"), str(pending), pending.exists(),
-                           LIBRARY_DB_VERSION)
+    folder = Path(database).resolve().parent / "backups"
+    return BackupInventory(tuple(rows), str(folder), str(pending), pending.exists(),
+                           LIBRARY_DB_VERSION, automatic_backup_limit(folder))

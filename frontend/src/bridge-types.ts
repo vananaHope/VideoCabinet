@@ -1183,7 +1183,7 @@ export interface BackupData {
   automatic: Array<AutomaticBackupData>
   folder: string
   dbVersion: number
-  keep: number
+  keep: number | null
   guidance: string
 }
 

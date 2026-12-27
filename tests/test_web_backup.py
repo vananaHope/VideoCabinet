@@ -229,6 +229,21 @@ def test_preview_discard_and_auto_backup_picker(window_factory, core):
     assert action(bridge, 'preview', 'not-in-list.zip')['failure']
 
 
+def test_backup_refresh_shows_manual_retention_for_a_linked_folder(window_factory, core, tmp_path, make_directory_link):
+    from my_video_manager.backup import AUTO_BACKUP_KEEP
+    bridge = bridge_for(window_factory())
+    assert state(bridge)['keep'] == AUTO_BACKUP_KEEP
+    shared = tmp_path / 'other-library'
+    shared.mkdir()
+    make_directory_link(core.database.parent / 'backups', shared)
+    assert core.backup_inventory(include_automatic=False).keep is None
+    for _ in range(AUTO_BACKUP_KEEP + 1):
+        create_automatic_backup(core.database)
+    result = action(bridge, 'refresh')
+    assert result['keep'] is None
+    assert len(result['automatic']) == AUTO_BACKUP_KEEP + 1
+
+
 def test_automatic_catalog_reason_old_compatibility_and_no_extraction(core, tmp_path, monkeypatch):
     from my_video_manager import backup
     first = create_automatic_backup(core.database, reason='before_migration')
