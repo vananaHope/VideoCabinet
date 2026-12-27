@@ -108,7 +108,8 @@ def capture(args, app, window_type):
     user32.SetWindowPos(int(window.winId()), -1, 0, 0, 0, 0, 0x13)
     window.activateWindow()
     assert QTest.qWaitForWindowActive(window, 5000)
-    wait(lambda: javascript("!!document.getElementById('library-grid')"), '라이브러리')
+    wait(lambda: window.web_host._frontend_ready and 'library' in window.web_host._ready_pages
+         and javascript("!!document.getElementById('library-grid')"), '라이브러리')
     settle(300)
     phases, results, images = [], [], []
     current = [None]
@@ -138,15 +139,22 @@ def capture(args, app, window_type):
         # 녹화 중에는 웹 뷰를 대화상자 창으로 옮기는 데 400ms 넘게 걸리기도 한다.
         # 창과 웹 초점이 준비됐을 때만 Esc를 딱 한 번 보낸다.
         sent = False
+        last = None
 
-        def close_dialog(focused):
-            nonlocal sent
+        def close_dialog(response):
+            nonlocal sent, last
             if not deadline.isActive():
                 return
             container = window.web_host.dialogs.container
             proxy = window.web_host.view.focusProxy()
-            if (not focused or container is None or not container.isActiveWindow()
-                    or proxy is None or not proxy.hasFocus()):
+            state = json.loads(response) if response else {}
+            state.update(active=bool(container and container.isActiveWindow()),
+                         keyboard=bool(proxy and proxy.hasFocus()))
+            if state != last:
+                log('dialog:probe', **state)
+                last = state
+            if not (state.get('moved') and state.get('visible') and state.get('settled')
+                    and state['active'] and state['keyboard']):
                 probe.start(25)
                 return
             sent = True
@@ -159,17 +167,26 @@ def capture(args, app, window_type):
         # document.hasFocus()는 거짓일 수 있다. 창·Qt 초점과 이동을 마친 대화상자를 함께 본다.
         probe.timeout.connect(lambda: window.web_host.engine_page.runJavaScript("""(() => {
             const dialog = document.activeElement?.closest('[role=dialog]')
-            return document.documentElement.dataset.dialogContainer === 'true'
-                && !!dialog?.getClientRects().length && dialog.getAnimations().every(a => a.playState !== 'running')
+            return JSON.stringify({
+                moved: document.documentElement.dataset.dialogContainer === 'true',
+                visible: !!dialog?.getClientRects().length,
+                settled: dialog?.getAnimations().every(a => a.playState !== 'running')
+            })
         })()""", close_dialog))
+
+        def timed_out():
+            dialogs = window.web_host.dialogs
+            log('dialog:timeout', moving=dialogs.moving, container=dialogs.container is not None, sent=sent)
+            dialogs.pop()
+
         deadline = QTimer()
         deadline.setSingleShot(True)
-        deadline.timeout.connect(window.web_host.dialogs.pop)
+        deadline.timeout.connect(timed_out)
         deadline.start(8000)
         probe.start(400)
         try:
             window.show_highlights()
-            assert sent, '대화상자 초점 준비 실패'
+            assert sent, f'대화상자 초점 준비 실패: {last}'
             assert deadline.isActive(), '대화상자 Esc 닫기 실패'
             assert core.playback.session is not None and not window.web_host.return_pending, 'Esc가 재생까지 닫음'
         finally:
@@ -292,11 +309,16 @@ def analyze(directory):
     font.setPointSize(10)
     if not all(QFontMetrics(font).inFont(char) for char in '0123456789. videolibraryinspectmx'):
         raise RuntimeError('contact sheet의 ASCII 라벨을 표시할 글꼴이 없습니다.')
-    summary = {}
+    summary, incomplete = {}, []
     phases = json.loads((directory / 'phases.json').read_text(encoding='utf-8'))
     for movie in directory.glob('*/window.mkv'):
+        request = next((item['wall_time'] for item in phases
+                        if item['run'] == movie.parent.name and item['name'] == 'return:start'), None)
+        if request is None:
+            # 대화상자를 열지 못한 녹화가 있어도 완료한 나머지 회차는 모두 분석한다.
+            incomplete.append(movie.parent.name)
+            continue
         start = float(re.search(r'start: ([0-9.]+)', (movie.parent / 'capture.log').read_text()).group(1))
-        request = next(item['wall_time'] for item in phases if item['run'] == movie.parent.name and item['name'] == 'return:start')
         frames, pictures = [], []
         with av.open(str(movie)) as container:
             for index, frame in enumerate(container.decode(video=0)):
@@ -308,7 +330,8 @@ def analyze(directory):
                 image = QImage(rgb.data, rgb.shape[1], rgb.shape[0], rgb.strides[0], QImage.Format.Format_RGB888)
                 pictures.append(image.scaled(330, 215, Qt.AspectRatioMode.KeepAspectRatio))
         if not frames:
-            raise AssertionError(f'녹화에 프레임이 없습니다: {movie}')
+            incomplete.append(movie.parent.name)
+            continue
         transitions = [i for i, frame in enumerate(frames) if i and frame['kind'] != frames[i-1]['kind'] and frame['after_request']]
         indices = sorted({j for i in transitions for j in range(max(0, i-2), min(len(frames), i+4))})
         if not indices:
@@ -327,6 +350,8 @@ def analyze(directory):
         summary[movie.parent.name] = dict(transitions=[frames[i] for i in transitions], frames=frames)
         print(movie.parent.name, json.dumps(summary[movie.parent.name]['transitions']))
     (directory / 'frame-analysis.json').write_text(json.dumps(summary, indent=2), encoding='utf-8')
+    if incomplete:
+        raise AssertionError(f'복귀 요청이나 녹화 프레임이 없습니다: {incomplete}')
     if not summary:
         raise AssertionError('분석할 복귀 녹화가 없습니다.')
     failed = [run for run, row in summary.items() if failed_return(row['frames'])]
