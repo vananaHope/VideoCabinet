@@ -141,6 +141,9 @@ class WebDialogs(QObject):
                     document.documentElement.style.setProperty('--dialog-max-width', `${innerWidth}px`);
                     document.documentElement.style.setProperty('--dialog-max-height', `${innerHeight}px`);
                 }
+                // 창으로 옮긴 첫 화면에도 뒤의 목록이 노출되지 않게 분리 응답 전에 가린다.
+                root.style.visibility = 'hidden';
+                document.documentElement.dataset.dialogContainer = 'true';
             } true""",
             lambda _: self.detach(started))
 
@@ -151,17 +154,11 @@ class WebDialogs(QObject):
         # 이미 복원한 웹 페이지를 다시 숨기면 대화상자를 닫은 뒤 빈 화면만 남는다.
         returning = self.window.logical_page() is self.host
         if not self.active or self.container or returning:
-            if not self.container and returning:
+            if not self.container:
                 self.restore_page()
             return
         self.container = DialogContainer(self)
         self.container.setWindowTitle(self.stack[-1].snapshot()['title'])
-        # 페이지의 레이아웃 크기를 고정한다. 포털의 모달만 작은 뷰포트를 쓴다.
-        self.host.engine_page.runJavaScript("""{
-            const root = document.getElementById('root');
-            root.style.visibility = 'hidden';
-            document.documentElement.dataset.dialogContainer = 'true';
-        }""")
         self.resize_container(*self.content_size)
         self.host.layout().removeWidget(self.host.view)
         self.container.layout().addWidget(self.host.view)
@@ -219,12 +216,12 @@ class WebDialogs(QObject):
         started = perf_counter()
         if self.container:
             container, self.container = self.container, None
+            container.hide()
             container.layout().removeWidget(self.host.view)
             self.host.layout().addWidget(self.host.view)
             self.host.layout().activate()
             self.host.view.resize(self.host.contentsRect().size())
             self.host.view.show()
-            container.hide()
             container.deleteLater()
             if self.window.logical_page() is self.host:
                 self.restore_page()

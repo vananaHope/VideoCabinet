@@ -25,6 +25,10 @@ from .web_return_frame import WebReturnFrame, has_frame_content
 from .web_return_cover import WebReturnCover
 
 
+_RETURN_TIMEOUT_MS = 3000
+_THROTTLED_FRAME_MS = 1000
+
+
 def use_korean_locale():
     """화면 언어를 한국어로 고정한다(#232).
 
@@ -94,8 +98,7 @@ class WebShellHost(QWidget):
         self._return_cover = None
         self._return_deadline = QTimer(self)
         self._return_deadline.setSingleShot(True)
-        self._return_deadline.setInterval(3000)
-        self._return_deadline.timeout.connect(lambda: self.fail_return(self._return_token))
+        self._return_deadline.timeout.connect(self._return_timeout)
         self.bridge = ShellBridge(self)
         register_thumbnail_scheme()
         use_korean_locale()
@@ -284,7 +287,7 @@ class WebShellHost(QWidget):
         self._return_focus_ready = False
         self.cancel_return_helpers()
         if cover:
-            self._return_deadline.start()
+            self._return_deadline.start(_RETURN_TIMEOUT_MS)
         try:
             self.window.end_playback()
             self.window.set_playback_fullscreen(False)
@@ -323,6 +326,15 @@ class WebShellHost(QWidget):
         if (self.return_pending and self._return_focus_ready and self._frontend_ready
                 and ready):
             self.bridge.shellPrepareReturn.emit(self._return_token)
+
+    def _return_timeout(self):
+        # Windows에서 최대화된 창으로 웹 뷰를 옮기면 Chromium이 가려진 화면을 초당 한 번만 그리기도 한다.
+        # 웹이 응답했고 아직 빈 표면만 받은 경우에 한해 다음 한 주기까지 마지막 영상을 유지한다.
+        if (self._return_frame is not None and self._return_deadline.interval() == _RETURN_TIMEOUT_MS
+                and QApplication.platformName() == 'windows' and self.window.isMaximized()):
+            self._return_deadline.start(_THROTTLED_FRAME_MS)
+            return
+        self.fail_return(self._return_token)
 
     def fail_return(self, token):
         if token is not None and token == self._return_token:

@@ -561,6 +561,29 @@ def test_empty_frame_timeout_still_finishes_return(window, monkeypatch):
     assert window.playback_page.isEnabled()
 
 
+@pytest.mark.parametrize('maximized', [False, True])
+def test_only_maximized_windows_waits_one_extra_frame_cycle_after_web_reply(window, monkeypatch, maximized):
+    from types import SimpleNamespace
+    from my_video_manager import web_shell
+
+    _, _, reads = return_frame(window, monkeypatch)
+    host = window.web_host
+    window.back_to_list()
+    wait_for(lambda: bool(reads))
+    timer = host._return_deadline
+    assert timer.isActive() and timer.interval() == 3000
+    with monkeypatch.context() as platform:
+        platform.setattr(web_shell, 'QApplication', SimpleNamespace(platformName=lambda: 'windows'))
+        patch_method_for(platform, window, 'isMaximized', lambda: maximized)
+        timer.timeout.emit()
+        if maximized:
+            assert host.return_pending and window.playback_page.isVisible()
+            assert timer.isActive() and timer.interval() == 1000
+            timer.timeout.emit()
+    assert not host.return_pending and not timer.isActive()
+    assert window.pages.currentWidget() is host
+
+
 def test_new_playback_cancels_wait_for_frame_content(window, monkeypatch):
     renderer, image, reads = return_frame(window, monkeypatch)
     first, second = window.core.videos()
