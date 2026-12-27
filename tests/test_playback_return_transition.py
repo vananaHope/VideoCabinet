@@ -584,6 +584,35 @@ def test_only_maximized_windows_waits_one_extra_frame_cycle_after_web_reply(wind
     assert window.pages.currentWidget() is host
 
 
+@pytest.mark.parametrize('maximized,release', [(False, False), (True, True), (True, False)])
+def test_return_deadline_during_raster_presentation(window, monkeypatch, maximized, release):
+    from my_video_manager.web_return_cover import WebReturnCover
+    prepare_raster_return(window, monkeypatch)
+    host = window.web_host
+    patch_method_for(monkeypatch, window, 'isMaximized', lambda: maximized)
+    # 마지막 웹 화면이 3초 직전에 도착하고 DWM이 합성하기 전에 셸의 타이머가 만료되는 순서.
+    commit = WebReturnCover.commit
+    waiting = []
+    monkeypatch.setattr(WebReturnCover, 'commit', lambda self: waiting.append(self))
+    window.back_to_list()
+    wait_for(lambda: bool(waiting))
+    timer = host._return_deadline
+    assert host._return_frame is None and host._return_cover is waiting[0]
+    assert timer.interval() == 3000 and visible_return_covers()
+    timer.timeout.emit()
+    if maximized:
+        assert host.return_pending and window.playback_page.isVisible() and visible_return_covers()
+        assert timer.isActive() and timer.interval() == 1000
+        if release:
+            commit(waiting[0])
+            assert waiting[0].submitted
+            wait_for(lambda: not host.return_pending)
+        else:
+            timer.timeout.emit()
+    assert not host.return_pending and not timer.isActive()
+    assert window.pages.currentWidget() is host and not visible_return_covers()
+
+
 def test_new_playback_cancels_wait_for_frame_content(window, monkeypatch):
     renderer, image, reads = return_frame(window, monkeypatch)
     first, second = window.core.videos()

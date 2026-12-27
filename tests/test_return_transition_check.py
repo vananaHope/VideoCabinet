@@ -46,6 +46,7 @@ def test_blank_frame_can_contain_both_the_dialog_and_window_backgrounds(tool):
 
 @pytest.mark.parametrize('kinds, failed', [
     (['video', 'library'], False), (['video', 'inspect', 'library'], False),
+    (['video', 'library', 'inspect', 'library'], True), (['video', 'library', 'inspect'], True),
     (['video', 'blank', 'library'], True), (['video', 'mixed', 'library'], True),
     (['video', 'library', 'video', 'library'], True), (['video'], True), ([], True),
 ])

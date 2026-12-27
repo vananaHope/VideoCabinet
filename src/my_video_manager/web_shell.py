@@ -329,8 +329,10 @@ class WebShellHost(QWidget):
 
     def _return_timeout(self):
         # Windows에서 최대화된 창으로 웹 뷰를 옮기면 Chromium이 가려진 화면을 초당 한 번만 그리기도 한다.
-        # 웹이 응답했고 아직 빈 표면만 받은 경우에 한해 다음 한 주기까지 마지막 영상을 유지한다.
-        if (self._return_frame is not None and self._return_deadline.interval() == _RETURN_TIMEOUT_MS
+        # 웹이 응답했으면 첫 화면과 그 화면의 합성까지 한 주기를 더 허용한다.
+        # 3초 직전에 그림을 받아도 합성 중인 덮개를 먼저 걷으면 목록이 한 프레임 비게 된다.
+        presenting = self._return_frame is not None or self._return_cover is not None
+        if (presenting and self._return_deadline.interval() == _RETURN_TIMEOUT_MS
                 and QApplication.platformName() == 'windows' and self.window.isMaximized()):
             self._return_deadline.start(_THROTTLED_FRAME_MS)
             return

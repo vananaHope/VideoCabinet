@@ -312,8 +312,9 @@ def classify_frame(rgb):
 
 def failed_return(frames):
     kinds = [f['kind'] for f in frames if f['after_request']]
+    # 목록이 나온 뒤에는 가운데만 비고 옆 패널이 남은 화면(inspect)도 실패다.
     return ('library' not in kinds or 'blank' in kinds or 'mixed' in kinds
-            or 'video' in kinds[kinds.index('library') + 1:])
+            or any(kind != 'library' for kind in kinds[kinds.index('library') + 1:]))
 
 
 def analyze(directory):
