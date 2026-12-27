@@ -19,6 +19,7 @@ import sys
 import tempfile
 import threading
 from time import perf_counter
+from unittest.mock import patch
 
 parser = argparse.ArgumentParser()
 parser.add_argument('--offscreen', action='store_true', required=True)
@@ -275,6 +276,14 @@ def offscreen():
         measured = layout('3', 3)
         assert measured['checked'] == 0 and measured['truncated'] == 1, measured
         first, second = (c['id'] for c in state()['suggestions']['videos'][:2])
+        # 후보가 창보다 빨리 준비돼도 같은 키가 거절(×) 단추를 누르면 안 된다.
+        assert js("document.activeElement.textContent === '닫기'")
+        QTest.keyClick(host.view.focusProxy(), Qt.Key.Key_Tab)
+        first_check = f"""document.querySelector('[data-suggestion="{first}"] [role=checkbox]')"""
+        wait(lambda: js(f"document.activeElement === {first_check}"))
+        for checked in ('true', 'false'):
+            QTest.keyClick(host.view.focusProxy(), Qt.Key.Key_Space)
+            wait(lambda: js(f"{first_check}?.getAttribute('aria-checked') === '{checked}'"))
         for identifier in (first, second):
             js(f"(document.querySelector('[data-suggestion=\"{identifier}\"] img').click(), true)")
         settle()
@@ -301,7 +310,13 @@ def offscreen():
         settle()
         capture('suggestions-3-undone')
         assert layout('3-undone', 1)['checked'] == 0
-    suggestions('후보 셋', three)
+    # 첫 렌더에 이미 결과가 있는 경우를 재현한다. 대기 중인 화면은 아래에서 따로 검사한다.
+    publish = dialogs.publish
+    def publish_ready():
+        if not dialogs.active or not state()['suggestions']['pending']:
+            publish()
+    with patch.object(dialogs, 'publish', publish_ready):
+        suggestions('후보 셋', three)
     metrics['checks'].append('후보 3편: 체크박스 모두 꺼짐, 긴 제목 한 줄 말줄임, 두 장 고르면 주 단추가 2편을 셈, 붙이면 목록에서 빠지고 '
                              '되돌리기 안내, 안내가 사라져도 카드 자리 그대로, 되돌리면 꺼진 채 다시 나옴')
 
@@ -351,6 +366,7 @@ def offscreen():
 
     def waiting():
         wait(lambda: '3/120편' in (js(f"document.querySelector('{FRAME}').innerText") or ''))
+        assert js("document.activeElement.textContent === '닫기'")
         capture('suggestions-waiting')
         layout('waiting', 0)
         assert footer('태그 붙이기') == ['태그 붙이기', True]

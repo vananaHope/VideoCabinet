@@ -39,6 +39,7 @@ function DialogBody({ bridge, data, undo, drafts }: { bridge: DialogsBridge; dat
   const [member, setMember] = useState(saved?.member ?? form.members[0] ?? '')
   const [available, setAvailable] = useState(saved?.available ?? data.available.find(row => !form.members.includes(row.id))?.id ?? '')
   const content = useRef<HTMLDivElement>(null)
+  const initialFocus = useRef<HTMLButtonElement>(null)
   const draft = useRef({ form, selected, member, available })
   useLayoutEffect(() => { draft.current = { form, selected, member, available } }, [form, selected, member, available])
   useLayoutEffect(() => {
@@ -89,7 +90,10 @@ function DialogBody({ bridge, data, undo, drafts }: { bridge: DialogsBridge; dat
       .then(() => true, error => { setError(String(error)); return false })
   }
   const button = (label: string, action: string, disabled = false, variant: 'default' | 'outline' | 'destructive' | 'destructive-outline' = 'outline', payload: object = {}) =>
-    <Button key={label} variant={variant} disabled={busy || disabled} onClick={() => void act(action, action === 'close' ? { accepted: !editable } : payload)}>{label}</Button>
+    <Button key={label} variant={variant} disabled={busy || disabled}
+      // 제안이 바로 와도 닫기에서 시작한다. 첫 후보를 고르는 Tab·Space가 거절(×)로 가지 않게 한다.
+      ref={kind === 'tag-suggestions' && action === 'close' ? initialFocus : undefined}
+      onClick={() => void act(action, action === 'close' ? { accepted: !editable } : payload)}>{label}</Button>
   const editable = ['series', 'tag-rename', 'highlight', 'subtitles', 'line', 'range', 'translation', 'video-rename', 'random-scope', 'onscreen-region', 'segments'].includes(kind)
   const disabledEdit = data.locked || !currentSelected
   // 검수 화면이 지금 보는 자막의 작업이 화면 번역이면 화면 자막 영역 하나의 줄을 보고 있다.
@@ -111,7 +115,7 @@ function DialogBody({ bridge, data, undo, drafts }: { bridge: DialogsBridge; dat
   if (kind === 'video-exclude' || kind === 'onscreen-region-delete' || kind === 'scene-index') return <ConfirmDialog open onOpenChange={open => { if (!open) void act('cancel-confirm') }}
     title={data.confirm_title} description={data.confirmation} confirmLabel={kind === 'onscreen-region-delete' ? '영역 지우기' : kind === 'scene-index' ? '색인 시작' : undefined}
     variant={data.confirm_destructive ? 'destructive' : 'default'} onConfirm={() => void act('confirm')} />
-  return <DialogFrame title={data.title} description={data.description} onClose={() => { if (!data.confirmation) void act('close') }} composing={composing} onSize={onSize} wide={['review', 'series', 'highlights', 'tag-suggestions'].includes(kind)}>
+  return <DialogFrame title={data.title} description={data.description} onClose={() => { if (!data.confirmation) void act('close') }} composing={composing} onSize={onSize} initialFocus={initialFocus} wide={['review', 'series', 'highlights', 'tag-suggestions'].includes(kind)}>
     <div ref={content} data-dialog-body={kind} className={body({ scroll: kind === 'translation' || kind === 'random-scope' })} onCompositionStart={() => { composing.current = true }} onCompositionEnd={() => { setTimeout(() => { composing.current = false }, 0) }}
       onKeyDown={event => {
         // 태그 고르기 검색 칸처럼 Enter를 먼저 쓴 입력(defaultPrevented)에서는 저장하지 않는다.

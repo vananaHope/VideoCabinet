@@ -42,7 +42,10 @@ d click '비슷한 영상 제안' --role button
 d wait '장면 색인 완료된 6편 기준'
 d wait '후보 1편 · 0편 고름'
 d shot candidates
-d key Tab space
+d wait --js 'document.activeElement.textContent === "닫기"'
+d key Tab
+d wait --js 'document.activeElement.matches("[data-suggestion] [role=checkbox]")'
+d key space
 d wait '후보 1편 · 1편 고름'
 d click '고른 1편에 태그 붙이기' --role button
 d wait '1편에 태그를 붙였습니다.'

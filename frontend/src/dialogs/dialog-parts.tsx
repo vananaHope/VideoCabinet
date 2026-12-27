@@ -7,7 +7,10 @@ import { listFrame, listRow } from '@/components/ui/list'
 import { tagPickerKeepsEscape } from '@/lib/tag-search'
 import { highlightTime } from '@/components/highlight-time'
 
-export function DialogFrame({ title, description, children, onClose, composing, onSize, wide }: { title: string; description: string; children: ReactNode; onClose: () => void; composing: { current: boolean }; onSize: (width: number, height: number) => void; wide: boolean }) {
+export function DialogFrame({ title, description, children, onClose, composing, onSize, wide, initialFocus }: {
+  title: string; description: string; children: ReactNode; onClose: () => void; composing: { current: boolean }
+  onSize: (width: number, height: number) => void; wide: boolean; initialFocus?: { current: HTMLElement | null }
+}) {
   const [content, setContent] = useState<HTMLDivElement | null>(null)
   useEffect(() => {
     if (!content) return
@@ -21,6 +24,11 @@ export function DialogFrame({ title, description, children, onClose, composing, 
   // 재생 중에는 셸이 이 틀을 내용 크기의 창으로 옮긴다(공용 틀의 container 배치). 그 창 크기는 이 틀의 크기를 따른다.
   return <Dialog open onOpenChange={open => { if (!open) onClose() }}>
     <DialogContent ref={setContent} data-dialog-frame size={wide ? 'wide' : 'default'} placement="container"
+      onOpenAutoFocus={event => {
+        if (!initialFocus?.current) return
+        event.preventDefault()
+        initialFocus.current.focus()
+      }}
       onInteractOutside={event => event.preventDefault()}
       onEscapeKeyDown={event => {
         // 태그 고르기가 검색어·활성 후보를 먼저 지울 Esc는 대화상자를 닫지 않는다.
