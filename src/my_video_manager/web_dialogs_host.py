@@ -32,6 +32,7 @@ class DialogContainer(QDialog):
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         self.first_frame = None
+        self.before_paint = None
         self.deadline = QTimer(self)
         self.deadline.setSingleShot(True)
         self.deadline.timeout.connect(self.reveal)
@@ -47,9 +48,16 @@ class DialogContainer(QDialog):
         if renderer is None:
             self.reveal()
             return
-        self.first_frame = WebReturnFrame(self, renderer, self.reveal, ready=has_dialog_frame)
+        self.first_frame = WebReturnFrame(self, renderer, self.reveal, ready=self.new_dialog_frame)
         self.deadline.start(3000)
+        # showEvent 안에서 처음 읽은 그림은 새 창이 그려지기 전의 비교 기준이다.
         self.first_frame.check()
+
+    def new_dialog_frame(self, image):
+        # 같은 크기로 다시 열면 첫 Paint 후에도 직전 대화상자의 테두리와 본문이
+        # 그대로 남아 있을 수 있다. 빈 표면을 거쳐 같은 내용으로 그려지는 경우도 받는다.
+        previous, self.before_paint = self.before_paint, image
+        return previous is not None and previous != image and has_dialog_frame(image)
 
     def hideEvent(self, event):
         self.cancel_frame()
@@ -57,6 +65,7 @@ class DialogContainer(QDialog):
 
     def cancel_frame(self):
         self.deadline.stop()
+        self.before_paint = None
         if self.first_frame is not None:
             self.first_frame.cancel()
             self.first_frame = None

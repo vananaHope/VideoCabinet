@@ -212,41 +212,58 @@ def test_container_waits_for_a_full_dialog_frame():
     assert not has_dialog_frame(image)
 
 
-@pytest.mark.parametrize('painted', [True, False])
-def test_dialog_stops_waiting_on_hide_and_reveals_on_paint_or_deadline(qapp, monkeypatch, painted):
+@pytest.mark.parametrize('finish', ['paint', 'deadline', 'no-renderer'])
+def test_dialog_does_not_reveal_a_previous_dialog_before_paint(qapp, monkeypatch, finish):
     from types import SimpleNamespace
-    from PySide6.QtGui import QImage
+    from PySide6.QtGui import QImage, QPaintEvent
     from PySide6.QtWidgets import QWidget
     from my_video_manager import web_dialogs_host as dialogs
 
-    class EmptyRenderer(QWidget):
-        def grabFramebuffer(self):
-            return QImage()
+    class Renderer(QWidget):
+        blank = False
 
-    monkeypatch.setattr(dialogs, 'QApplication', SimpleNamespace(platformName=lambda: 'windows'))
-    monkeypatch.setattr(dialogs, 'QQuickWidget', EmptyRenderer)
-    owner = SimpleNamespace(window=QWidget(), host=SimpleNamespace(view=QWidget()))
-    renderer = EmptyRenderer(owner.host.view)
-    container = dialogs.DialogContainer(owner)
-    try:
-        container.show()
-        first = container.first_frame
-        assert first.renderer is renderer and container.windowOpacity() == 0
-        container.hide()
-        assert first.completed is None and not container.deadline.isActive()
-        container.show()
-        first.check()
-        assert container.first_frame is not first and container.windowOpacity() == 0
-        if painted:
+        def grabFramebuffer(self):
+            if self.blank:
+                return QImage()
+            # 창을 열자마자 읽으면 직전 대화상자의 온전한 테두리가 남아 있다.
             image = QImage(60, 60, QImage.Format.Format_RGB32)
             image.fill(0)
             image.setPixel(6, 0, 0xffffff)
             image.setPixel(0, 6, 0xffffff)
-            monkeypatch.setattr(renderer, 'grabFramebuffer', lambda: image)
+            return image
+
+    monkeypatch.setattr(dialogs, 'QApplication', SimpleNamespace(platformName=lambda: 'windows'))
+    monkeypatch.setattr(dialogs, 'QQuickWidget', Renderer)
+    owner = SimpleNamespace(window=QWidget(), host=SimpleNamespace(view=QWidget()))
+    renderer = Renderer(owner.host.view)
+    container = dialogs.DialogContainer(owner)
+    try:
+        container.show()
+        first = container.first_frame
+        assert container.windowOpacity() == 0 and first.renderer is renderer
+        container.hide()
+        assert first.completed is None and not container.deadline.isActive()
+        if finish == 'no-renderer':
+            renderer.setParent(owner.window)
+        container.show()
+        first.check()
+        if finish != 'no-renderer':
+            assert container.first_frame is not first and container.windowOpacity() == 0
+        if finish == 'paint':
+            # 첫 Paint에서도 같은 크기의 옛 대화상자가 올 수 있다.
+            qapp.sendEvent(renderer, QPaintEvent(renderer.rect()))
+            qapp.processEvents()
+            assert container.windowOpacity() == 0
+            # 한 번 다른 화면을 거치면 이전과 같은 내용도 새로 그려진 것이다.
+            renderer.blank = True
             container.first_frame.check()
-        else:
+            assert container.windowOpacity() == 0
+            renderer.blank = False
+            qapp.sendEvent(renderer, QPaintEvent(renderer.rect()))
+            wait_for(lambda: container.windowOpacity() == 1, timeout=1)
+        elif finish == 'deadline':
             container.deadline.timeout.emit()
-        assert container.first_frame is None and not container.deadline.isActive()
+        assert container.first_frame is None and container.before_paint is None and not container.deadline.isActive()
         assert container.windowOpacity() == 1
     finally:
         container.hide()
