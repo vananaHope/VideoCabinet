@@ -599,5 +599,6 @@ finally:
     window.tray.quit()
     window.deleteLater()
     app.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+    core.close()
     # 이 실행이 만든 임시 라이브러리(.local/update-*)를 남기지 않는다.
     shutil.rmtree(workspace, ignore_errors=True)

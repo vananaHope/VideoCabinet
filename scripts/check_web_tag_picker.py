@@ -298,10 +298,14 @@ def offscreen():
     by_name = {t['name']: t['id'] for t in page.tags}
     assert page.options['tags'] == [by_name['액션']], page.options
     assert js(f"document.querySelector('{SEARCH}').value") == ''
+    # 검색어를 지운 뒤에도 앞에서 펼친 '모두 보기'가 유지된다. 접고 자주 쓴 태그에서 고른다.
+    key(Qt.Key.Key_Escape)
+    assert option_names() == expected, option_names()
     js(f"document.querySelector('{PANEL} [role=listbox] [role=option]').click()")
     settle()
     js(f"[...document.querySelectorAll('{PANEL} button')].find(b => b.textContent.startsWith('모두 보기')).click()")
     settle()
+    assert len(option_names()) == 300
     js(f"[...document.querySelectorAll('{PANEL} [role=option]')].find(o => o.title === 'Straße').click()")
     settle()
     # 코어가 저장할 때 태그 ID를 정렬한다.
