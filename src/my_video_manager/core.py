@@ -14,7 +14,7 @@ from typing import Callable, Iterable, Mapping
 from .library import (Library, Location, MediaInfo, MediaReader, ScanIssue, ScanIssueKind, ScanResult, Video,
                       WatchedFolder)
 from .database import ThreadConnections
-from .managed_paths import write_text_atomically
+from .managed_paths import plain_directory, write_text_atomically
 from .settings import Settings
 from .audio import AudioTrack, AudioTrackChoice, AudioTrackMemory, PlaybackAudio, match_audio_track
 from .highlights import Highlight, Highlights
@@ -191,7 +191,8 @@ def _remove_opencode_go_key(data_directory: Path) -> None:
     """이전 버전이 남긴 OpenCode Go 구독 키 파일을 지운다. 지우지 못해도 시작을 막지 않고 다음 시작에 다시 한다."""
     key = data_directory / "secrets" / "opencode-go.dpapi"
     try:
-        key.unlink(missing_ok=True)
+        if plain_directory(key.parent):
+            key.unlink(missing_ok=True)
     except OSError as error:
         logging.getLogger(__name__).warning("쓰지 않는 구독 키 파일을 지우지 못했습니다: %s", error)
 

@@ -175,7 +175,8 @@ v19는 화면 자막 읽기의 체크포인트 `onscreen_subtitle_checkpoints`(�
 v20은 OpenCode Go 번역의 흔적을 정리합니다(#551). 고른 번역 방식이 Codex·Claude·Antigravity가 아니면 Codex로 바꾸고, OpenCode Go의 모델·추론 강도·
 이어받기 설정과 `translation_routes`·`translation_fallback_notices` 표를 지웁니다. OpenCode Go로 고정했거나 넘겨받은 미완료 작업은 고정 옵션을
 지워 지금 고른 CLI로 이어 갑니다. 이미 번역한 줄의 제공자 기록은 바꾸지 않습니다. 이전이 커밋된 뒤 데이터 폴더의
-`secrets/opencode-go.dpapi`를 지우며, 지우지 못하면 로그만 남기고 계속합니다. 설정에 모르는 제공자가 들어 있으면 `stored_provider`가 Codex로 읽습니다.
+`secrets/opencode-go.dpapi`를 지웁니다. `secrets`가 다른 폴더로 이어지는 심볼릭 링크나 정션이면 정리를 건너뜁니다.
+지우지 못하면 로그만 남기고 계속합니다. 설정에 모르는 제공자가 들어 있으면 `stored_provider`가 Codex로 읽습니다.
 
 ## 시청 요약
 

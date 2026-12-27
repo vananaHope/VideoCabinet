@@ -14,11 +14,13 @@ import functools
 import json
 import logging
 import os
+import sys
 import time
 from dataclasses import dataclass
 from pathlib import Path
 
 from . import startup_timing
+from .managed_paths import write_text_atomically
 
 PICTURE = 'last-screen.png'
 STATE = 'last-screen.json'
@@ -51,12 +53,15 @@ def read(directory: Path) -> Saved | None:
         if state.get('version') != VERSION:
             return None
         geometry = base64.b64decode(state['geometry'], validate=True)
-    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError):
         return None
     picture = Path(directory) / PICTURE
     rect, ratio = state.get('rect'), state.get('ratio')
-    valid = (isinstance(rect, list) and len(rect) == 4 and all(type(value) is int for value in rect)
-             and rect[2] > 0 and rect[3] > 0 and type(ratio) in (int, float) and ratio > 0 and picture.is_file())
+    # QRect의 정수 범위나 float 변환 범위를 벗어난 그림은 버리되 창 위치는 살린다.
+    valid = (isinstance(rect, list) and len(rect) == 4
+             and all(type(value) is int and -(2 ** 31) <= value < 2 ** 31 for value in rect)
+             and rect[2] > 0 and rect[3] > 0 and type(ratio) in (int, float)
+             and 0 < ratio <= sys.float_info.max and picture.is_file())
     if not valid or (picture.parent / REVOKED).exists():
         return Saved(geometry, None, None, None)
     return Saved(geometry, picture, tuple(rect), float(ratio))
@@ -64,9 +69,7 @@ def read(directory: Path) -> Saved | None:
 
 def _write_state(directory, geometry, **picture):
     state = {'version': VERSION, 'geometry': base64.b64encode(geometry).decode('ascii'), **picture}
-    staged = directory / (STATE + '.tmp')
-    staged.write_text(json.dumps(state), encoding='utf-8')
-    os.replace(staged, directory / STATE)
+    write_text_atomically(directory / STATE, json.dumps(state))
 
 
 def _remove_pictures(directory):
@@ -137,6 +140,8 @@ class Snapshot:
         try:
             picture = self.directory / PICTURE
             staged = self.directory / (PICTURE + '.tmp')
+            # 중단된 저장의 임시 이름이 다른 파일과 연결돼 있어도 그 파일을 덮어쓰지 않는다.
+            staged.unlink(missing_ok=True)
             if not self.image.save(str(staged), 'PNG'):
                 raise OSError(f'{staged}에 그림을 저장하지 못했습니다.')
             os.replace(staged, picture)

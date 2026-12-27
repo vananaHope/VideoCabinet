@@ -8,6 +8,8 @@ import sys
 from typing import Protocol
 from uuid import uuid4
 
+from .managed_paths import require_plain_directories
+
 
 CRYPTPROTECT_UI_FORBIDDEN = 0x1
 
@@ -106,12 +108,15 @@ class ApiKeyStore:
 
     def save(self, key: ApiKey | str, origin: str) -> None:
         key = key if isinstance(key, ApiKey) else ApiKey(key)
-        temporary = self.path.with_name(f".api-key-{uuid4().hex}.tmp")
+        temporary = None
         failed = False
         try:
+            require_plain_directories(self.path.parent)
             encrypted = self._dpapi().protect(f"{origin}\n{key.reveal()}".encode("ascii"))
             self.path.parent.mkdir(parents=True, exist_ok=True)
-            with temporary.open("xb") as stream:
+            candidate = self.path.with_name(f".api-key-{uuid4().hex}.tmp")
+            with candidate.open("xb") as stream:
+                temporary = candidate
                 stream.write(encrypted)
                 stream.flush()
                 os.fsync(stream.fileno())
@@ -119,7 +124,8 @@ class ApiKeyStore:
         except Exception:
             failed = True
             try:
-                temporary.unlink(missing_ok=True)
+                if temporary is not None:
+                    temporary.unlink(missing_ok=True)
             except OSError:
                 pass
         # except 밖에서 올려 원래 진단이 예외 연결에도 남지 않게 한다.
@@ -130,6 +136,7 @@ class ApiKeyStore:
         """저장한 키와 그 키의 서버(origin). 보낼 키는 서버를 견주는 read()로 읽는다."""
         value = None
         try:
+            require_plain_directories(self.path.parent)
             encrypted = self.path.read_bytes()
             origin, value = self._dpapi().unprotect(encrypted).decode("ascii").split("\n")
         except FileNotFoundError:
@@ -147,6 +154,7 @@ class ApiKeyStore:
     def delete(self) -> None:
         failed = False
         try:
+            require_plain_directories(self.path.parent)
             self.path.unlink(missing_ok=True)
         except OSError:
             failed = True
