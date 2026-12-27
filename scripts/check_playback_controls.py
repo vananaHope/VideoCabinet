@@ -480,6 +480,11 @@ def real(app, directory, result):
               f' qtFocusWindow={QGuiApplication.focusWindow()!r} qtFocusWidget={QApplication.focusWidget()!r}'
               f' state={QGuiApplication.applicationState()}', flush=True)
 
+    def popup_shown(menu):
+        # QMenu.show 직후에는 보인다고 해도 Windows가 아직 항목 클릭을 받을 수 없다.
+        handle = menu.windowHandle()
+        return menu.isVisible() and handle is not None and handle.isExposed()
+
     def choose(button, menu, text, *submenu):
         """단추로 연 메뉴에서 항목을 Windows 마우스로 고른다. submenu(하위 메뉴, 항목)를 주면 이어서 고른다.
 
@@ -490,7 +495,7 @@ def real(app, directory, result):
 
         def pick(menu, text, rest):
             def run():
-                if not menu.isVisible():
+                if not popup_shown(menu):
                     return
                 timer.stop()
                 if menu is page.speed_menu:
@@ -533,7 +538,7 @@ def real(app, directory, result):
     def when_open(menu, during):
         """키로 연 메뉴는 exec 안에서 열리므로, 메뉴가 보이면 타이머에서 during을 부른다. 돌려준 타이머를 잡아 둔다."""
         def run():
-            if menu.isVisible():
+            if popup_shown(menu):
                 timer.stop()
                 during()
 
@@ -610,7 +615,8 @@ def real(app, directory, result):
     # 하이라이트 단추는 재생 메뉴 항목으로 옮겼다.
     choose(page.menu_button, page.menu, menu_item(page.point_button))
     wait(lambda: len(core.highlights(video_id)) == 1, '재생 메뉴로 지점 하이라이트')
-    assert window.surface.hasFocus(), '하이라이트 메뉴 항목이 영상 초점을 가져감'
+    # 저장은 메뉴 동작에서 끝나고 초점은 메뉴가 닫힌 뒤 다음 이벤트에서 돌아온다.
+    wait(window.surface.hasFocus, '하이라이트 메뉴를 닫고 영상으로 초점 복귀')
     choose(page.menu_button, page.menu, menu_item(page.range_button))
     wait(lambda: core.open_highlight_start is not None, '재생 메뉴로 구간 시작')
     assert page.range_button.isChecked() and page.range_button.label == '구간 끝내기'

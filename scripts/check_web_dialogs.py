@@ -1113,8 +1113,10 @@ try:
             wait(lambda: core.playback.position > paused_position + .1)
         web_modal('review', review_context, native_save_cancel, window.show_review)
         window.back_to_list()
-        settle(400)
-        assert js("document.getElementById('library-grid').scrollTop") == scroll_before
+        # 마지막 영상이 앞을 덮고 있는 중간 상태에서 복원된 위치를 판정하지 않는다.
+        wait(lambda: not host.return_pending)
+        scroll_after = js("document.getElementById('library-grid').scrollTop")
+        assert scroll_after == scroll_before, (scroll_before, scroll_after)
         assert host.controllers['library'].selected_id == selected_before
         metrics.update(before_working_set_mib=baseline, after_working_set_mib=memory(), reparent=dialogs.metrics)
         metrics['checks'].append('단일 웹 뷰·mpv 진행·재생 키 복귀·라이브러리 선택/스크롤')
@@ -1136,9 +1138,12 @@ try:
     else:
         window.pages.setCurrentWidget(window.playback_page)
     web_modal('review', review_context, lambda: click('닫기'))
-    if args.real: window.back_to_list()
-    else: window.pages.setCurrentWidget(host)
-    settle(400)
+    if args.real:
+        window.back_to_list()
+        wait(lambda: not host.return_pending)
+    else:
+        window.pages.setCurrentWidget(host)
+        settle(400)
     assert js(search_state) == search_before, (search_before, js(search_state))
     metrics['checks'].append('검색어·결과·선택·스크롤의 재생 중 검수 왕복 보존')
     metrics['checks'].append('웹 대화상자 전체·0개/많음/긴 텍스트')
