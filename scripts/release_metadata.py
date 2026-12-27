@@ -442,6 +442,7 @@ def main(argv: list[str] | None = None) -> int:
     previous.add_argument('--repository', required=True)
     previous.add_argument('--version', required=True)
     previous.add_argument('--allow-equal-version', action='store_true')
+    previous.add_argument('--expected-tag', help='빌드 기준이 된 공개 버전 태그. 첫 릴리스면 빈 문자열')
 
     plan = commands.add_parser('plan')
     plan.add_argument('--directory', type=Path, required=True)
@@ -512,6 +513,9 @@ def main(argv: list[str] | None = None) -> int:
                 result = previous_release(args.repository, args.version, allow_equal=True)
             else:
                 result = previous_release(args.repository, args.version)
+            if args.expected_tag is not None and (result['tag'] or '') != args.expected_tag:
+                raise ValueError(f"빌드 기준 버전({args.expected_tag or '없음'})과 현재 공개 버전"
+                                 f"({result['tag'] or '없음'})이 다릅니다. 전체 작업을 다시 실행하세요.")
         elif args.command == 'plan':
             result = plan_patch(args.directory, args.previous_fingerprint, allow_missing=args.allow_missing)
         elif args.command == 'key-info':
