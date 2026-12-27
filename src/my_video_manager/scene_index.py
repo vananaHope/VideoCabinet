@@ -31,6 +31,7 @@ from typing import NamedTuple, Protocol, TypeVar
 
 from .cuda_runtime import PreparationError, RuntimeDownloadAdapter
 from .database import BUSY_TIMEOUT, ThreadConnections, busy_timeout, entry_guard
+from .managed_paths import plain_directory, require_plain_directories
 from .runtime_assets import SCENE_MODEL_FILES, SCENE_MODEL_ID, DownloadAsset
 
 T = TypeVar('T')
@@ -214,10 +215,13 @@ def prepare_model(directory: Path, cancellation: Event, progress: Callable[[floa
     adapter = adapter or RuntimeDownloadAdapter()
     total = sum(asset.size for asset in assets)
     stage = directory.with_name(directory.name + '.partial')
+    created = False
     try:
+        require_plain_directories(directory.parent, directory, stage)
         if stage.exists():
             shutil.rmtree(stage)
         stage.mkdir(parents=True)
+        created = True
         adapter.require_space(stage, total)
         done = 0
         for asset in assets:
@@ -233,10 +237,12 @@ def prepare_model(directory: Path, cancellation: Event, progress: Callable[[floa
         if directory.exists():
             shutil.rmtree(directory)
         stage.replace(directory)
+        created = False
     except OSError as error:
         raise PreparationError('storage', error) from error
     finally:
-        shutil.rmtree(stage, ignore_errors=True)
+        if created:
+            shutil.rmtree(stage, ignore_errors=True)
 
 
 def discard_damaged_model(directory: Path, assets: tuple[DownloadAsset, ...] = SCENE_MODEL_FILES, *,
@@ -249,6 +255,8 @@ def discard_damaged_model(directory: Path, assets: tuple[DownloadAsset, ...] = S
         return False
     except (PreparationError, OSError):
         try:
+            if not plain_directory(directory.parent) or not plain_directory(directory):
+                return False
             (directory / 'ready.json').unlink(missing_ok=True)
         except OSError:
             return False

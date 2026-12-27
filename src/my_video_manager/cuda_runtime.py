@@ -16,7 +16,7 @@ import urllib.request
 import zipfile
 
 from .file_lock import exclusive_file_lock
-from .managed_paths import plain_directory
+from .managed_paths import plain_directory, require_plain_directories, write_text_atomically
 from .runtime_assets import (CUDA_WHEELS, WHISPER_FILES, WHISPER_MODEL, WHISPER_REPOSITORY,
                              WHISPER_REVISION, DownloadAsset)
 from .subtitle_preparation_state import safe_detail, log_failure, log_notice
@@ -254,6 +254,7 @@ def prepare_group(adapter: RuntimeDownloadAdapter, target: Path, assets, cancell
     extract가 있으면 받은 파일 대신 그것이 압축에서 푼 파일만 남긴다. 실패하면 `.partial`이 남는다.
     """
     stage = target.with_name(target.name + ".partial")
+    require_plain_directories(target, stage)
     # 완료 표시가 없는 파일을 재사용하지 않는다.
     if stage.exists():
         shutil.rmtree(stage)
@@ -394,8 +395,11 @@ class SubtitlePreparation:
             if not available:
                 raise PreparationError("gpu_unavailable")
             with _directory_lock(self.data_directory, cancellation):
+                cuda = self.data_directory / "runtime/cuda"
+                models = self.data_directory / "models"
+                require_plain_directories(cuda.parent, cuda, models, models / WHISPER_MODEL)
                 directories = tuple(prepare_group(
-                    self.adapter, self.data_directory / "runtime/cuda" / asset.sha256, (asset,), cancellation, progress,
+                    self.adapter, cuda / asset.sha256, (asset,), cancellation, progress,
                     extract=self.adapter.extract)
                     for asset in self.cuda_assets)
                 model = self._prepare_model(cancellation, progress)
@@ -466,6 +470,7 @@ class SubtitlePreparation:
     def _prepare_model(self, cancellation, progress):
         target, cached = self._model_directories()
         stage = target.with_name(target.name + ".partial")
+        require_plain_directories(target, stage)
         if stage.exists():
             shutil.rmtree(stage)
         if group_ready(target, self.model_assets):
@@ -487,9 +492,8 @@ class SubtitlePreparation:
                 _check_cancel(cancellation)
                 manifest = {"assets": group_manifest(self.model_assets),
                             "files": {asset.name: asset.size for asset in self.model_assets}}
-                partial = cached / "ready.json.part"
-                partial.write_text(json.dumps(manifest), encoding="utf-8")
-                partial.replace(cached / "ready.json")
+                require_plain_directories(cached.parent.parent, cached.parent, cached)
+                write_text_atomically(cached / "ready.json", json.dumps(manifest))
                 for asset in self.model_assets:
                     _report(progress, cancellation, "reuse", asset.name, 1, 1)
                 return cached

@@ -40,6 +40,8 @@ Windows에서 `subtitle-preparation.json` 교체가 접근 거부나 공유·잠
 30ms 간격으로 최대 5번 더 시도합니다. 임시 파일 생성과 쓰기 오류는 바로 알립니다.
 반쯤 받은 `.part`와 추출 중 `.partial` 폴더는 다음 시도에서 지웁니다.
 HF 캐시를 재사용할 때도 현재 revision의 앱 전용 `.partial`은 먼저 정리합니다.
+자막·장면 모델과 CUDA 파일을 받거나 정리하기 전에 데이터 폴더 아래의 관리 경로가 심볼릭 링크나 Windows 정션인지 확인합니다.
+연결된 폴더로 쓰거나 그 안을 정리하지 않습니다. HF 캐시의 완료 기록은 같은 폴더에 새 임시 파일로 쓴 뒤 교체합니다.
 CUDA 완료본은 그대로 재사용하므로 기존 설치판은 turbo 모델만 내려받습니다.
 turbo 그룹의 검증·게시가 성공한 뒤(검증한 HF 캐시에 `ready.json`을 쓴 경우 포함)에만
 `SubtitlePreparation.cleanup_previous_models()`가 `models/large-v3/` 전체와

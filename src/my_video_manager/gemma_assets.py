@@ -17,7 +17,7 @@ from .app_logging import safe_detail
 from .cuda_runtime import (PreparationError, PreparationProgress, Progress, RuntimeDownloadAdapter,
                            group_ready, prepare_group)
 from .file_lock import exclusive_file_lock, retry_windows_lock
-from .managed_paths import plain_directory
+from .managed_paths import plain_directory, require_plain_directories
 from .runtime_assets import GEMMA_PRESETS, LLAMA_RUNTIMES, DownloadAsset, GemmaPreset, LlamaRuntime
 
 SERVER_EXECUTABLE = 'llama-server.exe'
@@ -162,9 +162,7 @@ class GemmaAssets:
         try:
             # 잠금 파일을 만들기 전부터 확인한다. 상위 폴더가 정션이면 그 아래는
             # 일반 디렉터리여도 앱이 관리하지 않는 위치의 파일을 지울 수 있다.
-            for parent in (bundle.root.parent, bundle.root):
-                if not plain_directory(parent, missing_ok=True):
-                    raise GemmaAssetError('storage', f'관리 폴더가 링크이거나 디렉터리가 아닙니다: {parent}')
+            require_plain_directories(bundle.root.parent, bundle.root)
             with exclusive_file_lock(bundle.root / f'.{bundle.name}.lock', cancellation, check_cancelled):
                 yield
         except PreparationError as error:

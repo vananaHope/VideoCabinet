@@ -449,6 +449,37 @@ def test_prepare_model_leaves_no_partial_files_when_the_hash_does_not_match(tmp_
     assert list((tmp_path / 'runtime').iterdir()) == []
 
 
+def test_prepare_model_never_cleans_another_runtime(tmp_path, make_directory_link):
+    other = tmp_path / 'external'
+    stage = other / 'scene-model.partial'
+    stage.mkdir(parents=True)
+    note = stage / 'other.txt'
+    note.write_bytes(b'keep')
+    make_directory_link(tmp_path / 'runtime', other)
+    target = tmp_path / 'runtime' / 'scene-model'
+    payloads = {'visual.onnx': b'v' * 30}
+    with pytest.raises(PreparationError) as error:
+        prepare_model(target, Event(), lambda fraction: None, assets=assets_for(payloads),
+                      adapter=FakeAdapter(payloads))
+    assert error.value.kind == 'storage'
+    assert note.read_bytes() == b'keep' and not target.exists()
+
+
+@pytest.mark.parametrize('parent', ['runtime', 'runtime/scene-model'])
+def test_damaged_model_does_not_drop_an_external_marker(tmp_path, make_directory_link, parent):
+    other, link = tmp_path / 'elsewhere', tmp_path / parent
+    other.mkdir()
+    link.parent.mkdir(parents=True, exist_ok=True)
+    make_directory_link(link, other)
+    directory = tmp_path / 'runtime' / 'scene-model'
+    directory.mkdir(exist_ok=True)
+    marker = directory / 'ready.json'
+    marker.write_bytes(b'keep')
+    payloads = {'visual.onnx': b'v' * 30}
+    assert not scene_index.discard_damaged_model(directory, assets_for(payloads), adapter=FakeAdapter(payloads))
+    assert marker.read_bytes() == b'keep'
+
+
 def test_prepare_model_replaces_leftovers_of_an_interrupted_download(tmp_path):
     payloads = {'visual.onnx': b'v' * 30}
     assets = assets_for(payloads)

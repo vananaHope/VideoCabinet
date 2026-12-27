@@ -26,7 +26,7 @@ import time
 from typing import Callable, Literal, Protocol, Sequence
 
 from .app_version import RELEASES_URL
-from .managed_paths import plain_directory
+from .managed_paths import plain_directory, require_plain_directories, write_text_atomically
 from .update_check import MANIFEST_LIMIT, InstalledUpdateInfo, _version
 from .update_http import UpdateCheckError
 from .update_manifest import FILENAME, ManifestError, verify_manifest
@@ -169,8 +169,7 @@ def download_update(data_directory: Path, result, installation: Callable[[], Ins
             kind, asset = 'full', manifest.full
         folder = _downloads(data_directory)
         # Only one prepared installer at a time; older downloads are leftovers.
-        if not all(plain_directory(path, missing_ok=True) for path in (folder.parent, folder)):
-            raise UpdateInstallError('storage')
+        require_plain_directories(folder.parent, folder)
         folder.mkdir(parents=True, exist_ok=True)
         _clear_downloads(folder)
         if shutil.disk_usage(folder).free < asset.size:
@@ -356,9 +355,7 @@ def powershell_executable() -> str:
 
 
 def _write_json(path: Path, value: dict) -> None:
-    temporary = path.with_name(path.name + '.tmp')
-    temporary.write_text(json.dumps(value, ensure_ascii=True), encoding='ascii')
-    temporary.replace(path)
+    write_text_atomically(path, json.dumps(value, ensure_ascii=True), encoding='ascii')
 
 
 def start_install(data_directory: Path, update: PreparedUpdate, *, pid: int,
@@ -395,7 +392,7 @@ def start_install(data_directory: Path, update: PreparedUpdate, *, pid: int,
         directory.mkdir(parents=True, exist_ok=True)
         for leftover in (result, ready):
             leftover.unlink(missing_ok=True)
-        script.write_text(HELPER_SCRIPT, encoding='ascii')
+        write_text_atomically(script, HELPER_SCRIPT, encoding='ascii')
         _write_json(plan, {
             'app_pid': pid, 'app_exit_timeout_ms': app_exit_timeout_ms,
             'installer': str(path), 'sha256': update.sha256, 'installer_timeout_ms': installer_timeout_ms,

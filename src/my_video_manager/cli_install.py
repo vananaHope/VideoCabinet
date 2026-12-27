@@ -21,7 +21,7 @@ from uuid import uuid4
 
 from .cli_releases import CliRelease, CliReleaseHttp, ReleaseHttp, latest_release
 from .file_lock import exclusive_file_lock
-from .managed_paths import plain_directory
+from .managed_paths import plain_directory, require_plain_directories
 from .subscription_cli import SUBSCRIPTION_CLIS
 from .update_http import UpdateCheckError
 
@@ -164,9 +164,7 @@ class ManagedClis:
         directory = self.root / cli
         try:
             # 버전 폴더가 일반 폴더여도 부모가 링크면 잠금 파일 생성부터 다른 저장소를 바꾼다.
-            for parent in (self.root.parent, self.root, directory):
-                if not plain_directory(parent, missing_ok=True):
-                    raise CliInstallError('storage', SUBSCRIPTION_CLIS[cli].install_guide)
+            require_plain_directories(self.root.parent, self.root, directory)
             with exclusive_file_lock(directory / '.install.lock', cancellation,
                                      lambda: self._check_cancelled(cli, cancellation)):
                 yield directory

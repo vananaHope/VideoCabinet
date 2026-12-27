@@ -454,6 +454,16 @@ def test_clear_forgets_outcome_and_removes_installers(core, prepared):
     assert not (core.database.parent / 'updates').exists()
 
 
+@pytest.mark.parametrize('name', ['install-update.ps1', 'install-plan.json.tmp', 'install.json.tmp'])
+def test_handoff_does_not_overwrite_another_copy_of_a_linked_file(core, prepared, tmp_path, name):
+    other = tmp_path / 'other.txt'
+    other.write_bytes(b'keep')
+    os.link(other, downloads(core).parent / name)
+    launcher = FakeLauncher()
+    core.prepare_update_install(prepared, launcher=launcher, relaunch=RELAUNCH, pid=1)
+    assert launcher.record_existed and other.read_bytes() == b'keep'
+
+
 @pytest.mark.parametrize('action', ['startup', 'success', 'download'])
 def test_update_cleanup_preserves_other_files_and_directories(core, http, action):
     folder = downloads(core)
