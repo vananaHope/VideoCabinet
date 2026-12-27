@@ -561,8 +561,13 @@ if args.verify:
     QTest.keyClick(host.view.focusProxy(), Qt.Key.Key_Tab)
     wait_until(lambda: js('document.activeElement.getAttribute("aria-label")') == '무작위 재생 범위')
     QTest.keyClick(host.view.focusProxy(), Qt.Key.Key_Tab)
+    wait_until(lambda: js('document.activeElement.getAttribute("aria-label")') == '영상 전체의 하위 폴더')
+    QTest.keyClick(host.view.focusProxy(), Qt.Key.Key_Tab)
+    if page.options['folders_open']:
+        wait_until(lambda: js('document.activeElement.id') == 'library-folder-find')
+        QTest.keyClick(host.view.focusProxy(), Qt.Key.Key_Tab)
     wait_until(lambda: js('document.activeElement.id') == 'library-grid')
-    metrics['checks'].append('Tab 검색 → 필터 → 무작위 재생·범위 → 격자')
+    metrics['checks'].append('Tab 검색 → 필터 → 무작위 재생·범위 → 하위 폴더 → 격자')
     from my_video_manager.web_contract import TABS
     for index, (tab, _) in enumerate(TABS):
         window.raise_()
@@ -572,9 +577,7 @@ if args.verify:
         window.pages.setCurrentWidget(host)
         QTest.qWait(80)
         QTest.keyClick(host.view.focusProxy(), Qt.Key.Key_1 + index, Qt.KeyboardModifier.ControlModifier)
-        route = host.routes[tab]
-        target = host
-        wait_until(lambda: window.pages.currentWidget() is target)
+        wait_until(lambda: host.active_tab == tab and window.pages.currentWidget() is host)
     window.navigate_web_tab('library')
     page.focus_content()
     QTest.qWait(100)

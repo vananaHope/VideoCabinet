@@ -666,9 +666,10 @@ def real(app, directory, result):
     wait(page.bottom_bar.isVisible, '전체 화면 조작 줄 표시')
     settings_from_menu('playback-menu-settings-fullscreen')
     assert window.isFullScreen(), '설정 메뉴 뒤 전체 화면 유지'
-    settle(300)
-    page.hide_temporary_bar()
-    assert not page.bottom_bar.isVisible()
+    # 메뉴를 닫아도 포인터가 조작 줄 위에 있으면 줄은 유지된다. 영상 위로 옮겨 자동 숨김을 확인한다.
+    x, y = point(page.surface)
+    user32.SetCursorPos(x - 60, y - 60)
+    wait(lambda: not page.bottom_bar.isVisible(), '전체 화면에서 마우스를 멈추면 조작 줄 자동 숨김')
     x, y = point(page.surface)
     user32.SetCursorPos(x + 30, y + 30)
     wait(page.bottom_bar.isVisible, '마우스 움직임으로 조작 줄 표시')
