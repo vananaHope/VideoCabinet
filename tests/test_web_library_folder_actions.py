@@ -536,12 +536,12 @@ def test_other_repeats_and_joined_syllables_go_where_they_went_before(open_windo
     end_composition(window, '가')
     forgotten(window)
 
-    compose(window, '가')
-    QTest.qWait(150)
-    assert js(window, SELECTED_FOLDER) == '가나다'
-    click_folder(window, '영화')
-    wait_folder(window, folder_id(library, '영화'))
-    compose(window, '가가')
+    # 40편짜리 영화 격자까지 기다리면 1초가 지나 이어 치기 대신 새 검색을 검사하게 된다.
+    movie_row = row(window, '영화')
+    assert compose(window, '가') == ['가나다']
+    click(window, movie_row)
+    wait_for(lambda: js(window, SELECTED_FOLDER) == '영화')
+    assert compose(window, '가가') == ['가나다']
     wait_folder(window, first)
     end_composition(window, '가')
     forgotten(window)
@@ -554,6 +554,19 @@ def test_other_repeats_and_joined_syllables_go_where_they_went_before(open_windo
     compose(window, '간')
     wait_folder(window, first)
     stays(window, '가나', '가나다')
+
+
+def test_pausing_after_clicking_a_folder_forgets_the_first_composed_syllable(open_window, library):
+    window = typing_from_alps(open_window, library)
+    compose(window, '가')
+    wait_folder(window, folder_id(library, '가나다'))
+    click_folder(window, '영화')
+    wait_folder(window, folder_id(library, '영화'))
+    # 조합 중인 첫 '가'를 잊으면 두 번째 '가'는 새 검색이다. 'ㄱㅏ'로 시작하는 감시 폴더가 먼저다.
+    QTest.qWait(1300)
+    assert compose(window, '가가') == [root_name(library)]
+    wait_folder(window, folder_id(library))
+    end_composition(window, '가')
 
 
 def test_retyping_a_repeat_after_backspace_goes_on_from_the_selected_folder(open_window, library):
