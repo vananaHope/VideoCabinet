@@ -372,11 +372,14 @@ def test_scan_removes_prefetch_files_left_by_interrupted_scan(tmp_path, monkeypa
     folder = tmp_path / "watched"
     write(folder / "a.mkv", b"first")
     library.add_watched_folder(folder)
-    left = tmp_path / "data/thumbnails" / f"{scan_prefetch.TEMPORARY_PREFIX}left-by-crash.jpg"
+    left = tmp_path / "data/thumbnails" / f"{scan_prefetch.TEMPORARY_PREFIX}{'a' * 32}.jpg"
     left.write_bytes(b"partial")
+    keep = left.with_name('.prefetch-personal.jpg')
+    keep.write_bytes(b'personal')
     assert library.scan() == ScanResult(1, ())
     files, referenced = thumbnail_files(tmp_path, library)
-    assert files == referenced
+    assert files == sorted([*referenced, keep.name])
+    assert keep.read_bytes() == b'personal'
 
 
 def test_failed_read_or_capture_does_not_block_others_and_is_retried(tmp_path):

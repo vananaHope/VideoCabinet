@@ -10,6 +10,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 import os
 from pathlib import Path
+import re
 from threading import Lock
 from uuid import uuid4
 
@@ -47,7 +48,8 @@ class ScanPrefetch:
     def __enter__(self):
         if self._directory is not None:
             # 앱이 검사 중 비정상 종료해 남은 임시 파일을 치운다. 검사는 한 번에 하나다.
-            self._remove(self._directory.glob(TEMPORARY_PREFIX + "*"))
+            self._remove(path for path in self._directory.glob(TEMPORARY_PREFIX + "*.jpg")
+                         if re.fullmatch(r"[0-9a-f]{32}\.jpg", path.name.removeprefix(TEMPORARY_PREFIX)))
         return self
 
     def __exit__(self, *exc_info):
