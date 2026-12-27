@@ -254,6 +254,30 @@ def capture(args, app, window_type):
         (args.output / 'phases.json').write_text(json.dumps(phases, indent=2), encoding='utf-8')
 
 
+def classify_frame(rgb):
+    """합성 영상·목록을 구별하고 두 배경색만 보이는 전환 프레임도 찾는다."""
+    sample = rgb[::4, ::4]
+    red, green, blue = sample[:, :, 0], sample[:, :, 1], sample[:, :, 2]
+    video = float(((red > 150) & (blue > 110) & (green < 110)).mean())
+    library = float(((red < 80) & (green > 140) & (blue > 150)).mean())
+    if video > .08:
+        kind = 'mixed' if library > .025 else 'video'
+    elif library > .025:
+        kind = 'library'
+    else:
+        # 목록에 회색 썸네일이 보일 때는 직접 확인한다. 거의 전부 검정·흰색이면 공백이다.
+        dark = (red < 16) & (green < 16) & (blue < 16)
+        white = (red > 240) & (green > 240) & (blue > 240)
+        kind = 'blank' if (dark | white).mean() > .98 else 'inspect'
+    return kind, video, library
+
+
+def failed_return(frames):
+    kinds = [f['kind'] for f in frames if f['after_request']]
+    return ('library' not in kinds or 'blank' in kinds or 'mixed' in kinds
+            or 'video' in kinds[kinds.index('library') + 1:])
+
+
 def analyze(directory):
     import av
     import numpy as np
@@ -277,17 +301,14 @@ def analyze(directory):
         with av.open(str(movie)) as container:
             for index, frame in enumerate(container.decode(video=0)):
                 rgb = np.ascontiguousarray(frame.to_ndarray(format='rgb24'))
-                sample = rgb[::4, ::4].astype(int)
-                red, green, blue = sample[:, :, 0], sample[:, :, 1], sample[:, :, 2]
-                video = float(((red > 150) & (blue > 110) & (green < 110)).mean())
-                library = float(((red < 80) & (green > 140) & (blue > 150)).mean())
-                kind = 'video' if video > .08 else 'library' if library > .025 else 'inspect'
-                if video > .08 and library > .025:
-                    kind = 'mixed'
+                kind, video, library = classify_frame(rgb)
                 pts = float(frame.pts * frame.time_base)
                 frames.append(dict(frame=index, pts=pts, kind=kind, video=video, library=library,
                                    after_request=start + pts >= request))
-                pictures.append(QImage(rgb.data, rgb.shape[1], rgb.shape[0], rgb.strides[0], QImage.Format.Format_RGB888).copy())
+                image = QImage(rgb.data, rgb.shape[1], rgb.shape[0], rgb.strides[0], QImage.Format.Format_RGB888)
+                pictures.append(image.scaled(330, 215, Qt.AspectRatioMode.KeepAspectRatio))
+        if not frames:
+            raise AssertionError(f'녹화에 프레임이 없습니다: {movie}')
         transitions = [i for i, frame in enumerate(frames) if i and frame['kind'] != frames[i-1]['kind'] and frame['after_request']]
         indices = sorted({j for i in transitions for j in range(max(0, i-2), min(len(frames), i+4))})
         if not indices:
@@ -298,7 +319,7 @@ def analyze(directory):
         painter.setFont(font)
         for order, index in enumerate(indices):
             x, y = order % 4 * 330, order // 4 * 240
-            painter.drawImage(x, y, pictures[index].scaled(330, 215, Qt.AspectRatioMode.KeepAspectRatio))
+            painter.drawImage(x, y, pictures[index])
             painter.setPen(QColor('white'))
             painter.drawText(x+3, y+232, f"{index} {frames[index]['pts']:.3f} {frames[index]['kind']}")
         painter.end()
@@ -306,6 +327,11 @@ def analyze(directory):
         summary[movie.parent.name] = dict(transitions=[frames[i] for i in transitions], frames=frames)
         print(movie.parent.name, json.dumps(summary[movie.parent.name]['transitions']))
     (directory / 'frame-analysis.json').write_text(json.dumps(summary, indent=2), encoding='utf-8')
+    if not summary:
+        raise AssertionError('분석할 복귀 녹화가 없습니다.')
+    failed = [run for run, row in summary.items() if failed_return(row['frames'])]
+    if failed:
+        raise AssertionError(f'목록 복귀 중 빈 화면, 겹침, 영상 재노출 또는 목록 누락: {failed}')
 
 
 if __name__ == '__main__':

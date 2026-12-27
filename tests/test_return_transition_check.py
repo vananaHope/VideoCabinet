@@ -1,0 +1,39 @@
+"""실창 녹화에서 복귀 요청 이후의 공백과 영상 재노출을 놓치지 않는다."""
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+
+@pytest.fixture
+def tool(monkeypatch):
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1] / 'scripts'))
+    import check_return_transition
+    return check_return_transition
+
+
+def test_blank_frame_can_contain_both_the_dialog_and_window_backgrounds(tool):
+    rgb = np.full((100, 192, 3), (9, 9, 11), dtype=np.uint8)
+    assert tool.classify_frame(rgb)[0] == 'blank'
+    rgb[30:] = 255
+    rgb[:, 90:] = 255
+    assert tool.classify_frame(rgb)[0] == 'blank'
+    rgb[30:] = 60
+    assert tool.classify_frame(rgb)[0] == 'inspect'
+    rgb[30:] = (36, 205, 219)
+    assert tool.classify_frame(rgb)[0] == 'library'
+    rgb[:30] = (200, 60, 170)
+    assert tool.classify_frame(rgb)[0] == 'mixed'
+    rgb[30:] = (9, 9, 11)
+    assert tool.classify_frame(rgb)[0] == 'video'
+
+
+@pytest.mark.parametrize('kinds, failed', [
+    (['video', 'library'], False), (['video', 'inspect', 'library'], False),
+    (['video', 'blank', 'library'], True), (['video', 'mixed', 'library'], True),
+    (['video', 'library', 'video', 'library'], True), (['video'], True), ([], True),
+])
+def test_only_frames_after_return_request_decide_the_result(tool, kinds, failed):
+    frames = [dict(kind='blank', after_request=False)]
+    frames.extend(dict(kind=kind, after_request=True) for kind in kinds)
+    assert tool.failed_return(frames) is failed
