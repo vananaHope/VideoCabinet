@@ -155,11 +155,11 @@ def capture(args, app, window_type):
 
         probe = QTimer()
         probe.setSingleShot(True)
-        # 창을 옮기기 전 문서에서도 activeElement는 남는다. 이동 뒤 새 창이 실제로
-        # 입력을 받고, 대화상자가 열린 프레임에서만 키를 보낸다.
+        # 이동 전 문서에도 activeElement가 남고, 이동 뒤 키를 받는 중에도
+        # document.hasFocus()는 거짓일 수 있다. 창·Qt 초점과 이동을 마친 대화상자를 함께 본다.
         probe.timeout.connect(lambda: window.web_host.engine_page.runJavaScript("""(() => {
             const dialog = document.activeElement?.closest('[role=dialog]')
-            return document.documentElement.dataset.dialogContainer === 'true' && document.hasFocus()
+            return document.documentElement.dataset.dialogContainer === 'true'
                 && !!dialog?.getClientRects().length && dialog.getAnimations().every(a => a.playState !== 'running')
         })()""", close_dialog))
         deadline = QTimer()
@@ -184,6 +184,14 @@ def capture(args, app, window_type):
             run = args.output / current[0]
             run.mkdir(exist_ok=True)
             images.clear()
+            # 녹화를 시작한 뒤 가려진 웹 뷰에 추적기를 등록하면 최대화 상태에서
+            # 응답이 늦어질 수 있다. 재생 전 목록에서 등록하고 판정은 복귀 요청부터 한다.
+            javascript("""window.returnFrames=[];window.returnTrace=true;
+                function trace(t){if(!window.returnTrace)return;
+                window.returnFrames.push({time:performance.timeOrigin+t,
+                    root:getComputedStyle(document.getElementById('root')).visibility,
+                    scroll:document.getElementById('library-grid')?.scrollTop});requestAnimationFrame(trace)}
+                requestAnimationFrame(trace)""")
             selected = core.videos()[25 if args.kind == 'sorted' else 0].id
             if args.kind == 'sorted':
                 library = window.library_page
@@ -203,18 +211,13 @@ def capture(args, app, window_type):
             assert user32.GetForegroundWindow() == int(window.winId()), '활성 창 불일치'
             assert user32.GetWindowLongW(int(window.winId()), -20) & 8, 'TOPMOST 아님'
             with (run / 'capture.log').open('w') as stream:
+                # 무손실 RGB로 녹화하면서 최대화 때 인코딩 부하로 놓치는 프레임을 줄인다.
                 process = subprocess.Popen([media.ffmpeg, '-hide_banner', '-y', '-f', 'gdigrab',
                     '-framerate', '60', '-draw_mouse', '0', '-offset_x', str(point.x), '-offset_y', str(point.y),
-                    '-video_size', f'{rect.right}x{rect.bottom}', '-i', 'desktop', '-c:v', 'ffv1',
+                    '-video_size', f'{rect.right}x{rect.bottom}', '-i', 'desktop', '-c:v', 'libx264rgb', '-preset', 'ultrafast', '-crf', '0',
                     str(run / 'window.mkv')], stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=stream)
                 log('capture:start', rect=[point.x, point.y, rect.right, rect.bottom])
                 settle(550)
-                javascript("""window.returnFrames=[];window.returnTrace=true;
-                    function trace(t){if(!window.returnTrace)return;
-                    window.returnFrames.push({time:performance.timeOrigin+t,
-                        root:getComputedStyle(document.getElementById('root')).visibility,
-                        scroll:document.getElementById('library-grid')?.scrollTop});requestAnimationFrame(trace)}
-                    requestAnimationFrame(trace)""")
                 if args.kind == 'dialog':
                     close_highlights_dialog()
                 control = 'esc' if args.kind == 'esc' or (args.kind == 'dialog' and index % 2) else 'button'
