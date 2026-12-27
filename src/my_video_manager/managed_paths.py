@@ -14,6 +14,15 @@ def plain_directory(path: Path, *, missing_ok=False) -> bool:
             and not getattr(info, 'st_file_attributes', 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT)
 
 
+def linked_file(path: Path) -> bool:
+    """이 이름에 직접 쓰면 다른 이름으로도 보이는 파일인지 확인한다."""
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        return False
+    return stat.S_ISLNK(info.st_mode) or (stat.S_ISREG(info.st_mode) and info.st_nlink > 1)
+
+
 def require_plain_directories(*paths: Path) -> None:
     """만들거나 정리할 경로를 상위 폴더부터 검사한다. 아직 없는 폴더는 만들 수 있다."""
     for path in paths:

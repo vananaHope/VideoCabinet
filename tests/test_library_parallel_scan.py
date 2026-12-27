@@ -11,7 +11,7 @@ import threading
 import pytest
 
 from my_video_manager import scan_prefetch
-from my_video_manager.library import Library, MediaInfo, ScanIssue, ScanResult
+from my_video_manager.library import Library, MediaInfo, ScanIssue, ScanResult, _fingerprint
 from my_video_manager.settings import Settings
 
 
@@ -380,6 +380,36 @@ def test_scan_removes_prefetch_files_left_by_interrupted_scan(tmp_path, monkeypa
     files, referenced = thumbnail_files(tmp_path, library)
     assert files == sorted([*referenced, keep.name])
     assert keep.read_bytes() == b'personal'
+
+
+def test_scan_does_not_cleanup_another_thumbnail_folder(tmp_path, make_directory_link):
+    outside = tmp_path / 'elsewhere'
+    outside.mkdir()
+    directory = tmp_path / 'data' / 'thumbnails'
+    directory.parent.mkdir()
+    make_directory_link(directory, outside)
+    other = write(outside / f"{scan_prefetch.TEMPORARY_PREFIX}{'a' * 32}.jpg", b'keep')
+    library = open_library(tmp_path, ContentMedia())
+    folder = tmp_path / 'watched'
+    first = write(folder / 'a.mkv', b'video')
+    second = write(folder / 'b.mkv', b'new video')
+    existing = write(outside / (_fingerprint(first).split(':')[-1] + '.640.jpg'), b'shared')
+    library.add_watched_folder(folder)
+    assert library.scan() == ScanResult(2, ())
+    assert other.read_bytes() == b'keep'
+    assert existing.read_bytes() == b'shared'
+    assert (outside / (_fingerprint(second).split(':')[-1] + '.640.jpg')).read_bytes() == b'thumbnail of new video'
+
+
+def test_direct_capture_preserves_other_hard_link(tmp_path):
+    library = open_library(tmp_path, ContentMedia())
+    source = write(tmp_path / 'source.mkv', b'video')
+    original = write(tmp_path / 'original.jpg', b'keep')
+    target = tmp_path / 'data/thumbnails' / (_fingerprint(source).split(':')[-1] + '.640.jpg')
+    os.link(original, target)
+    assert library.add_file(source) == ScanResult(1, ())
+    assert original.read_bytes() == b'keep'
+    assert target.read_bytes() == b'thumbnail of video'
 
 
 def test_failed_read_or_capture_does_not_block_others_and_is_retried(tmp_path):

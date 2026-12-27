@@ -15,6 +15,7 @@ from threading import Lock
 from uuid import uuid4
 
 from .library import MediaInfo, _read_media, _signature
+from .managed_paths import linked_file, plain_directory
 
 # 동시에 처리할 파일 수. 감시 폴더가 HDD일 수 있어 크게 잡지 않는다. 1이면 순차 처리다.
 SCAN_WORKERS = 4
@@ -46,7 +47,7 @@ class ScanPrefetch:
                           if workers > 1 and directory is not None else None)
 
     def __enter__(self):
-        if self._directory is not None:
+        if self._directory is not None and plain_directory(self._directory):
             # 앱이 검사 중 비정상 종료해 남은 임시 파일을 치운다. 검사는 한 번에 하나다.
             self._remove(path for path in self._directory.glob(TEMPORARY_PREFIX + "*.jpg")
                          if re.fullmatch(r"[0-9a-f]{32}\.jpg", path.name.removeprefix(TEMPORARY_PREFIX)))
@@ -127,6 +128,9 @@ class ScanPrefetch:
 
     def capture(self, path, signature, fingerprint, seconds) -> None:
         destination = self._thumbnail(fingerprint)
+        # 공유 폴더의 같은 지문에 이미 썸네일이 있으면 이를 재사용한다.
+        if destination.is_file() and not plain_directory(destination.parent):
+            return
         prepared = self._prepared(path, signature)
         # 다른 경로(복사본)의 캡처는 쓰지 않는다. 이 경로의 실패를 가리면 순차와 결과가 달라진다.
         if prepared is not None and prepared.fingerprint == fingerprint:
@@ -139,4 +143,13 @@ class ScanPrefetch:
                 except OSError:
                     # 교체가 막혀도 직접 덮어쓰기는 가능할 수 있다. 순차와 같은 경로로 재시도한다.
                     pass
-        self._media.capture(path, destination, seconds)
+        if linked_file(destination):
+            # 순차 검사와 교체 재시도에서도 다른 이름으로 연결된 파일을 직접 덮어쓰지 않는다.
+            temporary = destination.with_name(f"{TEMPORARY_PREFIX}{uuid4().hex}.jpg")
+            try:
+                self._media.capture(path, temporary, seconds)
+                os.replace(temporary, destination)
+            finally:
+                self._remove((temporary,))
+        else:
+            self._media.capture(path, destination, seconds)

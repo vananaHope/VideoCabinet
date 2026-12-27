@@ -37,6 +37,18 @@ def test_new_thumbnail_is_versioned_and_old_ones_resume_after_restart(core):
     assert all(v.thumbnail.is_file() for v in reopened.videos())
 
 
+def test_backfill_does_not_replace_other_library_thumbnails(core, tmp_path, make_directory_link):
+    previous = legacy(core)
+    directory = previous[0].parent
+    outside = tmp_path / 'another-library'
+    directory.rename(outside)
+    make_directory_link(directory, outside)
+    before = {p.name: p.read_bytes() for p in outside.iterdir()}
+    assert core.fill_next_thumbnail(cancellation=Event()).state == 'exhausted'
+    assert {p.name: p.read_bytes() for p in outside.iterdir()} == before
+    assert all(path.is_file() for path in previous)
+
+
 def test_cancel_capture_keeps_old_file_and_does_not_mark_done(core, monkeypatch):
     old = legacy(core)
     cancellation = Event()

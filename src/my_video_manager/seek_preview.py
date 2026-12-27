@@ -22,6 +22,7 @@ import zipfile
 import zlib
 
 from .library import _fingerprint
+from .managed_paths import linked_file, plain_directory, require_plain_directories
 
 # 영상 길이와 상관없이 최대 장수와 장면 사이 최소 간격. 짧은 영상은 촘촘하고, 긴 영상도 준비 시간이 묶인다.
 PREVIEW_FRAME_LIMIT = 100
@@ -109,6 +110,12 @@ class PreviewCache:
 
     def load(self, fingerprint: str, times: tuple[float, ...]) -> dict[float, bytes]:
         path = self.path(fingerprint)
+        # 읽어도 수정 시각을 바꾸거나 손상된 파일을 지우므로 연결된 저장소는 건드리지 않는다.
+        try:
+            if not plain_directory(self.directory) or linked_file(path):
+                return {}
+        except OSError:
+            return {}
         try:
             with zipfile.ZipFile(path) as archive:
                 # 최대 100개 시각·장면 번호와 긴 변 160px짜리 JPEG에 여유를 둔 읽기 한도.
@@ -148,6 +155,7 @@ class PreviewCache:
         keep()이 None이면 지울 수 없는 영상이 아직 정해지지 않은 것이라 정리를 다음 저장으로 미룬다.
         latest()가 거짓이면 같은 영상의 더 새 준비가 생긴 것이라, 그 저장분을 덮지 않고 이 저장을 건너뛰어 False를 낸다.
         """
+        require_plain_directories(self.directory)
         self.directory.mkdir(parents=True, exist_ok=True)
         target = self.path(fingerprint)
         temporary = target.with_name(uuid4().hex + '.tmp')
@@ -171,6 +179,8 @@ class PreviewCache:
 
     def prune(self, *, keep: set[Path]) -> None:
         """캐시가 상한을 넘으면 가장 오래 쓰지 않은 저장분부터 지운다. keep(재생 중인 영상)은 남긴다."""
+        if not plain_directory(self.directory):
+            return
         entries = []
         for path in self.directory.glob('*' + PREVIEW_CACHE_SUFFIX):
             if not re.fullmatch('[0-9a-f]{64}', path.name.removesuffix(PREVIEW_CACHE_SUFFIX)):
@@ -179,7 +189,7 @@ class PreviewCache:
                 info = path.lstat()
             except OSError:
                 continue
-            if stat.S_ISREG(info.st_mode):
+            if stat.S_ISREG(info.st_mode) and info.st_nlink == 1:
                 entries.append((info.st_mtime_ns, path.name, info.st_size, path))
         total = sum(entry[2] for entry in entries)
         for _, _, size, path in sorted(entries):

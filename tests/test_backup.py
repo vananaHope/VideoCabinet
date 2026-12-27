@@ -701,6 +701,19 @@ def test_old_backup_is_migrated_before_replacement(core, tmp_path, old_version):
     assert reopened.inspect_backup(reopened.create_backup(tmp_path / "new.zip").path).db_version == LIBRARY_DB_VERSION
 
 
+def test_linked_automatic_backup_directory_preserves_existing_backups(core, tmp_path, make_directory_link):
+    outside = tmp_path / 'old-library-backups'
+    outside.mkdir()
+    make_directory_link(core.database.parent / 'backups', outside)
+    previous = []
+    for i in range(AUTO_BACKUP_KEEP):
+        name = f'auto-20260101T000000000000Z-{i:032x}.zip'
+        previous.append(core.create_backup(outside / name).path)
+    new = create_automatic_backup(core.database)
+    assert new.path.exists()
+    assert all(path.exists() for path in previous)
+
+
 def test_automatic_retention_keeps_latest_five_and_never_removes_manual_zip(core):
     directory = core.database.parent / "backups"
     directory.mkdir()

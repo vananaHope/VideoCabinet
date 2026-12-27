@@ -58,6 +58,7 @@ ZIP을 다시 추출하지 않고 `status`(`scheduled` / `applied` / `rejected` 
 #64에서는 `LIBRARY_DB_VERSION`을 올리고 해당 이전 DDL을 추가하면 이 연결 지점을 그대로
 사용할 수 있습니다. 빈 새 DB에는 자동 백업이 생기지 않습니다. 자동 백업은 데이터 폴더의
 `backups/`에 최근 **5개**를 보존하며 `AppCore.automatic_backups()`로 최신순 경로를 얻습니다.
+`backups/`가 심볼릭 링크나 정션이면 새 백업은 만들되 다른 라이브러리의 사본을 지울 수 있어 오래된 ZIP을 정리하지 않습니다.
 백업 복원 전 자동 백업은 썸네일을 포함하고, DB 이전 전 자동 백업은 DB만 담습니다.
 오래된 ZIP 삭제 실패는 작업을 막지 않고 다음 생성 때 다시 정리합니다. 생성 자체가 실패하면 이전을
 막으며 `BackupStorageError.kind`(`disk_full` / `file_in_use` / `storage_error`)와 조치 안내를 돌려줍니다.

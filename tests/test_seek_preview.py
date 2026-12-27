@@ -355,6 +355,36 @@ def test_backups_and_database_version_ignore_saved_frames(core, tmp_path):
         assert db.execute('PRAGMA user_version').fetchone()[0] == version
 
 
+def test_linked_cache_keeps_external_archives_and_prepares_in_memory(core, tmp_path, make_directory_link):
+    from my_video_manager.seek_preview import PreviewCache
+    cache = PreviewCache(core.database.parent / 'previews')
+    outside = tmp_path / 'other'
+    outside.mkdir()
+    make_directory_link(cache.directory, outside)
+    video = ids(core)['a.mkv']
+    path = cache.path(core.video(video).fingerprint)
+    path.write_bytes(b'other archive')
+    core.switch_to(video)
+    wait_until(lambda: complete(core, video))
+    core.playback.end()
+    core.close()
+    assert path.read_bytes() == b'other archive'
+    assert list(outside.iterdir()) == [outside / path.name]
+
+
+def test_pruning_a_linked_cache_leaves_other_archives(tmp_path, make_directory_link, monkeypatch):
+    from my_video_manager import seek_preview
+    outside = tmp_path / 'other'
+    outside.mkdir()
+    cache = seek_preview.PreviewCache(tmp_path / 'previews')
+    make_directory_link(cache.directory, outside)
+    saved = cache.path('e' * 64)
+    saved.write_bytes(b'other')
+    monkeypatch.setattr(seek_preview, 'PREVIEW_CACHE_LIMIT', 0)
+    cache.prune(keep=set())
+    assert saved.read_bytes() == b'other'
+
+
 def test_failing_to_save_does_not_stop_preparation(core, monkeypatch):
     from my_video_manager.seek_preview import PreviewCache
 
@@ -423,6 +453,21 @@ def test_cache_limit_only_counts_and_removes_own_files(core, monkeypatch):
     assert personal.read_bytes() == b'personal file'
     assert not cache.path(first).exists()
     assert cache.load(second, (1,)) == {1: b'b'}
+
+
+def test_reading_and_pruning_leave_a_hard_linked_preview_untouched(tmp_path, monkeypatch):
+    from my_video_manager import seek_preview
+    cache = seek_preview.PreviewCache(tmp_path)
+    fingerprint = 'd' * 64
+    cache.save(fingerprint, (1,), {1: b'old image'})
+    target, original = cache.path(fingerprint), tmp_path / 'other.zip'
+    original.hardlink_to(target)
+    saved = original.stat().st_mtime_ns
+    assert cache.load(fingerprint, (1,)) == {}
+    assert original.stat().st_mtime_ns == saved
+    monkeypatch.setattr(seek_preview, 'PREVIEW_CACHE_LIMIT', 0)
+    cache.prune(keep=set())
+    assert target.samefile(original)
 
 
 def test_prune_leaves_links_even_if_the_name_matches(tmp_path, monkeypatch):

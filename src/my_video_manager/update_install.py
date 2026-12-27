@@ -21,13 +21,12 @@ import os
 from pathlib import Path
 import re
 import shutil
-import stat
 import subprocess
 import time
 from typing import Callable, Literal, Protocol, Sequence
 
 from .app_version import RELEASES_URL
-from .managed_paths import plain_directory, require_plain_directories, write_text_atomically
+from .managed_paths import linked_file, plain_directory, require_plain_directories, write_text_atomically
 from .update_check import MANIFEST_LIMIT, InstalledUpdateInfo, _version
 from .update_http import UpdateCheckError
 from .update_manifest import FILENAME, ManifestError, verify_manifest
@@ -396,10 +395,8 @@ def start_install(data_directory: Path, update: PreparedUpdate, *, pid: int,
         # 직접 덮어쓰는 두 위치는 링크만 분리한다. 이전 로그와 같은 이름의 폴더는
         # 남긴다. 결과 기록에 실패해도 도우미는 앱을 다시 실행할 수 있다.
         for output in (directory / 'install-result.json.tmp', directory / INSTALLER_LOG):
-            with suppress(FileNotFoundError):
-                info = output.lstat()
-                if stat.S_ISLNK(info.st_mode) or (stat.S_ISREG(info.st_mode) and info.st_nlink > 1):
-                    output.unlink()
+            if linked_file(output):
+                output.unlink(missing_ok=True)
         write_text_atomically(script, HELPER_SCRIPT, encoding='ascii')
         _write_json(plan, {
             'app_pid': pid, 'app_exit_timeout_ms': app_exit_timeout_ms,

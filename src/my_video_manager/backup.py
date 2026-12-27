@@ -19,6 +19,8 @@ from uuid import uuid4
 import zipfile
 import zlib
 
+from .managed_paths import plain_directory
+
 
 APPLICATION = "my-video-manager"
 FORMAT_VERSION = 1
@@ -391,6 +393,10 @@ def create_automatic_backup(database: Path, *, include_thumbnails=False, reason=
         if "full" in str(error).lower():
             raise _storage_error(OSError(errno.ENOSPC, str(error))) from error
         raise
+    # 다른 라이브러리의 보관 폴더와 연결된 경우에는 어느 백업을 지워도 되는지
+    # 알 수 없다. 새 사본은 이미 만들었으므로 기존 사본은 그대로 둔다.
+    if not plain_directory(directory):
+        return result
     for path in automatic_backups(database)[AUTO_BACKUP_KEEP:]:
         try:
             path.unlink()
