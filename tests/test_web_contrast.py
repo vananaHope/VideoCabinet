@@ -330,7 +330,9 @@ def test_hover_and_selection_are_distinct_surfaces(window):
     QTest.mouseClick(view(window), Qt.MouseButton.LeftButton, pos=point(window, button_in(page, '필터')))
     panel = "document.querySelector('[aria-label=\"라이브러리 필터 패널\"]')"
     options = f"{panel}.querySelectorAll('[role=option]')"
-    wait_for(lambda: js(window, f"{options}.length") == 2)
+    wait_for(lambda: js(window, f"{panel}?.querySelectorAll('[role=option]').length") == 2)
+    # 팝오버 확대 중에 잰 좌표는 실제 클릭을 처리할 때 첫 후보 밖으로 벗어날 수 있다.
+    painted_still(window, f"{options}[0]")
     QTest.mouseClick(view(window), Qt.MouseButton.LeftButton, pos=point(window, f"{options}[0]"))
     wait_for(lambda: js(window, f"{options}[0].getAttribute('aria-selected')") == 'true')
     still(window, f"{options}[0]")
