@@ -2,7 +2,9 @@
 
 from PySide6.QtCore import QEvent, QObject, QTimer, Qt
 from PySide6.QtGui import QBackingStore, QPainter, QRegion, QSurface, QWindow
-from PySide6.QtWidgets import QApplication, QWidget
+from PySide6.QtWidgets import QWidget
+
+from .app_events import AppEventFilter
 
 
 class RasterWindow(QWindow):
@@ -44,7 +46,7 @@ class WebReturnCover(QObject):
         self.deadline.timeout.connect(self.finish)
 
     def start(self):
-        QApplication.instance().installEventFilter(self)
+        self.app_filter = AppEventFilter(self)
         self.deadline.start()
         self.surface.show()
         self.surface.raise_()
@@ -121,7 +123,7 @@ class WebReturnCover(QObject):
         self.completed = None
         self.commit_callback = None
         self.deadline.stop()
-        QApplication.instance().removeEventFilter(self)
+        self.app_filter.stop()
         self.surface.hide()
         # QBackingStore는 QObject 자식이 아닌 Python 소유 객체다.
         # 마지막 Python 참조를 먼저 버리고 그 뒤 native 창의 삭제를 예약한다.

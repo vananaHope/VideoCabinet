@@ -10,6 +10,7 @@ from PySide6.QtWidgets import QApplication, QMainWindow, QMenu, QMessageBox, QSt
 
 from . import playback_timing
 from .adapters import MpvPlayer
+from .app_events import AppEventFilter
 from .app_version import DISPLAY_NAME
 from .core import AppCore, Command, CommandType
 from .random_continuous_play import RandomPlayScope
@@ -128,7 +129,7 @@ class MainWindow(QMainWindow):
         self._return_page = self.home_page
         self.pages.currentChanged.connect(self.page_changed)
 
-        QApplication.instance().installEventFilter(self)
+        AppEventFilter(self)
         # Windows 기본 파일 창은 Qt 이벤트 필터를 거치지 않으므로 따로 받는다.
         self.native_dialogs = native_dialogs_factory(self, self.is_emergency_key, self.emergency_hide)
         self.native_dialogs.install()

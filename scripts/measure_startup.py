@@ -194,6 +194,13 @@ def main() -> None:
     counts = [int(value) for value in arguments.videos.split(',')]
     if arguments.runs < 1 or any(count < 0 for count in counts):
         parser.error('--runs는 1 이상, --videos는 0 이상이어야 합니다.')
+    if arguments.offscreen:
+        # 실제 앱은 시작할 때 두 실행 파일을 찾는다. 화면 없는 검사에서 오류 창을 닫아 줄 사람이 없다.
+        from my_video_manager.adapters import FFmpegMediaReader
+        try:
+            FFmpegMediaReader()
+        except RuntimeError as error:
+            parser.error(str(error))
     results = {}
     for count in counts:
         root = Path(tempfile.mkdtemp(prefix='mvm-startup-', dir=arguments.root))

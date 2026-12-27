@@ -118,7 +118,12 @@ def summarize(marks):
     for label, starts, end in STAGES:
         start = next((name for name in starts if name in points), None)
         if start is not None and end in points:
-            stages[label] = round(points[end] - points[start], 1)
+            elapsed = points[end] - points[start]
+            if end == 'first_list':
+                # 웹이 보낸 준비 알림을 Python이 늦게 받으면 이미 목록이 그려져 있다.
+                # 두 시각은 그대로 남기고 알림 뒤 추가로 기다린 시간만 센다.
+                elapsed = max(0.0, elapsed)
+            stages[label] = round(elapsed, 1)
     return {'origin': origin_name, 'points': points, 'stages': stages}
 
 

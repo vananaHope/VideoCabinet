@@ -8,11 +8,11 @@ fi
 
 cd "$CLAUDE_PROJECT_DIR"
 
-# PySide6(QtWebEngine)가 offscreen에서도 요구하는 시스템 라이브러리.
-QT_LIBS="libegl1 libgl1 libxkbcommon0 libfontconfig1 libdbus-1-3 libnss3"
-if ! dpkg -s $QT_LIBS >/dev/null 2>&1; then
-  apt-get install -y -q $QT_LIBS >/dev/null 2>&1 \
-    || { apt-get update -q >/dev/null && apt-get install -y -q $QT_LIBS >/dev/null; }
+# offscreen의 QtWebEngine 라이브러리와 실제 앱을 시작할 때 확인하는 ffmpeg·ffprobe.
+APP_PACKAGES="libegl1 libgl1 libxkbcommon0 libfontconfig1 libdbus-1-3 libnss3 ffmpeg"
+if ! dpkg -s $APP_PACKAGES >/dev/null 2>&1; then
+  apt-get install -y -q --no-install-recommends $APP_PACKAGES >/dev/null 2>&1 \
+    || { apt-get update -q >/dev/null && apt-get install -y -q --no-install-recommends $APP_PACKAGES >/dev/null; }
 fi
 
 # 생성 타입의 유니코드 표가 저장소 기준(.python-version의 3.10.11)과 같도록 우선 3.10.11을 쓰고,

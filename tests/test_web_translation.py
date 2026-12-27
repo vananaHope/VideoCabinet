@@ -111,8 +111,10 @@ def test_real_translation_layout_and_keyboard(window_factory, connected, provide
     save(core, provider, model=model)
     has_efforts = provider != 'antigravity' or long_model
     window = window_factory()
-    for name in ('malgun.ttf', 'malgunbd.ttf'):
-        QFontDatabase.addApplicationFont(str(Path(os.environ['WINDIR']) / 'Fonts' / name))
+    # 공통 글꼴은 창을 만들 때 등록한다. Windows에서는 대체 글꼴도 읽어 둔다.
+    if os.name == 'nt':
+        for name in ('malgun.ttf', 'malgunbd.ttf'):
+            QFontDatabase.addApplicationFont(str(Path(os.environ['WINDIR']) / 'Fonts' / name))
     window.resize(1100, 720)
     dialogs = window.web_host.dialogs
     def check():
