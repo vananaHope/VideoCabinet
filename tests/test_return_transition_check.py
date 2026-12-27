@@ -12,6 +12,20 @@ def tool(monkeypatch):
     return check_return_transition
 
 
+def test_escape_requires_the_resized_dialog_and_its_overlay(tool):
+    ready = dict(moved=True, visible=True, settled=True, active=True, keyboard=True,
+                 viewport=[896, 298], content=[896, 298], view=[896, 298], window=[1100, 720])
+    assert tool.dialog_ready(ready)
+    assert tool.dialog_ready({**ready, 'window': [796, 580], 'view': [796, 298], 'viewport': [796, 298]})
+    # 웹의 초점과 data-dialog-container는 이동 전의 큰 창에서도 이미 참이다.
+    assert not tool.dialog_ready({**ready, 'viewport': [1100, 720]})
+    assert not tool.dialog_ready({**ready, 'view': [640, 320]})
+    assert not tool.dialog_ready({**ready, 'content': [896, 296]})
+    for key in ('moved', 'visible', 'settled', 'active', 'keyboard'):
+        assert not tool.dialog_ready({**ready, key: False})
+    assert not tool.dialog_ready({})
+
+
 def test_blank_frame_can_contain_both_the_dialog_and_window_backgrounds(tool):
     rgb = np.full((100, 192, 3), (9, 9, 11), dtype=np.uint8)
     assert tool.classify_frame(rgb)[0] == 'blank'

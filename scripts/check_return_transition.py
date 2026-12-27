@@ -47,6 +47,15 @@ def main():
             faulthandler.cancel_dump_traceback_later()
 
 
+def dialog_ready(state):
+    """이전 뷰의 응답이나 작은 창으로 옮기는 도중의 레이아웃에 Esc를 보내지 않는다."""
+    if not all(state.get(k) for k in ('moved', 'visible', 'settled', 'active', 'keyboard', 'content')):
+        return False
+    # WebDialogs.resize_container는 대화상자를 주 창보다 크게 만들지 않는다.
+    expected = [min(size, limit) for size, limit in zip(state['content'], state['window'])]
+    return state['viewport'] == state['view'] == expected
+
+
 def capture(args, app, window_type):
     from PySide6.QtCore import QEventLoop, QTimer, Qt
     from PySide6.QtGui import QImage, QColor
@@ -150,31 +159,43 @@ def capture(args, app, window_type):
             container = window.web_host.dialogs.container
             proxy = window.web_host.view.focusProxy()
             state = json.loads(response) if response else {}
-            state.update(active=bool(container and container.isActiveWindow()),
+            view = window.web_host.view
+            state.update(view=[view.width(), view.height()],
+                         window=[window.width(), window.height()],
+                         active=bool(container and container.isActiveWindow()),
                          keyboard=bool(proxy and proxy.hasFocus()))
             if state != last:
                 log('dialog:probe', **state)
                 last = state
-            if not (state.get('moved') and state.get('visible') and state.get('settled')
-                    and state['active'] and state['keyboard']):
+            if not dialog_ready(state):
                 probe.start(25)
                 return
             sent = True
             log('dialog:escape')
             QTest.keyClick(proxy, Qt.Key.Key_Escape)
 
+        def probe_dialog():
+            # data-dialog-container는 뷰를 옮기기 전에 설정된다. 먼저 Qt 창을 확인해야
+            # 이동 전 페이지 응답과 이동 후의 Qt 초점이 섞이지 않는다.
+            container = window.web_host.dialogs.container
+            if not container or not container.isActiveWindow():
+                probe.start(25)
+                return
+            window.web_host.engine_page.runJavaScript("""(() => {
+                const dialog = document.activeElement?.closest('[role=dialog]')
+                const rect = dialog?.getBoundingClientRect()
+                return JSON.stringify({
+                    moved: document.documentElement.dataset.dialogContainer === 'true',
+                    visible: !!dialog?.getClientRects().length,
+                    viewport: [innerWidth, innerHeight],
+                    content: rect && [Math.ceil(rect.width), Math.ceil(rect.height)],
+                    settled: dialog?.parentElement?.getAnimations().every(a => a.playState !== 'running')
+                })
+            })()""", close_dialog)
+
         probe = QTimer()
         probe.setSingleShot(True)
-        # 이동 전 문서에도 activeElement가 남고, 이동 뒤 키를 받는 중에도
-        # document.hasFocus()는 거짓일 수 있다. 창·Qt 초점과 이동을 마친 대화상자를 함께 본다.
-        probe.timeout.connect(lambda: window.web_host.engine_page.runJavaScript("""(() => {
-            const dialog = document.activeElement?.closest('[role=dialog]')
-            return JSON.stringify({
-                moved: document.documentElement.dataset.dialogContainer === 'true',
-                visible: !!dialog?.getClientRects().length,
-                settled: dialog?.getAnimations().every(a => a.playState !== 'running')
-            })
-        })()""", close_dialog))
+        probe.timeout.connect(probe_dialog)
 
         def timed_out():
             dialogs = window.web_host.dialogs
