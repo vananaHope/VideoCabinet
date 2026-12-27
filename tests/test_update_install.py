@@ -476,6 +476,28 @@ def test_handoff_does_not_overwrite_another_copy_of_a_linked_file(core, prepared
     assert launcher.record_existed and other.read_bytes() == b'keep'
 
 
+@pytest.mark.parametrize('name', ['install-result.json.tmp', 'installer.log'])
+def test_handoff_does_not_let_helper_outputs_replace_other_files(core, prepared, tmp_path, name):
+    other = tmp_path / 'keep.txt'
+    other.write_bytes(b'keep')
+    output = downloads(core).parent / name
+    os.link(other, output)
+    launcher = FakeLauncher()
+    core.prepare_update_install(prepared, launcher=launcher, relaunch=RELAUNCH, pid=1)
+    # 도우미가 결과 임시 파일을 쓰고 설치 프로그램이 /LOG 위치에 로그를 쓴다.
+    output.write_bytes(b'new')
+    assert other.read_bytes() == b'keep'
+
+
+def test_failed_handoff_keeps_earlier_diagnostic_log(core, prepared):
+    log = downloads(core).parent / 'installer.log'
+    log.write_bytes(b'previous')
+    launcher = FakeLauncher(ready=False, exit_code=1)
+    with pytest.raises(UpdateInstallError, match='^helper_failed$'):
+        core.prepare_update_install(prepared, launcher=launcher, relaunch=RELAUNCH, pid=1)
+    assert log.read_bytes() == b'previous'
+
+
 @pytest.mark.parametrize('action', ['startup', 'success', 'download'])
 def test_update_cleanup_preserves_other_files_and_directories(core, http, action):
     folder = downloads(core)

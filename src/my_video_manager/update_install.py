@@ -21,6 +21,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import stat
 import subprocess
 import time
 from typing import Callable, Literal, Protocol, Sequence
@@ -390,8 +391,15 @@ def start_install(data_directory: Path, update: PreparedUpdate, *, pid: int,
     process = None
     try:
         directory.mkdir(parents=True, exist_ok=True)
-        for leftover in (result, ready):
+        # 도우미가 덮어쓰는 이름은 먼저 분리한다. 이전 진단 로그는 설치 프로그램이
+        # 시작하지 못했을 때도 필요하므로 다른 파일과 연결된 경우에만 분리한다.
+        for leftover in (result, ready, directory / 'install-result.json.tmp'):
             leftover.unlink(missing_ok=True)
+        log_path = directory / INSTALLER_LOG
+        with suppress(FileNotFoundError):
+            info = log_path.lstat()
+            if not stat.S_ISREG(info.st_mode) or info.st_nlink > 1:
+                log_path.unlink()
         write_text_atomically(script, HELPER_SCRIPT, encoding='ascii')
         _write_json(plan, {
             'app_pid': pid, 'app_exit_timeout_ms': app_exit_timeout_ms,
