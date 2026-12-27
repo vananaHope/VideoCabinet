@@ -16,6 +16,7 @@ from test_web_dialogs import within
 from test_web_library_loading import click, js
 from test_web_tab_reshow import GRID, QUERY, SELECTED, active_element, library, open_window, switch, view  # noqa: F401
 from my_video_manager.subtitle_queue_kind import TRANSCRIPTION
+from my_video_manager.web_dialogs_entries import TagEditor
 
 QUICK_SEARCH = '[aria-label="영상 제목 빠른 검색"]'
 RANDOM_MENU = '[data-page=library] [aria-label="무작위 재생 범위"]'
@@ -369,6 +370,29 @@ def test_dialog_opened_from_menu_returns_focus_to_menu_button(open_window, how):
         outside(window)
     wait_dialog_closed(window)
     wait_for(lambda: active_label(window) == '무작위 재생 범위')
+
+
+def test_late_grid_focus_does_not_leave_the_open_tag_editor(open_window):
+    window = open_window()
+    host = window.web_host
+    held = hold_focus(window, 'library', 'grid')
+    host.request_focus('grid')
+    wait_for(lambda: focus_held(window, held))
+
+    def check():
+        wait_for(lambda: dialog_open(window) and active_label(window) == '태그 검색')
+        # 창이 비활성일 때는 초점 이벤트가 오지 않아 대화상자 안으로 되돌려 줄 수도 없다.
+        view(window).clearFocus()
+        release_focus(window, held)
+        assert active_label(window) == '태그 검색'
+        view(window).setFocus()
+        QTest.keyClicks(view(window), 'clip')
+        wait_for(lambda: js(window, "document.activeElement.value === 'clip'"))
+
+    video = window.core.videos()[0]
+    within(lambda: TagEditor(window.core, video_id=video.id, parent=window).exec(), host.dialogs, check)
+    wait_dialog_closed(window)
+    wait_for(lambda: active_element(window) == 'library-grid')
 
 
 def test_shell_dialog_returns_focus_to_grid_and_arrow_keys_continue(open_window):
