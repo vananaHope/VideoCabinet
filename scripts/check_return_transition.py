@@ -51,9 +51,7 @@ def dialog_ready(state):
     """이전 뷰의 응답이나 작은 창으로 옮기는 도중의 레이아웃에 Esc를 보내지 않는다."""
     if not all(state.get(k) for k in ('moved', 'visible', 'settled', 'active', 'keyboard', 'content')):
         return False
-    # WebDialogs.resize_container는 대화상자를 주 창보다 크게 만들지 않는다.
-    expected = [min(size, limit) for size, limit in zip(state['content'], state['window'])]
-    return state['viewport'] == state['view'] == expected
+    return state['viewport'] == state['view'] == state['content']
 
 
 def capture(args, app, window_type):

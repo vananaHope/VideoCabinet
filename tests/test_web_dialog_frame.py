@@ -182,3 +182,29 @@ def test_playback_container_stays_in_window_and_long_body_keeps_buttons_reachabl
     assert contained['gap'] >= 0, contained
     assert frame['end'] == [['취소', 'outline'], ['확인', 'primary']] and frame['right'] == 0 and frame['bottom'] == 0, frame
     assert core.random_continuous_scope == RandomPlayScope('tags', tag_ids=chosen)
+
+
+def test_highlights_close_button_follows_window_resized_during_playback(window):
+    window.resize(1100, 720)
+    host = window.web_host
+    wait_for(lambda: window.loaded and 'library' in host._ready_pages)
+    window.play(window.core.videos()[0].id)
+
+    def close_highlights():
+        wait_for(lambda: host.dialogs.container is not None and host.dialogs.container.isVisible())
+        wait_for(lambda: js(window, "!!document.querySelector('[data-dialog-frame] footer button')"))
+        # 이동 전 뷰에서 온 응답이 현재 창의 모양을 대신하지 않게 한다.
+        width = min(window.width(), 896)
+        wait_for(lambda: host.view.width() == width and js(window, 'innerWidth') == width)
+        layout = json.loads(js(window, CONTAINED))
+        assert layout['frame'][2:] == [width, host.view.height()]
+        point = QPoint(*layout['confirm'])
+        assert host.view.rect().contains(point)
+        QTest.mouseClick(view(window), Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, point)
+        wait_for(lambda: not host.dialogs.active)
+
+    # 첫 창을 닫고 계속 재생해도 다음 창은 바뀐 주 창 너비를 따라야 한다.
+    for width in (780, 1100):
+        window.resize(width, 590)
+        within(window.show_highlights, host.dialogs, close_highlights)
+        assert window.core.playback.session is not None

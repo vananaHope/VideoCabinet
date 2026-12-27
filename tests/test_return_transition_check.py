@@ -16,7 +16,9 @@ def test_escape_requires_the_resized_dialog_and_its_overlay(tool):
     ready = dict(moved=True, visible=True, settled=True, active=True, keyboard=True,
                  viewport=[896, 298], content=[896, 298], view=[896, 298], window=[1100, 720])
     assert tool.dialog_ready(ready)
-    assert tool.dialog_ready({**ready, 'window': [796, 580], 'view': [796, 298], 'viewport': [796, 298]})
+    small = {**ready, 'window': [796, 580], 'view': [796, 298], 'viewport': [796, 298]}
+    assert not tool.dialog_ready(small)  # 대화상자가 뷰보다 넓어 닫기 단추가 잘린다.
+    assert tool.dialog_ready({**small, 'content': [796, 298]})
     # 웹의 초점과 data-dialog-container는 이동 전의 큰 창에서도 이미 참이다.
     assert not tool.dialog_ready({**ready, 'viewport': [1100, 720]})
     assert not tool.dialog_ready({**ready, 'view': [640, 320]})

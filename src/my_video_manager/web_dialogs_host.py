@@ -138,13 +138,15 @@ class WebDialogs(QObject):
                     window.mvmDialogRootStyle = [root, root.getAttribute('style')];
                     const rect = root.getBoundingClientRect();
                     Object.assign(root.style, {width: `${rect.width}px`, height: `${rect.height}px`, position: 'absolute'});
-                    document.documentElement.style.setProperty('--dialog-max-width', `${innerWidth}px`);
-                    document.documentElement.style.setProperty('--dialog-max-height', `${innerHeight}px`);
                 }
+                // 재생 중 주 창을 줄여도 숨은 뷰의 크기는 그대로다. 대화상자는 열 때마다
+                // 현재 주 창 안에 맞춰야 오른쪽 아래의 닫기·저장 단추까지 보인다.
+                document.documentElement.style.setProperty('--dialog-max-width', '%dpx');
+                document.documentElement.style.setProperty('--dialog-max-height', '%dpx');
                 // 창으로 옮긴 첫 화면에도 뒤의 목록이 노출되지 않게 분리 응답 전에 가린다.
                 root.style.visibility = 'hidden';
                 document.documentElement.dataset.dialogContainer = 'true';
-            } true""",
+            } true""" % (self.window.width(), self.window.height()),
             lambda _: self.detach(started))
 
     def detach(self, started):
