@@ -1,7 +1,7 @@
 """기존 웹 뷰 한 개를 쓰는 모달 층과 숨은 셸의 네이티브 소유 창."""
 from time import perf_counter
 
-from PySide6.QtCore import QEventLoop, QObject, QTimer, Qt
+from PySide6.QtCore import QEventLoop, QObject, QThreadPool, QTimer, Qt, Signal, Slot
 from PySide6.QtQuickWidgets import QQuickWidget
 from PySide6.QtWidgets import QApplication, QDialog, QFileDialog, QVBoxLayout
 
@@ -9,6 +9,7 @@ from .web_dialogs_bridge import DialogsBridge
 from .web_dialogs_models import DialogModel
 from .web_dialogs_undo import TagUndo
 from .web_json import encode
+from .web_return_cover import wait_for_compositor
 from .web_return_frame import WebReturnFrame
 
 
@@ -25,6 +26,8 @@ def has_dialog_frame(image):
 
 
 class DialogContainer(QDialog):
+    presented = Signal(object)
+
     def __init__(self, owner):
         super().__init__(owner.window)
         self.owner = owner
@@ -33,6 +36,8 @@ class DialogContainer(QDialog):
         layout.setContentsMargins(0, 0, 0, 0)
         self.first_frame = None
         self.before_paint = None
+        self.presentation = None
+        self.presented.connect(self.on_presented, Qt.ConnectionType.QueuedConnection)
         self.deadline = QTimer(self)
         self.deadline.setSingleShot(True)
         self.deadline.timeout.connect(self.reveal)
@@ -42,13 +47,13 @@ class DialogContainer(QDialog):
 
     def showEvent(self, event):
         super().showEvent(event)
-        if self.windowOpacity() == 1 or self.first_frame is not None:
+        if self.windowOpacity() == 1 or self.deadline.isActive():
             return
         renderer = self.owner.host.view.findChild(QQuickWidget)
         if renderer is None:
             self.reveal()
             return
-        self.first_frame = WebReturnFrame(self, renderer, self.reveal, ready=self.new_dialog_frame)
+        self.first_frame = WebReturnFrame(self, renderer, self.frame_ready, ready=self.new_dialog_frame)
         self.deadline.start(3000)
         # showEvent 안에서 처음 읽은 그림은 새 창이 그려지기 전의 비교 기준이다.
         self.first_frame.check()
@@ -59,12 +64,38 @@ class DialogContainer(QDialog):
         previous, self.before_paint = self.before_paint, image
         return previous is not None and previous != image and has_dialog_frame(image)
 
+    def frame_ready(self, image):
+        self.first_frame = self.before_paint = None
+        if image.isNull() or QApplication.platformName() != 'windows':
+            self.repaint()
+            self.reveal()
+            return
+        # 웹 텍스처에 새 창이 그려져도 바탕 화면에는 이전 목록이 남아 있을 수 있다.
+        # 투명한 동안 새 화면을 제출하고 Windows 합성 뒤에만 창을 드러낸다.
+        self.presentation = token = object()
+        self.repaint()
+
+        def wait():
+            wait_for_compositor()
+            try:
+                self.presented.emit(token)
+            except RuntimeError:
+                pass  # 대기 중 대화상자가 닫혔다.
+
+        QThreadPool.globalInstance().start(wait)
+
+    @Slot(object)
+    def on_presented(self, token):
+        if token is self.presentation:
+            self.reveal()
+
     def hideEvent(self, event):
         self.cancel_frame()
         super().hideEvent(event)
 
     def cancel_frame(self):
         self.deadline.stop()
+        self.presentation = None
         self.before_paint = None
         if self.first_frame is not None:
             self.first_frame.cancel()
@@ -72,7 +103,6 @@ class DialogContainer(QDialog):
 
     def reveal(self, *_):
         self.cancel_frame()
-        self.repaint()
         self.setWindowOpacity(1)
 
     def reject(self):

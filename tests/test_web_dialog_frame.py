@@ -212,9 +212,10 @@ def test_container_waits_for_a_full_dialog_frame():
     assert not has_dialog_frame(image)
 
 
-@pytest.mark.parametrize('finish', ['paint', 'deadline', 'no-renderer'])
+@pytest.mark.parametrize('finish', ['paint', 'hide', 'deadline', 'no-renderer'])
 def test_dialog_does_not_reveal_a_previous_dialog_before_paint(qapp, monkeypatch, finish):
     from types import SimpleNamespace
+    from PySide6.QtCore import QThreadPool
     from PySide6.QtGui import QImage, QPaintEvent
     from PySide6.QtWidgets import QWidget
     from my_video_manager import web_dialogs_host as dialogs
@@ -234,6 +235,8 @@ def test_dialog_does_not_reveal_a_previous_dialog_before_paint(qapp, monkeypatch
 
     monkeypatch.setattr(dialogs, 'QApplication', SimpleNamespace(platformName=lambda: 'windows'))
     monkeypatch.setattr(dialogs, 'QQuickWidget', Renderer)
+    queued = []
+    monkeypatch.setattr(QThreadPool, 'globalInstance', lambda: SimpleNamespace(start=queued.append))
     owner = SimpleNamespace(window=QWidget(), host=SimpleNamespace(view=QWidget()))
     renderer = Renderer(owner.host.view)
     container = dialogs.DialogContainer(owner)
@@ -249,7 +252,7 @@ def test_dialog_does_not_reveal_a_previous_dialog_before_paint(qapp, monkeypatch
         first.check()
         if finish != 'no-renderer':
             assert container.first_frame is not first and container.windowOpacity() == 0
-        if finish == 'paint':
+        if finish in ('paint', 'hide'):
             # 첫 Paint에서도 같은 크기의 옛 대화상자가 올 수 있다.
             qapp.sendEvent(renderer, QPaintEvent(renderer.rect()))
             qapp.processEvents()
@@ -260,6 +263,16 @@ def test_dialog_does_not_reveal_a_previous_dialog_before_paint(qapp, monkeypatch
             assert container.windowOpacity() == 0
             renderer.blank = False
             qapp.sendEvent(renderer, QPaintEvent(renderer.rect()))
+            wait_for(lambda: queued or container.windowOpacity() == 1, timeout=1)
+            assert container.windowOpacity() == 0 and len(queued) == 1
+            if finish == 'hide':
+                container.hide()
+                container.show()
+            queued.pop()()
+            if finish == 'hide':
+                qapp.processEvents()
+                assert container.windowOpacity() == 0 and container.deadline.isActive()
+                container.deadline.timeout.emit()
             wait_for(lambda: container.windowOpacity() == 1, timeout=1)
         elif finish == 'deadline':
             container.deadline.timeout.emit()
