@@ -462,6 +462,25 @@ def test_review_export_keeps_confirmed_snapshot_and_native_save(review_window, m
     within(lambda: ReviewDialog(core, video_id, window.review_jump, window.review_changed, window).exec(), dialogs, check)
 
 
+def test_successful_export_retry_clears_save_error(review_window, monkeypatch, tmp_path):
+    window, core, video_id = review_window
+    dialogs = window.web_host.dialogs
+    destination = tmp_path / '재시도.srt'
+    choices = iter((tmp_path / '없는 폴더' / '오류.srt', destination))
+    monkeypatch.setattr(QFileDialog, 'getSaveFileName', lambda *args: (str(next(choices)), ''))
+
+    def check():
+        act(dialogs, 'export-original')
+        wait_for(lambda: not dialogs.native_busy)
+        assert 'SRT 저장 실패' in state(dialogs)['warning']
+        act(dialogs, 'export-original')
+        wait_for(lambda: not dialogs.native_busy)
+        assert destination.read_bytes() == core.subtitle_export(video_id).text.encode('utf-8-sig')
+        assert not state(dialogs)['warning']
+
+    within(lambda: ReviewDialog(core, video_id, window.review_jump, window.review_changed, window).exec(), dialogs, check)
+
+
 def test_subtitle_entry_warns_before_replacing_reviewed_lines(review_window):
     window, core, video_id = review_window
     dialogs = window.web_host.dialogs

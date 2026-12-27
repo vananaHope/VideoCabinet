@@ -5,8 +5,10 @@ from datetime import datetime, tzinfo
 from enum import Enum
 import math
 import logging
+import os
 from pathlib import Path
 import sqlite3
+from tempfile import NamedTemporaryFile
 from threading import Lock, RLock
 from typing import Callable, Iterable, Mapping
 
@@ -720,7 +722,18 @@ class AppCore:
 
     def write_subtitle_export(self, export: SubtitleExport, path: Path):
         """확인한 스냅샷을 사용자가 고른 경로에만 쓴다. Windows 인식을 위해 UTF-8 BOM 사용."""
-        Path(path).write_text(export.text, encoding="utf-8-sig")
+        # 쓰기나 플러시가 실패해도 덮어쓸 기존 자막은 그대로 남긴다.
+        destination = Path(path)
+        staged = NamedTemporaryFile(mode="w", encoding="utf-8-sig", newline="\n", delete=False,
+                                    dir=destination.parent, prefix=".srt-", suffix=".tmp")
+        try:
+            with staged:
+                staged.write(export.text)
+                staged.flush()
+                os.fsync(staged.fileno())
+            os.replace(staged.name, destination)
+        finally:
+            Path(staged.name).unlink(missing_ok=True)
 
     def review_line_position(self, video_id, line_id):
         """검수 줄(받아쓰기 원어 줄, 없으면 그 영상의 화면 자막 줄)의 시작 시각."""

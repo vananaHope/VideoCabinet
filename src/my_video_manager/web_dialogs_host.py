@@ -283,6 +283,7 @@ class WebDialogs(QObject):
                 path, _ = QFileDialog.getSaveFileName(parent, 'SRT 저장', str(export.default_path), 'SRT 자막 (*.srt)')
                 if path:
                     self.core.write_subtitle_export(export, path)
+                    frame.message = ''
             except Exception as error:
                 frame.message = f'SRT 저장 실패: {error}'
             finally:

@@ -1,5 +1,7 @@
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
+import os
 from threading import Event
 
 import pytest
@@ -298,9 +300,69 @@ def test_partial_export_uses_saved_batches_numbering_utf8_bom_and_explicit_desti
     assert not list(tmp_path.glob("*.srt"))
     destination = tmp_path / "선택한 내보내기.srt"
     core.write_subtitle_export(translated, destination)
-    assert destination.read_bytes().startswith(b"\xef\xbb\xbf")
-    assert destination.read_text(encoding="utf-8-sig") == translated.text
+    assert destination.read_bytes() == translated.text.encode("utf-8-sig")
     assert not original.default_path.exists()
+
+
+@pytest.mark.parametrize("title, safe", [
+    ("CON", "_CON"),
+    ("Lpt1.take", "_Lpt1.take"),
+    ("con.txt.", "_con.txt"),
+    ("CONCERT", "CONCERT"),
+    ("장면: 1?* ", "장면_ 1__"),
+])
+def test_export_proposes_usable_windows_filenames(setup, title, safe):
+    core, vid, *_ = setup
+    core.rename_video(vid, title)
+    assert core.subtitle_export(vid).default_path.name == safe + ".en.srt"
+
+
+def test_export_limits_long_default_name_without_losing_language_or_splitting_characters(setup):
+    core, vid, *_ = setup
+    title = "서울 여행 기록 🎬" * 40
+    core.rename_video(vid, title)
+    export = core.subtitle_export(vid)
+    name = export.default_path.name
+    encoding, limit = ("utf-16-le", 510) if os.name == "nt" else ("utf-8", 255)
+    assert len(name.encode(encoding)) <= limit
+    assert name.endswith(".en.srt") and title.startswith(name.removesuffix(".en.srt"))
+    assert core.video(vid).title == title
+    core.write_subtitle_export(export, export.default_path)
+    assert export.default_path.read_bytes() == export.text.encode("utf-8-sig")
+
+
+def test_failed_export_preserves_existing_subtitle_and_leaves_no_partial_file(setup, tmp_path):
+    core, vid, *_ = setup
+    export = core.subtitle_export(vid)
+    folder = tmp_path / "자막"
+    folder.mkdir()
+    destination = folder / "원본.srt"
+    destination.write_bytes(b"previous")
+    with pytest.raises(UnicodeEncodeError):
+        core.write_subtitle_export(replace(export, text="broken \ud800"), destination)
+    assert destination.read_bytes() == b"previous"
+    assert list(folder.iterdir()) == [destination]
+    core.write_subtitle_export(export, destination)
+    assert destination.read_bytes() == export.text.encode("utf-8-sig")
+
+
+@pytest.mark.parametrize("operation", ["fsync", "replace"])
+def test_export_io_failure_keeps_last_good_copy(setup, tmp_path, monkeypatch, operation):
+    core, vid, *_ = setup
+    export = core.subtitle_export(vid)
+    folder = tmp_path / "자막"
+    folder.mkdir()
+    destination = folder / "기존.srt"
+    destination.write_bytes(b"previous")
+
+    def fail(*args):
+        raise OSError("저장 실패")
+
+    monkeypatch.setattr(f"os.{operation}", fail)
+    with pytest.raises(OSError, match="저장 실패"):
+        core.write_subtitle_export(export, destination)
+    assert destination.read_bytes() == b"previous"
+    assert list(folder.iterdir()) == [destination]
 
 
 def test_blank_edits_and_stale_ids_do_not_change_review(setup):
