@@ -1547,8 +1547,7 @@ class AppCore:
         return self._highlights.add_range_unless_saved(preview.video_id, preview.highlight_start, preview.highlight_end)
 
     def delete_highlight_if_unchanged(self, highlight: Highlight) -> bool:
-        tagged = self.highlight_tags_map(highlight.video_id).get(highlight.id)
-        return not tagged and self._highlights.delete_if_unchanged(highlight)
+        return self._highlights.delete_if_unchanged(highlight)
 
     @property
     def open_highlight_start(self) -> float | None:

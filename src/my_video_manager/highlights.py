@@ -5,6 +5,7 @@ from contextlib import nullcontext
 from collections.abc import Iterable
 import math
 
+from .fresh_ids import FreshIds
 from .playback import PlaybackSession
 
 
@@ -64,6 +65,7 @@ class Highlights:
                 CREATE INDEX IF NOT EXISTS highlights_video_start
                     ON highlights(video_id, start, id);
             """)
+        self._ids = FreshIds(connect, "highlights")
 
     def list(self, video_id: int) -> tuple[Highlight, ...]:
         with self._connect() as db:
@@ -141,7 +143,8 @@ class Highlights:
     def delete_if_unchanged(self, highlight: Highlight) -> bool:
         with self._connect() as db:
             return bool(db.execute("""DELETE FROM highlights
-                WHERE id = ? AND video_id = ? AND start = ? AND end IS ? AND note IS ?""",
+                WHERE id = ? AND video_id = ? AND start = ? AND end IS ? AND note IS ?
+                AND NOT EXISTS (SELECT 1 FROM highlight_tags WHERE highlight_id = highlights.id)""",
                 (highlight.id, highlight.video_id, highlight.start, highlight.end,
                  highlight.note.text if highlight.note else None)).rowcount)
 
@@ -199,7 +202,9 @@ class Highlights:
             return self._insert(db, self._video_id, start, end)
 
     def _insert(self, db, video_id: int, start: float, end: float | None) -> Highlight:
-        cursor = db.execute("INSERT INTO highlights (video_id, start, end) VALUES (?, ?, ?)", (video_id, start, end))
+        highlight_id = self._ids.take(db)
+        db.execute("INSERT INTO highlights (id, video_id, start, end) VALUES (?, ?, ?, ?)",
+                   (highlight_id, video_id, start, end))
         if self._on_created is not None:
-            self._on_created(db, cursor.lastrowid)
-        return Highlight(cursor.lastrowid, video_id, start, end, None)
+            self._on_created(db, highlight_id)
+        return Highlight(highlight_id, video_id, start, end, None)

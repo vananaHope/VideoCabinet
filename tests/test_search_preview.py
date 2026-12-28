@@ -1,4 +1,7 @@
-from datetime import datetime, timezone
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timedelta, timezone
+import sqlite3
+from threading import Barrier
 
 import pytest
 
@@ -33,12 +36,17 @@ class Refiner:
 
 
 @pytest.fixture
-def open_core(tmp_path):
+def now():
+    return [datetime(2026, 1, 1, tzinfo=timezone.utc)]
+
+
+@pytest.fixture
+def open_core(tmp_path, now):
     def create(duration=100):
         media = Media()
         media.duration = duration
         (tmp_path / '야구.mkv').write_bytes(b'video')
-        core = AppCore(media=media, clock=lambda: datetime(2026, 1, 1, tzinfo=timezone.utc),
+        core = AppCore(media=media, clock=lambda: now[0],
                        database=tmp_path / 'data/library.sqlite3', transcriber=Transcriber(), translator=Refiner())
         core.set_minimum_duration(0)
         core.add_file(tmp_path / '야구.mkv')
@@ -153,9 +161,19 @@ def test_saving_a_highlight_needs_no_playback_and_shows_up_like_any_other(open_c
     entry, = core.reel_entries()
     assert entry.highlight == highlight
     assert core.playback.session is None and core.viewings(video.id) == ()
-    with core._connect() as db:
-        created, = db.execute('SELECT highlight_id, created_at FROM highlight_created_at').fetchall()
-    assert tuple(created) == (highlight.id, '2026-01-01T00:00:00+00:00')
+
+
+def test_a_saved_highlight_is_offered_for_review_when_its_review_period_has_passed(open_core, now):
+    core, video = open_core()
+    now[0] += timedelta(days=100)
+    core.save_preview_highlight_unless_saved(core.search_preview(moment(video, 20)))
+
+    def offered():
+        return [item.video.id for row in core.recommendations() if row.kind == 'highlight_review' for item in row.items]
+    now[0] += timedelta(days=30, seconds=-1)
+    assert offered() == []
+    now[0] += timedelta(seconds=1)
+    assert offered() == [video.id]
 
 
 def test_saving_a_highlight_leaves_the_open_range_of_the_playing_video_alone(open_core):
@@ -214,7 +232,7 @@ def test_undo_removes_only_the_highlight_it_was_offered_for(open_core):
     assert not core.delete_highlight_if_unchanged(second)
 
 
-@pytest.mark.parametrize('change', ['note', 'span', 'tag', 'replaced'])
+@pytest.mark.parametrize('change', ['note', 'span', 'tag', 'saved again', 'made again while playing'])
 def test_undo_leaves_a_highlight_that_was_changed_since(open_core, change):
     core, video = open_core()
     saved = core.save_preview_highlight_unless_saved(core.search_preview(moment(video, 20)))
@@ -226,8 +244,49 @@ def test_undo_leaves_a_highlight_that_was_changed_since(open_core, change):
         core.add_highlight_tag(saved.id, '남길 태그')
     else:
         core.delete_highlight(saved.id)
-        reused = core.save_preview_highlight_unless_saved(core.search_preview(moment(video, 60)))
-        assert reused.id == saved.id
+        if change == 'saved again':
+            core.save_preview_highlight_unless_saved(core.search_preview(moment(video, 20)))
+        else:
+            core.playback.start(video.id, saved.start)
+            core.execute_highlight_command(Command(CommandType.RANGE_HIGHLIGHT))
+            core.playback.report(saved.end)
+            core.execute_highlight_command(Command(CommandType.RANGE_HIGHLIGHT))
+        assert spans(core, video) == [(saved.start, saved.end)]
     before = core.highlights(video.id)
     assert not core.delete_highlight_if_unchanged(saved)
     assert core.highlights(video.id) == before
+
+
+def test_undo_never_takes_a_highlight_that_was_there_before_its_own_was_deleted(open_core):
+    core, video = open_core()
+    core.save_preview_highlight_unless_saved(core.search_preview(moment(video, 60)))
+    reopened, _ = open_core()
+    old, = reopened.highlights(video.id)
+    reopened.delete_highlight(old.id)
+    reopened.save_preview_highlight_unless_saved(reopened.search_preview(moment(video, 60)))
+    assert not reopened.delete_highlight_if_unchanged(old)
+    assert len(reopened.highlights(video.id)) == 1
+
+
+def test_undo_and_tagging_at_the_same_moment_never_lose_the_tag(open_core):
+    core, video = open_core()
+    preview = core.search_preview(moment(video, 20))
+    with ThreadPoolExecutor(2) as pool:
+        for _ in range(150):
+            saved = core.save_preview_highlight_unless_saved(preview)
+            together = Barrier(2)
+
+            def tag():
+                together.wait()
+                try:
+                    return core.add_highlight_tag(saved.id, '남길 태그') is not None
+                except (ValueError, sqlite3.IntegrityError):
+                    return False
+
+            def undo():
+                together.wait()
+                return core.delete_highlight_if_unchanged(saved)
+            tagged, undone = (task.result() for task in (pool.submit(tag), pool.submit(undo)))
+            assert (tagged, undone) in ((True, False), (False, True))
+            if tagged:
+                core.delete_highlight(saved.id)
