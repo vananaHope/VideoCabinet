@@ -1,4 +1,3 @@
-"""실창 검사가 다른 앱에 키나 클릭을 보내지 않는지 실제 입력 없이 확인한다."""
 import os
 from pathlib import Path
 import subprocess
