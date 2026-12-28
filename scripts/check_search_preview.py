@@ -144,7 +144,6 @@ def close(window):
     window.deleteLater()
     app.sendPostedEvents(None, QEvent.Type.DeferredDelete)
     windows.remove(window)
-    window.core._folder_watch = None
 
 
 def preview_of(window):
