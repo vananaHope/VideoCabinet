@@ -22,6 +22,7 @@ ALLOWED = {
     "segment_ui.py": "재생",
     "audio_controls.py": "재생",
     "onscreen_region_ui.py": "재생",
+    "web_search_preview.py": "재생",
     "tray.py": "트레이",
     "__main__.py": "공용 경고",
     "backup_recovery.py": "공용 경고",
