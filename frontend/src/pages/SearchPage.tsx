@@ -21,6 +21,11 @@ export const keyGuide: readonly KeyGuideGroup[] = [
 
 const searchHints = [{ keys: ["↓"], label: "결과 선택" }, { keys: ["Enter"], label: "또는 클릭으로 재생" }, { keys: ["Space"], label: "누르는 동안 미리보기" }, { keys: ["H"], label: "미리보기 중 하이라이트" }] as const
 
+function withSelected(data: SearchData, key: string): SearchData {
+  const index = data.results.findIndex(result => result.key === key)
+  return index < 0 || index === data.selectedIndex ? data : { ...data, selectedIndex: index }
+}
+
 export default function SearchPage() {
   const [bridge, setBridge] = useState<SearchBridge | null>(null)
   const [data, setData] = useState<SearchData | null>(null)
@@ -114,10 +119,7 @@ export default function SearchPage() {
     leavePreview(result.key)
     chosen.current = result.key
     setData(previous => previous && { ...previous, selectedIndex: index })
-    if (bridge) request(reply => bridge.select(result.key, reply)).then(() => setData(previous => {
-      const kept = previous?.results.findIndex(listed => listed.key === chosen.current) ?? -1
-      return previous && chosen.current === result.key && kept >= 0 && kept !== previous.selectedIndex ? { ...previous, selectedIndex: kept } : previous
-    })).catch(showError)
+    if (bridge) request(reply => bridge.select(result.key, reply)).then(() => { if (chosen.current === result.key) setData(listed => listed && withSelected(listed, result.key)) }).catch(showError)
     document.getElementById(`search-result-${index}`)?.scrollIntoView({ block: "nearest" })
   }, [bridge, results, leavePreview, showError])
   const play = useCallback((index: number) => {
