@@ -44,7 +44,7 @@ vstack 플러그인의 관리자와 맡기기(`v-mode`), 지휘(`orchestrate-iss
 
 - 관련 테스트만 `pytest -n auto`로 돌린다. 예: `pytest -n auto tests/test_<영역>*.py -q`
 - 전체 테스트(관리자가 Release 직전 `main`에서 한 번): `pytest -n auto`
-- PR CI(**Windows tests**, **Frontend checks**)는 필수 체크가 아니다. 실창 검사와 CUDA는 CI에서 확인되지 않는다.
+- PR CI(**Windows tests**, **Frontend checks**)는 필수 체크가 아니며 실창 검사와 CUDA를 확인하지 않는다. 설치된 앱의 실제 창 조작은 매일과 릴리스 때 도는 **Windows app check**가 확인한다.
 
 ## UI 작업
 

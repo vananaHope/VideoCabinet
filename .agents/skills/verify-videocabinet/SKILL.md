@@ -85,7 +85,7 @@ GitHub Windows 러너에는 데스크톱이 있어 `--real`·`--verify` 검사�
 
 ### 설치된 앱 검사
 
-`scripts/check_installed_app.py`는 설치 파일로 설치한 앱을 별도 프로세스로 켜고 Windows 마우스·키로 조작한다. `.github/workflows/windows-app-check.yml`이 매일 새벽 `main`에서 돌리고, 릴리스도 내보낼 설치 파일로 같은 워크플로를 부를 수 있다. 빌드에 약 5분, 검사에 약 10분이 걸려 PR 검사에는 넣지 않는다.
+`scripts/check_installed_app.py`는 설치 파일로 설치한 앱을 별도 프로세스로 켜고 Windows 마우스·키로 조작한다. `.github/workflows/windows-app-check.yml`이 매일 새벽 `main`에서 돌리고, 릴리스도 내보낼 설치 파일로 같은 워크플로를 돌려 통과해야 승인을 묻는다. 빌드에 약 5분, 검사에 약 10분이 걸려 PR 검사에는 넣지 않는다.
 
 - `upgrade`: 배포 중인 버전을 설치해 태그·재생 기록·하이라이트를 만든 뒤 새 버전으로 덮어 설치하고, 만든 것이 모두 남는지 본다. 저장하는 표를 더하면 `KEPT`에 적는다.
 - `scenarios`: 태그 제안·되돌리기·거절·배너, 종료 직전에 바꾼 값, 재생 중 종료, 종료 직후 다시 켜기와 덮어 설치, 재생이 시작되는 시간을 본다.
