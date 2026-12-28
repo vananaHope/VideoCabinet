@@ -6,7 +6,7 @@ POLL_MS = 30
 
 
 class PreviewPopup(QObject):
-    closed = Signal(int)
+    run_closed = Signal(int)
 
     def __init__(self, page):
         super().__init__(page)
@@ -21,7 +21,7 @@ class PreviewPopup(QObject):
     def start(self, run, result, css_box):
         self.stop()
         if not self.window.isActiveWindow():
-            self.closed.emit(run)
+            self.run_closed.emit(run)
             return
         plan = self.core.search_preview(result)
         path = self.core.playback_location(result.video_id).path
@@ -84,7 +84,7 @@ class PreviewPopup(QObject):
         self.key, self.plan = '', None
         self.surface.hide()
         self.player.stop()
-        self.closed.emit(self.run)
+        self.run_closed.emit(self.run)
 
     def release(self):
         self.stop()

@@ -160,7 +160,7 @@ class WebSearchPage(WebPageController):
         self.scene_wait.timeout.connect(self.sync_scenes)
         self.bridge = SearchBridge(self)
         self.preview = PreviewPopup(self)
-        self.preview.closed.connect(self.bridge.previewClosed)
+        self.preview.run_closed.connect(self.bridge.previewClosed)
         self.focus_requested = self.bridge.focusRequested
         host.register_page(self)
 
