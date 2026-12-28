@@ -113,6 +113,8 @@
   gap: calc(2 * var(--spacing));
   overflow-x: scroll;
 }
+/* 검색 미리보기의 자리. 재생 표면(Qt)과 같은 좌표를 쓰므로 창 기준이고, 테두리는 표면 밖에 그린다. */
+@utility preview-frame { position: fixed; box-sizing: content-box; left: calc(var(--preview-left) - 1px); top: calc(var(--preview-top) - 1px); width: var(--preview-width); height: var(--preview-height); pointer-events: none; }
 @utility virtual-row { position: absolute; inset-inline: 0; top: var(--virtual-top); height: var(--grid-row-height); display: grid; grid-template-columns: repeat(var(--virtual-columns), minmax(0, 1fr)); }
 
 @utility library-grid-small { --grid-card-width: var(--library-card-small); }

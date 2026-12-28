@@ -1,0 +1,231 @@
+"""검색 화면에서 Space를 누르는 동안의 미리보기를 실제 웹 셸(offscreen)과 실제 키 이벤트로 검증한다."""
+import json
+
+import pytest
+from PySide6.QtCore import QEvent, Qt
+from PySide6.QtGui import QKeyEvent
+from PySide6.QtWidgets import QApplication, QWidget
+
+from qt_wait import wait_for
+from test_reel import mark
+from test_search_preview_popup import Engine
+from test_web_library_data import core
+from my_video_manager.search import SearchResponse, SearchResult
+from test_web_search_pending import ACTIVE, OPTIONS, PAGE_TEXT, click, js, open_window, page_of, press, type_query, view
+
+FOCUSED = 'document.activeElement.id'
+PLACEHOLDER = 'document.querySelectorAll("[data-slot=search-preview]").length'
+
+
+class Keyboard:
+    """누르고 떼는 키를 하나씩 보낸다. 자동 반복은 눌린 동안 오는 keydown이다."""
+    def __init__(self, window):
+        self.window = window
+
+    def send(self, kind, key, text='', repeated=False):
+        QApplication.sendEvent(view(self.window), QKeyEvent(kind, key, Qt.KeyboardModifier.NoModifier, text, repeated))
+        # 이 왕복이 끝나면 앞서 보낸 키는 웹이 처리했고, 웹이 보낸 요청도 Python에 닿았다.
+        js(self.window, 'window.__settled = null; requestAnimationFrame(() => window.__search.snapshot(() => { window.__settled = true }))')
+        wait_for(lambda: js(self.window, 'window.__settled') is True)
+
+    def down(self, key=Qt.Key.Key_Space, text=' ', *, repeated=False):
+        self.send(QEvent.Type.KeyPress, key, text, repeated)
+
+    def up(self, key=Qt.Key.Key_Space, text=' '):
+        self.send(QEvent.Type.KeyRelease, key, text)
+
+
+@pytest.fixture
+def results(open_window, core):
+    """메모 결과 세 개가 보이고 결과 목록에 초점이 있는 검색 화면."""
+    video = core.videos()[0]
+    for start in (20, 40, 60):
+        highlight = mark(core, video, start)
+        core.update_highlight(highlight.id, start=start, end=None, note=f'찾기 {start}')
+    window = open_window('찾기')
+    window.engines = []
+    window.player_factory = lambda surface: window.engines.append(Engine(surface)) or window.engines[-1]
+    window.activateWindow()
+    wait_for(window.isActiveWindow)
+    # 창이 활성이 되기 전에 받은 Qt 초점은 웹 문서까지 가지 않는다. 문서에 초점이 있어야 blur도 온다.
+    view(window).clearFocus()
+    view(window).setFocus()
+    wait_for(lambda: js(window, 'document.hasFocus()'))
+    press(window, Qt.Key.Key_Down)
+    wait_for(lambda: js(window, FOCUSED) == 'search-results')
+    press(window, Qt.Key.Key_Home)
+    wait_for(lambda: js(window, ACTIVE) == 'search-result-0')
+    return window
+
+
+def playing(window):
+    """미리보기 중인 구간의 시작. 미리보기가 없으면 None이다. 웹의 자리와 엔진이 함께 있거나 함께 없어야 한다."""
+    engine = window.engines[-1] if window.engines else None
+    start = engine.start if engine is not None and engine.path is not None else None
+    shown = [w for w in window.web_host.findChildren(QWidget, 'search-preview') if w.isVisible()]
+    assert len(shown) == js(window, PLACEHOLDER) == (start is not None)
+    return start
+
+
+def test_space_previews_while_it_is_held_on_the_result_list(results):
+    keyboard = Keyboard(results)
+    keyboard.down()
+    assert playing(results) == 19
+    for _ in range(3):
+        keyboard.down(repeated=True)
+    assert playing(results) == 19 and len(results.engines) == 1
+    scroll = js(results, 'document.getElementById("search-results").scrollTop')
+    keyboard.up()
+    assert playing(results) is None
+    assert (js(results, FOCUSED), scroll) == ('search-results', 0)
+    keyboard.down()
+    assert playing(results) == 19 and len(results.engines) == 1
+
+
+def test_space_types_a_space_in_the_query_and_the_guides_name_the_key(results):
+    keyboard = Keyboard(results)
+    click(results, '#search-query')
+    wait_for(lambda: js(results, FOCUSED) == 'search-query')
+    keyboard.down()
+    keyboard.up()
+    assert js(results, 'document.getElementById("search-query").value').count(' ') == 1
+    assert results.engines == [] and playing(results) is None
+    assert '누르는 동안 미리보기' in js(results, PAGE_TEXT)
+
+
+def test_a_quick_tap_leaves_nothing_behind(results):
+    for kind in (QEvent.Type.KeyPress, QEvent.Type.KeyRelease) * 3:
+        QApplication.sendEvent(view(results), QKeyEvent(kind, Qt.Key.Key_Space, Qt.KeyboardModifier.NoModifier, ' '))
+    keyboard = Keyboard(results)
+    keyboard.up(Qt.Key.Key_Shift, '')
+    assert playing(results) is None and len(results.engines) == 1
+
+
+def test_escape_closes_only_the_preview(results):
+    keyboard = Keyboard(results)
+    keyboard.down()
+    keyboard.down(Qt.Key.Key_Escape, '')
+    assert playing(results) is None
+    assert js(results, FOCUSED) == 'search-results' and js(results, OPTIONS) == 3
+    assert results.web_host.active_tab == 'search' and results.isVisible()
+    keyboard.down(repeated=True)
+    assert playing(results) is None
+
+
+def test_moving_the_selection_closes_the_preview_and_the_next_press_plays_the_new_result(results):
+    keyboard = Keyboard(results)
+    keyboard.down()
+    keyboard.down(Qt.Key.Key_Down, '')
+    keyboard.up(Qt.Key.Key_Down, '')
+    assert playing(results) is None and js(results, ACTIVE) == 'search-result-1'
+    keyboard.down(repeated=True)
+    assert playing(results) is None
+    keyboard.up()
+    keyboard.down()
+    assert playing(results) == 39
+
+
+def test_enter_closes_the_preview_and_plays_as_usual(results, core):
+    keyboard = Keyboard(results)
+    keyboard.down()
+    preview = results.engines[0]
+    QApplication.sendEvent(view(results), QKeyEvent(QEvent.Type.KeyPress, Qt.Key.Key_Return, Qt.KeyboardModifier.NoModifier, '\r'))
+    wait_for(lambda: results.pages.currentWidget() is results.playback_page)
+    assert preview.closed.wait(5) and results.player is not preview
+    assert core.playback.position == 20
+
+
+@pytest.mark.parametrize('leave', ['focus', 'blur', 'hidden', 'tab', 'new query'])
+def test_leaving_the_list_without_letting_go_closes_the_preview(results, leave):
+    keyboard = Keyboard(results)
+    keyboard.down()
+    assert playing(results) == 19
+    if leave == 'focus':
+        js(results, "document.getElementById('search-query').focus()")
+    elif leave == 'blur':
+        js(results, "window.dispatchEvent(new Event('blur'))")
+    elif leave == 'hidden':
+        js(results, "document.dispatchEvent(new Event('visibilitychange'))")
+    elif leave == 'tab':
+        results.navigate_web_tab('library')
+    else:
+        type_query(results, '찾기 2')
+    wait_for(lambda: js(results, PLACEHOLDER) == 0 and results.engines[-1].path is None)
+    assert playing(results) is None
+
+
+def test_a_preview_closed_by_the_app_can_be_started_again(results):
+    keyboard = Keyboard(results)
+    keyboard.down()
+    page_of(results).preview.stop()
+    wait_for(lambda: js(results, PLACEHOLDER) == 0)
+    keyboard.up()
+    keyboard.down()
+    assert playing(results) == 19
+
+
+def test_a_missing_file_is_explained_on_the_page_without_a_popup(results, core):
+    core.videos()[0].locations[0].path.unlink()
+    core.scan()
+    results.web_host.content_changed()
+    page_of(results).refresh()
+    wait_for(lambda: '파일 없음' in js(results, PAGE_TEXT))
+    keyboard = Keyboard(results)
+    keyboard.down()
+    wait_for(lambda: '파일 없음: 영상의 위치를 다시 연결한 뒤 재생하세요.' in js(results, PAGE_TEXT))
+    assert results.engines == [] and playing(results) is None
+
+
+BOXES = '''JSON.stringify((() => {
+  const box = e => { if (!e || !e.getClientRects().length) return null; const r = e.getBoundingClientRect(); return [r.left, r.top, r.right, r.bottom] }
+  const list = document.getElementById('search-results')
+  return { row: box(list.querySelector('[aria-selected=true]')), list: box(list), notice: box(document.querySelector('[data-slot=notice-layer]')),
+           preview: box(document.querySelector('[data-slot=search-preview]')), window: [0, 0, innerWidth, innerHeight] }
+})())'''
+
+
+def overlap(first, second):
+    return first[0] < second[2] and second[0] < first[2] and first[1] < second[3] and second[1] < first[3]
+
+
+def surface_box(window):
+    shown, = [w for w in window.web_host.findChildren(QWidget, 'search-preview') if w.isVisible()]
+    box = shown.geometry()
+    return [box.x(), box.y(), box.x() + box.width(), box.y() + box.height()]
+
+
+def assert_clear_of_the_row_and_the_notice(window, *, smallest):
+    data = json.loads(js(window, BOXES))
+    surface = surface_box(window)
+    assert not overlap(surface, data['row']) and data['notice'] and not overlap(surface, data['notice'])
+    assert 0 <= surface[0] and 0 <= surface[1] and surface[2] <= data['window'][2] and surface[3] <= data['list'][3]
+    assert surface[2] - surface[0] >= smallest
+    # 웹이 그린 테두리(1px)는 재생 표면을 꼭 둘러싼다.
+    assert data['preview'] == [surface[0] - 1, surface[1] - 1, surface[2] + 1, surface[3] + 1]
+
+
+@pytest.mark.parametrize('size,smallest', [((1100, 720), 470), ((1700, 1000), 480), ((760, 520), 200)])
+@pytest.mark.parametrize('count,chosen', [(1, 'Home'), (500, 'Home'), (500, 'End')])
+def test_popup_stays_inside_the_window_and_off_the_chosen_row_and_the_notice(
+        results, core, monkeypatch, size, smallest, count, chosen):
+    title = '아주 긴 제목 ' * 30 if chosen == 'End' else '짧은 제목'
+    video = core.videos()[0]
+    monkeypatch.setattr(core, 'search', lambda query: SearchResponse(tuple(
+        SearchResult(video.id, title, 'note', '메모 ' * 20, start=n, identity=str(n)) for n in range(count))))
+    results.resize(*size)
+    type_query(results, '새 검색')
+    wait_for(lambda: js(results, OPTIONS) == count and js(results, 'innerWidth') == results.web_host.width())
+    js(results, "document.getElementById('search-results').focus()")
+    press(results, getattr(Qt.Key, f'Key_{chosen}'))
+    keyboard = Keyboard(results)
+    keyboard.down()
+    results.statusBar().showMessage('작업을 마쳤습니다.')
+    wait_for(lambda: json.loads(js(results, BOXES))['notice'])
+    keyboard.down(repeated=True)
+    assert_clear_of_the_row_and_the_notice(results, smallest=smallest)
+
+    results.resize(size[0] - 60, size[1] - 40)
+    wait_for(lambda: js(results, 'innerWidth') == results.web_host.width() == size[0] - 60)
+    keyboard.down(repeated=True)
+    keyboard.down(repeated=True)
+    assert_clear_of_the_row_and_the_notice(results, smallest=min(smallest, 400) - 80)

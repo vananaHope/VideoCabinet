@@ -920,10 +920,15 @@ class SubtitleSelection:
         self.video_id, self.translated = None, False
 
     def select_default(self):
-        if (self.video_id is not None and not self.chosen and not self.translated
-                and self._translations.task(self.video_id).kind == 'refinement'
-                and self._translations.available(self.video_id)):
-            self.translated = True
+        if self.video_id is not None:
+            self.translated = self.prefers_translated(self.video_id)
+
+    def prefers_translated(self, video_id):
+        """이 영상을 재생하면 번역·다듬은 자막을 쓰는지. 지금 재생의 선택은 바꾸지 않는다."""
+        if self.video_id == video_id and (self.chosen or self.translated):
+            return self.translated
+        return (self._translations.task(video_id).kind == 'refinement'
+                and self._translations.available(video_id))
 
     def toggle(self):
         if self.video_id is None:

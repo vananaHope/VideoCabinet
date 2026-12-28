@@ -10,8 +10,10 @@ from .web_search_contract import SEARCH
 from .web_json import encode
 from .web_page import WebPageController
 from .web_search_data import result_data, scene_status_data
+from .web_search_preview import PreviewPopup
 
 UNKNOWN_RESULT = '현재 목록에 없는 검색 결과입니다.'
+MISSING_FILE = '파일 없음: 영상의 위치를 다시 연결한 뒤 재생하세요.'
 SCENE_WAIT_MS = 50
 
 
@@ -19,6 +21,7 @@ class SearchBridge(QObject):
     changed = SEARCH.signal('changed')
     focusRequested = SEARCH.signal('focusRequested')
     error = SEARCH.signal('error')
+    previewClosed = SEARCH.signal('previewClosed')
 
     def __init__(self, page):
         super().__init__(page)
@@ -37,6 +40,7 @@ class SearchBridge(QObject):
     @SEARCH.slot('find')
     def find(self, query):
         self.page.query = query
+        self.page.preview.stop()
         self.page.forget_results()
         self.page.dirty = True
         self.page.refresh()
@@ -47,6 +51,8 @@ class SearchBridge(QObject):
         index = self.page.index_of(key)
         if index < 0:
             return encode({'error': UNKNOWN_RESULT})
+        if key != self.page.preview.key:
+            self.page.preview.stop()
         self.page.selected_index = index
         return encode({'ok': True})
 
@@ -63,10 +69,36 @@ class SearchBridge(QObject):
             return encode({'error': UNKNOWN_RESULT})
         result = self.page.results[index]
         if result.missing:
-            return encode({'error': '파일 없음: 영상의 위치를 다시 연결한 뒤 재생하세요.'})
+            return encode({'error': MISSING_FILE})
+        self.page.preview.stop()
         self.page.selected_index = index
         self.busy = True
         QTimer.singleShot(0, lambda: self.perform_play(result))
+        return encode({'ok': True})
+
+    @SEARCH.slot('preview')
+    def preview(self, run, key, left, top, width, height):
+        """결과 하나를 미리 본다. run은 웹이 누를 때마다 새로 매기는 번호이고, 상자는 팝업을 둘 웹 셸의 CSS 좌표다."""
+        index = self.page.index_of(key)
+        if self.busy or index < 0:
+            return encode({'error': UNKNOWN_RESULT})
+        result = self.page.results[index]
+        if result.missing:
+            return encode({'error': MISSING_FILE})
+        try:
+            self.page.preview.start(run, result, (left, top, width, height))
+        except Exception as error:
+            return encode({'error': str(error)})
+        return encode({'ok': True})
+
+    @SEARCH.slot('placePreview')
+    def placePreview(self, left, top, width, height):
+        self.page.preview.place((left, top, width, height))
+        return encode({'ok': True})
+
+    @SEARCH.slot('stopPreview')
+    def stopPreview(self):
+        self.page.preview.stop()
         return encode({'ok': True})
 
     def perform_play(self, result):
@@ -107,6 +139,8 @@ class WebSearchPage(WebPageController):
         self.scene_wait.setInterval(SCENE_WAIT_MS)
         self.scene_wait.timeout.connect(self.sync_scenes)
         self.bridge = SearchBridge(self)
+        self.preview = PreviewPopup(self)
+        self.preview.closed.connect(self.bridge.previewClosed)
         self.focus_requested = self.bridge.focusRequested
         host.register_page(self)
 
@@ -248,6 +282,7 @@ class WebSearchPage(WebPageController):
         self.scene_wait.start()
 
     def deactivated(self):
+        self.preview.release()
         self.let_scenes_be_reread()
         self.timer.stop()
         self.scene_timer.stop()

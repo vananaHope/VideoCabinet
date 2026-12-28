@@ -610,9 +610,13 @@ export interface SearchBridge {
   select: (key: string, reply: Reply) => void
   play: (key: string, reply: Reply) => void
   stopScenes: (reply: Reply) => void
+  preview: (run: number, key: string, left: number, top: number, width: number, height: number, reply: Reply) => void
+  placePreview: (left: number, top: number, width: number, height: number, reply: Reply) => void
+  stopPreview: (reply: Reply) => void
   changed: Signal<string>
   focusRequested: Signal<string>
   error: Signal<string>
+  previewClosed: Signal<number>
 }
 export function publicSearchBridge(raw: SearchBridge): SearchBridge {
   return Object.freeze({
@@ -622,9 +626,13 @@ export function publicSearchBridge(raw: SearchBridge): SearchBridge {
     select: raw.select.bind(raw),
     play: raw.play.bind(raw),
     stopScenes: raw.stopScenes.bind(raw),
+    preview: raw.preview.bind(raw),
+    placePreview: raw.placePreview.bind(raw),
+    stopPreview: raw.stopPreview.bind(raw),
     changed: Object.freeze({ connect: raw.changed.connect.bind(raw.changed), disconnect: raw.changed.disconnect.bind(raw.changed) }),
     focusRequested: Object.freeze({ connect: raw.focusRequested.connect.bind(raw.focusRequested), disconnect: raw.focusRequested.disconnect.bind(raw.focusRequested) }),
     error: Object.freeze({ connect: raw.error.connect.bind(raw.error), disconnect: raw.error.disconnect.bind(raw.error) }),
+    previewClosed: Object.freeze({ connect: raw.previewClosed.connect.bind(raw.previewClosed), disconnect: raw.previewClosed.disconnect.bind(raw.previewClosed) }),
   })
 }
 

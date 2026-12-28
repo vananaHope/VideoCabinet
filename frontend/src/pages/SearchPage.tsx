@@ -7,6 +7,7 @@ import { KeyHints } from "@/components/key-hints"
 import { NoticeStack } from "@/components/ui/notice"
 import { PendingStatus } from "@/components/ui/pending-status"
 import { MatchedText, ResultRow, SearchInput, focusList, listKey, listKeyRows, restoreListFocus, timestamp } from "@/components/reel-search-parts"
+import { SearchPreviewFrame, useSearchPreview } from "@/components/search-preview"
 import type { KeyGuideGroup } from "@/lib/key-guide"
 import { useLayoutChange } from "@/lib/layout-change"
 import { useGenerationGuard } from "@/lib/generation"
@@ -15,10 +16,10 @@ import { firstData } from "@/lib/entry"
 // 이 화면에서만 쓰는 키. pages/index.ts의 pageKeyGuides에 등록해 키 안내 '지금 화면'에 보인다.
 export const keyGuide: readonly KeyGuideGroup[] = [
   { title: "검색 칸", rows: [{ keys: ["↓", "Enter"], label: "결과 목록으로 이동" }] },
-  { title: "검색 결과", rows: listKeyRows },
+  { title: "검색 결과", rows: [...listKeyRows, { keys: ["Space"], label: "누르는 동안 미리보기" }] },
 ]
 
-const searchHints = [{ keys: ["↓"], label: "결과 선택" }, { keys: ["Enter"], label: "또는 클릭으로 재생" }] as const
+const searchHints = [{ keys: ["↓"], label: "결과 선택" }, { keys: ["Enter"], label: "또는 클릭으로 재생" }, { keys: ["Space"], label: "누르는 동안 미리보기" }] as const
 
 export default function SearchPage() {
   const [bridge, setBridge] = useState<SearchBridge | null>(null)
@@ -107,9 +108,11 @@ export default function SearchPage() {
   const results = useMemo(() => data?.results ?? [], [data?.results])
   const selectedIndex = data?.selectedIndex
   const chosen = useRef("")
+  const { box: previewBox, onKeyDown: previewKey, stop: stopPreview, leave: leavePreview } = useSearchPreview(bridge, showError)
   const select = useCallback((index: number) => {
     const result = results[index]
     if (!result) return
+    leavePreview(result.key)
     chosen.current = result.key
     setData(previous => previous && { ...previous, selectedIndex: index })
     // 선택을 알리는 사이에 이전 선택을 담은 목록이 올 수 있다. 답을 받으면 마지막으로 고른 결과로 맞춘다.
@@ -118,11 +121,12 @@ export default function SearchPage() {
       return previous && chosen.current === result.key && kept >= 0 && kept !== previous.selectedIndex ? { ...previous, selectedIndex: kept } : previous
     })).catch(showError)
     document.getElementById(`search-result-${index}`)?.scrollIntoView({ block: "nearest" })
-  }, [bridge, results, showError])
+  }, [bridge, results, leavePreview, showError])
   const play = useCallback((index: number) => {
     const result = results[index]
+    stopPreview()
     if (bridge && result) { setError(""); request(reply => bridge.play(result.key, reply)).catch(showError) }
-  }, [bridge, results, showError])
+  }, [bridge, results, stopPreview, showError])
   const stopScenes = useCallback(() => {
     if (bridge) request(reply => bridge.stopScenes(reply)).catch(showError)
   }, [bridge, showError])
@@ -165,10 +169,12 @@ export default function SearchPage() {
     {/* 목록 안쪽 여백(p-1)은 선택 테두리·초점 윤곽선 자리다. 같은 폭의 음수 여백으로 행 가장자리를 머리글에 맞춘다. */}
     <div id="search-results" role="listbox" aria-label="검색 결과" aria-busy={pending || scenesPending || state === "preparing"} aria-activedescendant={results.length ? `search-result-${selectedIndex}` : undefined} tabIndex={0}
       onScroll={event => { if (event.currentTarget.offsetParent) scroll.current = event.currentTarget.scrollTop }}
-      onKeyDown={event => listKey(event, pending ? 0 : results.length, selectedIndex ?? 0, select, () => play(selectedIndex ?? -1))}
+      onBlur={stopPreview}
+      onKeyDown={event => previewKey(event, pending ? undefined : results[selectedIndex ?? -1]?.key) || listKey(event, pending ? 0 : results.length, selectedIndex ?? 0, select, () => play(selectedIndex ?? -1))}
       className="-mx-1 min-h-32 flex-1 space-y-1.5 overflow-y-auto rounded-lg p-1">
       {results.length ? rows : !quiet && <EmptyState variant="page" title={empty[0]} description={empty[1]} />}
     </div>
+    <SearchPreviewFrame box={previewBox} />
     {/* 상태 줄은 비어도 한 줄 높이를 지킨다. 기다림 표시는 앞 문구가 있을 때만 띄워 놓는다. */}
     <div className="flex min-h-line-body flex-wrap items-center text-body text-muted-foreground">
       {(pending || state !== "error") && <p role="status">{quiet ? "" : state === "preparing" ? "검색 색인 준비 중…" : state === "empty" ? "검색어를 입력하세요." : `검색 결과 ${results.length}개${sceneCount ? ` (장면 ${sceneCount}개)` : ""}`}{!quiet && data?.truncated && ` · 글자 결과는 최대 ${data.limit}개까지 표시합니다. 결과가 많습니다. 더 길게 입력하세요.`}{!quiet && data?.scenes.truncated && ` · 장면은 한 번에 가장 닮은 ${data.scenes.limit}개까지 찾습니다.`}</p>}
