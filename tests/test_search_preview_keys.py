@@ -249,6 +249,7 @@ def test_h_saves_only_while_previewing_and_the_offer_outlives_the_preview(result
         keyboard.down(Qt.Key.Key_H, 'ㅗ', repeated=True)
     saved, = core.all_highlights()
     assert (saved.start, saved.end) == (19, 24) and playing(results) == 19
+    assert '이미 저장된' not in results.statusBar().currentMessage()
     wait_for(lambda: js(results, f"document.querySelectorAll('{UNDO}').length") == 1)
     keyboard.up(Qt.Key.Key_H, 'ㅗ')
     keyboard.down(Qt.Key.Key_H, 'ㅗ')

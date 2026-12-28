@@ -1,6 +1,7 @@
 """검색 미리보기 팝업의 재생·닫힘·엔진 수명과, 미리보기가 다른 기록을 바꾸지 않는지 검색 브리지에서 검증한다."""
 import json
 from threading import Event
+from time import sleep
 
 import pytest
 from PySide6.QtCore import QEvent, QRect
@@ -12,6 +13,7 @@ from test_web_library_data import core
 from test_web_library_page import window_factory
 
 BOX = (24, 200, 480, 270)
+CLOSE_SECONDS = 0.2
 
 
 class Engine:
@@ -70,6 +72,7 @@ class Engine:
         pass
 
     def close(self):
+        sleep(CLOSE_SECONDS)
         self.closed.set()
 
 
