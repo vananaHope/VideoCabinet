@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react"
+import { Suspense, useEffect, useRef, useState } from "react"
 import { cva } from "class-variance-authority"
 import { connectBridge, request } from "@/bridge"
 import type { StatisticsBridge, StatisticsDashboard, StatisticsData } from "@/bridge-types"
@@ -8,8 +8,7 @@ import { Notice } from "@/components/ui/notice"
 import { PendingStatus } from "@/components/ui/pending-status"
 import { Placeholder } from "@/components/ui/skeleton"
 import { selectableItem } from "@/components/ui/selectable-item"
-import { DailyChart, duration, type Metric } from "@/components/statistics/DailyChart"
-import { ActivityChart } from "@/components/statistics/ActivityChart"
+import { ActivityChart, DailyChart, duration, type Metric } from "@/components/statistics/Charts"
 import { Inventory } from "@/components/statistics/Inventory"
 import { StatisticsCard } from "@/components/statistics/StatisticsCard"
 import { formatDate } from "@/lib/dates"
@@ -99,7 +98,10 @@ export default function StatisticsPage() {
   const firstPending = !result && !failed
   const description = section === "inventory" ? "현재 라이브러리 현황 · 기간 선택과 무관"
     : data ? `${formatDate(data.start_date)} ~ ${formatDate(data.end_date)} · 1회 평균 ${duration(data.average_seconds)} · 오늘을 포함한 로컬 날짜 기준, 틀어보기와 모아보기 복습 제외` : ""
-  const content = section === "inventory" ? <Inventory inventory={result?.inventory} library={data?.library} /> : <Activity result={result} metric={metric} onMetric={setMetric} onPlay={play} />
+  const content = (dashboard?: StatisticsDashboard) => section === "inventory"
+    ? <Inventory inventory={dashboard?.inventory} library={dashboard?.period.library} />
+    : <Activity result={dashboard} metric={metric} onMetric={setMetric} onPlay={play} />
+  const pending = <Placeholder data-statistics-results label="시청 기록을 계산하는 중"><div className="space-y-5">{content()}</div></Placeholder>
   return <main aria-label="통계" className="flex h-full min-h-0 flex-1 flex-col gap-3 overflow-y-auto scroll-stable p-4">
     {/* 머리글은 제목과 상태 줄 두 줄이다. 상태 줄은 표시 중인 결과의 범위·집계 기준과 기다림 표시를 한 줄에 두고, 문구가 생기고 사라져도 높이가 같다. */}
     <div className="flex min-w-0 shrink-0 items-start justify-between gap-4">
@@ -114,8 +116,8 @@ export default function StatisticsPage() {
     </div>
     {failed && <Notice tone="error" action={<Button variant="outline" size="sm" onClick={() => choose(String(state.days))}>다시 시도</Button>}><p>{error || state.message}</p>{data && <p className="text-muted-foreground">표시 중인 결과: {formatDate(data.start_date)} ~ {formatDate(data.end_date)} ({data.days}일){data.days !== state.days && ` · 선택한 ${state.days}일 결과가 아닙니다`}</p>}</Notice>}
     <Tabs label="통계 구역" value={section} items={[{ value: "activity", label: "시청 활동" }, { value: "inventory", label: "라이브러리 현황" }]} onChange={setSection} />
-    {firstPending ? <Placeholder data-statistics-results label="시청 기록을 계산하는 중"><div className="space-y-5">{content}</div></Placeholder>
-      : result ? <div data-statistics-results aria-busy={state.loading} className="space-y-5">{content}</div>
+    {firstPending ? pending
+      : result ? <Suspense fallback={pending}><div data-statistics-results aria-busy={state.loading} className="space-y-5">{content(result)}</div></Suspense>
       : <EmptyState title="통계를 계산하지 못했어요" description="위 안내의 ‘다시 시도’로 다시 계산할 수 있어요." />}
   </main>
 }

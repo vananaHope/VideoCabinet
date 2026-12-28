@@ -2,7 +2,7 @@ import type { DistributionBucket, LibraryInventory, LibraryStatistics } from "@/
 import { PageHeader } from "@/components/page-parts"
 import { Skeleton } from "@/components/ui/skeleton"
 import { StatisticsCard } from "./StatisticsCard"
-import { duration } from "./DailyChart"
+import { duration } from "./Charts"
 
 function Distribution({ title, buckets, total, description }: { title: string; buckets: DistributionBucket[]; total: number; description?: string }) {
   return <section className="min-w-0 space-y-4 rounded-xl border bg-card p-5"><PageHeader variant="section" title={title} description={description} />

@@ -1,16 +1,8 @@
 import { Bar, BarChart, CartesianGrid, XAxis, YAxis } from "recharts"
-import { ChartContainer, ChartPlaceholder, ChartTooltip, ChartTooltipContent } from "@/components/ui/chart"
-import { Skeleton } from "@/components/ui/skeleton"
+import { ChartContainer, ChartTooltip, ChartTooltipContent } from "@/components/ui/chart"
 import { exactDuration, timeDivisor } from "./DailyChart"
 
-// values가 없으면(첫 계산 중) 제목은 그대로 두고 단위 줄과 차트 자리를 같은 높이로 잡는다.
-export function ActivityChart({ values, labels, title, tickStep = 1 }: { values?: number[]; labels: string[]; title: string; tickStep?: number }) {
-  return <section className="min-w-0 space-y-3 rounded-xl border bg-card p-5"><h2 className="text-section-title">{title}</h2>
-    {values ? <ActivityBars values={values} labels={labels} title={title} tickStep={tickStep} /> : <><Skeleton shape="text" className="w-48" /><ChartPlaceholder /></>}
-  </section>
-}
-
-function ActivityBars({ values, labels, title, tickStep }: { values: number[]; labels: string[]; title: string; tickStep: number }) {
+export default function ActivityBars({ values, labels, title, tickStep }: { values: number[]; labels: string[]; title: string; tickStep: number }) {
   const maximum = Math.max(...values, 0)
   const divisor = timeDivisor(maximum)
   const unit = divisor === 3600 ? "시간" : divisor === 60 ? "분" : "초"

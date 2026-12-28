@@ -164,11 +164,11 @@ class WebLibraryPage(LibraryOperations, WebPageController):
     def tag_id(self, value):
         self.options['tags'] = [value] if value is not None else []
 
-    def refresh(self, *, focus=False):
+    def refresh(self, *, focus=False, preserve_selection=False):
         # 라이브러리를 다시 읽는 변경(검사·태그·제목·제외 등)은 다른 탭이 보이는 내용도 바꾼다.
         self.host.content_changed()
         self.rebuild()
-        self.publish_library()
+        self.publish_library(preserve_selection=preserve_selection)
         self.refreshed.emit()
         if focus and self.is_active():
             self.request_focus('grid')

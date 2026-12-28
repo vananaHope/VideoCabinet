@@ -3,7 +3,7 @@ import react from "@vitejs/plugin-react"
 import tailwindcss from "@tailwindcss/vite"
 import { readFileSync } from "node:fs"
 import { fileURLToPath, URL } from "node:url"
-import { appName } from "./src/bridge-types"
+import { appName } from "./src/bridge-types.ts"
 
 // Qt(재생 화면·트레이 메뉴·공용 경고)는 woff2를 읽지 못하므로 같은 글꼴의 정적 TrueType을 web/qt-fonts/에 이름 그대로 둔다.
 // 같은 패키지의 otf(CFF)는 Qt 기본 힌팅에서 12~14px 한글 가로획(으·그의 ㅡ)이 사라져 힌팅된 ttf를 쓴다.
@@ -27,5 +27,15 @@ export default defineConfig({
         source: readFileSync(new URL(`./node_modules/pretendard/dist/public/static/alternative/${name}`, import.meta.url)) })
     } }],
   resolve: { alias: { "@": fileURLToPath(new URL("./src", import.meta.url)) } },
-  build: { outDir: "../src/my_video_manager/web", emptyOutDir: true },
+  build: {
+    outDir: "../src/my_video_manager/web",
+    emptyOutDir: true,
+    rolldownOptions: {
+      output: {
+        codeSplitting: {
+          groups: [{ name: "ui", test: /[\\/]node_modules[\\/](react|react-dom|scheduler|radix-ui|@radix-ui)[\\/]/ }],
+        },
+      },
+    },
+  },
 })

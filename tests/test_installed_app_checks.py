@@ -121,3 +121,99 @@ def test_quit_worker_waits_for_exit_only_after_return_keydown(tool, tmp_path, mo
     assert requests.count((0x0100, tool.KEYS['Return'])) == (0 if closed_at == 'before' else 1)
     assert lock.tryLock(0)
     lock.unlock()
+
+
+def test_exit_timeout_reports_window_state_without_changing_the_deadline(tool, monkeypatch, tmp_path):
+    app = tool.App(tmp_path)
+    def wait(seconds):
+        assert seconds == 40
+        raise subprocess.TimeoutExpired('app', seconds)
+    app.process = SimpleNamespace(pid=712, wait=wait)
+    monkeypatch.setattr(tool, 'windows', lambda pid: [
+        (1, 'Qt6102QWindowIcon', 'VideoCabinet', False),
+        (2, 'Qt6102QWindowPopupSaveBits', 'private-title', True),
+    ])
+    with pytest.raises(AssertionError, match='40초 안에 끝나지 않음') as raised:
+        app.ended()
+    detail = str(raised.value)
+    assert '712' in detail and '주 창 숨김' in detail and '팝업 1' in detail
+    assert 'private-title' not in detail
+
+
+def test_failed_scenario_stops_only_its_live_process_and_checks_exit(tool, tmp_path, monkeypatch):
+    calls = []
+    def process(pid, code):
+        return SimpleNamespace(pid=pid, poll=lambda: code, kill=lambda: calls.append(('kill', pid)),
+                               wait=lambda timeout: calls.append(('wait', pid, timeout)))
+    created = iter([process(317, 0), process(718, None)])
+    monkeypatch.setattr(tool.subprocess, 'Popen', lambda *a, **kw: next(created))
+    monkeypatch.setattr(tool, 'shot', lambda name: calls.append(('shot', name)))
+    monkeypatch.setattr(tool, 'until', lambda *args: None)
+
+    @tool.scenario
+    def failed(folder):
+        tool.App(folder).start(watch=False)
+        tool.App(folder).start(watch=False)
+        raise AssertionError('종료 지연')
+
+    failed(tmp_path)
+    assert not tool.RESULTS[0][0] and '종료 지연' in tool.RESULTS[0][2]
+    assert calls[:2] == [('shot', 'failed-failed'), ('kill', 718)]
+    assert len(calls) == 3 and calls[2][:2] == ('wait', 718) and calls[2][2] > 0
+
+
+def test_shortcut_failure_cleans_up_only_new_process_from_test_install(tool, tmp_path, monkeypatch):
+    folder = tmp_path / "사용자 앱's"
+    exe = folder / 'my-video-manager.exe'
+    menu = tmp_path / 'Microsoft/Windows/Start Menu/Programs'
+    menu.mkdir(parents=True)
+    (menu / 'VideoCabinet.lnk').touch()
+    monkeypatch.setenv('APPDATA', str(tmp_path))
+    launched, stopped = [], []
+    monkeypatch.setattr(tool.os, 'startfile', launched.append, raising=False)
+    monkeypatch.setattr(tool, 'shot', lambda name: None)
+
+    def query(command, **options):
+        assert options['check'] and options['timeout'] > 0
+        assert Path(options['env']['MVM_CHECK_DIR']) == folder.resolve()
+        assert str(folder) not in command[-1]
+        old = f'41 {exe}\n'
+        new = f'42 {folder / "QtWebEngineProcess.exe"}\n43 {exe}\n'
+        return subprocess.CompletedProcess(command, 0, old + (new if launched else ''))
+
+    def no_window(self):
+        raise AssertionError('창을 열지 못함')
+
+    monkeypatch.setattr(tool.subprocess, 'run', query)
+    monkeypatch.setattr(tool.App, 'window', no_window)
+    monkeypatch.setattr(tool, 'kernel32', SimpleNamespace(
+        OpenProcess=lambda rights, inherit, pid: pid + 1000,
+        WaitForSingleObject=lambda handle, timeout: 0 if stopped else 258,
+        GetExitCodeProcess=lambda handle, code: True,
+        TerminateProcess=lambda handle, status: stopped.append(('stop', handle)) or True,
+        CloseHandle=lambda handle: stopped.append(('close', handle)),
+    ), raising=False)
+    tool.without_debugging(folder, tmp_path)
+    assert launched == [menu / 'VideoCabinet.lnk']
+    assert not tool.RESULTS[0][0] and '창을 열지 못함' in tool.RESULTS[0][2]
+    assert stopped == [('stop', 1043), ('close', 1043)]
+    assert tool.App.cleanup is None
+
+
+def test_failure_to_stop_test_process_prevents_reuse_of_its_files(tool, tmp_path, monkeypatch):
+    def still_running(timeout):
+        raise subprocess.TimeoutExpired('app', timeout)
+
+    process = SimpleNamespace(pid=799, poll=lambda: None, kill=lambda: None, wait=still_running)
+    monkeypatch.setattr(tool.subprocess, 'Popen', lambda *args, **kwargs: process)
+    monkeypatch.setattr(tool, 'shot', lambda name: None)
+    monkeypatch.setattr(tool, 'until', lambda *args: None)
+
+    @tool.scenario
+    def failed(folder):
+        tool.App(folder).start(watch=False)
+        raise AssertionError('종료 지연')
+
+    with pytest.raises(subprocess.TimeoutExpired):
+        failed(tmp_path)
+    assert tool.App.cleanup is None

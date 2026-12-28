@@ -99,7 +99,7 @@ class LibraryOperations:
             lambda error: self.report_scan(ScanReport(f"검사 실패: {error}", failed=True, finished=True)))
         self.worker.finished.connect(self.scan_finished)
         self.scan_state_changed.emit(True)
-        self.selection_changed()
+        self.publish_library(preserve_selection=True)
         self.report_scan(SCAN_RUNNING)
         self.worker.start()
 
@@ -121,7 +121,7 @@ class LibraryOperations:
         self.scan_message.emit(report)
 
     def scan_completed(self, result):
-        self.refresh()
+        self.refresh(preserve_selection=True)
         if self._quiet_scan and result.added == 0 and all(i in self._known_issues for i in result.issues):
             # 검사 중 다른 안내가 들어왔으면 그것을 덮어쓰지 않는다.
             if self.window.web_host.controllers['folders'].report == SCAN_RUNNING:
@@ -136,7 +136,7 @@ class LibraryOperations:
         self.worker.deleteLater()
         self.worker = None
         self.scan_state_changed.emit(False)
-        self.selection_changed()
+        self.publish_library(preserve_selection=True)
 
     def show_series(self):
         video_id = self.selected_video_id()

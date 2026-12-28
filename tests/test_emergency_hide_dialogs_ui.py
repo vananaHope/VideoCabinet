@@ -3,7 +3,6 @@
 import json
 import os
 import time
-import warnings
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 if os.environ["QT_QPA_PLATFORM"] == "offscreen":
@@ -11,6 +10,7 @@ if os.environ["QT_QPA_PLATFORM"] == "offscreen":
 
 import pytest
 from PySide6.QtCore import QTimer, Qt
+from PySide6.QtGui import QWindow
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QFileDialog, QMessageBox, QSystemTrayIcon
 
@@ -470,11 +470,16 @@ def while_button_menu_open(button, menu, during):
 
 
 def activated(window):
-    """OS가 복귀한 창을 활성화한다. offscreen은 다시 보인 창의 활성화를 앱에 알리지 않으므로 같은 알림을 준다."""
-    with warnings.catch_warnings():
-        warnings.simplefilter("ignore", DeprecationWarning)
-        QApplication.setActiveWindow(window)
+    """offscreen은 창을 숨겨도 QWindow에 초점이 남아 QWidget에 재활성화를 알리지 않을 수 있다."""
     QApplication.processEvents()
+    if not window.isActiveWindow() and QApplication.focusWindow() is window.windowHandle():
+        other = QWindow()
+        other.show()
+        other.requestActivate()
+        QApplication.processEvents()
+        other.close()
+    window.activateWindow()
+    wait_for(window.isActiveWindow)
     QApplication.processEvents()
 
 

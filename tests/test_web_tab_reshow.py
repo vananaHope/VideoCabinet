@@ -6,6 +6,7 @@
 from datetime import datetime, timezone
 import json
 import os
+import threading
 
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 
@@ -18,7 +19,7 @@ from qt_wait import wait_for
 from test_emergency_hide_ui import Player
 from test_web_library_data import Media
 from test_web_library_loading import click, js
-from my_video_manager.core import AppCore
+from my_video_manager.core import AppCore, ScanResult
 from my_video_manager.library_views import default_options
 from my_video_manager.random_continuous_play import RandomPlayScope
 from my_video_manager.ui import MainWindow
@@ -108,6 +109,13 @@ def active_element(window):
 
 def middle_card(window):
     """격자 보기 영역 가운데에 가장 가까운 카드의 영상 ID. 열 수가 짝수면 정가운데는 카드 사이 틈이다."""
+    # scrollTop은 즉시 바뀌지만 그 자리에 들어갈 가상 행은 다음 프레임에 그려진다.
+    wait_for(lambda: js(window, f"""(() => {{
+      const grid = {GRID}, center = grid.getBoundingClientRect().top + grid.clientHeight / 2
+      return [...grid.querySelectorAll('[role=row]')].some(row => {{
+        const r = row.getBoundingClientRect(); return r.top <= center && center < r.bottom
+      }})
+    }})()"""))
     return int(js(window, f"""(() => {{ const g = {GRID}.getBoundingClientRect();
       const x = g.x + g.width / 2, y = g.y + g.height / 2;
       const distance = cell => {{ const r = cell.getBoundingClientRect(); return Math.hypot(r.x + r.width / 2 - x, r.y + r.height / 2 - y) }};
@@ -326,7 +334,8 @@ def test_playback_return_and_tray_restore_bring_hidden_changes(open_window):
 CARD_TOP = 'document.getElementById("video-{}").getBoundingClientRect().top - ' + GRID + '.getBoundingClientRect().top'
 
 
-def test_emergency_hide_return_brings_changes_made_while_hidden(open_window):
+@pytest.mark.parametrize('pending_scroll', [False, True])
+def test_emergency_hide_return_brings_changes_made_while_hidden(open_window, pending_scroll):
     window = open_window()
     videos = window.core.videos()
     js(window, f'{GRID}.scrollTop = 900; true')
@@ -334,6 +343,14 @@ def test_emergency_hide_return_brings_changes_made_while_hidden(open_window):
     keep = middle_card(window)
     click(window, f'#video-{keep}')
     wait_for(lambda: window.library_page.selected_id == keep and active_element(window) == 'library-grid')
+    if pending_scroll:
+        # 스크롤 위치는 이미 바뀌었지만 다음 프레임의 scroll 알림을 받기 전에 창을 숨긴다.
+        assert js(window, f"""(() => {{
+          const grid = {GRID}
+          grid.addEventListener('scroll', event => event.stopImmediatePropagation(), {{ capture: true, once: true }})
+          grid.scrollTop += 42
+          return grid.scrollTop
+        }})()""") == 942
     place = js(window, CARD_TOP.format(keep))
     gone, finished = [video.id for video in videos if video.id != keep][:2]
     window.emergency_hide()
@@ -353,6 +370,51 @@ def test_emergency_hide_return_brings_changes_made_while_hidden(open_window):
     assert js(window, SELECTED) == f'video-{keep}'
     wait_for(lambda: abs(js(window, CARD_TOP.format(keep)) - place) <= 1)
     wait_for(lambda: active_element(window) == 'library-grid')
+
+
+@pytest.mark.parametrize('tray', [True, False])
+def test_scan_keeps_card_when_it_finishes_after_reopening_or_while_minimized(open_window, monkeypatch, tray):
+    window = open_window()
+    monkeypatch.setattr(QSystemTrayIcon, 'isSystemTrayAvailable', lambda: tray)
+    page = window.library_page
+    # 첫 카드 앞에 새 영상이 들어오면 고른 카드는 다음 줄로 밀린다.
+    js(window, f'{GRID}.scrollTop = 900')
+    wait_for(lambda: js(window, f'{GRID}.scrollTop') == 900)
+    columns = int(js(window, f'{GRID}.getAttribute("aria-colcount")'))
+    row = page.visible_ids.index(middle_card(window)) // columns
+    keep = page.visible_ids[(row + 1) * columns - 1]
+    click(window, f'#video-{keep}')
+    wait_for(lambda: page.selected_id == keep)
+    place = js(window, CARD_TOP.format(keep))
+    window.emergency_hide()
+    if tray:
+        assert not window.isVisible()
+    else:
+        assert window.isMinimized()
+
+    path = window.core.videos()[0].locations[0].path.with_name('AAA.mkv')
+    path.write_bytes(b'new video')
+    release = threading.Event()
+
+    def scan():
+        assert release.wait(15)
+        window.core.add_file(path)
+        return ScanResult(1, ())
+
+    page.scan(operation=scan, quiet_if_unchanged=True)
+    try:
+        if tray:
+            window.tray.open()
+    finally:
+        release.set()
+        wait_for(lambda: window.worker is None)
+    if not tray:
+        window.tray.open()
+    wait_for(lambda: js(window, COUNT) == '등록 영상 61개 · 표시 61개')
+    assert page.visible_ids[(row + 1) * columns] == keep
+    assert js(window, SELECTED) == f'video-{keep}'
+    wait_for(lambda: js(window, f'!!document.getElementById("video-{keep}")'))
+    wait_for(lambda: abs(js(window, CARD_TOP.format(keep)) - place) <= 1)
 
 
 QUEUE_TITLES = '[...document.querySelectorAll("#queue-list [data-queue-row]")].map(row => row.textContent).join("|")'
