@@ -1,4 +1,3 @@
-"""검색 미리보기의 구간·자막·하이라이트 규칙과, 미리보기가 재생 기록을 건드리지 않는지 앱 코어에서 검증한다."""
 from datetime import datetime, timezone
 
 import pytest
@@ -169,7 +168,6 @@ def test_saving_a_highlight_leaves_the_open_range_of_the_playing_video_alone(ope
     assert spans(core, video) == [(19, 24), (50, 55)]
 
 
-# 저장하려는 구간은 언제나 20~25초다.
 @pytest.mark.parametrize('existing,saved', [
     ((18, 19), False),
     ((22, 60), False),

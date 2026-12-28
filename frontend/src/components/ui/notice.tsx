@@ -195,7 +195,6 @@ const layerBody = cva("min-h-0 flex-col gap-2 overflow-y-auto p-2", {
   defaultVariants: { collapsed: false },
 })
 
-/** 안내 묶음이 기본 자리(오른쪽 아래)에서 가장 커졌을 때의 왼쪽·위 경계. 위 layerVariants의 inset-x-4·bottom-4, max-w-md(28rem), max-h-1/3과 같다. */
 function noticeCorner(region: Element) {
   const area = region.getBoundingClientRect(), rem = parseFloat(getComputedStyle(document.documentElement).fontSize)
   return { left: Math.max(area.left + rem, area.right - rem - 28 * rem), top: area.bottom - rem - area.height / 3 }
@@ -230,7 +229,6 @@ function visibleRect(element: Element, region: Element) {
 }
 
 /**
- * 페이지 안내와 검색 미리보기. 안내 묶음 안에서 스크롤되더라도 셸 묶음이 그 글자를 덮으면 읽을 수 없으므로 보이는 안내는 모두 피한다.
  * 띠 안에서 스크롤해 잘린 안내는 보이는 부분만 센다. 잘린 아래쪽까지 세면 띠 아래 빈 모서리도 안내를 덮는다고 잘못 본다(#412).
  */
 function pageNotices(region: Element) {

@@ -1,4 +1,3 @@
-"""검색 미리보기 팝업. 메인 플레이어와 따로 만든 보조 엔진으로 한 구간만 되풀이한다."""
 from PySide6.QtCore import QEvent, QObject, QRect, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QPalette
 from PySide6.QtWidgets import QWidget
@@ -7,8 +6,6 @@ POLL_MS = 30
 
 
 class PreviewPopup(QObject):
-    """보조 엔진과 그 표면을 가진다. 위치 보고는 되풀이에만 쓰고 재생 세션이나 시청 기록에 넘기지 않는다."""
-    # 닫힌 미리보기의 번호. 웹은 이미 끝난 미리보기의 닫힘을 새로 누른 것과 가려 듣는다.
     closed = Signal(int)
 
     def __init__(self, page):
@@ -64,7 +61,6 @@ class PreviewPopup(QObject):
             except Exception:
                 surface.deleteLater()
                 raise
-            # 재생 시작 시간 기록은 사용자가 재생한 영상의 것이다.
             self.player.measures_start = False
             self.surface = surface
         self.place(box)
@@ -72,7 +68,6 @@ class PreviewPopup(QObject):
         self.surface.raise_()
 
     def place(self, box):
-        """box는 웹 셸의 CSS 좌표다. 셸 밖으로 나간 부분은 자른다."""
         if self.surface is not None:
             zoom = self.host.view.zoomFactor()
             self.surface.setGeometry(QRect(*(round(value * zoom) for value in box)) & self.host.rect())
@@ -83,7 +78,6 @@ class PreviewPopup(QObject):
             self.player.seek_to(self.plan.start, resume=True)
 
     def stop(self):
-        """팝업을 닫고 파일을 내린다. 엔진은 탭에 머무는 동안 다음 미리보기에 다시 쓴다."""
         if self.plan is None:
             return
         self.timer.stop()
@@ -93,7 +87,6 @@ class PreviewPopup(QObject):
         self.closed.emit(self.run)
 
     def release(self):
-        """엔진까지 해제한다. 검색 탭을 떠나거나 창을 숨기거나 끝낼 때 부른다."""
         self.stop()
         if self.player is not None:
             player, surface, self.player, self.surface = self.player, self.surface, None, None
@@ -101,7 +94,6 @@ class PreviewPopup(QObject):
             self.window.player_shutdown.retire(player, surface)
 
     def eventFilter(self, watched, event):
-        # 창이 비활성이 되면 웹이 Space를 뗀 것을 듣지 못한다.
         if event.type() == QEvent.Type.WindowDeactivate:
             self.stop()
         return super().eventFilter(watched, event)

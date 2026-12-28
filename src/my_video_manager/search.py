@@ -46,15 +46,11 @@ class SearchResult:
     language: str | None = None
     # 장면 결과만: 검색어와 장면의 유사도(코사인). 클수록 닮았다.
     score: float | None = None
-    # 자막 결과만: 그 줄이 끝나는 시각.
     end: float | None = None
-    # 같은 영상·출처의 결과를 가르는 이름(자막 줄, 태그, 메모의 ID나 파일 이름). 없으면 시각이 그 구실을 한다(장면).
     identity: str | None = None
 
     @property
     def key(self) -> str:
-        """이 결과 하나만 가리키는 이름. 목록을 다시 찾아도 같은 결과면 같다."""
-        # 한국어 줄은 다듬기 전후 가운데 하나만 나오므로 다듬어져 출처가 바뀌어도 같은 결과다.
         source = "transcript" if self.source == "refinement" else self.source
         return f"{self.video_id}:{source}:{self.start if self.identity is None else self.identity}"
 
@@ -79,7 +75,6 @@ class SceneSearch:
 
 
 def in_shown_order(shown, found) -> list[SearchResult]:
-    """보이던 결과의 자리를 지키며 새로 찾은 결과를 합친다. 같은 결과는 새 내용으로 바꾸고 처음 보는 것만 뒤에 붙인다."""
     return list({result.key: result for result in (*shown, *found)}.values())
 
 
@@ -188,10 +183,6 @@ class Search:
         return self._find(query, videos, SEARCH_LIMIT)
 
     def still_found(self, query: str, videos, results) -> tuple[SearchResult, ...]:
-        """앞서 찾은 글자 결과 가운데 지금도 일치하는 것을 새로 읽어 같은 순서로 돌려준다.
-
-        상한에서 밀려나 find()에 없는 결과와 더는 일치하지 않는 결과를 가른다.
-        """
         lines = [result.identity for result in results if result.source in SUBTITLE_RESULT_SOURCES]
         matching = {result.key: result for result in self._find(query, videos, None, lines).results}
         return tuple(matching[result.key] for result in results if result.key in matching)

@@ -170,7 +170,6 @@ class WebShellHost(QWidget):
             source.synced_change = self.change
 
     def highlights_changed(self):
-        """검색 미리보기가 하이라이트를 만들거나 되돌렸다. 메모 없는 하이라이트라 검색 결과는 그대로다."""
         self.content_changed(self.controllers['search'])
         controller = self.controllers[self.active_tab]
         if controller.is_active():

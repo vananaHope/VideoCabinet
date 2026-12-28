@@ -80,7 +80,6 @@ class SearchBridge(QObject):
 
     @SEARCH.slot('preview')
     def preview(self, run, key, left, top, width, height):
-        """결과 하나를 미리 본다. run은 웹이 누를 때마다 새로 매기는 번호이고, 상자는 팝업을 둘 웹 셸의 CSS 좌표다."""
         index = self.page.index_of(key)
         if self.busy or index < 0:
             return encode({'error': UNKNOWN_RESULT})
@@ -105,7 +104,6 @@ class SearchBridge(QObject):
 
     @SEARCH.slot('highlightPreview')
     def highlightPreview(self):
-        """미리보던 장면을 하이라이트로 남긴다. 그사이 미리보기가 닫혔으면 아무것도 하지 않는다."""
         plan = self.page.preview.plan
         if plan is None:
             return encode({'ok': True})
@@ -201,7 +199,6 @@ class WebSearchPage(WebPageController):
         return next((index for index, result in enumerate(self.results) if result.key == key), -1)
 
     def update_text_results(self, response):
-        """같은 검색어의 새 답을 보이던 순서에 합친다. 상한에서 밀려났을 뿐 아직 일치하는 결과는 남긴다."""
         found = {result.key: result for result in response.results}
         absent = [result for result in self.text_results if result.key not in found]
         if absent and response.truncated:
@@ -211,7 +208,6 @@ class WebSearchPage(WebPageController):
         self.truncated = response.truncated
 
     def update_scene_results(self, answered):
-        """장면 답을 보이던 순서에 합치고, 라이브러리에서 빠진 영상의 장면은 없앤다."""
         self.taken_scenes = answered
         scenes = in_shown_order(self.scene_results, answered)
         videos = {video.id: video for video in self.core.videos()} if scenes else {}

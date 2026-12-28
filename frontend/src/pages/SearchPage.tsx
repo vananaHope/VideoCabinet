@@ -25,8 +25,7 @@ export default function SearchPage() {
   const [bridge, setBridge] = useState<SearchBridge | null>(null)
   const [data, setData] = useState<SearchData | null>(null)
   const [query, setQuery] = useState("")
-  // pending: 검색어가 바뀌어 새 결과를 기다린다. 그동안 이전 결과는 흐리게 보이기만 하고 선택·재생 입력을 받지 않는다
-  // (백엔드 목록은 이미 새 검색으로 바뀌어 이 결과들이 없을 수 있다).
+  // pending: 검색어가 바뀌어 새 결과를 기다린다. 그동안 이전 결과는 흐리게 보이기만 하고 선택·재생 입력을 받지 않는다.
   // searching: 검색 요청을 보내고 결과를 기다린다. 기다림 표시는 이것이 유예보다 오래 이어질 때만 보인다.
   const [pending, setPending] = useState(false)
   const [searching, setSearching] = useState(false)
@@ -115,7 +114,6 @@ export default function SearchPage() {
     leavePreview(result.key)
     chosen.current = result.key
     setData(previous => previous && { ...previous, selectedIndex: index })
-    // 선택을 알리는 사이에 이전 선택을 담은 목록이 올 수 있다. 답을 받으면 마지막으로 고른 결과로 맞춘다.
     if (bridge) request(reply => bridge.select(result.key, reply)).then(() => setData(previous => {
       const kept = previous?.results.findIndex(listed => listed.key === chosen.current) ?? -1
       return previous && chosen.current === result.key && kept >= 0 && kept !== previous.selectedIndex ? { ...previous, selectedIndex: kept } : previous

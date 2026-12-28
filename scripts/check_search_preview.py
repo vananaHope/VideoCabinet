@@ -72,7 +72,6 @@ class Transcriber:
 
 
 def describe():
-    """실패했을 때의 창 상태. 실창에서는 다른 창이 끼어들어 실패한 것인지 가린다."""
     if not windows:
         return ''
     window, popup = windows[-1], preview_of(windows[-1])
@@ -145,7 +144,6 @@ def close(window):
     window.deleteLater()
     app.sendPostedEvents(None, QEvent.Type.DeferredDelete)
     windows.remove(window)
-    # 한 core로 창을 여러 번 연다. core는 폴더 감시 컨트롤러를 하나만 만들므로 닫은 창의 자리를 비운다.
     window.core._folder_watch = None
 
 
@@ -154,7 +152,6 @@ def preview_of(window):
 
 
 def frames(window):
-    """미리보기 자리와, 가리면 안 되는 것들의 창 안 자리."""
     return read(window, '''(() => {
       const box = e => { if (!e || !e.getClientRects().length) return null; const r = e.getBoundingClientRect(); return [r.left, r.top, r.right, r.bottom] }
       const list = document.getElementById('search-results')
@@ -187,7 +184,6 @@ def make_video(name, seconds, *codecs):
 
 
 class StillEngine:
-    """화면 촬영용 엔진. 재생하지 않는다."""
     def __getattr__(self, name):
         return lambda *args, **kwargs: None
 
@@ -208,7 +204,6 @@ def press(window, key, text='', *, up=False):
 
 
 def screens():
-    """1100×720 배치 화면. offscreen에서는 mpv 그림을 얻을 수 없어 재생 표면에 대신 그림을 놓는다."""
     many = tuple((n * 2, n * 2 + 1, f'많은 장면 {n:03}') for n in range(510))
     few = tuple((n * 20, n * 20 + 3, f'적은 장면 {n}' + (' 하나뿐인 대사' if n == 4 else '')) for n in range(9))
     names = {'많은 결과 영상.mp4': many, '적은 결과 영상.mp4': few, f'{LONG_TITLE.strip()}.mp4': ((5, 8, '긴 제목 장면 ' + '길게 이어지는 대사 ' * 30),)}
@@ -320,7 +315,6 @@ def real():
         scan = user32.MapVirtualKeyW(vk, 0)
         user32.keybd_event(vk, scan, (0x1 if vk == DOWN else 0) | (0x2 if up else 0), 0)
         if up:
-            # 뗀 직후 같은 메시지 묶음에 든 누름은 Qt가 앱까지 전하지 않을 때가 있다. 사람은 그렇게 빨리 누르지 못한다.
             settle(50)
 
     def tap(vk):

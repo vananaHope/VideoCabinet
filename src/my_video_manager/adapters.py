@@ -482,7 +482,6 @@ class MpvPlayer:
         self._player = mpv.MPV(wid=str(window_id), input_default_bindings=False,
                                input_vo_keyboard=False, osc=False, config=False, keep_open=True,
                                osd_font=OSD_FONT, hwdec=HWDEC)
-        # 첫 화면까지 걸린 시간을 앱 로그에 남기는 엔진인지. 검색 미리보기의 보조 엔진은 끈다.
         self.measures_start = True
         self._subtitle_path = None
         self._closing = False
@@ -731,7 +730,6 @@ class MpvPlayer:
         self._player.speed, self._player.sub_visibility = options
 
     def stop(self) -> None:
-        """파일을 내려 디코더를 비운다. 엔진은 다음 play를 기다린다."""
         with self._callback_lock:
             if self._closing:
                 return

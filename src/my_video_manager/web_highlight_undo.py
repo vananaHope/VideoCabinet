@@ -1,4 +1,3 @@
-"""미리보는 중에 저장한 하이라이트의 되돌리기. 미리보기를 닫거나 탭을 옮겨도 남은 시간 동안 셸 안내에서 이어진다."""
 from uuid import uuid4
 
 from PySide6.QtCore import QObject, Qt, QTimer
@@ -9,8 +8,6 @@ from .web_shell_data import HighlightUndoData
 
 
 class HighlightUndo(QObject):
-    """되돌릴 수 있는 마지막 저장 하나. 8초가 지나거나 다음 하이라이트를 저장하면 앞의 것은 되돌릴 수 없다."""
-
     def __init__(self, host):
         super().__init__(host)
         self.host = host
@@ -40,7 +37,6 @@ class HighlightUndo(QObject):
         self.host.bridge.shellHighlightUndoChanged.emit(encode(self.data()))
 
     def undo(self, identifier):
-        """지우는 데 실패하면 남은 시간 동안 다시 누를 수 있게 그대로 둔다."""
         if self.highlight is None or identifier != self.identifier:
             raise ValueError('되돌릴 수 있는 시간이 지났습니다.')
         removed = self.host.core.undo_highlight(self.highlight)

@@ -11,7 +11,6 @@ const RATIO = 16 / 9
 const MAX_WIDTH = 480
 const GAP = 8
 
-/** 고른 행의 위나 아래에서, 아래쪽 안내가 뜨는 모서리를 비우고 영상이 가장 크게 들어가는 자리. */
 function previewBox(list: HTMLElement): Box {
   const area = list.getBoundingClientRect()
   const top = (list.closest("main") ?? list).getBoundingClientRect().top + GAP
@@ -30,10 +29,6 @@ function previewBox(list: HTMLElement): Box {
   return boxes.reduce((best, box) => box.width > best.width ? box : best)
 }
 
-/**
- * 검색 미리보기. 결과 목록에 초점이 있을 때 Space를 누르는 동안만 재생하고 떼면 닫는다.
- * 영상은 이 자리 위에 Python이 띄운 재생 표면이 그린다. 키는 글자가 아니라 자리(event.code)로 본다.
- */
 export function useSearchPreview(bridge: SearchBridge | null, onError: (error: unknown) => void) {
   const [shown, setShown] = useState<{ key: string; box: Box } | null>(null)
   const run = useRef(0)
@@ -71,7 +66,6 @@ export function useSearchPreview(bridge: SearchBridge | null, onError: (error: u
     document.addEventListener("visibilitychange", stop)
     return () => { window.removeEventListener("keyup", release, true); window.removeEventListener("blur", stop); document.removeEventListener("visibilitychange", stop) }
   }, [open, stop])
-  // 미리보는 사이 창 크기·목록·안내가 바뀌거나 목록을 굴리면 고른 행을 가리지 않는 자리로 옮긴다.
   useLayoutEffect(() => {
     if (!open || !bridge) return
     let frame = 0
@@ -91,7 +85,6 @@ export function useSearchPreview(bridge: SearchBridge | null, onError: (error: u
     window.addEventListener("scroll", later, true)
     return () => { cancelAnimationFrame(frame); unsubscribe(); window.removeEventListener("resize", later); window.removeEventListener("scroll", later, true) }
   }, [open, bridge, onError])
-  /** 미리보기가 쓰는 키면 처리하고 true를 돌려준다. key는 지금 고른 결과다. */
   const onKeyDown = useCallback((event: KeyboardEvent, key: string | undefined) => {
     if (event.nativeEvent.isComposing || event.ctrlKey || event.altKey || event.metaKey || event.shiftKey) return false
     if (event.code === "Space") {
@@ -111,14 +104,11 @@ export function useSearchPreview(bridge: SearchBridge | null, onError: (error: u
     }
     return false
   }, [bridge, onError, start, stop])
-  /** 다른 결과로 옮길 때. 미리보던 결과를 그대로 고르면 닫지 않는다. */
   const leave = useCallback((key: string) => { if (key !== active.current) stop() }, [stop])
   return { box: shown?.box ?? null, onKeyDown, stop, leave }
 }
 
-/** 재생 표면이 덮는 검은 자리와 그 둘레의 테두리. */
 export function SearchPreviewFrame({ box }: { box: Box | null }) {
-  // 셸 안내 묶음이 이 자리를 피하게 한다.
   useLayoutEffect(announceLayoutChange, [box])
   return box && <div data-slot="search-preview" aria-hidden="true" className="preview-frame z-30 border bg-popover shadow-lg"
     style={{ "--preview-left": `${box.left}px`, "--preview-top": `${box.top}px`, "--preview-width": `${box.width}px`, "--preview-height": `${box.height}px` } as CSSProperties} />

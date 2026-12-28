@@ -6,13 +6,11 @@ import { Notice } from '@/components/ui/notice'
 import { useDialogs } from '@/dialogs/use-dialogs'
 import { focusPage } from '@/lib/page-focus'
 
-/** 방금 한 일의 되돌리기 안내. 셸이 8초 뒤나 다음 일을 했을 때 거둔다. compact는 대화상자 단추 줄용 크기다. */
 export function UndoNotice({ label, message, compact, onUndo }: { label: string; message: string; compact?: boolean; onUndo: () => void }) {
   return <Notice tone="success" size={compact ? 'compact' : 'default'} className={compact ? 'items-center' : undefined} aria-label={label}
     action={<Button size="xs" variant="outline" onClick={onUndo}>되돌리기</Button>}>{message}</Notice>
 }
 
-/** 일괄 태그 부착의 되돌리기. 대화상자를 닫은 뒤 남은 시간 동안 셸 안내에 이어 보인다. */
 export function ShellTagUndo({ page, onError }: { page: string; onError: (error: string) => void }) {
   const { bridge, state } = useDialogs()
   const undo = state.tag_undo
@@ -21,7 +19,6 @@ export function ShellTagUndo({ page, onError }: { page: string; onError: (error:
     undo={() => request<DialogSnapshot>(reply => bridge.undoTags(undo.id, reply))} />
 }
 
-/** 검색 미리보기에서 저장한 하이라이트의 되돌리기. */
 export function ShellHighlightUndo({ bridge, undo, page, onError }: { bridge: ShellBridge | null; undo: HighlightUndoData | null; page: string; onError: (error: string) => void }) {
   if (!bridge || !undo) return null
   return <ShellUndo key={undo.id} label="하이라이트 저장 되돌리기" message={undo.message} page={page} onError={onError}

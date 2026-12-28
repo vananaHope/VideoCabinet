@@ -924,7 +924,6 @@ class SubtitleSelection:
             self.translated = self.prefers_translated(self.video_id)
 
     def prefers_translated(self, video_id):
-        """이 영상을 재생하면 번역·다듬은 자막을 쓰는지. 지금 재생의 선택은 바꾸지 않는다."""
         if self.video_id == video_id and (self.chosen or self.translated):
             return self.translated
         return (self._translations.task(video_id).kind == 'refinement'

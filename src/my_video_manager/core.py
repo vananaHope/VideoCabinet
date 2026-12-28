@@ -1009,11 +1009,9 @@ class AppCore:
         return self._search.find(query, self.videos())
 
     def still_found(self, query: str, results: Iterable[SearchResult]) -> tuple[SearchResult, ...]:
-        """앞서 찾은 글자 결과 가운데 지금도 라이브러리에 있고 검색어와 일치하는 것. 순서는 그대로다."""
         return self._search.still_found(query, self.videos(), tuple(results))
 
     def search_preview(self, result: SearchResult) -> SearchPreview:
-        """검색 결과를 미리 볼 구간과 하이라이트로 남길 구간. 시각이 없는 결과는 이어볼 위치에서 시작한다."""
         resume_point = self.viewing_status(result.video_id).resume_point if result.start is None else None
         return plan_search_preview(result, duration=self.video(result.video_id).duration, resume_point=resume_point)
 
@@ -1375,7 +1373,6 @@ class AppCore:
         return self._write_playback_subtitle(video_id, transcript, translated)
 
     def preview_subtitle(self, video_id: int) -> Path | None:
-        """이 영상을 재생하면 쓸 자막 파일. 지금 재생의 자막 선택은 읽기만 한다."""
         translation = self.translation(video_id) if self._subtitle_selection.prefers_translated(video_id) else None
         return self._write_playback_subtitle(video_id, translation or self.transcript(video_id), translation is not None)
 
@@ -1547,11 +1544,9 @@ class AppCore:
         self._highlights.delete(highlight_id)
 
     def save_preview_highlight(self, preview: SearchPreview) -> Highlight | None:
-        """미리보던 장면을 재생 없이 구간 하이라이트로 남긴다. 같은 장면이 이미 저장돼 있으면 None이다."""
         return self._highlights.add_range(preview.video_id, preview.highlight_start, preview.highlight_end)
 
     def undo_highlight(self, highlight: Highlight) -> bool:
-        """방금 만든 하이라이트를 지운다. 그 뒤 구간·메모·태그를 바꿨거나 이미 지웠으면 그대로 두고 False다."""
         tagged = self.highlight_tags_map(highlight.video_id).get(highlight.id)
         return not tagged and self._highlights.delete_unchanged(highlight)
 

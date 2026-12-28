@@ -1,4 +1,3 @@
-"""검색 화면에서 Space를 누르는 동안의 미리보기를 실제 웹 셸(offscreen)과 실제 키 이벤트로 검증한다."""
 import json
 
 import pytest
@@ -18,13 +17,11 @@ PLACEHOLDER = 'document.querySelectorAll("[data-slot=search-preview]").length'
 
 
 class Keyboard:
-    """누르고 떼는 키를 하나씩 보낸다. 자동 반복은 눌린 동안 오는 keydown이다."""
     def __init__(self, window):
         self.window = window
 
     def send(self, kind, key, text='', repeated=False):
         QApplication.sendEvent(view(self.window), QKeyEvent(kind, key, Qt.KeyboardModifier.NoModifier, text, repeated))
-        # 이 왕복이 끝나면 앞서 보낸 키는 웹이 처리했고, 웹이 보낸 요청도 Python에 닿았다.
         js(self.window, 'window.__settled = null; requestAnimationFrame(() => window.__search.snapshot(() => { window.__settled = true }))')
         wait_for(lambda: js(self.window, 'window.__settled') is True)
 
@@ -37,7 +34,6 @@ class Keyboard:
 
 @pytest.fixture
 def results(open_window, core):
-    """메모 결과 세 개가 보이고 결과 목록에 초점이 있는 검색 화면."""
     video = core.videos()[0]
     for start in (20, 40, 60):
         highlight = mark(core, video, start)
@@ -59,7 +55,6 @@ def results(open_window, core):
 
 
 def playing(window):
-    """미리보기 중인 구간의 시작. 미리보기가 없으면 None이다. 웹의 자리와 엔진이 함께 있거나 함께 없어야 한다."""
     engine = window.engines[-1] if window.engines else None
     start = engine.start if engine is not None and engine.path is not None else None
     shown = [w for w in window.web_host.findChildren(QWidget, 'search-preview') if w.isVisible()]
@@ -200,7 +195,6 @@ def assert_clear_of_the_row_and_the_notice(window, *, smallest):
     assert not overlap(surface, data['row']) and data['notice'] and not overlap(surface, data['notice'])
     assert 0 <= surface[0] and 0 <= surface[1] and surface[2] <= data['window'][2] and surface[3] <= data['list'][3]
     assert surface[2] - surface[0] >= smallest
-    # 웹이 그린 테두리(1px)는 재생 표면을 꼭 둘러싼다.
     assert data['preview'] == [surface[0] - 1, surface[1] - 1, surface[2] + 1, surface[3] + 1]
 
 

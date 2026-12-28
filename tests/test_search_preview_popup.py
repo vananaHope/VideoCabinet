@@ -1,4 +1,3 @@
-"""검색 미리보기 팝업의 재생·닫힘·엔진 수명과, 미리보기가 다른 기록을 바꾸지 않는지 검색 브리지에서 검증한다."""
 import json
 from threading import Event
 from time import sleep
@@ -17,7 +16,6 @@ CLOSE_SECONDS = 0.2
 
 
 class Engine:
-    """mpv 대신 받은 요청을 기억하고, 시험이 정한 위치를 보고하는 엔진."""
     def __init__(self, surface):
         self.surface = surface
         self.path = self.start = self.subtitle = self.chooser = None
@@ -77,7 +75,6 @@ class Engine:
 
 
 class Preview:
-    """검색 탭을 연 창과, 그 창이 만든 엔진들. 사용자가 검색 화면에서 하는 요청을 그대로 보낸다."""
     def __init__(self, window):
         self.window, self.engines, self.run = window, [], 0
         window.player_factory = self.create
@@ -111,7 +108,6 @@ class Preview:
         return self.engines[-1]
 
     def popup(self):
-        """화면에 보이는 팝업의 웹 셸 안 자리. 없으면 None이다."""
         host = self.window.web_host
         shown = [surface for surface in host.findChildren(QWidget, 'search-preview') if surface.isVisible()]
         assert len(shown) <= 1
