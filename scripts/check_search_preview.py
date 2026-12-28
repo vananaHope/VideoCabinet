@@ -50,6 +50,7 @@ windows = []
 LINES = ((10, 13, '첫 장면 대사'), (30, 37, '둘째 장면 대사'))
 LONG_TITLE = '아주 긴 제목의 영상 ' + '이어지는 제목 ' * 24
 SAVED = '하이라이트를 저장했습니다.'
+KEY_GAP_MS = 50
 DUPLICATE = '이미 저장된 하이라이트가 있습니다'
 
 
@@ -314,7 +315,7 @@ def real():
         scan = user32.MapVirtualKeyW(vk, 0)
         user32.keybd_event(vk, scan, (0x1 if vk == DOWN else 0) | (0x2 if up else 0), 0)
         if up:
-            settle(50)
+            settle(KEY_GAP_MS)
 
     def tap(vk):
         key(vk)
