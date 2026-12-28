@@ -233,7 +233,7 @@ function visibleRect(element: Element, region: Element) {
 /**
  * 띠 안에서 스크롤해 잘린 안내는 보이는 부분만 센다. 잘린 아래쪽까지 세면 띠 아래 빈 모서리도 안내를 덮는다고 잘못 본다(#412).
  */
-function pageNotices(region: Element) {
+function rectsToAvoid(region: Element) {
   return [...region.querySelectorAll("[data-slot=notice], [data-slot=search-preview]")].filter(element => element.checkVisibility())
     .map(element => visibleRect(element, region)).filter((rect): rect is DOMRect => rect !== null)
 }
@@ -249,7 +249,7 @@ function chooseCorner(layer: HTMLElement, region: Element | null, current: Corne
     "bottom-left": [area.left + inset, area.bottom - inset - height],
     "top-right": [area.right - inset - width, area.top + inset],
   }
-  const rects = [...fixedControls(region), ...pageNotices(region)]
+  const rects = [...fixedControls(region), ...rectsToAvoid(region)]
   const covered = (corner: Corner) => {
     const [left, top] = boxes[corner]
     return rects.filter(rect => rect.left < left + width && left < rect.right && rect.top < top + height && top < rect.bottom).length
