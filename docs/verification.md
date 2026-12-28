@@ -182,7 +182,7 @@ python $HOME/.agent-orchestra/bin/desktop_lock.py run --owner issue-204 -- .venv
 
 첫 명령은 `.local/search-preview/`에 첫 행·마지막 행·저장과 중복 안내·긴 제목·결과 1개·500개의 1100×720 화면을 남기고,
 팝업이 고른 행과 안내를 가리지 않는지와 목록 자리가 그대로인지 잽니다. offscreen에서는 mpv 영상 자리에 대신 그림을 놓습니다.
-두 번째 명령은 합성 영상과 실제 키 입력으로 재생·되풀이·뗌·Esc·다른 창·탭 전환·종료, HEVC+AC3와 H.264+DTS, `H` 저장·중복·되돌리기,
+두 번째 명령은 합성 영상과 실제 키 입력으로 재생·되풀이·뗌·Esc·다른 창·탭 전환·종료, HEVC+AC3와 H.264+DTS, 열 수 없는 파일, `H` 저장·중복·되돌리기,
 `viewings` 불변을 확인합니다. 실제 키를 보내므로 데스크톱 잠금 아래에서 돌리고, 도는 동안 키보드와 마우스에 손대지 않습니다.
 
 비슷한 영상 제안 창은 `scripts/check_web_similar_videos.py --offscreen`이 `.local/screens-535/`에 후보 0편·3편·20편·긴 제목·예시 부족·
