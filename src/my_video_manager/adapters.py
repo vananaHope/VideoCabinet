@@ -607,7 +607,7 @@ class MpvPlayer:
             except Empty:
                 return tuple(positions)
 
-    def take_load_failure(self) -> str | None:
+    def take_current_file_failure(self) -> str | None:
         with self._callback_lock:
             if self._closing:
                 return None

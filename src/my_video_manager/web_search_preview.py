@@ -75,7 +75,7 @@ class PreviewPopup(QObject):
 
     def follow(self):
         try:
-            unopened = self.player.take_load_failure()
+            unopened = self.player.take_current_file_failure()
             if unopened is None:
                 self.repeat_span()
                 return

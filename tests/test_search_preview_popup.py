@@ -70,7 +70,7 @@ class Engine:
         reached, self.eof = self.eof, False
         return reached
 
-    def take_load_failure(self):
+    def take_current_file_failure(self):
         failure, self.failure = self.failure, None
         return failure
 

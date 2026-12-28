@@ -138,16 +138,16 @@ def test_only_a_failure_to_open_the_current_file_is_reported(monkeypatch):
     def ended(entry, reason, error=0):
         native.events['end-file'](SimpleNamespace(data=SimpleNamespace(reason=reason, error=error, playlist_entry_id=entry)))
     native.playlist = [{'id': 1, 'filename': 'first.mkv'}]
-    assert player.take_load_failure() is None
+    assert player.take_current_file_failure() is None
     ended(1, end_file.ERROR, -17)
     native.playlist = [{'id': 2, 'filename': 'second.mkv'}]
-    assert player.take_load_failure() is None
+    assert player.take_current_file_failure() is None
     ended(2, end_file.ABORTED)
     ended(2, end_file.EOF)
-    assert player.take_load_failure() is None
+    assert player.take_current_file_failure() is None
     ended(2, end_file.ERROR, -17)
-    assert player.take_load_failure() == 'unrecognized file format'
-    assert player.take_load_failure() is None
+    assert player.take_current_file_failure() == 'unrecognized file format'
+    assert player.take_current_file_failure() is None
     ended(2, end_file.ERROR, -17)
     player.close()
-    assert player.take_load_failure() is None
+    assert player.take_current_file_failure() is None

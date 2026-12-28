@@ -214,7 +214,7 @@ CPU에서도 추론이 실패하면 저장하지 않고 그 영상을 실패로 
 `AppCore.search_preview(result)`가 보일 구간과 `H`로 저장할 구간을 `SearchPreview` 하나로 정하고(계산은 `search_preview.py`),
 `PreviewPopup`(`web_search_preview.py`)이 엔진과 그 표면을 가집니다. 엔진은 첫 `Space`에 만들어 탭에 머무는 동안 다시 쓰고, 닫을 때는 파일만
 내립니다. 검색 탭을 떠나거나 창을 숨기거나 끝낼 때 `release`가 `PlayerShutdown`에 넘겨 해제합니다. 파일을 내리지 못한 엔진도 그때 바로
-넘기고 다시 쓰지 않습니다. mpv가 파일을 열지 못하면(`MpvPlayer.take_load_failure`) 미리보기를 닫고 상태 표시줄에 `미리보기 실패: `로 알립니다.
+넘기고 다시 쓰지 않습니다. mpv가 파일을 열지 못하면(`MpvPlayer.take_current_file_failure`) 미리보기를 닫고 상태 표시줄에 `미리보기 실패: `로 알립니다.
 검색 탭이 보이지 않거나 창이 활성이 아닐 때 도착한 `preview`는 시작하지 않고 그 `run`의 닫힘만 알립니다. 위치 보고는 구간을 되풀이하는 데만 쓰고
 `core.playback`에 넘기지 않으므로 시청 기록·이어볼 위치·재생 목록이 바뀌지 않습니다. 웹은 고른 행과 셸 안내 자리를 피한 곳을 정해
 CSS 좌표로 보내고, Python이 배율을 곱해 셸 안으로 자릅니다. 웹이 미리보기마다 붙이는 번호(`run`)로 늦게 온 `previewClosed`를 새 미리보기와 가려 듣습니다.
