@@ -3,10 +3,10 @@
 웹이 받은 상태 메시지는 WebChannel 전송을 감싸 세대가 붙은 신호를 페이지별로 센다. 지연은 그 전송에서 특정 메시지를
 붙잡았다가 나중에 넘기는 방식으로 재현한다(제품 코드에 시험용 지연을 넣지 않는다).
 """
-from datetime import datetime, timezone
 import json
 import os
 import threading
+from datetime import datetime, timezone
 
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 
@@ -14,11 +14,11 @@ import pytest
 from PySide6.QtCore import QEvent, Qt
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QSystemTrayIcon
-
 from qt_wait import wait_for
 from test_emergency_hide_ui import Player
 from test_web_library_data import Media
 from test_web_library_loading import click, js
+
 from my_video_manager.core import AppCore, ScanResult
 from my_video_manager.library_views import default_options
 from my_video_manager.random_continuous_play import RandomPlayScope
@@ -151,11 +151,16 @@ def held(window, index):
     return js(window, f'typeof window.mvmHolds[{index}].release === "function"')
 
 
+def wait_for_render(window):
+    js(window, """window.mvmDrawn = false;
+      requestAnimationFrame(() => requestAnimationFrame(() => { window.mvmDrawn = true })); true""")
+    wait_for(lambda: js(window, 'window.mvmDrawn === true'))
+
+
 def release(window, index):
     """붙잡은 메시지를 넘기고, 그 결과가 그려질 때까지(두 프레임) 기다린다."""
-    js(window, f"""window.mvmHolds[{index}].release(); window.mvmDrawn = false;
-      requestAnimationFrame(() => requestAnimationFrame(() => {{ window.mvmDrawn = true }})); true""")
-    wait_for(lambda: js(window, 'window.mvmDrawn === true'))
+    js(window, f'window.mvmHolds[{index}].release(); true')
+    wait_for_render(window)
 
 
 def visit_all_tabs(window):
@@ -290,6 +295,39 @@ def test_older_push_after_fast_tab_switches_does_not_replace_newer_list(open_win
     # 먼저 보낸 목록(59개)이 이제 도착해도 지금 화면은 그대로다.
     release(window, late)
     assert js(window, COUNT) == '등록 영상 58개 · 표시 58개'
+
+
+@pytest.mark.parametrize('case', ['rows', 'empty', 'user', 'hidden'])
+def test_first_recommend_focus_waits_for_delayed_rows(open_window, monkeypatch, case):
+    window = open_window()
+    wait_for(lambda: 'recommend' in window.web_host._ready_pages)
+    if case == 'empty':
+        monkeypatch.setattr(window.core, 'recommendations', lambda **kwargs: [])
+    late = hold(window, "(kind, object, state) => kind === 'signal' && object === 'recommend' && state.loaded")
+    switch(window, 2, 'recommend', None)
+    wait_for(lambda: held(window, late))
+    # 초점 요청이 먼저 처리될 때까지 첫 추천을 보류한다. 아직 빈 목록으로 단정할 수 없다.
+    wait_for_render(window)
+    assert active_element(window) != 'recommend-dismissed'
+    if case == 'user':
+        js(window, 'document.getElementById("recommend-dismissed").focus()')
+        QTest.keyClick(view(window), Qt.Key.Key_Left)
+    elif case == 'hidden':
+        switch(window, 1, 'library', 'library-grid')
+    release(window, late)
+    wait_for(lambda: js(window, '!document.querySelector("[data-page=recommend] [aria-busy=true]")'))
+    wait_for_render(window)
+    if case == 'hidden':
+        assert active_element(window) == 'library-grid'
+        switch(window, 2, 'recommend', 'recommendations')
+        return
+    assert active_element(window) == ('recommendations' if case == 'rows' else 'recommend-dismissed')
+    if case == 'rows':
+        grid = 'document.getElementById("recommendations").getAttribute("aria-activedescendant")'
+        first = js(window, grid)
+        assert first
+        QTest.keyClick(view(window), Qt.Key.Key_Right)
+        wait_for(lambda: js(window, grid) != first)
 
 
 def test_playback_return_and_tray_restore_bring_hidden_changes(open_window):

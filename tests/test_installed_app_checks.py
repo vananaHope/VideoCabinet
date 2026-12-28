@@ -1,6 +1,7 @@
 """Windows 실창 검사의 판정은 창을 띄우지 않고도 확인한다."""
-from pathlib import Path
+import shutil
 import subprocess
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -20,6 +21,11 @@ def tool(monkeypatch):
 def test_every_playback_needs_its_own_start_time(tool, times, passed):
     tool.playback_start(['일반 로그', *(f'INFO 재생 시작 시간: {ms}ms' for ms in times)], 2)
     assert [ok for ok, *_ in tool.RESULTS] == [passed]
+
+
+def test_even_playback_sample_uses_both_middle_values(tool):
+    tool.playback_start(['INFO 재생 시작 시간: 100ms', 'INFO 재생 시작 시간: 201ms'], 2)
+    assert '중앙값 150.5ms' in tool.RESULTS[0][2]
 
 
 def test_upgrade_checks_which_version_was_actually_installed(tool, tmp_path, monkeypatch):
@@ -98,9 +104,8 @@ def test_quit_worker_waits_for_exit_only_after_return_keydown(tool, tmp_path, mo
     def post(handle, message, code, flags):
         assert handle == 3 and not lock.tryLock(0)
         requests.append((message, code))
-        if code == tool.KEYS['Return'] and message == 0x0101 and closed_at == 'keydown':
-            return False  # Enter를 누르자 메뉴가 사라져 키를 뗀 메시지는 보낼 수 없다.
-        return True
+        # Enter를 누르자 메뉴가 사라지면 키를 뗀 메시지는 보낼 수 없다.
+        return not (code == tool.KEYS['Return'] and message == 0x0101 and closed_at == 'keydown')
 
     def ended(seconds):
         assert seconds == 6 and lock.tryLock(0)
@@ -121,6 +126,40 @@ def test_quit_worker_waits_for_exit_only_after_return_keydown(tool, tmp_path, mo
     assert requests.count((0x0100, tool.KEYS['Return'])) == (0 if closed_at == 'before' else 1)
     assert lock.tryLock(0)
     lock.unlock()
+
+
+def test_quit_worker_reports_launch_failure_without_a_process(tool, tmp_path, monkeypatch, capsys):
+    def missing_executable(*args, **kwargs):
+        raise FileNotFoundError('설치 파일을 찾지 못함')
+
+    monkeypatch.setattr(tool.subprocess, 'Popen', missing_executable)
+    monkeypatch.setattr(tool.drive_app, 'free_port', lambda: 43210)
+    tool.quit_worker(SimpleNamespace(app=tmp_path, data=tmp_path / 'data', seconds=1))
+    assert capsys.readouterr().out.splitlines()[-1] == 'CODES ["시작하지 못함"]'
+
+
+@pytest.mark.parametrize('response, expected', [
+    ("[pscustomobject]@{Message='other'}; [pscustomobject]@{Message='QtWebEngineProcess.exe'}", 'QtWebEngineProcess.exe'),
+    ("Write-Error -ErrorId NoMatchingEventsFound -Message empty", ''),
+    ("Write-Error -ErrorId AccessDenied -Message denied", None),
+])
+def test_event_log_distinguishes_crash_no_match_and_query_error(tool, monkeypatch, response, expected):
+    shell = shutil.which('pwsh') or shutil.which('powershell')
+    if not shell:
+        pytest.skip('이벤트 로그 쿼리를 실행할 PowerShell 필요')
+    run = subprocess.run
+
+    def query(command, **kwargs):
+        # 실제 머신의 이벤트 로그를 읽지 않고 PowerShell의 오류 처리와 종료 코드까지 검사한다.
+        fake_log = 'function Get-WinEvent { [CmdletBinding()] param([hashtable]$FilterHashtable) ' + response + ' }\n'
+        return run([shell, '-NonInteractive', *command[1:-1], fake_log + command[-1]], **kwargs)
+
+    monkeypatch.setattr(tool.subprocess, 'run', query)
+    if expected is None:
+        with pytest.raises(subprocess.CalledProcessError):
+            tool.crashes(100)
+    else:
+        assert tool.crashes(100) == expected
 
 
 def test_exit_timeout_reports_window_state_without_changing_the_deadline(tool, monkeypatch, tmp_path):

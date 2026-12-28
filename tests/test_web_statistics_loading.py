@@ -9,16 +9,18 @@ from threading import Event
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 
 import pytest
+import test_web_library_data
 from PySide6.QtCore import QEvent, QPoint, Qt
 from PySide6.QtTest import QTest
 from PySide6.QtWebEngineCore import QWebEngineScript
-
 from qt_wait import wait_for
 from test_library_return_ui import Player
-from test_web_library_data import core
 from web_frames import stop_recording as stop_frames
+
 from my_video_manager.ui import MainWindow
 from my_video_manager.web_shell import ShellRequests, WebShellHost
+
+core = test_web_library_data.core
 
 # 문서가 만들어질 때부터, 통계 페이지가 보이는 동안 그린 프레임마다 사용자가 보는 배치를 기록한다.
 # 결과 영역은 시작 위치(x·y·폭)만 비교한다. 전체 높이는 데이터에 따라 달라도 된다.
@@ -241,6 +243,40 @@ def test_period_change_keeps_previous_result_and_shows_only_pending_status(open_
         # 도착 전후로 아무것도 움직이지 않고, 이전 결과가 자리 표시로 바뀌는 프레임이 없다.
         assert frame['boxes'] == final['boxes'], frame
         assert frame['skeletons'] == 0, frame
+
+
+def test_charts_follow_window_size_across_hidden_tab_without_warnings(open_window, monkeypatch):
+    window = open_window()
+    window.resize(1100, 720)
+    page = window.web_host.engine_page
+    warnings = []
+    original = page.javaScriptConsoleMessage
+
+    def capture(level, message, line, source):
+        if 'of chart should be greater than 0' in message:
+            warnings.append(message)
+        return original(level, message, line, source)
+
+    monkeypatch.setattr(page, 'javaScriptConsoleMessage', capture)
+    chart_width = """(() => {
+      const charts = [...document.querySelectorAll('[data-statistics-results] [data-slot=chart]')]
+      if (charts.length !== 3 || !charts.every(chart => {
+        const svg = chart.querySelector('svg')?.getBoundingClientRect()
+        return svg?.width > 0 && svg.height > 0 &&
+          Math.abs(svg.width - chart.clientWidth) <= 1 && Math.abs(svg.height - chart.clientHeight) <= 1
+      })) return 0
+      return charts[0].clientWidth
+    })()"""
+    window.navigate_web_tab('statistics')
+    wait_for(lambda: js(window, chart_width) > 0)
+    before = js(window, chart_width)
+    window.navigate_web_tab('library')
+    wait_for(lambda: js(window, chart_width) == 0)
+    window.resize(850, 720)
+    wait_for(lambda: js(window, 'window.innerWidth') <= 850)
+    window.navigate_web_tab('statistics')
+    wait_for(lambda: 0 < js(window, chart_width) < before)
+    assert not warnings
 
 
 def test_missing_chart_code_keeps_statistics_and_inventory_usable(open_window, monkeypatch):

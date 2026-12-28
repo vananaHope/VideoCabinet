@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type KeyboardEvent } from "react"
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react"
 import { connectBridge, request } from "@/bridge"
 import { recommendRowLimit, type RecommendBridge, type RecommendData, type RecommendationRowData } from "@/bridge-types"
 import { Button } from "@/components/ui/button"
@@ -98,6 +98,8 @@ export default function RecommendPage() {
   const fresh = useGenerationGuard()
   const rows = data?.rows ?? []
   const loaded = data?.loaded ?? false
+  const loading = !loaded && !error
+  const focusOnLoad = useRef(false)
   const active = locate(rows, cursor)
   const activeId = active ? rows[active.row].items[active.column].video.id : null
 
@@ -108,7 +110,12 @@ export default function RecommendPage() {
       if (disposed) return
       const changed = (json: string) => { const next: RecommendData = JSON.parse(json); if (fresh(next)) setData(next) }
       // 다른 탭으로 가면 한 번 생긴 안내(요청 실패·관심 없음 되돌리기)를 지운다. 돌아왔을 때 지난 일이 남지 않는다.
-      const shellChanged = (json: string) => { if (JSON.parse(json).tab !== "recommend") { setDismissed(null); setError("") } }
+      const shellChanged = (json: string) => {
+        if (JSON.parse(json).tab === "recommend") return
+        focusOnLoad.current = false
+        setDismissed(null)
+        setError("")
+      }
       // 재생에서 돌아오면 남아 있는 커서 자리의 카드에 초점을 둔다(아래 기본 초점). 시점은 공용 규칙이 정한다.
       // 탭을 다시 보이면 그 탭에 남은 초점(예: 관심 없음 되돌리기 단추)을 먼저 되살린다.
       const focus = (target: string) => focusPage("recommend", target)
@@ -122,12 +129,22 @@ export default function RecommendPage() {
     return () => { disposed = true; disconnect() }
   }, [showError, fresh])
   useEffect(() => { if (bridge) request(reply => bridge.ready(reply)).catch(showError) }, [bridge, showError])
-  // 기본 초점: 커서 자리 카드가 있으면 추천 줄(그 카드가 보이게), 없으면 관심 없음 되돌리기 단추.
-  useEffect(() => setDefaultFocus("recommend", () => {
-    if (activeId === null) return document.getElementById("recommend-dismissed")
-    reveal(activeId)
-    return document.getElementById("recommendations")
-  }), [activeId])
+  // 첫 추천이 늦으면 초점을 요청한 경우에만 다시 시도한다. 그 사이 사용자가 옮긴 초점은 공용 규칙이 지킨다.
+  useLayoutEffect(() => {
+    if (!loading && focusOnLoad.current) {
+      focusOnLoad.current = false
+      focusPage("recommend", "recommendations")
+    }
+    return setDefaultFocus("recommend", () => {
+      if (loading) {
+        focusOnLoad.current = true
+        return null
+      }
+      if (activeId === null) return document.getElementById("recommend-dismissed")
+      reveal(activeId)
+      return document.getElementById("recommendations")
+    })
+  }, [activeId, loading])
 
   // 화면에 보이는 카드를 커서로 확정한다. 관심 없음으로 대신 고른 카드도 재생·관심 없음 전에 확정해야
   // 돌아왔을 때 줄 순서가 바뀌어도 그 카드를 따라간다.
@@ -197,7 +214,7 @@ export default function RecommendPage() {
     {/* 개수·키 안내 줄은 데이터 전에도 같은 높이로 자리를 잡고, 요청을 기다리는 동안 기다림 표시를 같은 줄에 둔다. */}
     <div data-recommend-status className="flex h-badge min-w-0 shrink-0 items-center gap-3 text-label text-muted-foreground">
       {count > 0 ? <><p className="shrink-0">{`추천 ${rows.length}줄 · ${count}개`}</p><KeyHints label="추천 줄 키" items={recommendHints} /></>
-        : !loaded && !error && <Skeleton shape="text" className="w-80" />}
+        : loading && <Skeleton shape="text" className="w-80" />}
       <PendingStatus pending={requests > 0} label="추천을 다시 계산하는 중…" className="ml-auto shrink-0" />
     </div>
     {!loaded ? (!error && <RecommendationsPlaceholder />)

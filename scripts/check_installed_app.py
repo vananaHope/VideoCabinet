@@ -11,24 +11,27 @@
 """
 import argparse
 import base64
-from collections import Counter
-from contextlib import ExitStack
 import ctypes
-from ctypes import wintypes
 import json
+import logging
 import os
-from pathlib import Path
 import shutil
 import sqlite3
 import subprocess
 import sys
 import tempfile
 import time
-import traceback
+from collections import Counter
+from contextlib import ExitStack
+from ctypes import wintypes
+from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import drive_app
 from drive_app import VIDEOS, Web, pick, until
+from measure_playback import playback_times, summary
+
+logger = logging.getLogger(__name__)
 
 if sys.platform == 'win32':
     user32, kernel32, shell32 = (ctypes.WinDLL(name, use_last_error=True) for name in ('user32', 'kernel32', 'shell32'))
@@ -40,7 +43,8 @@ if sys.platform == 'win32':
     kernel32.TerminateProcess.argtypes = [wintypes.HANDLE, wintypes.UINT]
     kernel32.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
     kernel32.GetExitCodeProcess.argtypes = [wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD)]
-KEYS = dict(Return=0x0D, Escape=0x1B, Tab=0x09, space=0x20, Up=0x26, Right=0x27, Insert=0x2D, ctrl=0x11, shift=0x10)
+KEYS = {'Return': 0x0D, 'Escape': 0x1B, 'Tab': 0x09, 'space': 0x20, 'Up': 0x26,
+        'Right': 0x27, 'Insert': 0x2D, 'ctrl': 0x11, 'shift': 0x10}
 EXTENDED = {'Up', 'Right', 'Insert'}
 
 
@@ -115,7 +119,7 @@ class App:
 
     def __init__(self, folder, data=None):
         self.exe, self.data, self.web, self.process = Path(folder) / 'my-video-manager.exe', data, None, None
-        self.name, self.out, self.state = 'installed', drive_app.ROOT / '.local/installed', dict(pids={}, port=0)
+        self.name, self.out, self.state = 'installed', drive_app.ROOT / '.local/installed', {'pids': {}, 'port': 0}
 
     def need(self):
         return self.state
@@ -123,7 +127,7 @@ class App:
     def owned(self, pid):
         return self.process.poll() is None
 
-    def start(self, cards=len(VIDEOS), watch=True):
+    def start(self, cards=None, watch=True):
         self.state['port'] = drive_app.free_port()
         environment = dict(os.environ)
         if watch:
@@ -134,6 +138,8 @@ class App:
             self.cleanup.callback(stop_if_running, self.process)
         self.state['pids']['app'] = self.process.pid
         if watch:
+            if cards is None:
+                cards = len(VIDEOS)
             until(lambda: drive_app.page_address(self), '앱의 웹 화면', 90)
             self.web = Web(self)
             until(lambda: self.web.js('document.querySelectorAll("[id^=video-]").length') >= cards, f'영상 {cards}개 카드', 60)
@@ -291,7 +297,7 @@ def scenario(action):
             try:
                 action(*arguments)
             except (Exception, SystemExit) as error:
-                traceback.print_exc()
+                logger.exception('설치본 검사 실패 | %s', action.__name__)
                 check(f'{action.__doc__}: 끝까지 진행', False, repr(error))
                 shot(f'failed-{action.__name__}')
             finally:
@@ -468,7 +474,7 @@ def saved_before_quit(folder, data):
     app.quit_from_settings()
     closed_well(app, '키를 바꾼 직후 종료', folder)
     pasted = subprocess.run(['powershell', '-NoProfile', '-Command', '[Console]::OutputEncoding=[Text.Encoding]::UTF8; Get-Clipboard'],
-                            capture_output=True, encoding='utf-8').stdout.strip()
+                            capture_output=True, encoding='utf-8', check=True, timeout=15).stdout.strip()
     check('앱에서 복사한 글이 종료 뒤에도 붙여넣어짐', pasted == '종료 전에 복사한 글', pasted)
     app = App(folder).start(cards=1)
     check('다시 켠 창이 같은 자리·크기', app.frame() == placed, f'{placed} → {app.frame()}')
@@ -492,7 +498,7 @@ def quit_while_playing(folder, data, turns):
         marks = rows(data, 'SELECT count(*) FROM highlights')[0][0]
         app.click('제주 바다 산책', 'gridcell')
         key('Return')
-        until(lambda: rows(data, 'SELECT count(*) FROM viewings')[0][0] > before, '재생 시작', 20)
+        until(lambda before=before: rows(data, 'SELECT count(*) FROM viewings')[0][0] > before, '재생 시작', 20)
         # 첫 번째는 '보다 만'으로 세는 5%(4.5초)를 넘기고, 나머지는 잠깐 틀어본 채로 끝낸다.
         time.sleep(3 if turn else 7)
         key('Insert')
@@ -589,7 +595,8 @@ def reinstall(folder, data, setup):
     app = App(folder).start(cards=1)
     app.quit_from_settings()
     app.ended()
-    done = subprocess.run([str(setup), '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/LOG=.local/installed/reinstall.log'])
+    done = subprocess.run([str(setup), '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/LOG=.local/installed/reinstall.log'],
+                          check=False)
     log = Path('.local/installed/reinstall.log').read_text(encoding='utf-8-sig', errors='replace')
     busy = [line for line in log.splitlines() if 'in use' in line.lower() or 'RestartManager found' in line]
     check('종료 직후 덮어 설치가 잠긴 파일 없이 끝남', done.returncode == 0 and not any('is using' in line for line in busy), f'코드 {done.returncode} {busy[:3]}')
@@ -668,11 +675,20 @@ def dismiss_and_banner(folder, data):
 # ── 지난 버전에서 올리기 ───────────────────────────────────────────────────────────────────────────────────
 
 # 지난 버전에서 만들어 새 버전에서도 그대로여야 하는 것. 열은 두 버전에 모두 있는 것만 적는다.
-KEPT = dict(watched_folders='path', videos='id, fingerprint, title, duration, excluded', locations='path, video_id',
-            tags='id, name', video_tags='video_id, tag_id', highlights='id, video_id, "start", "end", note',
-            viewings='id, video_id, started_at, ended_at, intervals, last_position', series='id, name',
-            series_videos='series_id, video_id, position', transcript_lines='id, ordinal, "start", "end", text',
-            translation_lines='line_id, text', external_subtitle_lines='id, "start", "end", text')
+KEPT = {
+    'watched_folders': 'path',
+    'videos': 'id, fingerprint, title, duration, excluded',
+    'locations': 'path, video_id',
+    'tags': 'id, name',
+    'video_tags': 'video_id, tag_id',
+    'highlights': 'id, video_id, "start", "end", note',
+    'viewings': 'id, video_id, started_at, ended_at, intervals, last_position',
+    'series': 'id, name',
+    'series_videos': 'series_id, video_id, position',
+    'transcript_lines': 'id, ordinal, "start", "end", text',
+    'translation_lines': 'line_id, text',
+    'external_subtitle_lines': 'id, "start", "end", text',
+}
 
 
 def kept(data):
@@ -738,10 +754,20 @@ def upgrade_keeps_library(folder, data, args):
 
 def crashes(since):
     """그동안 Windows가 남긴 앱 비정상 종료·멈춤 기록."""
-    command = ("Get-WinEvent -FilterHashtable @{LogName='Application'; Id=1000,1001,1002; StartTime=[DateTimeOffset]::FromUnixTimeSeconds("
-               f"{int(since)}).LocalDateTime}} -ErrorAction SilentlyContinue | Where-Object {{ $_.Message -match 'my-video-manager|QtWebEngineProcess' }}"
-               " | ForEach-Object { $_.Message.Split(\"`n\")[0] }")
-    return subprocess.run(['powershell', '-NoProfile', '-Command', command], capture_output=True, text=True).stdout.strip()
+    command = f"""
+[Console]::OutputEncoding = [Text.Encoding]::UTF8
+$since = [DateTimeOffset]::FromUnixTimeSeconds({int(since)}).LocalDateTime
+try {{
+    Get-WinEvent -FilterHashtable @{{LogName='Application'; Id=1000,1001,1002; StartTime=$since}} -ErrorAction Stop |
+        Where-Object {{ $_.Message -match 'my-video-manager|QtWebEngineProcess' }} |
+        ForEach-Object {{ $_.Message.Split("`n")[0] }}
+}} catch {{
+    if ($_.FullyQualifiedErrorId -like 'NoMatchingEventsFound,*') {{ exit 0 }}
+    throw
+}}
+"""
+    return subprocess.run(['powershell', '-NoProfile', '-Command', command], stdout=subprocess.PIPE,
+                          encoding='utf-8', check=True, timeout=30).stdout.strip()
 
 
 def in_fresh_home(args, steps):
@@ -772,9 +798,14 @@ def in_fresh_home(args, steps):
 
 def playback_start(lines, turns):
     """Enter부터 첫 화면까지의 시간(#492). 러너는 GPU가 없어 PC보다 느리므로 값은 적기만 하고, 사람이 못 기다릴 만큼 느릴 때만 실패한다."""
-    times = sorted(int(line.rsplit('재생 시작 시간: ', 1)[1].removesuffix('ms')) for line in lines if '재생 시작 시간: ' in line)
-    check(f'재생 {turns}번 모두 3초 안에 시작됨', len(times) == turns and turns > 0 and times[-1] < 3000,
-          f'{len(times)}번, 중앙값 {times[len(times) // 2]}ms, 가장 느림 {times[-1]}ms' if times else '로그에 재생 시작 시간이 없음')
+    label = f'재생 {turns}번 모두 3초 안에 시작됨'
+    try:
+        stats = summary(playback_times(lines))
+    except ValueError as error:
+        check(label, False, str(error))
+        return
+    check(label, stats['count'] == turns and stats['max_ms'] < 3000,
+          f"{stats['count']}번, 중앙값 {stats['median_ms']:g}ms, 95백분위 {stats['p95_ms']}ms, 가장 느림 {stats['max_ms']}ms")
 
 
 def scenarios(args):
@@ -811,8 +842,9 @@ def quit_worker(args):
     """켜고 트레이 메뉴로 끝내기를 되풀이한다. 창 여럿이 함께 떠 있으므로 키도 메뉴 창에 직접 보낸다."""
     from PySide6.QtCore import QLockFile
     menu_lock = QLockFile(str(args.data.parent / 'tray-menu.lock'))
-    app, deadline, codes = App(args.app, args.data), time.monotonic() + args.seconds, []
+    deadline, codes = time.monotonic() + args.seconds, []
     while time.monotonic() < deadline and codes[:3] != [SKIPPED] * 3:
+        app = App(args.app, args.data)
         started = False
         try:
             app.start()
@@ -858,8 +890,11 @@ def quit_worker(args):
                         if shown and handle not in main:
                             user32.PostMessageW(handle, 0x0010, 0, 0)
                     time.sleep(1)
-        except (Exception, SystemExit) as error:
-            print(f'ERROR {args.data.name} #{len(codes)}: {error!r}', flush=True)
+        except (Exception, SystemExit):
+            logger.exception('종료 반복 검사 실패 | %s #%d', args.data.name, len(codes))
+            if app.process is None:
+                codes.append('시작하지 못함')
+                break
             # 건너뜀은 켜진 앱이 살아 있는데 메뉴로 끄지 못한 때뿐이다. 켜지지 못했거나 스스로 끝났으면 앱의 실패다.
             code = app.process.poll()
             if code is not None:
@@ -882,6 +917,7 @@ def use_bundled_ffmpeg(folder):
 
 def quits(args):
     from datetime import datetime, timezone
+
     from my_video_manager.core import AppCore
     started, base = time.time(), Path(tempfile.mkdtemp(prefix='mvm-quits-'))
     (base / 'seed').mkdir()
@@ -928,7 +964,7 @@ def main():
     if sys.platform != 'win32':
         sys.exit('Windows 전용이다. Linux에서는 scripts/drive_app.py를 쓴다')
     (drive_app.ROOT / '.local/installed').mkdir(parents=True, exist_ok=True)
-    return dict(upgrade=upgrade, scenarios=scenarios, quits=quits, _worker=quit_worker)[args.mode](args)
+    return {'upgrade': upgrade, 'scenarios': scenarios, 'quits': quits, '_worker': quit_worker}[args.mode](args)
 
 
 if __name__ == '__main__':

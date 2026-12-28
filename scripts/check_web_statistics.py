@@ -5,17 +5,17 @@
 실창: desktop_lock.py run --owner issue-52 -- python scripts/check_web_statistics.py --verify
 """
 import argparse
-from dataclasses import asdict
-from datetime import date, datetime, timedelta, timezone
 import json
 import os
-from pathlib import Path
-import sqlite3
 import shutil
+import sqlite3
 import subprocess
-import tempfile
 import sys
+import tempfile
 import time
+from dataclasses import asdict
+from datetime import date, datetime, timedelta, timezone
+from pathlib import Path
 from threading import Event
 
 for stream in (sys.stdout, sys.stderr):
@@ -46,7 +46,9 @@ from PySide6.QtCore import QEvent, QEventLoop, Qt, QTimer
 from PySide6.QtGui import QColor, QImage
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
+
 from my_video_manager.web_thumbnail import register_thumbnail_scheme
+
 register_thumbnail_scheme()
 from my_video_manager.core import AppCore, MediaInfo
 from my_video_manager.ui import MainWindow
@@ -153,7 +155,8 @@ def content_ready(days):
     wait(lambda: page.result is not None and page.result['period']['days'] == days and not page.loading)
     start = date.fromisoformat(page.result['period']['start_date'])
     wait(lambda: bool(js(f"document.querySelector('main[aria-label=통계]')?.textContent.includes('{start.year}. {start.month:02d}. {start.day:02d}.')")))
-    settle(150)
+    # 첫 계산이 끝나도 차트 코드를 읽는 동안에는 날짜만 보이고 본문은 아직 자리 표시다.
+    wait(lambda: js(RESULTS_BUSY) == 'false')
 
 
 def check_chart(index, values, *, count=False, labels=None):
