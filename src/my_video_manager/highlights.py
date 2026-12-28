@@ -5,7 +5,7 @@ from contextlib import nullcontext
 from collections.abc import Iterable
 import math
 
-from .fresh_ids import FreshIds
+from .run_unique_ids import RunUniqueIds
 from .playback import PlaybackSession
 
 
@@ -65,7 +65,7 @@ class Highlights:
                 CREATE INDEX IF NOT EXISTS highlights_video_start
                     ON highlights(video_id, start, id);
             """)
-        self._ids = FreshIds(connect, "highlights")
+        self._ids = RunUniqueIds(connect, "highlights")
 
     def list(self, video_id: int) -> tuple[Highlight, ...]:
         with self._connect() as db:

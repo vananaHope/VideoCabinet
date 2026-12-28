@@ -1,7 +1,7 @@
 from threading import Lock
 
 
-class FreshIds:
+class RunUniqueIds:
     def __init__(self, connect, table: str):
         self._table = table
         self._lock = Lock()

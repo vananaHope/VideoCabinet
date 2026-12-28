@@ -13,7 +13,7 @@ import os
 from pathlib import Path
 import re
 
-from .fresh_ids import FreshIds
+from .run_unique_ids import RunUniqueIds
 
 
 EXTENSIONS = {".srt", ".vtt", ".smi"}
@@ -304,7 +304,7 @@ class ExternalSubtitles:
                 id INTEGER PRIMARY KEY, subtitle_id INTEGER NOT NULL REFERENCES external_subtitles(id)
                 ON DELETE CASCADE, start REAL NOT NULL, end REAL NOT NULL, text TEXT NOT NULL)""")
             db.execute("CREATE INDEX IF NOT EXISTS external_subtitle_lines_track ON external_subtitle_lines(subtitle_id)")
-        self._line_ids = FreshIds(connect, "external_subtitle_lines")
+        self._line_ids = RunUniqueIds(connect, "external_subtitle_lines")
 
     def files(self, video_id):
         with self._connect() as db:
