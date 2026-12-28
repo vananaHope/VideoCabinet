@@ -108,7 +108,7 @@ class SearchBridge(QObject):
         if plan is None:
             return encode({'ok': True})
         try:
-            highlight = self.page.core.save_preview_highlight(plan)
+            highlight = self.page.core.save_preview_highlight_unless_saved(plan)
         except (ValueError, sqlite3.Error) as error:
             return encode({'error': str(error)})
         status = self.page.window.statusBar()

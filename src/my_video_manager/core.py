@@ -1543,8 +1543,8 @@ class AppCore:
     def delete_highlight(self, highlight_id: int) -> None:
         self._highlights.delete(highlight_id)
 
-    def save_preview_highlight(self, preview: SearchPreview) -> Highlight | None:
-        return self._highlights.add_range(preview.video_id, preview.highlight_start, preview.highlight_end)
+    def save_preview_highlight_unless_saved(self, preview: SearchPreview) -> Highlight | None:
+        return self._highlights.add_range_unless_saved(preview.video_id, preview.highlight_start, preview.highlight_end)
 
     def undo_highlight(self, highlight: Highlight) -> bool:
         tagged = self.highlight_tags_map(highlight.video_id).get(highlight.id)

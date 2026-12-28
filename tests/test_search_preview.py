@@ -146,7 +146,7 @@ def point(core, video, at):
 def test_saving_a_highlight_needs_no_playback_and_shows_up_like_any_other(open_core):
     core, video = open_core()
     preview = core.search_preview(moment(video, 20, 22, 'transcript'))
-    highlight = core.save_preview_highlight(preview)
+    highlight = core.save_preview_highlight_unless_saved(preview)
     assert (highlight.video_id, highlight.start, highlight.end, highlight.note) == (video.id, 18.5, 23.5, None)
     assert core.highlights(video.id) == core.all_highlights() == (highlight,)
     entry, = core.reel_entries()
@@ -162,7 +162,7 @@ def test_saving_a_highlight_leaves_the_open_range_of_the_playing_video_alone(ope
     core.playback.start(video.id, 50)
     core.execute_highlight_command(Command(CommandType.RANGE_HIGHLIGHT))
     core.playback.report(55)
-    core.save_preview_highlight(core.search_preview(moment(video, 20)))
+    core.save_preview_highlight_unless_saved(core.search_preview(moment(video, 20)))
     assert core.open_highlight_start == 50
     core.execute_highlight_command(Command(CommandType.RANGE_HIGHLIGHT))
     assert spans(core, video) == [(19, 24), (50, 55)]
@@ -188,7 +188,7 @@ def test_a_highlight_that_starts_near_or_covers_half_of_the_new_one_blocks_it(op
     core.update_highlight(core.highlights(video.id)[0].id, start=start, end=end, note='')
     preview = core.search_preview(moment(video, 21))
     assert (preview.highlight_start, preview.highlight_end) == (20, 25)
-    assert (core.save_preview_highlight(preview) is not None) is saved
+    assert (core.save_preview_highlight_unless_saved(preview) is not None) is saved
     assert len(core.highlights(video.id)) == 1 + saved
 
 
@@ -197,15 +197,15 @@ def test_highlights_of_another_video_do_not_block(open_core, tmp_path):
     (tmp_path / '다른 영상.mkv').write_bytes(b'other')
     core.add_file(tmp_path / '다른 영상.mkv')
     other = next(found for found in core.videos() if found.id != video.id)
-    assert core.save_preview_highlight(core.search_preview(moment(video, 20)))
-    assert core.save_preview_highlight(core.search_preview(moment(other, 20)))
-    assert core.save_preview_highlight(core.search_preview(moment(other, 20))) is None
+    assert core.save_preview_highlight_unless_saved(core.search_preview(moment(video, 20)))
+    assert core.save_preview_highlight_unless_saved(core.search_preview(moment(other, 20)))
+    assert core.save_preview_highlight_unless_saved(core.search_preview(moment(other, 20))) is None
 
 
 def test_undo_removes_only_the_highlight_it_was_offered_for(open_core):
     core, video = open_core()
-    first = core.save_preview_highlight(core.search_preview(moment(video, 20)))
-    second = core.save_preview_highlight(core.search_preview(moment(video, 60)))
+    first = core.save_preview_highlight_unless_saved(core.search_preview(moment(video, 20)))
+    second = core.save_preview_highlight_unless_saved(core.search_preview(moment(video, 60)))
     assert core.undo_highlight(second)
     assert core.highlights(video.id) == (first,)
     assert not core.undo_highlight(second)
@@ -214,7 +214,7 @@ def test_undo_removes_only_the_highlight_it_was_offered_for(open_core):
 @pytest.mark.parametrize('change', ['note', 'span', 'tag', 'replaced'])
 def test_undo_leaves_a_highlight_that_was_changed_since(open_core, change):
     core, video = open_core()
-    saved = core.save_preview_highlight(core.search_preview(moment(video, 20)))
+    saved = core.save_preview_highlight_unless_saved(core.search_preview(moment(video, 20)))
     if change == 'note':
         core.update_highlight(saved.id, start=saved.start, end=saved.end, note='남길 메모')
     elif change == 'span':
@@ -223,7 +223,7 @@ def test_undo_leaves_a_highlight_that_was_changed_since(open_core, change):
         core.add_highlight_tag(saved.id, '남길 태그')
     else:
         core.delete_highlight(saved.id)
-        reused = core.save_preview_highlight(core.search_preview(moment(video, 60)))
+        reused = core.save_preview_highlight_unless_saved(core.search_preview(moment(video, 60)))
         assert reused.id == saved.id
     before = core.highlights(video.id)
     assert not core.undo_highlight(saved)

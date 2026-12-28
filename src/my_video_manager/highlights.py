@@ -132,7 +132,7 @@ class Highlights:
             if not db.execute("DELETE FROM highlights WHERE id = ?", (highlight_id,)).rowcount:
                 raise ValueError("하이라이트를 찾을 수 없습니다.")
 
-    def add_range(self, video_id: int, start: float, end: float) -> Highlight | None:
+    def add_range_unless_saved(self, video_id: int, start: float, end: float) -> Highlight | None:
         with self._connect() as db:
             db.execute("BEGIN IMMEDIATE")
             existing = map(self._highlight, db.execute("SELECT * FROM highlights WHERE video_id = ?", (video_id,)))

@@ -215,7 +215,7 @@ CPU에서도 추론이 실패하면 저장하지 않고 그 영상을 실패로 
 `core.playback`에 넘기지 않으므로 시청 기록·이어볼 위치·재생 목록이 바뀌지 않습니다. 웹은 고른 행과 셸 안내 자리를 피한 곳을 정해
 CSS 좌표로 보내고, Python이 배율을 곱해 셸 안으로 자릅니다. 웹이 미리보기마다 붙이는 번호(`run`)로 늦게 온 `previewClosed`를 새 미리보기와 가려 듣습니다.
 
-`AppCore.save_preview_highlight`는 재생 세션 없이 하이라이트를 저장하고, 비슷한 것이 있으면 `None`을 돌려줍니다. 중복 확인
+`AppCore.save_preview_highlight_unless_saved`는 재생 세션 없이 하이라이트를 저장하고, 비슷한 것이 있으면 `None`을 돌려줍니다. 중복 확인
 (`highlights.already_saved`)과 저장은 한 트랜잭션입니다. 되돌릴 수 있는 시간은 셸의 `HighlightUndo`가 정하며, 안내가 셸 상태
 (`ShellData.highlightUndo`)라 탭을 옮겨도 남습니다. `AppCore.undo_highlight`는 저장한 뒤 바뀐 하이라이트를 지우지 않고 `False`를 돌려줍니다.
 저장과 되돌리기는 `WebShell.highlights_changed`로 다른 탭에 알립니다. 메모 없는 하이라이트는 검색에 나오지 않으므로 검색 목록은 다시 찾지 않습니다.
