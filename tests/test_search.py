@@ -542,6 +542,31 @@ def test_a_new_note_or_tag_does_not_take_the_key_of_a_deleted_one(library):
     assert set(after) == {"note", "tag"} and not set(before.values()) & set(after.values())
 
 
+def test_a_renamed_tag_keeps_its_key_and_a_tag_given_its_old_name_does_not_take_it(library):
+    core, video, _ = library
+    first, second = (core.add_video_tag(video.id, name) for name in ("표적 하나", "표적 둘"))
+
+    def keys_by_name():
+        return {result.text: result.key for result in core.search("표적").results}
+    before = keys_by_name()
+    core.rename_tag(second.id, "표적 셋")
+    core.rename_tag(first.id, "표적 둘")
+    assert keys_by_name() == {"표적 둘": before["표적 하나"], "표적 셋": before["표적 둘"]}
+
+
+@pytest.mark.parametrize("make", ["on a video", "on a highlight", "in the tag list"])
+def test_a_tag_made_after_the_newest_tag_was_deleted_gets_a_number_never_used(library, make):
+    core, video, _ = library
+    h = note(core, video.id, "메모")
+    deleted = core.create_tag("지울 태그")
+    core.delete_tag(deleted.id)
+    made = {"on a video": lambda: core.add_video_tag(video.id, "새 태그"),
+            "on a highlight": lambda: core.add_highlight_tag(h.id, "새 태그"),
+            "in the tag list": lambda: core.create_tag("새 태그")}[make]()
+    assert made.id != deleted.id
+    assert core.create_tag("새 태그") == made
+
+
 def test_subtitle_results_carry_the_end_of_their_line(library):
     core, video, _ = library
     subtitle_file(video, ".en.srt", (20, 27, "체중이동 external"))

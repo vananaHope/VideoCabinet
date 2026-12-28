@@ -43,7 +43,6 @@ class TagUndo(QObject):
         self.dialogs.publish()
 
     def tag_deleted(self, tag_id):
-        # 지운 태그의 번호는 새 태그가 다시 쓸 수 있다.
         if self.batch is not None and self.batch.tag_id == tag_id:
             self.clear()
 

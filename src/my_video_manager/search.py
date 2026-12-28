@@ -222,11 +222,11 @@ class Search:
             # 검색 직전에 미정규화 행을 채운다. 부분 인덱스로 이미 처리한 줄은 다시 읽지 않는다.
             db.execute("BEGIN IMMEDIATE")
             self._normalize_pending(db)
-            for row in db.execute("""SELECT a.video_id, t.name_key, t.name FROM video_tags a
+            for row in db.execute("""SELECT a.video_id, t.id, t.name FROM video_tags a
                     JOIN tags t ON t.id = a.tag_id
-                    UNION SELECT h.video_id, t.name_key, t.name FROM highlight_tags a
+                    UNION SELECT h.video_id, t.id, t.name FROM highlight_tags a
                     JOIN tags t ON t.id = a.tag_id JOIN highlights h ON h.id = a.highlight_id"""):
-                if add(row["video_id"], "tag", row["name"], row["name_key"]):
+                if add(row["video_id"], "tag", row["name"], row["id"]):
                     return response()
             for row in db.execute("SELECT id, video_id, note, start FROM highlights WHERE note IS NOT NULL ORDER BY id"):
                 if add(row["video_id"], "note", row["note"], row["id"], row["start"]):

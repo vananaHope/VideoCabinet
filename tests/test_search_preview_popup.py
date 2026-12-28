@@ -346,6 +346,20 @@ def test_a_result_without_its_file_is_not_previewed_and_says_why(preview, core):
     assert 'error' in preview.hold('없는 결과')
 
 
+def test_renaming_a_tag_that_still_matches_leaves_the_list_and_the_selection_alone(preview, core):
+    tags = [core.add_video_tag(video.id, f'표적 {name}') for video, name in zip(sorted(core.videos(), key=lambda v: v.id), '가나다')]
+    before = preview.find('표적')
+    preview.page.bridge.select(before[1]['key'])
+    preview.window.navigate_web_tab('library')
+    core.rename_tag(tags[1].id, '표적 새 이름')
+    preview.window.web_host.content_changed()
+    preview.window.navigate_web_tab('search')
+    shown = json.loads(preview.page.bridge.snapshot())
+    assert [result['key'] for result in shown['results']] == [result['key'] for result in before]
+    assert shown['selectedIndex'] == 1
+    assert ''.join(part['text'] for part in shown['results'][1]['text']) == '표적 새 이름'
+
+
 def test_a_listed_subtitle_line_still_leads_to_its_scene_after_its_file_was_read_again(preview, core):
     path = core.videos()[0].locations[0].path.with_suffix('.en.srt')
     line = '1\n00:00:30,000 --> 00:00:32,000\n표적 원래\n'
