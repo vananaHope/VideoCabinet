@@ -132,7 +132,7 @@ def test_only_a_failure_to_open_the_current_file_is_reported(monkeypatch):
     end_file = SimpleNamespace(EOF=0, ABORTED=2, ERROR=4)
     monkeypatch.setitem(sys.modules, 'mpv', SimpleNamespace(
         MPV=lambda **kwargs: native, MpvEventEndFile=end_file,
-        ErrorCode=SimpleNamespace(human_readable={-17: 'unrecognized file format'}.get)))
+        ErrorCode=SimpleNamespace(human_readable={0: 'success', -17: 'unrecognized file format'}.get)))
     player = MpvPlayer(1)
 
     def ended(entry, reason, error=0):
