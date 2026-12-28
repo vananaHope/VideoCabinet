@@ -170,11 +170,20 @@ export function LibraryGrid({ cardSize, ids: videoIds, folders = noFolders, card
       else setDimensions(next)
     }
     const changed = () => measure(true)
+    // 긴급 탈출로 다음 프레임의 scroll 알림이 미뤄져도 복귀할 때 마지막 위치를 쓴다.
+    const rememberOnHide = () => {
+      if (document.hidden && !layoutPaused.current && element.clientHeight) shown.current.top = element.scrollTop
+    }
     const observer = new ResizeObserver(changed)
     observer.observe(element)
     window.addEventListener('resize', changed)
+    document.addEventListener('visibilitychange', rememberOnHide)
     measure(false)
-    return () => { observer.disconnect(); window.removeEventListener('resize', changed) }
+    return () => {
+      observer.disconnect()
+      window.removeEventListener('resize', changed)
+      document.removeEventListener('visibilitychange', rememberOnHide)
+    }
   }, [layoutPaused, cardSize])
   const { columns, rowHeight, visibleRows } = dimensions
   const virtual = useVirtualizer({ count: Math.ceil(ids.length / columns), getScrollElement: () => scroll.current, estimateSize: () => rowHeight, overscan: 2 })
