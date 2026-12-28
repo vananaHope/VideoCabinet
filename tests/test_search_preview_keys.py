@@ -230,6 +230,35 @@ def test_popup_stays_inside_the_window_and_off_the_chosen_row_and_the_notice(
     assert_clear_of_the_row_and_the_notice(results, smallest=min(smallest, 400) - 80)
 
 
+@pytest.mark.parametrize('size', [(600, 520), (600, 720), (860, 600)])
+def test_popup_above_the_last_row_of_a_narrow_window_leaves_room_for_notices_and_does_not_move(
+        results, core, monkeypatch, size):
+    for highlight in core.all_highlights():
+        core.delete_highlight(highlight.id)
+    video = core.videos()[0]
+    monkeypatch.setattr(core, 'search', lambda query: SearchResponse(tuple(
+        SearchResult(video.id, '짧은 제목', 'note', '메모', start=n, identity=str(n)) for n in range(60))))
+    results.resize(*size)
+    type_query(results, '새 검색')
+    wait_for(lambda: js(results, OPTIONS) == 60 and js(results, 'innerWidth') == results.web_host.width())
+    js(results, "document.getElementById('search-results').focus()")
+    press(results, Qt.Key.Key_End)
+    keyboard = Keyboard(results)
+    keyboard.down()
+    before = surface_box(results)
+    assert json.loads(js(results, BOXES))['notice'] is None
+    for _ in range(2):
+        keyboard.down(Qt.Key.Key_H, 'h')
+        keyboard.up(Qt.Key.Key_H, 'h')
+    wait_for(lambda: js(results, "document.querySelectorAll('[data-slot=notice-layer] [data-slot=notice]').length") == 2)
+    keyboard.down(repeated=True)
+    keyboard.down(repeated=True)
+    data, (_, _, right, bottom) = json.loads(js(results, BOXES)), surface_box(results)
+    assert surface_box(results) == before
+    assert bottom <= data['row'][1] and right > data['notice'][0]
+    assert_clear_of_the_row_and_the_notice(results, smallest=200)
+
+
 UNDO = 'section[aria-label="앱 안내"] [aria-label="하이라이트 저장 되돌리기"]'
 
 

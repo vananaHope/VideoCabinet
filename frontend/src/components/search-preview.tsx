@@ -24,7 +24,7 @@ function previewBox(list: HTMLElement): Box {
   ].map(space => {
     const width = Math.floor(Math.max(0, Math.min(MAX_WIDTH, space.right - row.left, (space.to - space.from) * RATIO)))
     const height = Math.floor(width / RATIO)
-    return { left: Math.round(row.left), top: Math.round(from > rowTop ? from : Math.max(from, to - height)), width, height }
+    return { left: Math.round(row.left), top: Math.round(from > rowTop ? from : Math.max(from, space.to - height)), width, height }
   }))
   return boxes.reduce((best, box) => box.width > best.width ? box : best)
 }
