@@ -35,6 +35,9 @@ CONTENT_UPDATE_TRIGGER = """CREATE TRIGGER IF NOT EXISTS search_content_update
         SELECT new.id, new.normalized WHERE new.normalized IS NOT NULL; END"""
 
 
+SOURCE_BEFORE_REFINEMENT = {"refinement": "transcript"}
+
+
 @dataclass(frozen=True)
 class SearchResult:
     video_id: int
@@ -51,8 +54,7 @@ class SearchResult:
 
     @property
     def key(self) -> str:
-        source = "transcript" if self.source == "refinement" else self.source
-        return f"{self.video_id}:{source}:{self.start if self.identity is None else self.identity}"
+        return f"{self.video_id}:{SOURCE_BEFORE_REFINEMENT.get(self.source, self.source)}:{self.start if self.identity is None else self.identity}"
 
 
 @dataclass(frozen=True)
