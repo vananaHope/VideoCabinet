@@ -13,7 +13,7 @@ from my_video_manager.core import Command, CommandType, ScanResult
 from my_video_manager.random_play import NO_CANDIDATE_MESSAGE
 from my_video_manager.web_contract import TABS
 from test_emergency_hide_ui import app, window, key, emergency_key
-from test_emergency_hide_dialogs_ui import js, view, rename_dialog, focus_field, type_text, field_value
+from test_emergency_hide_dialogs_ui import activated, js, view, rename_dialog, focus_field, type_text, field_value
 from test_web_dialogs import within
 from qt_wait import wait_for
 
@@ -227,10 +227,8 @@ def test_tray_random_keeps_web_dialog_visible_and_shell_keys_blocked(window, eme
         assert dialogs.active and window.web_host.view.isVisible()
         wait_for(lambda: js(window, '!!document.querySelector("[role=dialog]")?.getClientRects().length'))
         assert field_value(window, "영상 제목") == "Unsaved title"
-        # offscreen은 숨겼다 연 창을 활성 창으로 복원하지 않는다. Qt 활성 상태를
-        # 명시해 비활성 창 가드가 대화상자 키 차단의 결함을 가리지 않게 한다.
-        QApplication.setActiveWindow(window)
-        QApplication.processEvents()
+        # 비활성 창 가드가 대화상자 키 차단의 결함을 가리지 않게 한다.
+        activated(window)
         assert window.isActiveWindow()
         assert_shell_keys_blocked(window, view(window))
         assert dialogs.active and window.web_host.view.isVisible()
