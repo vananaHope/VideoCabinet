@@ -3,13 +3,19 @@
 from dataclasses import dataclass
 
 from PySide6.QtCore import Signal
-from .library_operations import LibraryOperations
+
 from .library_controls import LibraryControls
-from .web_library_data import LibraryEntryData, key_bindings_data, snapshot_data, tag_usage_data
+from .library_operations import LibraryOperations
 from .library_views import filter_chips, folder_trail, nearest_folder
-from .web_library_bridge import LibraryBridge
 from .suggestion_banner import SuggestionBanner
 from .web_json import encode
+from .web_library_bridge import LibraryBridge
+from .web_library_data import (
+    LibraryEntryData,
+    key_bindings_data,
+    snapshot_data,
+    tag_usage_data,
+)
 from .web_page import WebPageController
 
 # 한 번에 담는 카드 수(#267). 큰 창의 작은 카드로 보이는 줄과 위아래 여유 줄까지 덮는다.
@@ -109,9 +115,15 @@ class WebLibraryPage(LibraryOperations, WebPageController):
                                 trail=folder_trail(self.options['folder'], self.core.watched_folders()))
 
     def view_payload(self):
-        return dict(visibleIds=self.visible_ids, folderCards=self.folder_cards, folderResumes=self.folder_resumes, selectedId=self.selected_id,
-                    selectedFolder=self.selected_folder, options=self.options,
-                    chips=filter_chips(self.options, {t['id']: t['name'] for t in self.tags}))
+        return {
+            'visibleIds': self.visible_ids,
+            'folderCards': self.folder_cards,
+            'folderResumes': self.folder_resumes,
+            'selectedId': self.selected_id,
+            'selectedFolder': self.selected_folder,
+            'options': self.options,
+            'chips': filter_chips(self.options, {t['id']: t['name'] for t in self.tags}),
+        }
 
     def current_folder(self) -> CurrentFolder | None:
         """고른 폴더. "영상 전체"면 None이다."""

@@ -3,10 +3,10 @@
 웹이 받은 상태 메시지는 WebChannel 전송을 감싸 세대가 붙은 신호를 페이지별로 센다. 지연은 그 전송에서 특정 메시지를
 붙잡았다가 나중에 넘기는 방식으로 재현한다(제품 코드에 시험용 지연을 넣지 않는다).
 """
-from datetime import datetime, timezone
 import json
 import os
 import threading
+from datetime import datetime, timezone
 
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 
@@ -14,11 +14,11 @@ import pytest
 from PySide6.QtCore import QEvent, Qt
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QSystemTrayIcon
-
 from qt_wait import wait_for
 from test_emergency_hide_ui import Player
 from test_web_library_data import Media
 from test_web_library_loading import click, js
+
 from my_video_manager.core import AppCore, ScanResult
 from my_video_manager.library_views import default_options
 from my_video_manager.random_continuous_play import RandomPlayScope

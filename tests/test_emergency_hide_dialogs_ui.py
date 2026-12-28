@@ -9,16 +9,19 @@ if os.environ["QT_QPA_PLATFORM"] == "offscreen":
     os.environ.setdefault("QTWEBENGINE_CHROMIUM_FLAGS", "--disable-gpu")
 
 import pytest
-from PySide6.QtCore import QTimer, Qt
+import qt_wait
+import test_emergency_hide_ui as hide_ui
+from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QWindow
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QFileDialog, QMessageBox, QSystemTrayIcon
-
-from test_emergency_hide_ui import app, window, key, emergency_key, play_to_twenty_seconds
-from test_web_dialogs import state, within
-import qt_wait
 from qt_wait import wait_for
+from test_emergency_hide_ui import emergency_key, key, play_to_twenty_seconds
+from test_web_dialogs import state, within
+
 from my_video_manager.app_version import DISPLAY_NAME
+
+app, window = hide_ui.app, hide_ui.window
 
 
 def js(window, source):

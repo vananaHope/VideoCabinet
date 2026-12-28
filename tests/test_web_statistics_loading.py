@@ -9,16 +9,18 @@ from threading import Event
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 
 import pytest
+import test_web_library_data
 from PySide6.QtCore import QEvent, QPoint, Qt
 from PySide6.QtTest import QTest
 from PySide6.QtWebEngineCore import QWebEngineScript
-
 from qt_wait import wait_for
 from test_library_return_ui import Player
-from test_web_library_data import core
 from web_frames import stop_recording as stop_frames
+
 from my_video_manager.ui import MainWindow
 from my_video_manager.web_shell import ShellRequests, WebShellHost
+
+core = test_web_library_data.core
 
 # 문서가 만들어질 때부터, 통계 페이지가 보이는 동안 그린 프레임마다 사용자가 보는 배치를 기록한다.
 # 결과 영역은 시작 위치(x·y·폭)만 비교한다. 전체 높이는 데이터에 따라 달라도 된다.

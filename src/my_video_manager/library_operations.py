@@ -1,9 +1,11 @@
 """라이브러리 작업과 검사 수명주기 연결."""
+import logging
 from dataclasses import dataclass, replace
 
 from PySide6.QtCore import QThread, QUrl, Signal
 from PySide6.QtGui import QDesktopServices, QGuiApplication
 from PySide6.QtWidgets import QFileDialog, QMessageBox
+
 from .library import ScanIssue
 from .web_dialogs_entries import TagEditor, TagManager, TagSuggestions
 
@@ -42,6 +44,7 @@ class ScanWorker(QThread):
         try:
             self.completed.emit(self.operation())
         except Exception as error:
+            logging.getLogger(__name__).exception('라이브러리 검사 실패')
             self.failed.emit(str(error))
 
 

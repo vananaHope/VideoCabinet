@@ -4,20 +4,29 @@ import json
 import threading
 
 import pytest
+import test_emergency_hide_ui as hide_ui
 from PySide6.QtCore import QEvent, Qt
 from PySide6.QtGui import QInputMethodEvent, QKeyEvent
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QDialog, QLineEdit, QVBoxLayout
+from qt_wait import wait_for
+from test_emergency_hide_dialogs_ui import (
+    activated,
+    field_value,
+    focus_field,
+    js,
+    rename_dialog,
+    type_text,
+    view,
+)
+from test_emergency_hide_ui import emergency_key, key
+from test_web_dialogs import within
 
 from my_video_manager.core import Command, CommandType, ScanResult
 from my_video_manager.random_play import NO_CANDIDATE_MESSAGE
 from my_video_manager.web_contract import TABS
-from test_emergency_hide_ui import app, window, key, emergency_key
-from test_emergency_hide_dialogs_ui import activated, js, view, rename_dialog, focus_field, type_text, field_value
-from test_web_dialogs import within
-from qt_wait import wait_for
 
-
+app, window = hide_ui.app, hide_ui.window
 MODIFIERS = Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.ShiftModifier
 
 
