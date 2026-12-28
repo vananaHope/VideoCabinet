@@ -297,7 +297,7 @@ def test_older_push_after_fast_tab_switches_does_not_replace_newer_list(open_win
     assert js(window, COUNT) == '등록 영상 58개 · 표시 58개'
 
 
-@pytest.mark.parametrize('case', ['rows', 'empty', 'user'])
+@pytest.mark.parametrize('case', ['rows', 'empty', 'user', 'hidden'])
 def test_first_recommend_focus_waits_for_delayed_rows(open_window, monkeypatch, case):
     window = open_window()
     wait_for(lambda: 'recommend' in window.web_host._ready_pages)
@@ -308,16 +308,24 @@ def test_first_recommend_focus_waits_for_delayed_rows(open_window, monkeypatch, 
     wait_for(lambda: held(window, late))
     # 초점 요청이 먼저 처리될 때까지 첫 추천을 보류한다. 아직 빈 목록으로 단정할 수 없다.
     wait_for_render(window)
+    assert active_element(window) != 'recommend-dismissed'
     if case == 'user':
         js(window, 'document.getElementById("recommend-dismissed").focus()')
         QTest.keyClick(view(window), Qt.Key.Key_Left)
+    elif case == 'hidden':
+        switch(window, 1, 'library', 'library-grid')
     release(window, late)
     wait_for(lambda: js(window, '!document.querySelector("[data-page=recommend] [aria-busy=true]")'))
     wait_for_render(window)
+    if case == 'hidden':
+        assert active_element(window) == 'library-grid'
+        switch(window, 2, 'recommend', 'recommendations')
+        return
     assert active_element(window) == ('recommendations' if case == 'rows' else 'recommend-dismissed')
     if case == 'rows':
         grid = 'document.getElementById("recommendations").getAttribute("aria-activedescendant")'
         first = js(window, grid)
+        assert first
         QTest.keyClick(view(window), Qt.Key.Key_Right)
         wait_for(lambda: js(window, grid) != first)
 
