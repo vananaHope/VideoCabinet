@@ -1,12 +1,12 @@
-import { createContext, useContext, type ComponentProps, type ReactNode } from "react"
-import { ResponsiveContainer, Tooltip } from "recharts"
+import { createContext, useContext, type ReactNode } from "react"
+import { Tooltip } from "recharts"
 
 // shadcn/ui Chart의 합성 구조를 사용한다. 색은 전역 web_tokens.json 변수만 받는다.
 export type ChartConfig = Record<string, { label: string; color: string }>
 const ChartContext = createContext<ChartConfig>({})
-export function ChartContainer({ config, children, label }: { config: ChartConfig; children: ComponentProps<typeof ResponsiveContainer>["children"]; label: string }) {
+export function ChartContainer({ config, children, label }: { config: ChartConfig; children: ReactNode; label: string }) {
   return <ChartContext.Provider value={config}><div data-slot="chart" role="figure" aria-label={label} className="h-48 w-full min-w-0 text-label">
-    <ResponsiveContainer width="100%" height="100%" initialDimension={{ width: 600, height: 192 }}>{children}</ResponsiveContainer>
+    {children}
   </div></ChartContext.Provider>
 }
 export const ChartTooltip = Tooltip

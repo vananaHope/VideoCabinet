@@ -153,7 +153,8 @@ def content_ready(days):
     wait(lambda: page.result is not None and page.result['period']['days'] == days and not page.loading)
     start = date.fromisoformat(page.result['period']['start_date'])
     wait(lambda: bool(js(f"document.querySelector('main[aria-label=통계]')?.textContent.includes('{start.year}. {start.month:02d}. {start.day:02d}.')")))
-    settle(150)
+    # 첫 계산이 끝나도 차트 코드를 읽는 동안에는 날짜만 보이고 본문은 아직 자리 표시다.
+    wait(lambda: js(RESULTS_BUSY) == 'false')
 
 
 def check_chart(index, values, *, count=False, labels=None):
