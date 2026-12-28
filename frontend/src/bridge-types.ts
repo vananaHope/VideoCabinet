@@ -6,9 +6,15 @@ export interface GenerationData {
   generation: number
 }
 
+export interface HighlightUndoData {
+  id: string
+  message: string
+}
+
 export interface ShellData {
   tab: string
   status: string
+  highlightUndo: HighlightUndoData | null
 }
 
 export interface ShellEntryData {
@@ -73,6 +79,7 @@ export interface ShellBridge {
   updateChoice: (name: UpdateChoice, version: string, reply: Reply) => void
   updateAction: (name: UpdateAction, reply: Reply) => void
   keyGuide: (reply: Reply) => void
+  undoHighlight: (id: string, reply: Reply) => void
   shellChanged: Signal<string>
   shellStatusChanged: Signal<string>
   shellFocusRequested: Signal<string>
@@ -80,6 +87,7 @@ export interface ShellBridge {
   shellUpdateChanged: Signal<string>
   shellUpdateInstallChanged: Signal<string>
   shellKeyGuideRequested: Signal<string>
+  shellHighlightUndoChanged: Signal<string>
 }
 export function publicShellBridge(raw: ShellBridge): ShellBridge {
   return Object.freeze({
@@ -92,6 +100,7 @@ export function publicShellBridge(raw: ShellBridge): ShellBridge {
     updateChoice: raw.updateChoice.bind(raw),
     updateAction: raw.updateAction.bind(raw),
     keyGuide: raw.keyGuide.bind(raw),
+    undoHighlight: raw.undoHighlight.bind(raw),
     shellChanged: Object.freeze({ connect: raw.shellChanged.connect.bind(raw.shellChanged), disconnect: raw.shellChanged.disconnect.bind(raw.shellChanged) }),
     shellStatusChanged: Object.freeze({ connect: raw.shellStatusChanged.connect.bind(raw.shellStatusChanged), disconnect: raw.shellStatusChanged.disconnect.bind(raw.shellStatusChanged) }),
     shellFocusRequested: Object.freeze({ connect: raw.shellFocusRequested.connect.bind(raw.shellFocusRequested), disconnect: raw.shellFocusRequested.disconnect.bind(raw.shellFocusRequested) }),
@@ -99,6 +108,7 @@ export function publicShellBridge(raw: ShellBridge): ShellBridge {
     shellUpdateChanged: Object.freeze({ connect: raw.shellUpdateChanged.connect.bind(raw.shellUpdateChanged), disconnect: raw.shellUpdateChanged.disconnect.bind(raw.shellUpdateChanged) }),
     shellUpdateInstallChanged: Object.freeze({ connect: raw.shellUpdateInstallChanged.connect.bind(raw.shellUpdateInstallChanged), disconnect: raw.shellUpdateInstallChanged.disconnect.bind(raw.shellUpdateInstallChanged) }),
     shellKeyGuideRequested: Object.freeze({ connect: raw.shellKeyGuideRequested.connect.bind(raw.shellKeyGuideRequested), disconnect: raw.shellKeyGuideRequested.disconnect.bind(raw.shellKeyGuideRequested) }),
+    shellHighlightUndoChanged: Object.freeze({ connect: raw.shellHighlightUndoChanged.connect.bind(raw.shellHighlightUndoChanged), disconnect: raw.shellHighlightUndoChanged.disconnect.bind(raw.shellHighlightUndoChanged) }),
   })
 }
 
@@ -595,7 +605,6 @@ export interface SearchData {
   generation: number
   query: string
   results: Array<SearchResultData>
-  resultsToken: number
   selectedIndex: number
   state: string
   truncated: boolean
@@ -608,12 +617,17 @@ export interface SearchBridge {
   ready: (reply: Reply) => void
   snapshot: (reply: Reply) => void
   find: (query: string, reply: Reply) => void
-  select: (index: number, token: number, key: string, reply: Reply) => void
-  play: (index: number, token: number, key: string, reply: Reply) => void
+  select: (key: string, reply: Reply) => void
+  play: (key: string, reply: Reply) => void
   stopScenes: (reply: Reply) => void
+  preview: (run: number, key: string, left: number, top: number, width: number, height: number, reply: Reply) => void
+  placePreview: (left: number, top: number, width: number, height: number, reply: Reply) => void
+  stopPreview: (reply: Reply) => void
+  highlightPreview: (reply: Reply) => void
   changed: Signal<string>
   focusRequested: Signal<string>
   error: Signal<string>
+  previewClosed: Signal<number>
 }
 export function publicSearchBridge(raw: SearchBridge): SearchBridge {
   return Object.freeze({
@@ -623,9 +637,14 @@ export function publicSearchBridge(raw: SearchBridge): SearchBridge {
     select: raw.select.bind(raw),
     play: raw.play.bind(raw),
     stopScenes: raw.stopScenes.bind(raw),
+    preview: raw.preview.bind(raw),
+    placePreview: raw.placePreview.bind(raw),
+    stopPreview: raw.stopPreview.bind(raw),
+    highlightPreview: raw.highlightPreview.bind(raw),
     changed: Object.freeze({ connect: raw.changed.connect.bind(raw.changed), disconnect: raw.changed.disconnect.bind(raw.changed) }),
     focusRequested: Object.freeze({ connect: raw.focusRequested.connect.bind(raw.focusRequested), disconnect: raw.focusRequested.disconnect.bind(raw.focusRequested) }),
     error: Object.freeze({ connect: raw.error.connect.bind(raw.error), disconnect: raw.error.disconnect.bind(raw.error) }),
+    previewClosed: Object.freeze({ connect: raw.previewClosed.connect.bind(raw.previewClosed), disconnect: raw.previewClosed.disconnect.bind(raw.previewClosed) }),
   })
 }
 

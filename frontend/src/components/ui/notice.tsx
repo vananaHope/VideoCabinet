@@ -195,6 +195,13 @@ const layerBody = cva("min-h-0 flex-col gap-2 overflow-y-auto p-2", {
   defaultVariants: { collapsed: false },
 })
 
+function noticeCorner(region: Element) {
+  const area = region.getBoundingClientRect(), layer = document.querySelector("[data-slot=notice-layer]")
+  if (!layer) return { left: area.right, top: area.bottom }
+  const { right, maxWidth, maxHeight } = getComputedStyle(layer), inset = parseFloat(right)
+  return { left: Math.max(area.left + inset, area.right - inset - parseFloat(maxWidth)), top: area.bottom - inset - area.height * parseFloat(maxHeight) / 100 }
+}
+
 type Corner = NonNullable<VariantProps<typeof layerVariants>["corner"]>
 // 앞에 있을수록 먼저 고른다. 가리는 고정 조작 요소 수가 같으면 오른쪽 아래가 기본이다.
 const corners: readonly Corner[] = ["bottom-right", "bottom-left", "top-right"]
@@ -224,11 +231,10 @@ function visibleRect(element: Element, region: Element) {
 }
 
 /**
- * 페이지 안내. 안내 묶음 안에서 스크롤되더라도 셸 묶음이 그 글자를 덮으면 읽을 수 없으므로 보이는 안내는 모두 피한다.
  * 띠 안에서 스크롤해 잘린 안내는 보이는 부분만 센다. 잘린 아래쪽까지 세면 띠 아래 빈 모서리도 안내를 덮는다고 잘못 본다(#412).
  */
-function pageNotices(region: Element) {
-  return [...region.querySelectorAll("[data-slot=notice]")].filter(element => element.checkVisibility())
+function rectsToAvoid(region: Element) {
+  return [...region.querySelectorAll("[data-slot=notice], [data-slot=search-preview]")].filter(element => element.checkVisibility())
     .map(element => visibleRect(element, region)).filter((rect): rect is DOMRect => rect !== null)
 }
 
@@ -243,7 +249,7 @@ function chooseCorner(layer: HTMLElement, region: Element | null, current: Corne
     "bottom-left": [area.left + inset, area.bottom - inset - height],
     "top-right": [area.right - inset - width, area.top + inset],
   }
-  const rects = [...fixedControls(region), ...pageNotices(region)]
+  const rects = [...fixedControls(region), ...rectsToAvoid(region)]
   const covered = (corner: Corner) => {
     const [left, top] = boxes[corner]
     return rects.filter(rect => rect.left < left + width && left < rect.right && rect.top < top + height && top < rect.bottom).length
@@ -320,4 +326,4 @@ function NoticeLayer({ children, avoid, ...props }: Omit<React.ComponentProps<"s
   )
 }
 
-export { InlineNotice, Notice, NoticeLayer, NoticeStack, noticeVariants, stackVariants as noticeStackVariants }
+export { InlineNotice, Notice, NoticeLayer, NoticeStack, noticeCorner, noticeVariants, stackVariants as noticeStackVariants }

@@ -20,6 +20,7 @@ class ShellBridge(QObject):
     shellUpdateChanged = SHELL.signal('shellUpdateChanged')
     shellUpdateInstallChanged = SHELL.signal('shellUpdateInstallChanged')
     shellKeyGuideRequested = SHELL.signal('shellKeyGuideRequested')
+    shellHighlightUndoChanged = SHELL.signal('shellHighlightUndoChanged')
 
     def __init__(self, host):
         super().__init__(host)
@@ -45,7 +46,8 @@ class ShellBridge(QObject):
 
     @SHELL.slot('shellSnapshot')
     def shellSnapshot(self):
-        return encode({'tab': self.host.active_tab, 'status': self.host.window.statusBar().currentMessage()})
+        return encode({'tab': self.host.active_tab, 'status': self.host.window.statusBar().currentMessage(),
+                       'highlightUndo': self.host.highlight_undo.data()})
 
     @SHELL.slot('updateSnapshot')
     def updateSnapshot(self):
@@ -74,6 +76,14 @@ class ShellBridge(QObject):
     def keyGuide(self):
         # 열 때마다 읽으므로 설정에서 바꾼 키 배치가 바로 보인다.
         return encode({'app': [asdict(entry) for entry in app_key_guide(self.host.core.key_bindings(), TABS)]})
+
+    @SHELL.slot('undoHighlight')
+    def undoHighlight(self, identifier):
+        try:
+            self.host.highlight_undo.undo(identifier)
+        except (ValueError, sqlite3.Error) as error:
+            return encode({'error': str(error)})
+        return encode({'ok': True})
 
     @SHELL.slot('navigate')
     def navigate(self, tab):

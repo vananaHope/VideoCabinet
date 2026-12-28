@@ -3,9 +3,15 @@
 from typing import TypedDict
 
 
+class HighlightUndoData(TypedDict):
+    id: str
+    message: str
+
+
 class ShellData(TypedDict):
     tab: str
     status: str
+    highlightUndo: HighlightUndoData | None
 
 
 class ShellEntryData(TypedDict):

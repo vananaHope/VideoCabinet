@@ -29,6 +29,7 @@ from .segments import Segment, SegmentKind, SegmentSkip, Segments, SegmentState,
 from .revisit import Revisits
 from .series import Series, SeriesStore, adjacent_video
 from .search import SceneSearch, Search, SearchResponse, SearchResult
+from .search_preview import SearchPreview, plan as plan_search_preview
 from .tags import Tag, TagUsage, Tags
 from .viewing import (Viewing, ViewingRecord, ViewingRecorder, ViewingSettings, ViewingSnapshot, ViewingStatus,
                       ViewingStore, viewing_status)
@@ -1007,6 +1008,13 @@ class AppCore:
     def search(self, query: str) -> SearchResponse:
         return self._search.find(query, self.videos())
 
+    def still_found(self, query: str, results: Iterable[SearchResult]) -> tuple[SearchResult, ...]:
+        return self._search.still_found(query, self.videos(), tuple(results))
+
+    def search_preview(self, result: SearchResult) -> SearchPreview:
+        resume_point = self.viewing_status(result.video_id).resume_point if result.start is None else None
+        return plan_search_preview(result, duration=self.video(result.video_id).duration, resume_point=resume_point)
+
     def prepare_search(self) -> None:
         self._search.prepare()
 
@@ -1362,6 +1370,13 @@ class AppCore:
             else:
                 self._subtitle_selection.translated = False
                 translated = False
+        return self._write_playback_subtitle(video_id, transcript, translated)
+
+    def preview_subtitle(self, video_id: int) -> Path | None:
+        translation = self.translation(video_id) if self._subtitle_selection.prefers_translated(video_id) else None
+        return self._write_playback_subtitle(video_id, translation or self.transcript(video_id), translation is not None)
+
+    def _write_playback_subtitle(self, video_id, transcript, translated):
         if transcript is None or not transcript.lines:
             return None
         directory = self.database.parent / "playback-subtitles"
@@ -1527,6 +1542,12 @@ class AppCore:
 
     def delete_highlight(self, highlight_id: int) -> None:
         self._highlights.delete(highlight_id)
+
+    def save_preview_highlight_unless_saved(self, preview: SearchPreview) -> Highlight | None:
+        return self._highlights.add_range_unless_saved(preview.video_id, preview.highlight_start, preview.highlight_end)
+
+    def delete_highlight_if_unchanged(self, highlight: Highlight) -> bool:
+        return self._highlights.delete_if_unchanged(highlight)
 
     @property
     def open_highlight_start(self) -> float | None:

@@ -255,7 +255,7 @@ def test_tab_routes_keep_one_web_view_and_native_numbering(window_factory):
         route = page.routes[tab]
         target = page
         assert window.pages.currentWidget() is target
-        assert json.loads(page.bridge.shellSnapshot()) == {'tab': tab, 'status': ''}
+        assert json.loads(page.bridge.shellSnapshot()) == {'tab': tab, 'status': '', 'highlightUndo': None}
         assert window.pages.count() == 2
         assert not window.menuBar().isVisible()
         assert not window.statusBar().isVisible()
@@ -393,6 +393,8 @@ def test_shell_status_tone_uses_only_known_failure_prefixes(window_factory):
     cases = [
         ('검사 실패: 폴더에 접근할 수 없습니다.', 'error'),
         ('자막 처리 실패: 작업자 오류', 'error'),
+        ('미리보기 실패: mpv 오류', 'error'),
+        ('하이라이트를 저장하지 못했습니다: 영상이 열리기 전에 미리보기가 닫혔습니다.', 'error'),
         ('자막 실패 — 다시 시도하세요: 모델 오류', 'error'),
         ('번역 처리 실패: 작업자 오류', 'error'),
         *((f'{task.label} 실패 · 서버 오류 번역 방식 / 재시도에서 다시 요청하세요.', 'error') for task in (TRANSLATION, REFINEMENT)),

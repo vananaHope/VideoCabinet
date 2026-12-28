@@ -7,6 +7,7 @@ import { KeyHints } from "@/components/key-hints"
 import { NoticeStack } from "@/components/ui/notice"
 import { PendingStatus } from "@/components/ui/pending-status"
 import { MatchedText, ResultRow, SearchInput, focusList, listKey, listKeyRows, restoreListFocus, timestamp } from "@/components/reel-search-parts"
+import { SearchPreviewFrame, useSearchPreview } from "@/components/search-preview"
 import type { KeyGuideGroup } from "@/lib/key-guide"
 import { useLayoutChange } from "@/lib/layout-change"
 import { useGenerationGuard } from "@/lib/generation"
@@ -15,17 +16,21 @@ import { firstData } from "@/lib/entry"
 // 이 화면에서만 쓰는 키. pages/index.ts의 pageKeyGuides에 등록해 키 안내 '지금 화면'에 보인다.
 export const keyGuide: readonly KeyGuideGroup[] = [
   { title: "검색 칸", rows: [{ keys: ["↓", "Enter"], label: "결과 목록으로 이동" }] },
-  { title: "검색 결과", rows: listKeyRows },
+  { title: "검색 결과", rows: [...listKeyRows, { keys: ["Space"], label: "누르는 동안 미리보기" }, { keys: ["H"], label: "미리보기 중 하이라이트 저장" }] },
 ]
 
-const searchHints = [{ keys: ["↓"], label: "결과 선택" }, { keys: ["Enter"], label: "또는 클릭으로 재생" }] as const
+const searchHints = [{ keys: ["↓"], label: "결과 선택" }, { keys: ["Enter"], label: "또는 클릭으로 재생" }, { keys: ["Space"], label: "누르는 동안 미리보기" }, { keys: ["H"], label: "미리보기 중 하이라이트" }] as const
+
+function withSelected(data: SearchData, key: string): SearchData {
+  const index = data.results.findIndex(result => result.key === key)
+  return index < 0 || index === data.selectedIndex ? data : { ...data, selectedIndex: index }
+}
 
 export default function SearchPage() {
   const [bridge, setBridge] = useState<SearchBridge | null>(null)
   const [data, setData] = useState<SearchData | null>(null)
   const [query, setQuery] = useState("")
-  // pending: 검색어가 바뀌어 새 결과를 기다린다. 그동안 이전 결과는 흐리게 보이기만 하고 선택·재생 입력을 받지 않는다
-  // (백엔드 목록은 이미 새 검색으로 바뀌었을 수 있어 순번이 다른 영상을 가리킬 수 있다).
+  // pending: 검색어가 바뀌어 새 결과를 기다린다. 그동안 이전 결과는 흐리게 보이기만 하고 선택·재생 입력을 받지 않는다.
   // searching: 검색 요청을 보내고 결과를 기다린다. 기다림 표시는 이것이 유예보다 오래 이어질 때만 보인다.
   const [pending, setPending] = useState(false)
   const [searching, setSearching] = useState(false)
@@ -106,25 +111,29 @@ export default function SearchPage() {
   }
   const results = useMemo(() => data?.results ?? [], [data?.results])
   const selectedIndex = data?.selectedIndex
-  const resultsToken = data?.resultsToken ?? 0
+  const chosen = useRef("")
+  const { box: previewBox, onKeyDown: previewKey, stop: stopPreview, leave: leavePreview } = useSearchPreview(bridge, showError)
   const select = useCallback((index: number) => {
     const result = results[index]
     if (!result) return
+    leavePreview(result.key)
+    chosen.current = result.key
     setData(previous => previous && { ...previous, selectedIndex: index })
-    if (bridge) request(reply => bridge.select(index, resultsToken, result.key, reply)).catch(showError)
+    if (bridge) request(reply => bridge.select(result.key, reply)).then(() => { if (chosen.current === result.key) setData(listed => listed && withSelected(listed, result.key)) }).catch(showError)
     document.getElementById(`search-result-${index}`)?.scrollIntoView({ block: "nearest" })
-  }, [bridge, results, resultsToken, showError])
+  }, [bridge, results, leavePreview, showError])
   const play = useCallback((index: number) => {
     const result = results[index]
-    if (bridge && result) { setError(""); request(reply => bridge.play(index, resultsToken, result.key, reply)).catch(showError) }
-  }, [bridge, results, resultsToken, showError])
+    stopPreview()
+    if (bridge && result) { setError(""); request(reply => bridge.play(result.key, reply)).catch(showError) }
+  }, [bridge, results, stopPreview, showError])
   const stopScenes = useCallback(() => {
     if (bridge) request(reply => bridge.stopScenes(reply)).catch(showError)
   }, [bridge, showError])
   // 장면 결과는 글자 결과 뒤에 따로 모은다. 첫 장면 결과 앞에 묶음 이름을 둔다.
   const firstScene = useMemo(() => results.findIndex(result => result.group === "scene"), [results])
   const sceneCount = firstScene < 0 ? 0 : results.length - firstScene
-  const rows = useMemo(() => results.map((result, index) => [index === firstScene && <div key="scene-heading" role="presentation" className="px-1 pt-3 pb-1 text-label-strong text-muted-foreground">장면 · 색인한 영상에서 검색어와 닮은 장면</div>, <ResultRow key={index} id={`search-result-${index}`} selected={index === selectedIndex} stale={pending} onClick={() => { if (pending) return; select(index); document.getElementById("search-results")?.focus({ preventScroll: true }); play(index) }}>
+  const rows = useMemo(() => results.map((result, index) => [index === firstScene && <div key="scene-heading" role="presentation" className="px-1 pt-3 pb-1 text-label-strong text-muted-foreground">장면 · 색인한 영상에서 검색어와 닮은 장면</div>, <ResultRow key={result.key} id={`search-result-${index}`} selected={index === selectedIndex} stale={pending} onClick={() => { if (pending) return; select(index); document.getElementById("search-results")?.focus({ preventScroll: true }); play(index) }}>
     <div className="min-w-0 flex-1 space-y-1"><p title={result.title.map(part => part.text).join("")} className="line-clamp-2 wrap-anywhere text-body-strong"><MatchedText parts={result.title} /></p>
       <div className="flex flex-wrap items-center gap-3"><StatusBadge variant={result.languageLabel !== null ? "outline" : undefined}>{result.source}</StatusBadge>{result.languageLabel !== null && <StatusBadge variant="outline">{result.languageLabel}</StatusBadge>}{result.start !== null && <span className="text-label-strong text-foreground tabular-nums">{timestamp(result.start)}</span>}{result.missing && <span className="text-label text-muted-foreground">파일 없음</span>}</div>
       {result.group !== "scene" && <p className="whitespace-pre-wrap wrap-anywhere text-body"><MatchedText parts={result.text} /></p>}</div>
@@ -160,13 +169,15 @@ export default function SearchPage() {
     {/* 목록 안쪽 여백(p-1)은 선택 테두리·초점 윤곽선 자리다. 같은 폭의 음수 여백으로 행 가장자리를 머리글에 맞춘다. */}
     <div id="search-results" role="listbox" aria-label="검색 결과" aria-busy={pending || scenesPending || state === "preparing"} aria-activedescendant={results.length ? `search-result-${selectedIndex}` : undefined} tabIndex={0}
       onScroll={event => { if (event.currentTarget.offsetParent) scroll.current = event.currentTarget.scrollTop }}
-      onKeyDown={event => listKey(event, pending ? 0 : results.length, selectedIndex ?? 0, select, () => play(selectedIndex ?? -1))}
+      onBlur={stopPreview}
+      onKeyDown={event => previewKey(event, pending ? undefined : results[selectedIndex ?? -1]?.key) || listKey(event, pending ? 0 : results.length, selectedIndex ?? 0, select, () => play(selectedIndex ?? -1))}
       className="-mx-1 min-h-32 flex-1 space-y-1.5 overflow-y-auto rounded-lg p-1">
       {results.length ? rows : !quiet && <EmptyState variant="page" title={empty[0]} description={empty[1]} />}
     </div>
+    <SearchPreviewFrame box={previewBox} />
     {/* 상태 줄은 비어도 한 줄 높이를 지킨다. 기다림 표시는 앞 문구가 있을 때만 띄워 놓는다. */}
     <div className="flex min-h-line-body flex-wrap items-center text-body text-muted-foreground">
-      {(pending || state !== "error") && <p role="status">{quiet ? "" : state === "preparing" ? "검색 색인 준비 중…" : state === "empty" ? "검색어를 입력하세요." : `검색 결과 ${results.length}개${sceneCount ? ` (장면 ${sceneCount}개)` : ""}`}{!quiet && data?.truncated && ` · 글자 결과는 최대 ${data.limit}개까지 표시합니다. 결과가 많습니다. 더 길게 입력하세요.`}{!quiet && data?.scenes.truncated && ` · 장면은 가장 닮은 ${data.scenes.limit}개까지 표시합니다.`}</p>}
+      {(pending || state !== "error") && <p role="status">{quiet ? "" : state === "preparing" ? "검색 색인 준비 중…" : state === "empty" ? "검색어를 입력하세요." : `검색 결과 ${results.length}개${sceneCount ? ` (장면 ${sceneCount}개)` : ""}`}{!quiet && data?.truncated && ` · 글자 결과는 최대 ${data.limit}개까지 표시합니다. 결과가 많습니다. 더 길게 입력하세요.`}{!quiet && data?.scenes.truncated && ` · 장면은 한 번에 가장 닮은 ${data.scenes.limit}개까지 찾습니다.`}</p>}
       <PendingStatus pending={searching || scenesPending} label={searching ? "검색 중…" : "장면 찾는 중…"} size="sm" className={quiet ? undefined : "ms-3"} />
     </div>
     {/* 장면 색인 진행·모델 준비 한 줄. 색인 중이면 멈출 수 있다. 저장한 장면은 남아 다음에 이어서 색인한다. */}

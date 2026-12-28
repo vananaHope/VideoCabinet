@@ -186,3 +186,9 @@ def test_subtitle_delay_becomes_mpv_sub_delay_and_is_skipped_after_close(player)
     player.close()
     player.set_subtitle_delay(1.5)
     assert engine().sub_delay == 0
+
+
+def test_stop_after_close_is_skipped(player):
+    player.close()
+    player.stop()
+    assert engine().commands == []

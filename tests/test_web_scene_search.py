@@ -111,7 +111,6 @@ def test_find_answers_at_once_and_scene_results_are_pushed_from_the_worker(windo
     assert encoder.entered['5'].wait(5)
     wait_for(lambda: changes[-1]['scenes']['line'] == '장면 검색 준비 중… 처음 한 번 몇 초 걸립니다.')
     assert changes[-1]['scenes']['preparing'] and changes[-1]['results'] == data['results']
-    assert changes[-1]['resultsToken'] == data['resultsToken']
 
     encoder.release['5'].set()
     wait_for(lambda: scene_rows(changes[-1]))
@@ -213,7 +212,7 @@ def test_scene_state_that_cannot_be_read_leaves_text_search_working(window_facto
     assert json.loads(page.bridge.stopScenes()) == {'ok': True}
 
 
-def test_play_and_select_for_a_list_that_changed_are_refused_but_progress_alone_changes_nothing(
+def test_scenes_that_arrive_later_join_the_end_and_the_listed_results_stay_playable(
         window_factory, core, media, encoder, tmp_path, monkeypatch):
     near = add(core, media, tmp_path, '가.mkv', [1, 1, 6, 1])
     exact = add(core, media, tmp_path, '나.mkv', [5, 1])
@@ -227,7 +226,7 @@ def test_play_and_select_for_a_list_that_changed_are_refused_but_progress_alone_
     page.bridge.find('5')
     wait_for(lambda: scene_rows(changes[-1]) == [(near.id, 4.0)])
     old = snapshot(page)
-    token, key = old['resultsToken'], old['results'][0]['key']
+    key = old['results'][0]['key']
     assert key and old['selectedIndex'] == 0
 
     sent = len(changes)
@@ -236,26 +235,70 @@ def test_play_and_select_for_a_list_that_changed_are_refused_but_progress_alone_
             patch.setattr(core, 'scene_index_status', lambda fraction=fraction: SceneIndexStatus('indexing', '나', fraction, 0))
             page.poll_scenes()
     assert ['10%' in change['scenes']['line'] or '20%' in change['scenes']['line'] for change in changes[sent:]] == [True, True]
-    assert all((change['resultsToken'], change['results']) == (token, old['results']) for change in changes[sent:])
-    assert json.loads(page.bridge.select(0, token, key)) == {'ok': True}
+    assert all(change['results'] == old['results'] for change in changes[sent:])
 
     index(core, exact)
     page.poll_scenes()
-    wait_for(lambda: scene_rows(changes[-1]) == [(exact.id, 0.0), (near.id, 4.0)])
+    wait_for(lambda: scene_rows(changes[-1]) == [(near.id, 4.0), (exact.id, 0.0)])
     fresh = snapshot(page)
-    assert fresh['resultsToken'] != token and fresh['selectedIndex'] == 1
-    assert json.loads(page.bridge.play(0, token, key)) == {'error': '검색 결과가 바뀌었습니다. 다시 선택해 주세요.'}
-    assert json.loads(page.bridge.select(0, token, key)) == {'stale': True}
+    assert (fresh['results'][0], fresh['selectedIndex']) == (old['results'][0], 0)
+    assert json.loads(page.bridge.select(fresh['results'][1]['key'])) == {'ok': True}
+    assert snapshot(page)['selectedIndex'] == 1
+
+    assert 'error' in json.loads(page.bridge.play('없는 결과'))
+    assert 'error' in json.loads(page.bridge.select('없는 결과'))
     QApplication.processEvents()
     assert core.playback.session is None and snapshot(page)['selectedIndex'] == 1
-    assert 'error' in json.loads(page.bridge.play(0, fresh['resultsToken'], key))
-    assert 'error' in json.loads(page.bridge.select(2, fresh['resultsToken'], key))
-    QApplication.processEvents()
-    assert core.playback.session is None
 
-    assert json.loads(page.bridge.play(1, fresh['resultsToken'], fresh['results'][1]['key'])) == {'ok': True}
+    assert json.loads(page.bridge.play(key)) == {'ok': True}
     QApplication.processEvents()
     assert core.playback.session.video_id == near.id and core.playback.position == 2.0
+
+
+def test_a_listed_scene_pushed_out_of_the_best_scenes_stays_listed_and_playable(
+        window_factory, core, media, encoder, tmp_path):
+    first = add(core, media, tmp_path, '가.mkv', [1, 1, 6, 1])
+    index(core, first)
+    core.prepare_search()
+    window = window_factory()
+    window.player_factory = Player
+    window.show_search()
+    page = search_page(window)
+    changes = published(page)
+    page.bridge.find('5')
+    wait_for(lambda: scene_rows(changes[-1]) == [(first.id, 4.0)])
+    key = changes[-1]['results'][0]['key']
+
+    better = [add(core, media, tmp_path, f'나 {name}.mkv', [5] * 31) for name in '가나다라마바사아자차카타']
+    index(core, *better)
+    page.poll_scenes()
+    wait_for(lambda: len(scene_rows(changes[-1])) == SCENE_RESULT_LIMIT + 1)
+    assert first.id not in {result.video_id for result in core.scene_search_state().results}
+    assert scene_rows(changes[-1])[0] == (first.id, 4.0) and changes[-1]['selectedIndex'] == 0
+    assert json.loads(page.bridge.play(key)) == {'ok': True}
+    QApplication.processEvents()
+    assert core.playback.session.video_id == first.id
+
+
+def test_a_new_query_starts_over_in_the_order_of_its_own_answer(window_factory, core, media, encoder, tmp_path):
+    near = add(core, media, tmp_path, '가.mkv', [1, 1, 6, 1])
+    exact = add(core, media, tmp_path, '나.mkv', [5, 1])
+    index(core, near)
+    core.prepare_search()
+    window = window_factory()
+    window.show_search()
+    page = search_page(window)
+    changes = published(page)
+    page.bridge.find('5')
+    wait_for(lambda: scene_rows(changes[-1]) == [(near.id, 4.0)])
+    index(core, exact)
+    page.poll_scenes()
+    wait_for(lambda: scene_rows(changes[-1]) == [(near.id, 4.0), (exact.id, 0.0)])
+    page.bridge.select(changes[-1]['results'][1]['key'])
+
+    page.bridge.find('5 ')
+    wait_for(lambda: scene_rows(changes[-1]) == [(exact.id, 0.0), (near.id, 4.0)])
+    assert changes[-1]['selectedIndex'] == 0
 
 
 def test_progress_line_shows_the_device_and_the_gpu_failure_notice_only_while_it_applies(open_window, core, monkeypatch):
@@ -273,7 +316,8 @@ def test_progress_line_shows_the_device_and_the_gpu_failure_notice_only_while_it
         assert (notice in text) is noticed and device in text.replace(notice, '')
 
 
-def test_click_on_a_list_that_changed_underneath_shows_a_notice_and_plays_nothing(open_window, core, media, encoder, tmp_path):
+def test_click_on_a_list_that_grew_underneath_plays_the_result_that_was_on_screen(
+        open_window, core, media, encoder, tmp_path):
     near = add(core, media, tmp_path, '가.mkv', [1, 1, 6, 1])
     exact = add(core, media, tmp_path, '나.mkv', [5, 1])
     index(core, near)
@@ -286,13 +330,6 @@ def test_click_on_a_list_that_changed_underneath_shows_a_notice_and_plays_nothin
     wait_for(lambda: len(page_of(window).results) == 2)
     assert js(window, OPTIONS) == 1
     click(window, '#search-result-0')
-    wait_for(lambda: '검색 결과가 바뀌었습니다. 다시 선택해 주세요.' in js(window, PAGE_TEXT))
-    assert window.pages.currentWidget() is window.web_host and core.playback.session is None
-
-    js(window, 'window.__searchHold = false')
-    release(window, '5')
-    wait_for(lambda: js(window, OPTIONS) == 2)
-    click(window, '#search-result-1')
     wait_for(lambda: window.pages.currentWidget() is window.playback_page)
     assert core.playback.session.video_id == near.id and core.playback.position == 2.0
 
@@ -375,7 +412,7 @@ def scenes_settled(core):
     return wait_until(lambda: core.scene_search_state().model_ready is not None and not core.scene_search_state().searching)
 
 
-def test_title_and_missing_file_of_a_listed_scene_that_changed_are_sent_again_under_the_same_token(
+def test_title_and_missing_file_of_a_listed_scene_that_changed_are_sent_again_under_the_same_key(
         window_factory, core, media, encoder, tmp_path):
     sea = add(core, media, tmp_path, '바다.mkv', [1, 1, 5, 1])
     index(core, sea)
@@ -387,14 +424,14 @@ def test_title_and_missing_file_of_a_listed_scene_that_changed_are_sent_again_un
     changes = published(page)
     page.bridge.find('5')
     wait_for(lambda: scene_rows(changes[-1]) == [(sea.id, 4.0)])
-    token, key = changes[-1]['resultsToken'], changes[-1]['results'][0]['key']
+    key = changes[-1]['results'][0]['key']
     assert plain_title(changes[-1]['results'][0]) == '바다' and not changes[-1]['results'][0]['missing']
 
     core.rename_video(sea.id, '파도')
     page.deactivated()
     page.activated()
     wait_for(lambda: plain_title(changes[-1]['results'][0]) == '파도')
-    assert (changes[-1]['resultsToken'], changes[-1]['results'][0]['key']) == (token, key)
+    assert changes[-1]['results'][0]['key'] == key
 
     sea.locations[0].path.unlink()
     core.scan()
@@ -402,11 +439,11 @@ def test_title_and_missing_file_of_a_listed_scene_that_changed_are_sent_again_un
     page.deactivated()
     page.activated()
     wait_for(lambda: changes[-1]['results'][0]['missing'])
-    assert (changes[-1]['resultsToken'], scene_rows(changes[-1])) == (token, [(sea.id, 4.0)])
-    assert json.loads(page.bridge.select(0, token, key)) == {'ok': True}
+    assert scene_rows(changes[-1]) == [(sea.id, 4.0)]
+    assert json.loads(page.bridge.select(key)) == {'ok': True}
 
 
-def test_finding_the_same_query_again_with_the_same_results_keeps_the_token(window_factory, core, media, encoder, tmp_path):
+def test_finding_the_same_query_again_with_the_same_results_keeps_their_keys(window_factory, core, media, encoder, tmp_path):
     sea = add(core, media, tmp_path, '바다.mkv', [1, 1, 5, 1])
     index(core, sea)
     core.prepare_search()
@@ -422,9 +459,9 @@ def test_finding_the_same_query_again_with_the_same_results_keeps_the_token(wind
     wait_for(lambda: not core.scene_search_state().searching)
     page.poll_scenes()
     again = snapshot(page)
-    assert (again['results'], again['resultsToken']) == (old['results'], old['resultsToken'])
-    assert all(change['resultsToken'] == old['resultsToken'] for change in changes if scene_rows(change))
-    assert json.loads(page.bridge.select(0, old['resultsToken'], old['results'][0]['key'])) == {'ok': True}
+    assert again['results'] == old['results']
+    assert all(change['results'] == old['results'] for change in changes if scene_rows(change))
+    assert json.loads(page.bridge.select(old['results'][0]['key'])) == {'ok': True}
 
 
 def test_scene_whose_file_vanished_is_shown_as_missing_after_playing_it_failed_and_the_search_tab_is_shown_again(
@@ -442,12 +479,12 @@ def test_scene_whose_file_vanished_is_shown_as_missing_after_playing_it_failed_a
     page.bridge.find('5')
     wait_for(lambda: scene_rows(changes[-1]) == [(sea.id, 4.0)])
     data = snapshot(page)
-    token, key = data['resultsToken'], data['results'][0]['key']
+    key = data['results'][0]['key']
     assert not data['results'][0]['missing']
 
     sea.locations[0].path.unlink()
     shell_change = window.web_host.change
-    assert json.loads(page.bridge.play(0, token, key)) == {'ok': True}
+    assert json.loads(page.bridge.play(key)) == {'ok': True}
     wait_for(lambda: failures)
     assert core.video(sea.id).missing and core.playback.session is None
     assert window.web_host.change == shell_change
@@ -461,7 +498,7 @@ def test_scene_whose_file_vanished_is_shown_as_missing_after_playing_it_failed_a
     finally:
         reads.restore()
     assert window.web_host.change == shell_change
-    assert (changes[-1]['resultsToken'], scene_rows(changes[-1])) == (token, [(sea.id, 4.0)])
+    assert (changes[-1]['results'][0]['key'], scene_rows(changes[-1])) == (key, [(sea.id, 4.0)])
 
 
 @pytest.mark.parametrize('second_request', ['while the first is running', 'after the first has finished'])
@@ -508,7 +545,7 @@ def test_returning_from_playback_reads_the_library_for_scenes_once_and_shows_wha
     page.bridge.find('5')
     wait_for(lambda: scene_rows(changes[-1]) == [(sea.id, 4.0)])
     data = snapshot(page)
-    assert json.loads(page.bridge.play(0, data['resultsToken'], data['results'][0]['key'])) == {'ok': True}
+    assert json.loads(page.bridge.play(data['results'][0]['key'])) == {'ok': True}
     QApplication.processEvents()
     assert core.playback.session is not None and scenes_settled(core)
     core.rename_video(sea.id, '파도')
@@ -535,7 +572,7 @@ def test_text_and_scene_limits_are_announced_separately_with_the_numbers_of_the_
     index(core, *videos)
     window = open_window(None)
     page = page_of(window)
-    scene_notice = f'장면은 가장 닮은 {SCENE_RESULT_LIMIT}개까지 표시합니다.'
+    scene_notice = f'장면은 한 번에 가장 닮은 {SCENE_RESULT_LIMIT}개까지 찾습니다.'
     text_notice = f'글자 결과는 최대 {SEARCH_LIMIT}개까지 표시합니다.'
 
     type_query(window, '5')
@@ -548,7 +585,7 @@ def test_text_and_scene_limits_are_announced_separately_with_the_numbers_of_the_
     assert f'검색 결과 {SCENE_RESULT_LIMIT}개 (장면 {SCENE_RESULT_LIMIT}개)' in text
 
     monkeypatch.setattr(core, 'search', lambda query: SearchResponse(tuple(
-        SearchResult(videos[0].id, '영상', 'note', f'메모 {number}', number, False) for number in range(SEARCH_LIMIT)), True))
+        SearchResult(videos[0].id, '영상', 'note', f'메모 {number}', number) for number in range(SEARCH_LIMIT)), True))
     type_query(window, '05')
     wait_for(lambda: js(window, OPTIONS) == SEARCH_LIMIT + SCENE_RESULT_LIMIT and js(window, BUSY) == 'false')
     text = js(window, PAGE_TEXT)

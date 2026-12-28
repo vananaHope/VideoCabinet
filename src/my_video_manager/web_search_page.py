@@ -1,18 +1,21 @@
 """검색 상태는 컨트롤러에 보존하고 색인 준비만 기존 작업자에 맡긴다."""
 from dataclasses import replace
+import sqlite3
 
 from PySide6.QtCore import QObject, QTimer
 
 from .scene_index import SCENE_PLAY_LEAD, SceneIndexStatus
 from .search_preparation import SearchPreparation
-from .search import SEARCH_LIMIT, SceneSearch
+from .search import SEARCH_LIMIT, SceneSearch, in_shown_order
 from .web_search_contract import SEARCH
 from .web_json import encode
 from .web_page import WebPageController
-from .web_search_data import result_data, result_key, scene_status_data
+from .web_search_data import result_data, scene_status_data
+from .web_search_preview import CLOSED_BEFORE_OPENING, PreviewPopup
 
 UNKNOWN_RESULT = '현재 목록에 없는 검색 결과입니다.'
-CHANGED_RESULTS = '검색 결과가 바뀌었습니다. 다시 선택해 주세요.'
+MISSING_FILE = '파일 없음: 영상의 위치를 다시 연결한 뒤 재생하세요.'
+ALREADY_SAVED = '이미 저장된 하이라이트가 있습니다'
 SCENE_WAIT_MS = 50
 
 
@@ -20,6 +23,7 @@ class SearchBridge(QObject):
     changed = SEARCH.signal('changed')
     focusRequested = SEARCH.signal('focusRequested')
     error = SEARCH.signal('error')
+    previewClosed = SEARCH.signal('previewClosed')
 
     def __init__(self, page):
         super().__init__(page)
@@ -38,22 +42,19 @@ class SearchBridge(QObject):
     @SEARCH.slot('find')
     def find(self, query):
         self.page.query = query
-        self.page.text_results, self.page.scene_results = [], []
-        self.page.compose()
+        self.page.preview.stop()
+        self.page.forget_results()
         self.page.dirty = True
         self.page.refresh()
         return encode({'ok': True})
 
-    def listed(self, index, key):
-        results = self.page.results
-        return 0 <= index < len(results) and result_key(results[index]) == key
-
     @SEARCH.slot('select')
-    def select(self, index, token, key):
-        if token != self.page.results_token:
-            return encode({'stale': True})
-        if not self.listed(index, key):
+    def select(self, key):
+        index = self.page.index_of(key)
+        if index < 0:
             return encode({'error': UNKNOWN_RESULT})
+        if key != self.page.preview.key:
+            self.page.preview.stop()
         self.page.selected_index = index
         return encode({'ok': True})
 
@@ -64,17 +65,46 @@ class SearchBridge(QObject):
         return encode({'ok': True})
 
     @SEARCH.slot('play')
-    def play(self, index, token, key):
-        if token != self.page.results_token:
-            return encode({'error': CHANGED_RESULTS})
-        if self.busy or not self.listed(index, key):
+    def play(self, key):
+        index = self.page.index_of(key)
+        if self.busy or index < 0:
             return encode({'error': UNKNOWN_RESULT})
         result = self.page.results[index]
         if result.missing:
-            return encode({'error': '파일 없음: 영상의 위치를 다시 연결한 뒤 재생하세요.'})
+            return encode({'error': MISSING_FILE})
+        self.page.preview.stop()
         self.page.selected_index = index
         self.busy = True
         QTimer.singleShot(0, lambda: self.perform_play(result))
+        return encode({'ok': True})
+
+    @SEARCH.slot('preview')
+    def preview(self, run, key, left, top, width, height):
+        index = self.page.index_of(key)
+        if self.busy or index < 0:
+            return encode({'error': UNKNOWN_RESULT})
+        result = self.page.results[index]
+        if result.missing:
+            return encode({'error': MISSING_FILE})
+        try:
+            self.page.preview.start(run, result, (left, top, width, height))
+        except Exception as error:
+            return encode({'error': str(error)})
+        return encode({'ok': True})
+
+    @SEARCH.slot('placePreview')
+    def placePreview(self, left, top, width, height):
+        self.page.preview.place((left, top, width, height))
+        return encode({'ok': True})
+
+    @SEARCH.slot('stopPreview')
+    def stopPreview(self):
+        self.page.preview.stop()
+        return encode({'ok': True})
+
+    @SEARCH.slot('highlightPreview')
+    def highlightPreview(self):
+        self.page.preview.highlight()
         return encode({'ok': True})
 
     def perform_play(self, result):
@@ -96,7 +126,8 @@ class WebSearchPage(WebPageController):
         self.query, self.selected_index = '', -1
         self.state, self.error, self.truncated, self.dirty = 'empty', '', False, True
         self.text_results, self.scene_results = [], []
-        self.results, self.sent_result_keys, self.results_token = [], (), 0
+        self.results = []
+        self.taken_scenes = ()
         self.preparation = SearchPreparation(self.core, self)
         self.timer = QTimer(self)
         self.timer.setSingleShot(True)
@@ -114,20 +145,32 @@ class WebSearchPage(WebPageController):
         self.scene_wait.setInterval(SCENE_WAIT_MS)
         self.scene_wait.timeout.connect(self.sync_scenes)
         self.bridge = SearchBridge(self)
+        self.preview = PreviewPopup(self)
+        self.preview.run_closed.connect(self.bridge.previewClosed)
+        self.preview.highlight_ready.connect(self.save_highlight)
         self.focus_requested = self.bridge.focusRequested
         host.register_page(self)
 
+    def save_highlight(self, plan):
+        try:
+            highlight = self.core.save_preview_highlight_unless_saved(plan)
+        except (ValueError, sqlite3.Error) as error:
+            self.bridge.error.emit(str(error))
+            return
+        status = self.window.statusBar()
+        if highlight is None:
+            status.showMessage(ALREADY_SAVED, 5000)
+        else:
+            if status.currentMessage() in (ALREADY_SAVED, CLOSED_BEFORE_OPENING):
+                status.clearMessage()
+            self.host.highlight_undo.offer(highlight)
+            self.host.noteless_highlight_changed()
+
     def payload(self):
-        self.renew_token_if_the_sent_list_changes()
         return dict(query=self.query, results=[result_data(r, self.query) for r in self.results],
-                    resultsToken=self.results_token, selectedIndex=self.selected_index, state=self.state,
+                    selectedIndex=self.selected_index, state=self.state,
                     truncated=self.truncated, error=self.error, limit=SEARCH_LIMIT,
                     scenes=self.scene_payload())
-
-    def renew_token_if_the_sent_list_changes(self):
-        keys = tuple(result_key(result) for result in self.results)
-        if keys != self.sent_result_keys:
-            self.sent_result_keys, self.results_token = keys, self.results_token + 1
 
     def send(self):
         data = self.payload()
@@ -145,15 +188,33 @@ class WebSearchPage(WebPageController):
         preparing = self.listing() and not answered and not error and not known_to_have_no_scenes
         return scene_status_data(self.scene_status, scene, preparing=preparing, error=error)
 
-    def compose(self, kept=None):
-        self.results = self.text_results + self.scene_results
-        keys = tuple(result_key(result) for result in self.results)
-        wanted = None if kept is None else result_key(kept)
-        if not (0 <= self.selected_index < len(keys) and keys[self.selected_index] == wanted):
-            self.selected_index = next((i for i, key in enumerate(keys) if key == wanted), 0 if keys else -1)
+    def forget_results(self):
+        self.text_results, self.scene_results, self.taken_scenes = [], [], ()
+        self.results, self.selected_index = [], -1
 
-    def selected(self):
-        return self.results[self.selected_index] if 0 <= self.selected_index < len(self.results) else None
+    def compose(self):
+        selected = self.results[self.selected_index].key if self.selected_index >= 0 else None
+        self.results = self.text_results + self.scene_results
+        self.selected_index = max(self.index_of(selected), min(0, len(self.results) - 1))
+
+    def index_of(self, key):
+        return next((index for index, result in enumerate(self.results) if result.key == key), -1)
+
+    def update_text_results(self, response):
+        found = {result.key: result for result in response.results}
+        absent = [result for result in self.text_results if result.key not in found]
+        if absent and response.truncated:
+            found.update((result.key, result) for result in self.core.still_found(self.query, absent))
+        shown = [result for result in self.text_results if result.key in found]
+        self.text_results = in_shown_order(shown, found.values())[:SEARCH_LIMIT]
+        self.truncated = response.truncated
+
+    def update_scene_results(self, answered):
+        self.taken_scenes = answered
+        scenes = in_shown_order(self.scene_results, answered)
+        videos = {video.id: video for video in self.core.videos()} if scenes else {}
+        self.scene_results = [replace(scene, title=videos[scene.video_id].title, missing=videos[scene.video_id].missing)
+                              for scene in scenes if scene.video_id in videos]
 
     def scenes_reread_in_this_showing_at_the_current_shell_change(self):
         return self.shell_change_at_the_reread_of_this_showing == self.host.change
@@ -185,11 +246,10 @@ class WebSearchPage(WebPageController):
         self.read_scenes()
         if not self.listing() or self.scene.query != self.query:
             return
-        scenes = list(self.scene.results)
-        if scenes != self.scene_results:
-            kept = self.selected()
-            self.scene_results = scenes
-            self.compose(kept)
+        if self.scene.results != self.taken_scenes:
+            self.taken_scenes = self.scene.results
+            self.scene_results = in_shown_order(self.scene_results, self.scene.results)
+            self.compose()
             self.state = 'results' if self.results else 'no-results'
 
     def sync_scenes(self):
@@ -213,8 +273,6 @@ class WebSearchPage(WebPageController):
         # 검색어가 바뀌었거나, 숨어 있던 동안 제목·태그·자막처럼 찾는 내용이 바뀌었을 때만 다시 찾는다(#265).
         if not self.dirty and not self.outdated:
             return
-        # 같은 검색어를 다시 찾으면 고르던 결과를 지킨다. 검색어가 바뀌면 첫 결과부터다.
-        kept = None if self.dirty else self.selected()
         self.timer.stop()
         self.truncated, self.error = False, ''
         try:
@@ -223,12 +281,11 @@ class WebSearchPage(WebPageController):
                 if self.is_active():
                     self.timer.start()
             else:
-                response = self.core.search(self.query)
-                self.text_results, self.truncated = list(response.results), response.truncated
+                self.update_text_results(self.core.search(self.query))
                 self.request_scenes(refresh=self.outdated or bool(self.scene.error))
                 self.read_scenes()
-                self.scene_results = list(self.scene.results) if self.scene.query == self.query else []
-                self.compose(kept)
+                self.update_scene_results(self.scene.results if self.scene.query == self.query else ())
+                self.compose()
                 self.state = 'results' if self.results else 'no-results' if self.query.strip() else 'empty'
                 self.dirty = False
         except Exception as error:
@@ -245,6 +302,7 @@ class WebSearchPage(WebPageController):
         self.scene_wait.start()
 
     def deactivated(self):
+        self.preview.release()
         self.let_scenes_be_reread()
         self.timer.stop()
         self.scene_timer.stop()

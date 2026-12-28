@@ -23,6 +23,7 @@ from .web_update_data import shell_update_data, update_install_data
 from .web_thumbnail import ThumbnailHandler, register_thumbnail_scheme
 from .web_return_frame import WebReturnFrame, has_frame_content
 from .web_return_cover import WebReturnCover
+from .web_highlight_undo import HighlightUndo
 
 
 _RETURN_TIMEOUT_MS = 3000
@@ -100,6 +101,7 @@ class WebShellHost(QWidget):
         self._return_deadline.setSingleShot(True)
         self._return_deadline.timeout.connect(self._return_timeout)
         self.bridge = ShellBridge(self)
+        self.highlight_undo = HighlightUndo(self)
         register_thumbnail_scheme()
         use_korean_locale()
         self.view = QWebEngineView(self)
@@ -166,6 +168,12 @@ class WebShellHost(QWidget):
         previous, self.change = self.change, self.change + 1
         if source is not None and source.synced_change == previous:
             source.synced_change = self.change
+
+    def noteless_highlight_changed(self):
+        self.content_changed(self.controllers['search'])
+        controller = self.controllers[self.active_tab]
+        if controller.is_active():
+            controller.reshown()
 
     def register_page(self, controller):
         self._register_route(controller.tab, controller)

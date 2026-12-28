@@ -461,7 +461,7 @@ def scene_screenshots():
         assert (scenes.count(False), scenes.count(True)) == (SEARCH_LIMIT, SCENE_RESULT_LIMIT)
         js(window, "(list => { list.scrollTop = list.scrollHeight })(document.getElementById('search-results'))")
         text = read(window, SEARCH_TEXT)
-        assert f'글자 결과는 최대 {SEARCH_LIMIT}개까지 표시합니다.' in text and f'장면은 가장 닮은 {SCENE_RESULT_LIMIT}개까지 표시합니다.' in text
+        assert f'글자 결과는 최대 {SEARCH_LIMIT}개까지 표시합니다.' in text and f'장면은 한 번에 가장 닮은 {SCENE_RESULT_LIMIT}개까지 찾습니다.' in text
         assert '장면을 색인하지 못한 영상 1개' in text and read(window, SEARCH_LIST_HEIGHT) >= 128
         shoot(window, core, 'search-scene-cap')
     finally:

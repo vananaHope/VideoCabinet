@@ -482,6 +482,7 @@ class MpvPlayer:
         self._player = mpv.MPV(wid=str(window_id), input_default_bindings=False,
                                input_vo_keyboard=False, osc=False, config=False, keep_open=True,
                                osd_font=OSD_FONT, hwdec=HWDEC)
+        self.measures_start = True
         self._subtitle_path = None
         self._closing = False
         self._callback_lock = Lock()
@@ -534,7 +535,8 @@ class MpvPlayer:
             with self._callback_lock:
                 if self._closing or self._awaiting_seek:
                     return
-                playback_timing.shown()
+                if self.measures_start:
+                    playback_timing.shown()
                 position = self._player.time_pos
                 if position is not None:
                     if self._initial_start is not None:
@@ -562,6 +564,13 @@ class MpvPlayer:
                     if duration is not None:
                         self._positions.put((duration, False))
                     self._eof.put(True)
+
+        self._load_failures = SimpleQueue()
+
+        @self._player.event_callback("end-file")
+        def file_ended(event):
+            if event.data.reason == mpv.MpvEventEndFile.ERROR:
+                self._load_failures.put((event.data.playlist_entry_id, mpv.ErrorCode.human_readable(event.data.error)))
 
     def _app_subtitle_tracks(self):
         if self._subtitle_path is None:
@@ -597,6 +606,18 @@ class MpvPlayer:
                 positions.append(self._positions.get_nowait())
             except Empty:
                 return tuple(positions)
+
+    def take_current_file_failure(self) -> str | None:
+        with self._callback_lock:
+            if self._closing:
+                return None
+            failures = []
+            while not self._load_failures.empty():
+                failures.append(self._load_failures.get_nowait())
+            if not failures:
+                return None
+            current = {entry["id"] for entry in self._player.playlist}
+            return next((detail for entry, detail in failures if entry in current), None)
 
     def execute(self, command: Command) -> None:
         if command.kind == CommandType.TOGGLE_PAUSE:
@@ -726,6 +747,15 @@ class MpvPlayer:
 
     def apply_playback_options(self, options: tuple[float, bool]) -> None:
         self._player.speed, self._player.sub_visibility = options
+
+    def stop(self) -> None:
+        with self._callback_lock:
+            if self._closing:
+                return
+            self._seeking = True
+            self.take_positions()
+            self.take_eof()
+            self._player.command("stop")
 
     def seek_to(self, position: float, *, resume: bool = False) -> None:
         with self._callback_lock:

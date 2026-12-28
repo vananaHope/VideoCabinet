@@ -4,6 +4,8 @@ from dataclasses import dataclass
 import sqlite3
 import unicodedata
 
+from .run_unique_ids import RunUniqueIds
+
 
 @dataclass(frozen=True)
 class Tag:
@@ -91,6 +93,7 @@ class Tags:
                 CREATE INDEX IF NOT EXISTS video_tags_tag ON video_tags(tag_id);
                 CREATE INDEX IF NOT EXISTS highlight_tags_tag ON highlight_tags(tag_id);
             """)
+        self._ids = RunUniqueIds(connect, "tags")
 
     @staticmethod
     def _name(name):
@@ -127,7 +130,7 @@ class Tags:
 
     def _create(self, db, name) -> Tag:
         name, key = self._name(name)
-        db.execute("INSERT OR IGNORE INTO tags (name, name_key) VALUES (?, ?)", (name, key))
+        db.execute("INSERT OR IGNORE INTO tags (id, name, name_key) VALUES (?, ?, ?)", (self._ids.take(db), name, key))
         row = db.execute("SELECT id, name FROM tags WHERE name_key = ?", (key,)).fetchone()
         return Tag(row["id"], row["name"])
 

@@ -1,6 +1,7 @@
 """검색 결과와 자막 FTS5 색인. 트리거는 앱 전용 SQL 함수에 의존하지 않는다."""
 
 from dataclasses import dataclass
+import json
 from pathlib import Path
 from threading import Event, Lock
 from .translation_kind import ONSCREEN_TRANSLATION, translation_task
@@ -34,6 +35,9 @@ CONTENT_UPDATE_TRIGGER = """CREATE TRIGGER IF NOT EXISTS search_content_update
         SELECT new.id, new.normalized WHERE new.normalized IS NOT NULL; END"""
 
 
+SOURCE_BEFORE_REFINEMENT = {"refinement": "transcript"}
+
+
 @dataclass(frozen=True)
 class SearchResult:
     video_id: int
@@ -45,6 +49,12 @@ class SearchResult:
     language: str | None = None
     # 장면 결과만: 검색어와 장면의 유사도(코사인). 클수록 닮았다.
     score: float | None = None
+    end: float | None = None
+    identity: str | None = None
+
+    @property
+    def key(self) -> str:
+        return f"{self.video_id}:{SOURCE_BEFORE_REFINEMENT.get(self.source, self.source)}:{self.start if self.identity is None else self.identity}"
 
 
 @dataclass(frozen=True)
@@ -64,6 +74,10 @@ class SceneSearch:
     error: str = ''
     indexed: int = 0
     model_ready: bool | None = None
+
+
+def in_shown_order(shown, found) -> list[SearchResult]:
+    return list({result.key: result for result in (*shown, *found)}.values())
 
 
 def search_key(text: str) -> str:
@@ -168,6 +182,14 @@ class Search:
             db.execute(CONTENT_UPDATE_TRIGGER)
 
     def find(self, query: str, videos) -> SearchResponse:
+        return self._find(query, videos, SEARCH_LIMIT)
+
+    def still_found(self, query: str, videos, results) -> tuple[SearchResult, ...]:
+        lines = [result.identity for result in results if result.source in SUBTITLE_RESULT_SOURCES]
+        matching = {result.key: result for result in self._find(query, videos, None, lines).results}
+        return tuple(matching[result.key] for result in results if result.key in matching)
+
+    def _find(self, query, videos, limit, line_ids=None):
         self.prepare()
         key = search_key(query)
         if not key:
@@ -175,52 +197,58 @@ class Search:
         by_id = {video.id: video for video in videos}
         results = []
 
-        def add(video_id, source, text, start=None, language=None):
+        def add(video_id, source, text, identity, start=None, end=None, language=None):
             video = by_id.get(video_id)
             if video is not None and key in search_key(text):
-                results.append(SearchResult(video_id, video.title, source, text, start, video.missing, language))
-            return len(results) > SEARCH_LIMIT
+                results.append(SearchResult(video_id, video.title, source, text, start, video.missing, language,
+                                            end=end, identity=str(identity)))
+            return limit is not None and len(results) > limit
 
         def response():
-            selected = results[:SEARCH_LIMIT]
+            selected = results[:limit]
             subtitles = [result for result in selected if result.source in SUBTITLE_RESULT_SOURCES]
             other = [result for result in selected if result.source not in SUBTITLE_RESULT_SOURCES]
             subtitles.sort(key=lambda result: (result.video_id, result.start, result.source, result.text))
-            return SearchResponse(tuple(other + subtitles), len(results) > SEARCH_LIMIT)
+            return SearchResponse(tuple(other + subtitles), len(results) > len(selected))
 
         for video in videos:
-            if add(video.id, "title", video.title):
+            if add(video.id, "title", video.title, ""):
                 return response()
         for video in videos:
             for name in dict.fromkeys(Path(location.path).name for location in video.locations):
-                if add(video.id, "filename", name):
+                if add(video.id, "filename", name, name):
                     return response()
         with self._connect() as db:
             # 검색 직전에 미정규화 행을 채운다. 부분 인덱스로 이미 처리한 줄은 다시 읽지 않는다.
             db.execute("BEGIN IMMEDIATE")
             self._normalize_pending(db)
-            for row in db.execute("""SELECT a.video_id, t.name FROM video_tags a
+            for row in db.execute("""SELECT a.video_id, t.id, t.name FROM video_tags a
                     JOIN tags t ON t.id = a.tag_id
-                    UNION SELECT h.video_id, t.name FROM highlight_tags a
+                    UNION SELECT h.video_id, t.id, t.name FROM highlight_tags a
                     JOIN tags t ON t.id = a.tag_id JOIN highlights h ON h.id = a.highlight_id"""):
-                if add(row["video_id"], "tag", row["name"]):
+                if add(row["video_id"], "tag", row["name"], row["id"]):
                     return response()
-            for row in db.execute("SELECT video_id, note, start FROM highlights WHERE note IS NOT NULL ORDER BY id"):
-                if add(row["video_id"], "note", row["note"], row["start"]):
+            for row in db.execute("SELECT id, video_id, note, start FROM highlights WHERE note IS NOT NULL ORDER BY id"):
+                if add(row["video_id"], "note", row["note"], row["id"], row["start"]):
                     return response()
             # 1~2자는 리터럴 부분 문자열 조회, 3자 이상은 FTS5 후보 조회.
             # 커서는 상한+1개를 찾으면 즉시 닫아 전체 결과를 만들거나 정렬하지 않는다.
-            if len(key) < 3:
-                candidates, value = "SELECT * FROM search_subtitle_lines WHERE instr(normalized, ?) > 0", key
+            if line_ids is not None:
+                sources = ", ".join(f"'{source}'" for source, *_ in SUBTITLE_SOURCES)
+                candidates = f"""SELECT * FROM search_subtitle_lines WHERE source IN ({sources})
+                    AND line_id IN (SELECT value FROM json_each(?)) AND instr(normalized, ?) > 0"""
+                values = (json.dumps(line_ids), key)
+            elif len(key) < 3:
+                candidates, values = "SELECT * FROM search_subtitle_lines WHERE instr(normalized, ?) > 0", (key,)
             else:
                 candidates = """SELECT c.* FROM subtitle_search_v2 f
                     JOIN search_subtitle_lines c ON c.id=f.rowid WHERE subtitle_search_v2 MATCH ?"""
-                value = '"' + key.replace('"', '""') + '"'
+                values = ('"' + key.replace('"', '""') + '"',)
             seen_korean_lines = set()
             # 화면 번역 자막은 화면 자막 줄과 일대일이라 그 줄의 시각과 영상을 쓴다.
             # 지난 세대의 줄이면 영상을 찾지 못해 결과에서 빠진다.
             for row in db.execute(f"""SELECT c.source, c.line_id, t.spoken_language, c.text,
-                    coalesce(l.start, e.start, o.start) AS start,
+                    coalesce(l.start, e.start, o.start) AS start, coalesce(l.end, e.end, o.end) AS end,
                     coalesce(t.video_id, f.video_id, r.video_id) AS video_id, s.language
                     FROM ({candidates}) c
                     LEFT JOIN transcript_lines l ON c.source IN ('transcript', 'translation') AND l.id=c.line_id
@@ -230,7 +258,7 @@ class Search:
                     LEFT JOIN external_subtitle_files f ON f.id=s.file_id
                     LEFT JOIN onscreen_subtitle_lines o ON c.source IN ('onscreen', 'onscreen_translation') AND o.id=c.line_id
                     LEFT JOIN onscreen_subtitles g ON g.id=o.generation_id
-                    LEFT JOIN onscreen_subtitle_regions r ON r.id=g.region_id""", (value,)):
+                    LEFT JOIN onscreen_subtitle_regions r ON r.id=g.region_id""", values):
                 source, text = row['source'], row['text']
                 task = translation_task(row['spoken_language'])
                 if task.kind == 'refinement' and source in ('transcript', 'translation'):
@@ -246,6 +274,6 @@ class Search:
                             source, text = task.kind, refined['text']
                     else:
                         source = task.kind
-                if add(row["video_id"], source, text, row["start"], row["language"]):
+                if add(row["video_id"], source, text, row["line_id"], row["start"], row["end"], row["language"]):
                     break
         return response()

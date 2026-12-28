@@ -47,7 +47,7 @@ class TransitionHold:
 
 class MainWindow(QMainWindow):
     def __init__(self, core: AppCore, *, player_factory=MpvPlayer, folder_watch_options=None,
-                 update_check_options=None, native_dialogs_factory=native_dialog_escape):
+                 update_check_options=None, native_dialogs_factory=native_dialog_escape, monotonic=time.monotonic):
         apply_theme(QApplication.instance())
         # 앱 로그 설정 뒤라 번들 글꼴 등록 실패가 로그에 남는다. 그 전의 시작 오류 대화상자는 대체 글꼴로 뜬다.
         use_bundled_font(QApplication.instance())
@@ -57,6 +57,7 @@ class MainWindow(QMainWindow):
         self._player_surface = None
         self.player_shutdown = PlayerShutdown(self)
         self.player_factory = player_factory
+        self.monotonic = monotonic
         self.playback_list = ()
         self._composing_widget = None
         # 긴급 탈출로 멈춘 엔진. 사용자가 재개하기 전까지 영상·항목 끝 전환을 미룬다.
