@@ -208,6 +208,18 @@ CPU에서도 추론이 실패하면 저장하지 않고 그 영상을 실패로 
 더는 일치하지 않거나 라이브러리에서 빠진 글자 결과와 빠진 영상의 장면을 없앱니다. 500개 상한에서 밀려났을 뿐인 글자 결과는
 `AppCore.still_found`로 가려 남깁니다. 새 검색어(`find`)는 목록과 선택을 처음부터 다시 만듭니다.
 
+검색 미리보기는 메인 플레이어와 따로 만든 보조 `MpvPlayer`로 재생합니다([ADR-0013](../adr/0013-auxiliary-mpv-for-search-preview.md)).
+`AppCore.search_preview(result)`가 보일 구간과 `H`로 저장할 구간을 `SearchPreview` 하나로 정하고(계산은 `search_preview.py`),
+`PreviewPopup`(`web_search_preview.py`)이 엔진과 그 표면을 가집니다. 엔진은 첫 `Space`에 만들어 탭에 머무는 동안 다시 쓰고, 닫을 때는 파일만
+내립니다. 검색 탭을 떠나거나 창을 숨기거나 끝낼 때 `release`가 `PlayerShutdown`에 넘겨 해제합니다. 위치 보고는 구간을 되풀이하는 데만 쓰고
+`core.playback`에 넘기지 않으므로 시청 기록·이어볼 위치·재생 목록이 바뀌지 않습니다. 웹은 고른 행과 셸 안내 자리를 피한 곳을 정해
+CSS 좌표로 보내고, Python이 배율을 곱해 셸 안으로 자릅니다. 웹이 미리보기마다 붙이는 번호(`run`)로 늦게 온 `previewClosed`를 새 미리보기와 가려 듣습니다.
+
+`AppCore.save_preview_highlight`는 재생 세션 없이 하이라이트를 저장하고, 비슷한 것이 있으면 `None`을 돌려줍니다. 중복 확인
+(`highlights.already_saved`)과 저장은 한 트랜잭션입니다. 되돌릴 수 있는 시간은 셸의 `HighlightUndo`가 정하며, 안내가 셸 상태
+(`ShellData.highlightUndo`)라 탭을 옮겨도 남습니다. `AppCore.undo_highlight`는 저장한 뒤 바뀐 하이라이트를 지우지 않고 `False`를 돌려줍니다.
+저장과 되돌리기는 `WebShell.highlights_changed`로 다른 탭에 알립니다. 메모 없는 하이라이트는 검색에 나오지 않으므로 검색 목록은 다시 찾지 않습니다.
+
 종료(`SceneIndex.shutdown`, 기한 `SCENE_SHUTDOWN_WAIT_SECONDS`)는 멈춤 신호를 듣지 않는 단계(파일 확인, 모델 로드, 추론,
 다른 연결이 잠근 DB)에 걸린 작업자를 기한까지만 기다린 뒤 저장소를 닫습니다. 작업자는 모두 daemon 스레드이고, 닫힌 저장소는
 다시 열리지 않아 늦게 깨어난 작업자의 읽기·쓰기는 `SceneStoreClosed`로 끝납니다.

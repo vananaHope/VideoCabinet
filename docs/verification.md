@@ -172,6 +172,19 @@ python $HOME/.agent-orchestra/bin/desktop_lock.py run --owner issue-204 -- .venv
 아래에서 두 번째 명령을 실행합니다. 실제 한국어 IME 자판 입력과 다중 모니터·배율별
 포커스 복귀는 별도 수동 확인 항목입니다.
 
+검색 미리보기의 구간·중복·저장·되돌리기는 `tests/test_search_preview.py`, 팝업의 재생·닫힘·엔진 수명은 `tests/test_search_preview_popup.py`,
+실제 웹 화면의 키와 초점은 `tests/test_search_preview_keys.py`가 가짜 엔진으로 봅니다. 실제 창과 mpv는 아래 스크립트로 확인합니다.
+
+```powershell
+.venv/Scripts/python.exe scripts/check_search_preview.py --offscreen
+.venv/Scripts/python.exe scripts/check_search_preview.py --real
+```
+
+첫 명령은 `.local/search-preview/`에 첫 행·마지막 행·저장과 중복 안내·긴 제목·결과 1개·500개의 1100×720 화면을 남기고,
+팝업이 고른 행과 안내를 가리지 않는지와 목록 자리가 그대로인지 잽니다. offscreen에서는 mpv 영상 자리에 대신 그림을 놓습니다.
+두 번째 명령은 합성 영상과 실제 키 입력으로 재생·되풀이·뗌·Esc·다른 창·탭 전환·종료, HEVC+AC3와 H.264+DTS, `H` 저장·중복·되돌리기,
+`viewings` 불변을 확인합니다. 실제 키를 보내므로 데스크톱 잠금 아래에서 돌리고, 도는 동안 키보드와 마우스에 손대지 않습니다.
+
 비슷한 영상 제안 창은 `scripts/check_web_similar_videos.py --offscreen`이 `.local/screens-535/`에 후보 0편·3편·20편·긴 제목·예시 부족·
 기다림·되돌리기 화면을 남기고, 창과 단추 줄이 1100×720 안에 있는지와 고르기·붙이기·되돌리기를 확인합니다. 되돌리기 안내가 생기고 사라져도 카드가 밀리지 않는지도 잽니다. 제안 거절(×)은 두 번 눌러도 한 편만 거절하고 빈자리에 다음 후보가 드는지 봅니다. "현재 폴더만"으로 좁힌 화면과, 칩이 있고 태그 이름이 길 때의 라이브러리 배너가 격자를 밀지 않는지도 봅니다. 장면 벡터는 합성 값입니다.
 
