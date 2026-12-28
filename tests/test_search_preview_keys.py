@@ -22,6 +22,9 @@ class Keyboard:
 
     def send(self, kind, key, text='', repeated=False):
         QApplication.sendEvent(view(self.window), QKeyEvent(kind, key, Qt.KeyboardModifier.NoModifier, text, repeated))
+        self.wait_until_web_and_python_have_handled_it()
+
+    def wait_until_web_and_python_have_handled_it(self):
         js(self.window, 'window.__settled = null; requestAnimationFrame(() => window.__search.snapshot(() => { window.__settled = true }))')
         wait_for(lambda: js(self.window, 'window.__settled') is True)
 
