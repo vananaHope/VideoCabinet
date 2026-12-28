@@ -128,7 +128,7 @@ Windows tests와 Main tests는 `docs/**`, `**/*.md`, `LICENSE*`, `.github/ISSUE_
 둘 다 Actions 화면의 **Run workflow**로도 돌릴 수 있습니다. 무엇을 보는지와 작업 브랜치에서 돌리는 법은 `.claude/skills/verify-videocabinet/SKILL.md`에 있습니다.
 
 Windows tests는 테스트를 16개 조각으로 나눠 동시에 돌립니다. 한 조각은 로컬에서도 같은 `MVM_TEST_SHARD=i/n`(예: `3/16`) 값으로 재현할 수 있습니다.
-`tests/shards.py`가 파일 단위로 조각을 정하고, `tests/shard_weights.json`에 적힌 파일별 시간은 조각을 고르게 나누는 데만 씁니다. 기록에 없는 새 파일도 반드시 한 조각에 들어갑니다. 조각마다 걸리는 시간이 크게 벌어지면 기록을 새로 만듭니다.
+`tests/shards.py`가 파일마다 맡을 조각을 정하며, 오래 걸리는 파일은 여러 조각이 테스트를 나눠 맡습니다. `tests/shard_weights.json`에 적힌 파일별 시간은 조각을 고르게 나누는 데만 씁니다. 기록에 없는 새 파일도 반드시 한 조각에 들어갑니다. 조각마다 걸리는 시간이 크게 벌어지면 기록을 새로 만듭니다.
 
 ```powershell
 gh run download <Windows tests 실행 번호> --dir dist/junit

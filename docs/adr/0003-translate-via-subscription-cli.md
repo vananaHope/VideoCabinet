@@ -12,7 +12,7 @@
 - 구독 사용량 한도를 코딩 작업과 나눠 쓴다. 한도에 걸리면 번역 대기열은 멈췄다가 나중에 이어서 처리해야 한다.
 - 해당 CLI가 설치·로그인되어 있어야 번역이 동작한다. 받아쓰기(원어 자막)는 CLI와 무관하게 로컬 GPU에서 돈다.
 
-> [ADR-0005](0005-opencode-go-subscription-translation.md)가 두었던 OpenCode Go API 예외는 2026-12-26에 없앴다. 번역은 다시 구독 CLI로만 처리한다.
+> [ADR-0005](0005-opencode-go-subscription-translation.md)가 두었던 OpenCode Go API 예외는 2026-12-26에 없앴다. 지금은 사용자가 고르면 ADR-0008의 범용 API와 [ADR-0009](0009-local-gemma-via-managed-llama-server.md)의 Gemma 로컬로도 번역한다.
 
 > [ADR-0008](0008-generic-openai-compatible-api-translation.md)이 이 결정을 넓혔다. 구독 CLI가 기본인 것은 그대로이고, 사용자가 고르면 범용 API(OpenAI 호환, 로컬 서버 포함)로도 번역한다.
 

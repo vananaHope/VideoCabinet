@@ -204,7 +204,7 @@ GitHub Actions를 쓸 수 없는 비상 상황이나 로컬 `-DryRun -Build` 리
 실제 발행과 `-DryRun -Build`는 버전 커밋·빌드 전에 `scripts/run_tests.ps1`(전체 `pytest -n auto`)을 실행합니다.
 테스트가 실패하거나 작업 트리를 바꾸면 버전·커밋·태그·원격을 바꾸지 않고 멈춥니다. `-DryRun`만 주면 실행하지 않고 계획만 표시합니다.
 급할 때는 `-SkipTests`로 건너뛸 수 있습니다. 그때는 발행할 `main` 커밋의 [Main tests](development.md#ci) 체크가 통과했는지 확인하세요. 같은 코드가 PR에서 이미 통과했으면 그 PR 실행의 주소가 `같은 코드의 PR 검사 찾기` 작업 로그에 있습니다.
-Linux 클라우드 세션은 Windows 전용 테스트(웹 셸·트레이·실제 ACL 등)를 건너뛰고, CI는 실창 검사와 CUDA를 확인하지 않습니다.
+Linux 클라우드 세션은 Windows 전용 테스트(실제 ACL·파일 잠금·Windows OCR 등)를 건너뛰고, Windows tests는 실창 검사를 하지 않습니다. 설치된 앱을 실제 창에서 조작하는 검사는 [Windows app check](development.md#ci)가 매일, 그리고 GitHub Actions 릴리스마다 합니다. CUDA는 CI에서 확인하지 않습니다.
 `run_tests.ps1`은 단독으로도 실행할 수 있으며 추가 인자는 pytest에 넘깁니다.
 
 소스 저장소(`origin`, `vananaHope/VideoCabinet`)는 공개 저장소이며 설치 파일·체크섬·매니페스트·서명도 이 저장소의 Release에 발행합니다.
@@ -214,7 +214,7 @@ Linux 클라우드 세션은 Windows 전용 테스트(웹 셸·트레이·실제
 테스트가 두 값이 같은지 검사합니다. 이전 Release나 매니페스트가 없으면 첫 릴리스(전체 설치만)로 처리합니다.
 v0.9.0까지는 별도 배포 저장소 `vananaHope/my-video-manager-releases`에 발행했고, 그 버전을 설치한 앱은 그 저장소에서만 업데이트를 찾습니다.
 
-첫 서명 릴리스는 다음 순서로 준비합니다.
+첫 서명 릴리스는 이미 발행했습니다. 아래는 그때의 준비 순서이며 다시 하지 않습니다. 지금 릴리스는 앱에 들어 있는 공개 키와 짝인 기존 개인 키로 서명합니다.
 
 1. 아래 키 생성 도구로 기본 경로 `%APPDATA%\my-video-manager\release-keys\update-ed25519.pem`에 키를 생성하고 ACL을 확인한 뒤 안전하게 백업합니다.
 2. 공개 키를 `src/my_video_manager/update_manifest.py`의 `UPDATE_PUBLIC_KEY`에 반영하고 커밋합니다.
@@ -293,15 +293,16 @@ Ctrl+C로 빌드를 중단하면 PowerShell이 실패 복구 catch를 건너뛸 
 `scripts/generate_update_key.py`와 `scripts/generate_update_manifest.py`는 로컬에서
 키·매니페스트·서명을 만드는 독립 도구입니다. `release.ps1`은 이 도구의 키·서명 검사를
 재사용하고 `release_metadata.py`를 통해 이전 Release 조회·패치 판정·발행 자산 생성을 연결합니다.
-앱 안 업데이트 확인·다운로드는 별도 작업입니다.
+앱 안 업데이트 확인·다운로드는 이 도구가 아니라 앱의 `update_check.py`와 `update_install.py`가 맡습니다.
 런타임 검증 의존성은 `cryptography==50.0.2`로 고정합니다.
 
 ### 사람이 한 번 준비할 키
 
 **실제 릴리스 키는 사람이 생성·보관하고 공개 키만 코드에 반영합니다.** 현재
-`src/my_video_manager/update_manifest.py`의 `UPDATE_PUBLIC_KEY = b''`는 의도적으로
-검증을 항상 실패시키는 자리 표시 값입니다. 키 생성 도구는 교체할 상수 선언을 출력하며
-소스는 직접 수정하지 않습니다. 개인 키나 암호를 코드·Git·로그·이슈에 붙여 넣지 마세요.
+`src/my_video_manager/update_manifest.py`의 `UPDATE_PUBLIC_KEY`에는 실제 릴리스 공개 키가
+들어 있습니다. **임의로 키를 새로 만들거나 이 값을 바꾸지 마세요.** 바꾸면 이미 설치된 앱이 새 릴리스의
+서명을 검증하지 못해 앱 안에서 업데이트할 수 없습니다. 이 PC에 개인 키가 없으면 백업에서 복원합니다.
+키 생성 도구는 상수 선언을 출력하며 소스는 직접 수정하지 않습니다. 개인 키나 암호를 코드·Git·로그·이슈에 붙여 넣지 마세요.
 
 기본 개인 키 경로는 `%APPDATA%\my-video-manager\release-keys\update-ed25519.pem`이며,
 `APPDATA`가 없으면 `~/.config/my-video-manager/release-keys/update-ed25519.pem`입니다.
@@ -338,6 +339,8 @@ icacls $keyFile
 암호 없는 키는 오류로 중단하고 암호화된 키는 경고 후 진행합니다.
 `--no-password` 키는 같은 PC의 다른 계정(작업자 샌드박스 포함)이 읽을 수 있으면 키가 노출됩니다.
 
+아래는 키를 처음 준비할 때 쓰는 명령입니다. 릴리스 키가 이미 있으므로 지금은 실행하지 않습니다.
+
 ```powershell
 # 기본: 암호화 PKCS8 PEM. 터미널에서 암호와 확인 암호를 숨겨 입력합니다.
 .venv/Scripts/python.exe scripts/generate_update_key.py
@@ -346,8 +349,8 @@ icacls $keyFile
 .venv/Scripts/python.exe scripts/generate_update_key.py --no-password
 ```
 
-두 명령 중 하나만 실행합니다. 출력의 `UPDATE_PUBLIC_KEY = bytes.fromhex('...')` 선언을
-앱 코드의 자리 표시 값과 교체하고, 공개 키 변경을 검토·커밋한 뒤 앱을 빌드합니다.
+키를 처음 준비할 때는 두 명령 중 하나만 실행합니다. 출력의 `UPDATE_PUBLIC_KEY = bytes.fromhex('...')` 선언을
+앱 코드에 반영하고, 공개 키 변경을 검토·커밋한 뒤 앱을 빌드합니다.
 기존 키를 잃거나 바꾸면 기존 공개 키로 새 서명을 검증할 수 없으므로 임의로 재생성하지 마세요.
 공개 키를 반영한 앱으로 테스트용 매니페스트를 검증한 뒤 실제 발행에 사용합니다.
 
