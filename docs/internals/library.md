@@ -217,7 +217,7 @@ CSS 좌표로 보내고, Python이 배율을 곱해 셸 안으로 자릅니다. 
 
 `AppCore.save_preview_highlight_unless_saved`는 재생 세션 없이 하이라이트를 저장하고, 비슷한 것이 있으면 `None`을 돌려줍니다. 중복 확인
 (`highlights.already_saved`)과 저장은 한 트랜잭션입니다. 되돌릴 수 있는 시간은 셸의 `HighlightUndo`가 정하며, 안내가 셸 상태
-(`ShellData.highlightUndo`)라 탭을 옮겨도 남습니다. `AppCore.undo_highlight`는 저장한 뒤 바뀐 하이라이트를 지우지 않고 `False`를 돌려줍니다.
+(`ShellData.highlightUndo`)라 탭을 옮겨도 남습니다. `AppCore.delete_highlight_if_unchanged`는 저장한 뒤 바뀐 하이라이트를 지우지 않고 `False`를 돌려줍니다.
 저장과 되돌리기는 `WebShell.highlights_changed`로 다른 탭에 알립니다. 메모 없는 하이라이트는 검색에 나오지 않으므로 검색 목록은 다시 찾지 않습니다.
 
 종료(`SceneIndex.shutdown`, 기한 `SCENE_SHUTDOWN_WAIT_SECONDS`)는 멈춤 신호를 듣지 않는 단계(파일 확인, 모델 로드, 추론,

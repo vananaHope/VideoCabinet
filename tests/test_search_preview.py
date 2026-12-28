@@ -206,9 +206,9 @@ def test_undo_removes_only_the_highlight_it_was_offered_for(open_core):
     core, video = open_core()
     first = core.save_preview_highlight_unless_saved(core.search_preview(moment(video, 20)))
     second = core.save_preview_highlight_unless_saved(core.search_preview(moment(video, 60)))
-    assert core.undo_highlight(second)
+    assert core.delete_highlight_if_unchanged(second)
     assert core.highlights(video.id) == (first,)
-    assert not core.undo_highlight(second)
+    assert not core.delete_highlight_if_unchanged(second)
 
 
 @pytest.mark.parametrize('change', ['note', 'span', 'tag', 'replaced'])
@@ -226,5 +226,5 @@ def test_undo_leaves_a_highlight_that_was_changed_since(open_core, change):
         reused = core.save_preview_highlight_unless_saved(core.search_preview(moment(video, 60)))
         assert reused.id == saved.id
     before = core.highlights(video.id)
-    assert not core.undo_highlight(saved)
+    assert not core.delete_highlight_if_unchanged(saved)
     assert core.highlights(video.id) == before

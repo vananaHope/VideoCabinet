@@ -138,7 +138,7 @@ class Highlights:
             existing = map(self._highlight, db.execute("SELECT * FROM highlights WHERE video_id = ?", (video_id,)))
             return None if already_saved(existing, start, end) else self._insert(db, video_id, start, end)
 
-    def delete_unchanged(self, highlight: Highlight) -> bool:
+    def delete_if_unchanged(self, highlight: Highlight) -> bool:
         with self._connect() as db:
             return bool(db.execute("""DELETE FROM highlights
                 WHERE id = ? AND video_id = ? AND start = ? AND end IS ? AND note IS ?""",

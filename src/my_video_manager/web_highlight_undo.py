@@ -39,7 +39,7 @@ class HighlightUndo(QObject):
     def undo(self, identifier):
         if self.highlight is None or identifier != self.identifier:
             raise ValueError('되돌릴 수 있는 시간이 지났습니다.')
-        removed = self.host.core.undo_highlight(self.highlight)
+        removed = self.host.core.delete_highlight_if_unchanged(self.highlight)
         self.clear()
         self.host.window.statusBar().showMessage(
             '저장한 하이라이트를 지웠습니다.' if removed else '저장한 뒤에 바꾸거나 지운 하이라이트라 그대로 두었습니다.', 5000)
