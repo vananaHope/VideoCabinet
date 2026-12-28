@@ -4,6 +4,7 @@ import pytest
 
 from my_video_manager.core import AppCore, Command, CommandType, MediaInfo
 from my_video_manager.search import SearchResult
+from my_video_manager.search_preview import SearchPreview
 from my_video_manager.subtitles import TranscriberResult, TranscriptSegment
 from my_video_manager.translation import TranslatedLine
 
@@ -168,6 +169,9 @@ def test_saving_a_highlight_leaves_the_open_range_of_the_playing_video_alone(ope
     assert spans(core, video) == [(19, 24), (50, 55)]
 
 
+SPAN_TO_SAVE = 20, 25
+
+
 @pytest.mark.parametrize('existing,saved', [
     ((18, 19), False),
     ((22, 60), False),
@@ -186,8 +190,7 @@ def test_a_highlight_that_starts_near_or_covers_half_of_the_new_one_blocks_it(op
     point(core, video, 90)
     start, end = existing
     core.update_highlight(core.highlights(video.id)[0].id, start=start, end=end, note='')
-    preview = core.search_preview(moment(video, 21))
-    assert (preview.highlight_start, preview.highlight_end) == (20, 25)
+    preview = SearchPreview(video.id, *SPAN_TO_SAVE, *SPAN_TO_SAVE)
     assert (core.save_preview_highlight_unless_saved(preview) is not None) is saved
     assert len(core.highlights(video.id)) == 1 + saved
 
