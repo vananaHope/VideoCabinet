@@ -196,8 +196,10 @@ const layerBody = cva("min-h-0 flex-col gap-2 overflow-y-auto p-2", {
 })
 
 function noticeCorner(region: Element) {
-  const area = region.getBoundingClientRect(), rem = parseFloat(getComputedStyle(document.documentElement).fontSize)
-  return { left: Math.max(area.left + rem, area.right - rem - 28 * rem), top: area.bottom - rem - area.height / 3 }
+  const area = region.getBoundingClientRect(), layer = document.querySelector("[data-slot=notice-layer]")
+  if (!layer) return { left: area.right, top: area.bottom }
+  const { right, maxWidth, maxHeight } = getComputedStyle(layer), inset = parseFloat(right)
+  return { left: Math.max(area.left + inset, area.right - inset - parseFloat(maxWidth)), top: area.bottom - inset - area.height * parseFloat(maxHeight) / 100 }
 }
 
 type Corner = NonNullable<VariantProps<typeof layerVariants>["corner"]>
