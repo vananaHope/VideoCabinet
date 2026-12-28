@@ -1,6 +1,5 @@
 import { Bar, BarChart, CartesianGrid, XAxis, YAxis } from "recharts"
-import { ChartContainer, ChartPlaceholder, ChartTooltip, ChartTooltipContent, type ChartConfig } from "@/components/ui/chart"
-import { Skeleton } from "@/components/ui/skeleton"
+import { ChartContainer, ChartTooltip, ChartTooltipContent, type ChartConfig } from "@/components/ui/chart"
 import type { DailyViewingStatistics } from "@/bridge-types"
 import { formatDate, formatShortDate } from "@/lib/dates"
 
@@ -9,12 +8,6 @@ const chartConfig = {
   viewing_count: { label: "시청 횟수", color: "var(--primary-text)" },
 } satisfies ChartConfig
 export type Metric = keyof typeof chartConfig
-export function duration(seconds: number): string {
-  const total = Math.round(seconds)
-  if (total >= 3600) return `${Math.floor(total / 3600).toLocaleString()}시간 ${Math.floor(total % 3600 / 60)}분`
-  if (total >= 60) return `${Math.floor(total / 60)}분 ${total % 60}초`
-  return `${seconds.toLocaleString("ko-KR", { maximumFractionDigits: 1 })}초`
-}
 // 최댓값이 2시간 이상일 때만 시간 단위로 그린다. 1~2시간을 시간으로 그리면 정수 눈금이 0/1/2뿐이라
 // 막대 대부분이 첫 눈금 아래에 몰린다. 분 단위로는 같은 범위가 0~120 사이 눈금 3~5개로 나뉜다.
 export function timeDivisor(maximum: number) { return maximum >= 7200 ? 3600 : maximum >= 60 ? 60 : 1 }
@@ -26,9 +19,8 @@ export function exactDuration(seconds: number): string {
   const remainder = (milliseconds % 60000 / 1000).toLocaleString("ko-KR", { maximumFractionDigits: 3 })
   return `${hours ? `${hours.toLocaleString()}시간 ` : ""}${hours || minutes ? `${minutes}분 ` : ""}${remainder}초`
 }
-// daily가 없으면(첫 계산 중) 단위 줄과 차트 자리를 같은 높이로 잡는다.
-export function DailyChart({ daily, metric }: { daily?: DailyViewingStatistics[]; metric: Metric }) {
-  if (!daily) return <div className="space-y-2"><Skeleton shape="text" className="w-40" /><ChartPlaceholder /></div>
+
+export default function DailyChart({ daily, metric }: { daily: DailyViewingStatistics[]; metric: Metric }) {
   const maximum = Math.max(...daily.map(day => day[metric]), 0)
   const divisor = metric === "viewing_count" ? 1 : timeDivisor(maximum)
   const unit = metric === "viewing_count" ? "회" : divisor === 3600 ? "시간" : divisor === 60 ? "분" : "초"

@@ -18,7 +18,7 @@ from test_library_return_ui import Player
 from test_web_library_data import core
 from web_frames import stop_recording as stop_frames
 from my_video_manager.ui import MainWindow
-from my_video_manager.web_shell import WebShellHost
+from my_video_manager.web_shell import ShellRequests, WebShellHost
 
 # 문서가 만들어질 때부터, 통계 페이지가 보이는 동안 그린 프레임마다 사용자가 보는 배치를 기록한다.
 # 결과 영역은 시작 위치(x·y·폭)만 비교한다. 전체 높이는 데이터에 따라 달라도 된다.
@@ -241,6 +241,33 @@ def test_period_change_keeps_previous_result_and_shows_only_pending_status(open_
         # 도착 전후로 아무것도 움직이지 않고, 이전 결과가 자리 표시로 바뀌는 프레임이 없다.
         assert frame['boxes'] == final['boxes'], frame
         assert frame['skeletons'] == 0, frame
+
+
+def test_missing_chart_code_keeps_statistics_and_inventory_usable(open_window, monkeypatch):
+    # 첫 화면에 필요한 파일은 모두 읽고 통계 탭에서 처음 읽는 스크립트만 실패시킨다.
+    requested = []
+    intercept = ShellRequests.interceptRequest
+
+    def without_charts(self, info):
+        url = info.requestUrl()
+        if block and url.isLocalFile() and url.path().endswith('.js'):
+            requested.append(url.fileName())
+            info.block(True)
+            return
+        intercept(self, info)
+
+    block = False
+    monkeypatch.setattr(ShellRequests, 'interceptRequest', without_charts)
+    window = open_window()
+    wait_for(lambda: 'statistics' in window.web_host._ready_pages)
+    block = True
+    window.navigate_web_tab('statistics')
+    wait_for(lambda: '차트를 불러오지 못했습니다.' in js(window, PAGE_TEXT))
+    assert requested and js(window, RESULTS_BUSY) == 'false'
+    assert '시청 시간' in js(window, PAGE_TEXT)
+    click(window, 'document.querySelector(\'nav[aria-label="통계 구역"] [data-tab="inventory"]\')')
+    wait_for(lambda: js(window, '!!document.querySelector("[data-statistics-inventory]")'))
+    assert '차트를 불러오지 못했습니다.' not in js(window, PAGE_TEXT)
 
 
 def test_failed_first_calculation_ends_waiting_and_retry_recovers(open_window, core, monkeypatch):
