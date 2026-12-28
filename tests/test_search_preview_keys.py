@@ -43,6 +43,8 @@ def results(open_window, core):
         core.update_highlight(highlight.id, start=start, end=None, note=f'찾기 {start}')
     window = open_window('찾기')
     window.engines = []
+    window.seconds = 1000.0
+    window.monotonic = lambda: window.seconds
     window.player_factory = lambda surface: window.engines.append(Engine(surface)) or window.engines[-1]
     window.activateWindow()
     wait_for(window.isActiveWindow)
@@ -271,7 +273,7 @@ def test_focus_returns_to_the_list_when_the_undo_offer_expires(results, core):
     keyboard.up()
     wait_for(lambda: js(results, f"document.querySelectorAll('{UNDO}').length") == 1)
     js(results, f"document.querySelector('{UNDO} button').focus()")
-    results.web_host.highlight_undo.clear()
+    results.seconds += 8
     wait_for(lambda: js(results, FOCUSED) == 'search-results')
 
 
