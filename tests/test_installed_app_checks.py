@@ -1,6 +1,7 @@
 """Windows 실창 검사의 판정은 창을 띄우지 않고도 확인한다."""
 from pathlib import Path
 import subprocess
+import sys
 from types import SimpleNamespace
 
 import pytest
@@ -121,6 +122,27 @@ def test_quit_worker_waits_for_exit_only_after_return_keydown(tool, tmp_path, mo
     assert requests.count((0x0100, tool.KEYS['Return'])) == (0 if closed_at == 'before' else 1)
     assert lock.tryLock(0)
     lock.unlock()
+
+
+def test_quit_worker_reports_launch_failure_without_a_process(tool, tmp_path, monkeypatch, capsys):
+    def missing_executable(*args, **kwargs):
+        raise FileNotFoundError('설치 파일을 찾지 못함')
+
+    monkeypatch.setattr(tool.subprocess, 'Popen', missing_executable)
+    monkeypatch.setattr(tool.drive_app, 'free_port', lambda: 43210)
+    tool.quit_worker(SimpleNamespace(app=tmp_path, data=tmp_path / 'data', seconds=1))
+    assert capsys.readouterr().out.splitlines()[-1] == 'CODES ["시작하지 못함"]'
+
+
+def test_event_log_query_failure_is_not_an_empty_log(tool, monkeypatch):
+    run = subprocess.run
+
+    def access_denied(command, **kwargs):
+        return run([sys.executable, '-c', 'raise SystemExit(1)'], **kwargs)
+
+    monkeypatch.setattr(tool.subprocess, 'run', access_denied)
+    with pytest.raises(subprocess.CalledProcessError):
+        tool.crashes(100)
 
 
 def test_exit_timeout_reports_window_state_without_changing_the_deadline(tool, monkeypatch, tmp_path):
