@@ -15,6 +15,12 @@ This codebase is yours: what it's for and how it's built are your call, and you'
 
 ## Agent skills
 
+### pstack
+
+- pstack을 사용할 수 있고 사용자가 다른 방식을 지정하지 않으면 개발 작업에 `pstack:poteto-mode`를 기본으로 사용한다. 먼저 해당 `SKILL.md`를 읽는다.
+- 별도 요청이 없어도 조사, 설계, 구현, 테스트, 리뷰 등 단계가 바뀔 때마다 pstack 스킬의 이름과 설명을 살펴보고 필요한 스킬과 플레이북을 골라 함께 활용한다.
+- 카탈로그에 보이지 않으면 `/workspace/.pstack-cloud/skills/`에서 찾는다. pstack이 없는 환경에서는 기존 프로젝트 지침을 따른다. 프로젝트 전용 검증과 작업 권한은 그대로 유지한다.
+
 ### Issue tracker
 
 Issues live in GitHub Issues (vananaHope/VideoCabinet), managed via the `gh` CLI. See `docs/agents/issue-tracker.md`.
