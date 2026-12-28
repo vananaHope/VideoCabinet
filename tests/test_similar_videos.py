@@ -376,11 +376,20 @@ def test_deleting_a_tag_forgets_its_dismissals(core, tmp_path):
     examples = [video.id for video in core.videos_for_tag(tag.id)]
     core.dismiss_suggestion(tag.id, close.id)
     core.delete_tag(tag.id)
-    again = core.create_tag('산')
-    # 지운 태그의 번호를 새 태그가 다시 쓴다.
-    assert again.id == tag.id
-    core.attach_tag_to_videos(again.id, examples)
-    assert ids(core.similar_videos(again.id)) == [close.id]
+    same_run = core.create_tag('산')
+    assert same_run.id != tag.id
+    core.attach_tag_to_videos(same_run.id, examples)
+    assert ids(core.similar_videos(same_run.id)) == [close.id]
+    core.delete_tag(same_run.id)
+    core.close()
+    core = open_core(tmp_path)
+    try:
+        again = core.create_tag('산')
+        assert again.id == tag.id
+        core.attach_tag_to_videos(again.id, examples)
+        assert ids(core.similar_videos(again.id)) == [close.id]
+    finally:
+        core.close()
 
 
 def test_dismissing_an_unknown_tag_or_video_is_an_error(core, tmp_path):
@@ -458,10 +467,20 @@ def test_a_reused_tag_number_does_not_inherit_a_closed_offer(core, tmp_path):
     core.delete_tag(tag.id)
     with pytest.raises(ValueError):
         core.close_suggestion_offer(offer)
-    again = core.create_tag('산')
-    assert again.id == tag.id
-    core.attach_tag_to_videos(again.id, examples)
-    assert offered(core, again) == ('산', 1)
+    same_run = core.create_tag('산')
+    assert same_run.id != tag.id
+    core.attach_tag_to_videos(same_run.id, examples)
+    assert offered(core, same_run) == ('산', 1)
+    core.delete_tag(same_run.id)
+    core.close()
+    core = open_core(tmp_path)
+    try:
+        again = core.create_tag('산')
+        assert again.id == tag.id
+        core.attach_tag_to_videos(again.id, examples)
+        assert offered(core, again) == ('산', 1)
+    finally:
+        core.close()
 
 
 def test_a_scope_picks_its_own_best_twenty(core, tmp_path):
