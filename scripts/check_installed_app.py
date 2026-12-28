@@ -12,6 +12,7 @@
 import argparse
 import base64
 from collections import Counter
+from contextlib import ExitStack
 import ctypes
 from ctypes import wintypes
 import json
@@ -35,6 +36,8 @@ if sys.platform == 'win32':
     user32.PostMessageW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
     user32.GetForegroundWindow.restype = wintypes.HWND
     kernel32.OpenProcess.restype = wintypes.HANDLE
+    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+    kernel32.TerminateProcess.argtypes = [wintypes.HANDLE, wintypes.UINT]
     kernel32.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
     kernel32.GetExitCodeProcess.argtypes = [wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD)]
 KEYS = dict(Return=0x0D, Escape=0x1B, Tab=0x09, space=0x20, Up=0x26, Right=0x27, Insert=0x2D, ctrl=0x11, shift=0x10)
@@ -108,6 +111,8 @@ def windows(pid):
 class App:
     """설치된 앱 프로세스 하나. `drive_app.Web`·`pick`이 쓰는 모양(need, owned, state, out)을 갖춘다."""
 
+    cleanup = None
+
     def __init__(self, folder, data=None):
         self.exe, self.data, self.web, self.process = Path(folder) / 'my-video-manager.exe', data, None, None
         self.name, self.out, self.state = 'installed', drive_app.ROOT / '.local/installed', dict(pids={}, port=0)
@@ -125,6 +130,8 @@ class App:
             environment.update(QTWEBENGINE_REMOTE_DEBUGGING=f'127.0.0.1:{self.state["port"]}',
                                QTWEBENGINE_CHROMIUM_FLAGS='--remote-allow-origins=*')
         self.process = subprocess.Popen([str(self.exe), *(['--data-dir', str(self.data)] if self.data else [])], env=environment)
+        if self.cleanup is not None:
+            self.cleanup.callback(stop_if_running, self.process)
         self.state['pids']['app'] = self.process.pid
         if watch:
             until(lambda: drive_app.page_address(self), '앱의 웹 화면', 90)
@@ -171,7 +178,12 @@ class App:
         try:
             code = self.process.wait(seconds)
         except subprocess.TimeoutExpired:
-            raise AssertionError(f'{seconds}초 안에 끝나지 않음') from None
+            pid = self.process.pid
+            found = windows(pid)
+            main = next(('보임' if shown else '숨김' for _, _, title, shown in found if title == 'VideoCabinet'), '없음')
+            popups = sum(shown and 'QWindowPopup' in kind for _, kind, _, shown in found)
+            tray = any('TrayIconMessageWindow' in kind for _, kind, *_ in found)
+            raise AssertionError(f'{seconds}초 안에 끝나지 않음 (PID {pid}, 주 창 {main}, 팝업 {popups}, 트레이 창 {tray})') from None
         return code, round(time.monotonic() - started, 2)
 
     def quit_from_settings(self):
@@ -213,8 +225,13 @@ class App:
 
 
 def installed_processes(folder):
-    command = "Get-CimInstance Win32_Process | Where-Object { $_.ExecutablePath -like '" + str(folder) + "*' } | ForEach-Object Name"
-    return subprocess.run(['powershell', '-NoProfile', '-Command', command], capture_output=True, text=True).stdout.split()
+    command = ('[Console]::OutputEncoding = [Text.Encoding]::UTF8; '
+               'Get-CimInstance Win32_Process -ErrorAction Stop | Where-Object { $_.ExecutablePath -and '
+               '$_.ExecutablePath.StartsWith($env:MVM_CHECK_DIR, [StringComparison]::OrdinalIgnoreCase) } | '
+               'ForEach-Object { "$($_.ProcessId) $($_.ExecutablePath)" }')
+    result = subprocess.run(['powershell', '-NoProfile', '-Command', command], capture_output=True, encoding='utf-8',
+                            env=dict(os.environ, MVM_CHECK_DIR=str(Path(folder).resolve()) + os.sep), check=True, timeout=15)
+    return {int(pid): Path(path) for pid, path in (line.split(' ', 1) for line in result.stdout.splitlines())}
 
 
 # ── 증거 ─────────────────────────────────────────────────────────────────────────────────────────────────
@@ -250,23 +267,35 @@ def closed_well(app, label, folder):
     check(f'{label}: 종료 코드 0', code == 0, f'코드 {code:#x}, {seconds}초')
     time.sleep(1.5)
     left = installed_processes(folder)
-    check(f'{label}: 설치 폴더에서 띄운 프로세스가 남지 않음', not left, ' '.join(left))
+    check(f'{label}: 설치 폴더에서 띄운 프로세스가 남지 않음', not left,
+          ', '.join(f'{path.name} (PID {pid})' for pid, path in left.items()))
     data = app.data or Path.home() / '.my-video-manager'
     wal = [path.name for path in Path(data).glob('library.sqlite3-*')]
     check(f'{label}: WAL 파일이 남지 않고 DB가 온전함', not wal and rows(data, 'PRAGMA integrity_check') == [('ok',)], ' '.join(wal))
 
 
+def stop_if_running(process):
+    if process.poll() is None:
+        print(f'검사에서 시작한 PID {process.pid} 정리', flush=True)
+        process.kill()
+        process.wait(timeout=10)
+
+
 def scenario(action):
     def run(*arguments):
         print(f'\n== {action.__doc__}', flush=True)
-        try:
-            action(*arguments)
-        except (Exception, SystemExit) as error:
-            traceback.print_exc()
-            check(f'{action.__doc__}: 끝까지 진행', False, repr(error))
-            shot(f'failed-{action.__name__}')
-            subprocess.run(['taskkill', '/F', '/T', '/IM', 'my-video-manager.exe'], capture_output=True)
-            time.sleep(2)
+        # 실패 화면을 남긴 뒤 이 시나리오가 연 프로세스만 핸들로 정리한다.
+        # 종료를 확인할 수 없으면 같은 DB와 설치 폴더를 쓰는 다음 검사로 넘어가지 않는다.
+        with ExitStack() as cleanup:
+            App.cleanup = cleanup
+            try:
+                action(*arguments)
+            except (Exception, SystemExit) as error:
+                traceback.print_exc()
+                check(f'{action.__doc__}: 끝까지 진행', False, repr(error))
+                shot(f'failed-{action.__name__}')
+            finally:
+                App.cleanup = None
     return run
 
 
@@ -513,18 +542,18 @@ def hidden_and_handoff(folder, data):
 def without_debugging(folder, data):
     """시작 메뉴 바로가기로 켜고 종료"""
     link = next(Path(os.environ['APPDATA'], 'Microsoft/Windows/Start Menu/Programs').rglob('VideoCabinet.lnk'))
-    os.startfile(link)
-
-    class Launched(App):
-        process = None
-
-    app = Launched(folder)
-    command = "(Get-CimInstance Win32_Process -Filter \"Name='my-video-manager.exe'\").ProcessId"
+    app = App(folder)
 
     def found():
-        return subprocess.run(['powershell', '-NoProfile', '-Command', command], capture_output=True, text=True).stdout.split()
-    pid = int(until(found, '바로가기로 켠 프로세스', 30)[0])
-    handle = kernel32.OpenProcess(0x00100000 | 0x1000, False, pid)
+        return {pid for pid, path in installed_processes(folder).items() if path == app.exe.resolve()}
+
+    before = found()
+    os.startfile(link)
+    (pid,) = until(lambda: found() - before, '바로가기로 켠 프로세스', 30)
+    handle = kernel32.OpenProcess(0x00100000 | 0x1000 | 0x0001, False, pid)
+    if not handle:
+        raise ctypes.WinError(ctypes.get_last_error())
+    app.cleanup.callback(kernel32.CloseHandle, handle)
 
     class Process:
         def __init__(self):
@@ -533,13 +562,19 @@ def without_debugging(folder, data):
         def poll(self):
             return None if kernel32.WaitForSingleObject(handle, 0) else self.wait(0)
 
-        def wait(self, seconds):
-            if kernel32.WaitForSingleObject(handle, int(seconds * 1000)):
-                raise subprocess.TimeoutExpired('app', seconds)
+        def kill(self):
+            if not kernel32.TerminateProcess(handle, 1) and self.poll() is None:
+                raise ctypes.WinError(ctypes.get_last_error())
+
+        def wait(self, timeout):
+            if kernel32.WaitForSingleObject(handle, int(timeout * 1000)):
+                raise subprocess.TimeoutExpired('app', timeout)
             code = wintypes.DWORD()
-            kernel32.GetExitCodeProcess(handle, ctypes.byref(code))
+            if not kernel32.GetExitCodeProcess(handle, ctypes.byref(code)):
+                raise ctypes.WinError(ctypes.get_last_error())
             return code.value
     app.process = Process()
+    app.cleanup.callback(stop_if_running, app.process)
     until(app.window, '주 창', 60)
     time.sleep(6)
     app.front()
