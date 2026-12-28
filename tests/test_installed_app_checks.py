@@ -23,6 +23,11 @@ def test_every_playback_needs_its_own_start_time(tool, times, passed):
     assert [ok for ok, *_ in tool.RESULTS] == [passed]
 
 
+def test_even_playback_sample_uses_both_middle_values(tool):
+    tool.playback_start(['INFO 재생 시작 시간: 100ms', 'INFO 재생 시작 시간: 201ms'], 2)
+    assert '중앙값 150.5ms' in tool.RESULTS[0][2]
+
+
 def test_upgrade_checks_which_version_was_actually_installed(tool, tmp_path, monkeypatch):
     setup = tmp_path / 'VideoCabinet-Setup-1.4.1.exe'
     reported = iter(['1.4.0', '1.4.1'])

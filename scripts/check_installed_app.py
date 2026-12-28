@@ -29,6 +29,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import drive_app
 from drive_app import VIDEOS, Web, pick, until
+from measure_playback import playback_times, summary
 
 logger = logging.getLogger(__name__)
 
@@ -797,9 +798,14 @@ def in_fresh_home(args, steps):
 
 def playback_start(lines, turns):
     """Enter부터 첫 화면까지의 시간(#492). 러너는 GPU가 없어 PC보다 느리므로 값은 적기만 하고, 사람이 못 기다릴 만큼 느릴 때만 실패한다."""
-    times = sorted(int(line.rsplit('재생 시작 시간: ', 1)[1].removesuffix('ms')) for line in lines if '재생 시작 시간: ' in line)
-    check(f'재생 {turns}번 모두 3초 안에 시작됨', len(times) == turns and turns > 0 and times[-1] < 3000,
-          f'{len(times)}번, 중앙값 {times[len(times) // 2]}ms, 가장 느림 {times[-1]}ms' if times else '로그에 재생 시작 시간이 없음')
+    label = f'재생 {turns}번 모두 3초 안에 시작됨'
+    try:
+        stats = summary(playback_times(lines))
+    except ValueError as error:
+        check(label, False, str(error))
+        return
+    check(label, stats['count'] == turns and stats['max_ms'] < 3000,
+          f"{stats['count']}번, 중앙값 {stats['median_ms']:g}ms, 95백분위 {stats['p95_ms']}ms, 가장 느림 {stats['max_ms']}ms")
 
 
 def scenarios(args):
