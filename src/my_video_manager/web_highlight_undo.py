@@ -44,4 +44,4 @@ class HighlightUndo(QObject):
         self.host.window.statusBar().showMessage(
             '저장한 하이라이트를 지웠습니다.' if removed else '저장한 뒤에 바꾸거나 지운 하이라이트라 그대로 두었습니다.', 5000)
         if removed:
-            self.host.highlights_changed()
+            self.host.noteless_highlight_changed()

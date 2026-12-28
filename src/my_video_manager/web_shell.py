@@ -169,7 +169,7 @@ class WebShellHost(QWidget):
         if source is not None and source.synced_change == previous:
             source.synced_change = self.change
 
-    def highlights_changed(self):
+    def noteless_highlight_changed(self):
         self.content_changed(self.controllers['search'])
         controller = self.controllers[self.active_tab]
         if controller.is_active():

@@ -118,7 +118,7 @@ class SearchBridge(QObject):
             if status.currentMessage() == ALREADY_SAVED:
                 status.clearMessage()
             self.page.host.highlight_undo.offer(highlight)
-            self.page.host.highlights_changed()
+            self.page.host.noteless_highlight_changed()
         return encode({'ok': True})
 
     def perform_play(self, result):
