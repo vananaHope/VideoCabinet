@@ -5,17 +5,17 @@
 실창: desktop_lock.py run --owner issue-52 -- python scripts/check_web_statistics.py --verify
 """
 import argparse
-from dataclasses import asdict
-from datetime import date, datetime, timedelta, timezone
 import json
 import os
-from pathlib import Path
-import sqlite3
 import shutil
+import sqlite3
 import subprocess
-import tempfile
 import sys
+import tempfile
 import time
+from dataclasses import asdict
+from datetime import date, datetime, timedelta, timezone
+from pathlib import Path
 from threading import Event
 
 for stream in (sys.stdout, sys.stderr):
@@ -46,7 +46,9 @@ from PySide6.QtCore import QEvent, QEventLoop, Qt, QTimer
 from PySide6.QtGui import QColor, QImage
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
+
 from my_video_manager.web_thumbnail import register_thumbnail_scheme
+
 register_thumbnail_scheme()
 from my_video_manager.core import AppCore, MediaInfo
 from my_video_manager.ui import MainWindow
