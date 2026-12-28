@@ -2,7 +2,7 @@ from uuid import uuid4
 
 from PySide6.QtCore import QObject, Qt, QTimer
 
-from .web_dialogs_undo import TAG_UNDO_MS
+from .web_dialogs_undo import UNDO_MS
 from .web_json import encode
 from .web_shell_data import HighlightUndoData
 
@@ -15,7 +15,7 @@ class HighlightUndo(QObject):
         self.timer = QTimer(self)
         self.timer.setSingleShot(True)
         self.timer.setTimerType(Qt.TimerType.PreciseTimer)
-        self.timer.setInterval(TAG_UNDO_MS)
+        self.timer.setInterval(UNDO_MS)
         self.timer.timeout.connect(self.clear)
 
     def offer(self, highlight):

@@ -6,7 +6,7 @@ from PySide6.QtCore import QObject, Qt, QTimer
 
 from .web_dialogs_data import TagUndoData
 
-TAG_UNDO_MS = 8000
+UNDO_MS = 8000
 
 
 @dataclass(frozen=True)
@@ -27,7 +27,7 @@ class TagUndo(QObject):
         self.timer = QTimer(self)
         self.timer.setSingleShot(True)
         self.timer.setTimerType(Qt.TimerType.PreciseTimer)
-        self.timer.setInterval(TAG_UNDO_MS)
+        self.timer.setInterval(UNDO_MS)
         self.timer.timeout.connect(self.expire)
 
     def offer(self, tag_id, video_ids):

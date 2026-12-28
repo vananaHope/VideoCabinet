@@ -246,7 +246,7 @@ def test_undo_stays_after_closing_the_window_and_refreshes_the_library(window_fa
 
 
 def test_undo_expires_with_time_or_the_next_batch(window_factory, core, library):
-    assert web_dialogs_undo.TAG_UNDO_MS == 8000
+    assert web_dialogs_undo.UNDO_MS == 8000
     window = window_factory()
     dialogs, tag, close, closer = window.web_host.dialogs, library['tag'], library['close'], library['closer']
     before = tagged(core, tag)
