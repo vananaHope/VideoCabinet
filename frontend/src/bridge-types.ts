@@ -595,7 +595,6 @@ export interface SearchData {
   generation: number
   query: string
   results: Array<SearchResultData>
-  resultsToken: number
   selectedIndex: number
   state: string
   truncated: boolean
@@ -608,8 +607,8 @@ export interface SearchBridge {
   ready: (reply: Reply) => void
   snapshot: (reply: Reply) => void
   find: (query: string, reply: Reply) => void
-  select: (index: number, token: number, key: string, reply: Reply) => void
-  play: (index: number, token: number, key: string, reply: Reply) => void
+  select: (key: string, reply: Reply) => void
+  play: (key: string, reply: Reply) => void
   stopScenes: (reply: Reply) => void
   changed: Signal<string>
   focusRequested: Signal<string>

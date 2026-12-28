@@ -11,6 +11,7 @@ from my_video_manager.core import AppCore, Command, CommandType, MediaInfo
 from my_video_manager.subtitles import TranscriberResult, TranscriptSegment
 from my_video_manager.onscreen_subtitles import RegionEdit, RegionRect
 from my_video_manager.translation import TranslatedLine
+from my_video_manager.search import SEARCH_LIMIT
 from my_video_manager.web_search_data import result_data
 from test_onscreen_subtitles import BAND
 from test_onscreen_translation import read_screen, screen
@@ -411,6 +412,7 @@ def test_onscreen_subtitles_and_translations_are_found_with_their_source_and_lin
     shown, also = core.search("jon show").results
     assert (shown.video_id, shown.source, shown.text, shown.start) == (video.id, "onscreen", "Jon show", 10)
     assert (also.source, also.text, also.start) == ("onscreen_translation", "번역 Jon show", 10)
+    assert (shown.end, also.end) == (12, 12)
     translated, = core.search("번역 corner").results
     assert (translated.video_id, translated.source, translated.text, translated.start) == (
         video.id, "onscreen_translation", "번역 Corner title", 20)
@@ -487,3 +489,94 @@ def test_edited_onscreen_line_is_found_by_its_new_text_only(screen):
         ("onscreen", "Fixed corner"), ("onscreen_translation", "번역 Fixed corner")]
     reopened = AppCore(media=media, clock=lambda: datetime.now(timezone.utc), database=core.database)
     assert reopened.search("fixed corner").results == core.search("fixed corner").results
+
+
+def keys(response):
+    return [result.key for result in response.results]
+
+
+def subtitle_file(video, suffix, *cues):
+    path = video.locations[0].path.with_suffix(suffix)
+    path.write_text("\n\n".join(f"{n}\n00:00:{start:02},000 --> 00:00:{end:02},000\n{text}"
+                                for n, (start, end, text) in enumerate(cues, 1)), encoding="utf-8")
+
+
+def test_every_result_has_its_own_key_even_when_source_and_time_are_the_same(library):
+    core, video, _ = library
+    subtitle_file(video, ".ko.srt", (12, 15, "겹침 하나"), (12, 14, "겹침 둘"))
+    subtitle_file(video, ".en.srt", (12, 15, "겹침 하나"))
+    core.scan()
+    for name in ("겹침 태그", "겹침 다른 태그"):
+        core.add_video_tag(video.id, name)
+    note(core, video.id, "겹침 메모", 25)
+    note(core, video.id, "겹침 메모", 25)
+    found = core.search("겹침")
+    assert len(found.results) == 7
+    assert len(set(keys(found))) == 7
+
+
+def test_result_keys_stay_when_other_results_come_and_go_or_the_result_itself_changes(library):
+    core, video, _ = library
+    h = note(core, video.id, "연습 메모")
+    core.add_video_tag(video.id, "연습 태그")
+    before = {result.source: result.key for result in core.search("연습").results}
+    assert set(before) == {"note", "tag", "transcript"}
+    core.update_highlight(h.id, start=2, end=None, note="연습 메모를 고침")
+    note(core, video.id, "연습 새 메모", 30)
+    core.rename_video(video.id, "연습 영상")
+    after = keys(core.search("연습"))
+    assert set(before.values()) < set(after) and len(after) == 5
+
+
+def test_subtitle_results_carry_the_end_of_their_line(library):
+    core, video, _ = library
+    subtitle_file(video, ".en.srt", (20, 27, "체중이동 external"))
+    core.scan()
+    note(core, video.id, "체중이동 메모", 25)
+    ends = {(r.source, r.start): r.end for r in core.search("체중이동").results}
+    assert ends == {("transcript", 12.25): 15, ("transcript", 60): 63, ("external", 20): 27, ("note", 25): None}
+
+
+def test_results_pushed_out_of_the_limit_are_told_apart_from_results_that_stopped_matching(library):
+    core, video, transcriber = library
+    transcriber.result = TranscriberResult("en", tuple(
+        TranscriptSegment(n / 10, n / 10 + 0.1, "crowded line") for n in range(SEARCH_LIMIT)), model="large-v3")
+    core.request_subtitles(video.id)
+    core.process_next_subtitle()
+    h = note(core, video.id, "crowded note")
+    tag = core.add_video_tag(video.id, "crowded tag")
+    shown = core.search("crowded").results
+    assert len(shown) == SEARCH_LIMIT
+    lines = [result for result in shown if result.source == "transcript"]
+    assert core.still_found("crowded", lines) == tuple(lines)
+
+    core.update_highlight(h.id, start=25, end=None, note="조용한 메모")
+    core.remove_video_tag(video.id, tag.id)
+    core.rename_video(video.id, "crowded title")
+    kept = core.still_found("crowded", shown)
+    assert [result.key for result in kept] == [result.key for result in lines]
+    assert {result.title for result in kept} == {"crowded title"}
+    assert core.still_found("elsewhere", shown) == ()
+    core.exclude_video(video.id)
+    assert core.still_found("crowded", shown) == ()
+
+
+def test_korean_line_stays_one_result_when_refining_changes_which_text_matches(library):
+    core, video, transcriber = library
+    before, = core.search("체중이동을").results
+    assert before.source == "transcript"
+
+    class Refiner:
+        def translate(self, lines, language, **kwargs):
+            return tuple(TranslatedLine(line.id, line.text + "!") for line in lines)
+
+    core = AppCore(media=Media(), clock=lambda: datetime.now(timezone.utc), database=core.database,
+                   transcriber=transcriber, translator=Refiner())
+    core.request_translation(video.id)
+    assert core.process_next_translation().state == "completed"
+    refined, = core.search("체중이동을").results
+    assert (refined.source, refined.key) == ("refinement", before.key)
+    core.edit_translation_line(video.id, refined.identity, "무게를 옮기세요")
+    original = core.search("체중이동을").results
+    assert [(result.source, result.key) for result in original] == [("transcript", before.key)]
+    assert core.still_found("체중이동을", [refined]) == original

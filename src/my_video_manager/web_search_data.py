@@ -43,7 +43,6 @@ class SceneStatusData(TypedDict):
 class SearchData(GenerationData):
     query: str
     results: list[SearchResultData]
-    resultsToken: int
     selectedIndex: int
     state: str
     truncated: bool
@@ -62,12 +61,8 @@ def matched_parts(text, query) -> list[SearchTextData]:
     return parts
 
 
-def result_key(result) -> str:
-    return f'{result.video_id}:{result.source}:{result.start}'
-
-
 def result_data(result, query) -> SearchResultData:
-    return dict(key=result_key(result), videoId=result.video_id, group='scene' if result.source == 'scene' else 'text',
+    return dict(key=result.key, videoId=result.video_id, group='scene' if result.source == 'scene' else 'text',
                 score=result.score, title=matched_parts(result.title, query),
                 source=SOURCE_LABELS[result.source], text=matched_parts(result.text, query),
                 language=result.language,

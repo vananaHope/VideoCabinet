@@ -44,7 +44,7 @@ def scenes_answered(page):
 def choose(page, action, index):
     data = snapshot(page)
     key = data['results'][index]['key'] if 0 <= index < len(data['results']) else ''
-    return json.loads(getattr(page.bridge, action)(index, data['resultsToken'], key))
+    return json.loads(getattr(page.bridge, action)(key))
 
 
 def test_reel_play_uses_web_filter_without_populating_hidden_qt_list(window_factory, core):
@@ -264,6 +264,92 @@ def test_external_search_scene_language_and_return(window_factory, core, suffix,
     assert snapshot(page) == expected
 
 
+def text_rows(page):
+    return [(result['source'], ''.join(part['text'] for part in result['text']))
+            for result in snapshot(page)['results'] if result['group'] == 'text']
+
+
+def reopen_search(window):
+    window.navigate_web_tab('library')
+    window.web_host.content_changed()
+    window.navigate_web_tab('search')
+
+
+def test_searching_the_same_query_again_keeps_the_shown_order_adds_new_and_drops_gone_text_results(
+        window_factory, core):
+    first, second, third = core.videos()
+    notes = [mark(core, first, start) for start in (10, 20, 30)]
+    for highlight, text in zip(notes, ('찾기 하나', '찾기 둘', '찾기 셋')):
+        core.update_highlight(highlight.id, start=highlight.start, end=None, note=text)
+    core.prepare_search()
+    window = window_factory()
+    window.show_search()
+    page = window.web_host.controllers['search']
+    page.bridge.find('찾기')
+    scenes_answered(page)
+    assert text_rows(page) == [('메모', '찾기 하나'), ('메모', '찾기 둘'), ('메모', '찾기 셋')]
+    choose(page, 'select', 2)
+
+    core.update_highlight(notes[0].id, start=notes[0].start, end=None, note='다른 글')
+    core.update_highlight(notes[1].id, start=25, end=None, note='고친 찾기 둘')
+    core.add_video_tag(second.id, '찾기 태그')
+    reopen_search(window)
+    assert text_rows(page) == [('메모', '고친 찾기 둘'), ('메모', '찾기 셋'), ('태그', '찾기 태그')]
+    assert snapshot(page)['selectedIndex'] == 1
+
+    core.exclude_video(first.id)
+    reopen_search(window)
+    assert text_rows(page) == [('태그', '찾기 태그')] and snapshot(page)['selectedIndex'] == 0
+
+
+def test_text_results_pushed_out_of_the_limit_stay_listed_when_the_same_query_is_searched_again(window_factory, core):
+    from my_video_manager.search import SEARCH_LIMIT
+
+    first = core.videos()[0]
+    first.locations[0].path.with_suffix('.ko.srt').write_text('\n\n'.join(
+        f'{n + 1}\n00:{n // 60:02}:{n % 60:02},000 --> 00:{n // 60:02}:{n % 60:02},900\n찾기 줄 {n}'
+        for n in range(SEARCH_LIMIT)), encoding='utf-8')
+    core.scan()
+    core.prepare_search()
+    window = window_factory()
+    window.show_search()
+    page = window.web_host.controllers['search']
+    page.bridge.find('찾기')
+    scenes_answered(page)
+    before = text_rows(page)
+    assert len(before) == SEARCH_LIMIT and not snapshot(page)['truncated']
+
+    core.add_video_tag(first.id, '찾기 태그')
+    assert core.search('찾기').truncated
+    reopen_search(window)
+    assert text_rows(page) == before and snapshot(page)['truncated']
+
+
+def test_scenes_of_a_video_that_left_the_library_leave_the_list_while_older_scenes_keep_their_order(
+        window_factory, core, monkeypatch):
+    first, second, third = core.videos()
+    core.prepare_search()
+    scenes = [SearchResult(video.id, video.title, 'scene', '', 30.0) for video in (first, second)]
+    answer_scene_searches_at_once(core, monkeypatch, scenes)
+    window = window_factory()
+    window.show_search()
+    page = window.web_host.controllers['search']
+    page.bridge.find('바다')
+    listed = lambda: [r['videoId'] for r in snapshot(page)['results'] if r['group'] == 'scene']
+    assert listed() == [first.id, second.id]
+    choose(page, 'select', 1)
+
+    core.exclude_video(first.id)
+    reopen_search(window)
+    page.poll_scenes()
+    assert listed() == [second.id] and snapshot(page)['selectedIndex'] == 0
+
+    core.restore_video(first.id)
+    scenes[:] = [SearchResult(third.id, third.title, 'scene', '', 5.0), *scenes]
+    reopen_search(window)
+    assert listed() == [second.id, third.id, first.id] and snapshot(page)['selectedIndex'] == 0
+
+
 @pytest.mark.parametrize('source', ['transcript', 'translation'])
 def test_original_and_translation_results_do_not_gain_language_chip(source):
     from my_video_manager.web_search_data import result_data
@@ -289,7 +375,7 @@ def test_search_preparing_empty_no_results_limit_and_missing(window_factory, cor
     assert not page.timer.isActive()
     page.preparation = SimpleNamespace(ready=lambda: True)
     monkeypatch.setattr(core, 'search', lambda query: SearchResponse(tuple(
-        SearchResult(1, '영상', 'note', '장면', 12, True) for _ in range(500)), True))
+        SearchResult(1, '영상', 'note', '장면', number, True) for number in range(500)), True))
     window.show_search()
     data = snapshot(page)
     assert len(data['results']) == 500 and data['truncated']

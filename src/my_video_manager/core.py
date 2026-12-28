@@ -1007,6 +1007,10 @@ class AppCore:
     def search(self, query: str) -> SearchResponse:
         return self._search.find(query, self.videos())
 
+    def still_found(self, query: str, results: Iterable[SearchResult]) -> tuple[SearchResult, ...]:
+        """앞서 찾은 글자 결과 가운데 지금도 라이브러리에 있고 검색어와 일치하는 것. 순서는 그대로다."""
+        return self._search.still_found(query, self.videos(), tuple(results))
+
     def prepare_search(self) -> None:
         self._search.prepare()
 
