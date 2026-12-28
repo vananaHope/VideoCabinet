@@ -1,5 +1,3 @@
-"""앱이 켜져 있는 동안 지운 행의 번호를 새 행에 다시 주지 않는 번호 발급기."""
-
 from threading import Lock
 
 

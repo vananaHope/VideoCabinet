@@ -608,7 +608,6 @@ class MpvPlayer:
                 return tuple(positions)
 
     def take_load_failure(self) -> str | None:
-        """지금 파일을 열거나 재생하지 못했으면 그 까닭을 한 번 돌려준다. 앞서 튼 파일의 늦은 실패는 버린다."""
         with self._callback_lock:
             if self._closing:
                 return None
