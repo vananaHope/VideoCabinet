@@ -4,6 +4,7 @@ from time import sleep
 
 import pytest
 from PySide6.QtCore import QEvent, QRect
+from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QWidget
 
 from qt_wait import wait_for
@@ -23,12 +24,15 @@ class Engine:
         self.speed, self.subtitles_shown = 1.0, True
         self.paused = False
         self.seeks, self.positions, self.eof = [], [], False
+        self.failure = self.stop_error = None
         self.closed = Event()
 
     def play(self, path, start=0, *, subtitle=None):
         self.path, self.start, self.subtitle, self.paused = path, start, subtitle, False
 
     def stop(self):
+        if self.stop_error is not None:
+            raise self.stop_error
         self.path = None
 
     def pause(self):
@@ -66,6 +70,10 @@ class Engine:
         reached, self.eof = self.eof, False
         return reached
 
+    def take_load_failure(self):
+        failure, self.failure = self.failure, None
+        return failure
+
     def prepare_close(self):
         pass
 
@@ -78,6 +86,8 @@ class Preview:
     def __init__(self, window):
         self.window, self.engines, self.run = window, [], 0
         window.player_factory = self.create
+        self.seconds = 1000.0
+        window.monotonic = lambda: self.seconds
         window.show_search()
         window.activateWindow()
         wait_for(window.isActiveWindow)
@@ -204,6 +214,76 @@ def test_leaving_the_search_tab_or_the_app_closes_the_preview_and_frees_its_engi
     assert not preview.window.web_host.findChildren(QWidget, 'search-preview')
 
 
+@pytest.mark.parametrize('leave', [leave_the_tab, hide_the_window, escape_in_an_emergency, quit_the_app])
+def test_leaving_goes_on_when_the_engine_cannot_unload_the_file(preview, core, monkeypatch, leave):
+    from PySide6.QtWidgets import QSystemTrayIcon
+    monkeypatch.setattr(QSystemTrayIcon, 'isSystemTrayAvailable', lambda: True)
+    note(core, 30)
+    found, = preview.find('찾기')
+    preview.hold(found['key'])
+    engine, said = preview.engine, []
+    preview.window.statusBar().messageChanged.connect(said.append)
+    engine.stop_error = RuntimeError('멈추지 못함')
+    leave(preview)
+    assert preview.popup() is None and preview.closings == [1]
+    assert engine.closed.wait(5)
+    assert '미리보기 실패: 멈추지 못함' in said
+    if leave is leave_the_tab:
+        assert preview.window.web_host.active_tab == 'library'
+
+
+def test_an_engine_that_cannot_unload_its_file_is_not_used_again(preview, core):
+    note(core, 30)
+    found, = preview.find('찾기')
+    preview.hold(found['key'])
+    broken = preview.engine
+    broken.stop_error = RuntimeError('멈추지 못함')
+    assert preview.let_go() == {'ok': True}
+    assert preview.popup() is None and preview.closings == [1] and broken.closed.wait(5)
+    assert preview.window.statusBar().currentMessage() == '미리보기 실패: 멈추지 못함'
+    assert preview.hold(found['key']) == {'ok': True}
+    assert preview.engine is not broken and preview.engine.path is not None
+
+
+def test_a_preview_that_arrives_after_leaving_the_tab_does_not_start(preview, core):
+    note(core, 30)
+    found, = preview.find('찾기')
+    preview.window.navigate_web_tab('library')
+    preview.hold(found['key'])
+    assert preview.engines == [] and preview.popup() is None and preview.closings == [1]
+    preview.let_go()
+    preview.window.show_search()
+    preview.hold(found['key'])
+    assert preview.engine.path is not None
+
+
+def test_a_file_that_cannot_be_opened_closes_the_preview_and_says_so(preview, core):
+    note(core, 30)
+    found, = preview.find('찾기')
+    before = core.all_highlights()
+    preview.hold(found['key'])
+    preview.engine.failure = 'unrecognized file format'
+    wait_for(lambda: preview.closings == [1])
+    assert preview.popup() is None and preview.engine.path is None
+    assert preview.window.statusBar().currentMessage() == '미리보기 실패: 영상을 열지 못했습니다 · unrecognized file format'
+    preview.page.bridge.highlightPreview()
+    assert core.all_highlights() == before
+    preview.hold(found['key'])
+    assert preview.engine.path is not None and len(preview.engines) == 1
+
+
+def test_an_engine_that_breaks_while_playing_closes_the_preview_and_says_so(preview, core, monkeypatch):
+    note(core, 30)
+    found, = preview.find('찾기')
+    preview.hold(found['key'])
+
+    def broken():
+        raise RuntimeError('엔진 멈춤')
+    monkeypatch.setattr(preview.engine, 'take_positions', broken)
+    wait_for(lambda: preview.closings == [1])
+    assert preview.popup() is None and preview.window.statusBar().currentMessage() == '미리보기 실패: 엔진 멈춤'
+
+
 def test_a_window_that_lost_activation_closes_the_preview_and_does_not_start_one(preview, core):
     note(core, 30)
     found, = preview.find('찾기')
@@ -264,6 +344,21 @@ def test_a_result_without_its_file_is_not_previewed_and_says_why(preview, core):
     assert preview.hold(found['key']) == json.loads(preview.page.bridge.play(found['key'])) == expected
     assert preview.engines == [] and preview.popup() is None
     assert 'error' in preview.hold('없는 결과')
+
+
+def test_a_listed_subtitle_line_still_leads_to_its_scene_after_its_file_was_read_again(preview, core):
+    path = core.videos()[0].locations[0].path.with_suffix('.en.srt')
+    line = '1\n00:00:30,000 --> 00:00:32,000\n표적 원래\n'
+    path.write_text(line, encoding='utf-8')
+    core.scan()
+    found, = preview.find('표적')
+    path.write_text('1\n00:00:10,000 --> 00:00:12,000\n표적 새 줄\n\n' + line, encoding='utf-8')
+    core.scan()
+    preview.window.web_host.content_changed()
+    preview.page.refresh()
+    assert [result['start'] for result in preview.results()] == [30, 10]
+    preview.hold(found['key'])
+    assert preview.engine.start == 29
 
 
 def test_preview_pauses_the_main_player_and_borrows_its_subtitle_setting(preview, core):
@@ -360,14 +455,26 @@ def test_a_highlight_saved_while_previewing_keeps_the_preview_and_can_be_undone_
 
 
 def test_the_undo_offer_ends_after_eight_seconds(preview, core):
+    offers = []
+    preview.window.web_host.bridge.shellHighlightUndoChanged.connect(lambda value: offers.append(json.loads(value)))
     save_one(preview, core)
-    timer = preview.window.web_host.highlight_undo.timer
-    assert timer.interval() == 8000 and timer.isActive()
+    preview.seconds += 7.9
+    QTest.qWait(300)
+    assert offers == [offer(preview)]
+    preview.seconds += 0.1
+    wait_for(lambda: offers[-1] is None)
+    assert offer(preview) is None and spans(core) == [(29, 34)]
+
+
+@pytest.mark.parametrize('later,left', [(7.9, []), (8, [(29, 34)])])
+def test_the_time_to_undo_is_measured_when_undo_arrives(preview, core, later, left):
+    save_one(preview, core)
     identifier = offer(preview)['id']
-    timer.setInterval(1)
-    wait_for(lambda: offer(preview) is None)
-    assert undo(preview, identifier) == {'error': '되돌릴 수 있는 시간이 지났습니다.'}
-    assert spans(core) == [(29, 34)]
+    preview.seconds += later
+    answer = undo(preview, identifier)
+    assert spans(core) == left
+    assert answer == ({'error': '되돌릴 수 있는 시간이 지났습니다.'} if left else {'ok': True})
+    assert offer(preview) is None
 
 
 def test_undo_removes_only_the_latest_saved_highlight(preview, core):

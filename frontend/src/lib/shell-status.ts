@@ -4,7 +4,7 @@ import type { NoticeTone } from "@/components/ui/notice"
  * 셸 작업 알림(Qt 상태 표시줄)은 위계 없는 문자열 계약이다. 앱 코드가 직접 만드는 고정 접두사만 위계를 정하고,
  * 모르는 문자열은 정보로 둔다. 문장 중간의 "실패"(예: 실패 0개, 영상 제목)는 보지 않는다.
  * 출처: library_operations(검사), subtitle_controls(자막), translation_controls(번역·다듬기),
- * resolution_controls(썸네일·해상도). 문구를 바꾸면 이 목록과 tests/test_web_shell.py를 함께 고친다.
+ * resolution_controls(썸네일·해상도), web_search_preview(미리보기). 문구를 바꾸면 이 목록과 tests/test_web_shell.py를 함께 고친다.
  */
 const prefixes: readonly (readonly [string, NoticeTone])[] = [
   ["검사 실패: ", "error"],
@@ -15,6 +15,7 @@ const prefixes: readonly (readonly [string, NoticeTone])[] = [
   ["다듬기 실패 · ", "error"],
   ["썸네일 채우기 실패: ", "error"],
   ["해상도 채우기 실패: ", "error"],
+  ["미리보기 실패: ", "error"],
   // 결과는 남았거나 자동으로 다시 시도하는 실패는 경고다.
   ["번역 보류 · ", "warning"],
   ["다듬기 보류 · ", "warning"],

@@ -3,6 +3,7 @@ from PySide6.QtGui import QColor, QPalette
 from PySide6.QtWidgets import QWidget
 
 POLL_MS = 30
+FAILED = '미리보기 실패: '
 
 
 class PreviewPopup(QObject):
@@ -10,7 +11,7 @@ class PreviewPopup(QObject):
 
     def __init__(self, page):
         super().__init__(page)
-        self.host, self.window, self.core = page.host, page.window, page.core
+        self.page, self.host, self.window, self.core = page, page.host, page.window, page.core
         self.run, self.key, self.plan = 0, '', None
         self.player, self.surface = None, None
         self.timer = QTimer(self)
@@ -20,7 +21,7 @@ class PreviewPopup(QObject):
 
     def start(self, run, result, css_box):
         self.stop()
-        if not self.window.isActiveWindow():
+        if not (self.page.is_active() and self.window.isActiveWindow()):
             self.run_closed.emit(run)
             return
         plan = self.core.search_preview(result)
@@ -73,6 +74,21 @@ class PreviewPopup(QObject):
             self.surface.setGeometry(QRect(*(round(value * zoom) for value in css_box)) & self.host.rect())
 
     def follow(self):
+        try:
+            unopened = self.player.take_load_failure()
+            if unopened is None:
+                self.repeat_span()
+                return
+            failure = f'영상을 열지 못했습니다 · {unopened}'
+        except Exception as error:
+            failure = error
+        self.stop()
+        self.report(failure)
+
+    def report(self, failure):
+        self.window.statusBar().showMessage(f'{FAILED}{failure}')
+
+    def repeat_span(self):
         ended = any(position >= self.plan.end for position, _ in self.player.take_positions())
         if self.player.take_eof() or ended:
             self.player.seek_to(self.plan.start, resume=True)
@@ -83,15 +99,22 @@ class PreviewPopup(QObject):
         self.timer.stop()
         self.key, self.plan = '', None
         self.surface.hide()
-        self.player.stop()
+        try:
+            self.player.stop()
+        except Exception as error:
+            self.retire_engine()
+            self.report(error)
         self.run_closed.emit(self.run)
 
     def release(self):
         self.stop()
         if self.player is not None:
-            player, surface, self.player, self.surface = self.player, self.surface, None, None
-            player.prepare_close()
-            self.window.player_shutdown.retire(player, surface)
+            self.retire_engine()
+
+    def retire_engine(self):
+        player, surface, self.player, self.surface = self.player, self.surface, None, None
+        player.prepare_close()
+        self.window.player_shutdown.retire(player, surface)
 
     def eventFilter(self, watched, event):
         if event.type() == QEvent.Type.WindowDeactivate:

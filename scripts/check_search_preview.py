@@ -52,6 +52,7 @@ LONG_TITLE = '아주 긴 제목의 영상 ' + '이어지는 제목 ' * 24
 SAVED = '하이라이트를 저장했습니다.'
 KEY_GAP_MS = 50
 DUPLICATE = '이미 저장된 하이라이트가 있습니다'
+CANNOT_OPEN = '미리보기 실패: 영상을 열지 못했습니다'
 
 
 class Media:
@@ -324,11 +325,13 @@ def real():
     make_video('기준 영상.mp4', 60, '-c:v', 'libx264', '-preset', 'ultrafast', '-c:a', 'aac')
     codecs = {'HEVC+AC3': make_video('코덱 HEVC AC3.mkv', 10, '-c:v', 'libx265', '-preset', 'ultrafast', '-x265-params', 'log-level=error', '-c:a', 'ac3'),
               'H.264+DTS': make_video('코덱 H264 DTS.mkv', 10, '-c:v', 'libx264', '-preset', 'ultrafast', '-c:a', 'dca', '-strict', '-2')}
+    broken = directory / '열 수 없는 영상.mkv'
+    broken.write_bytes(b'not a video' * 100)
     core = AppCore(media=Media(), clock=lambda: datetime.now(timezone.utc), database=directory / 'library.sqlite3',
                    transcriber=Transcriber(), translator=Refiner())
     core.set_minimum_duration(0)
     core.audio.set_volume(5)
-    for path in (directory / '기준 영상.mp4', *codecs.values()):
+    for path in (directory / '기준 영상.mp4', *codecs.values(), broken):
         core.add_file(path)
     video = next(video for video in core.videos() if video.title.startswith('기준'))
     core.playback.start(video.id, 0)
@@ -436,6 +439,16 @@ def real():
             key(SPACE, up=True)
             closed(name)
         checks.append('HEVC+AC3, H.264+DTS 합성 영상의 소리·영상 재생')
+
+        search(window, '열 수 없는 영상', 2)
+        key(SPACE)
+        wait_until(lambda: any(CANNOT_OPEN in text for text in notices(window)), '열 수 없는 파일 안내')
+        closed('열 수 없는 파일')
+        tap(H)
+        key(SPACE, up=True)
+        assert focused() and not core.all_highlights()
+        window.statusBar().clearMessage()
+        checks.append('열 수 없는 파일: 팝업이 닫히고 까닭을 알리며 H가 저장하지 않음')
 
         search(window, '장면 대사', 2)
         key(SPACE)

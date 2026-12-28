@@ -122,3 +122,32 @@ def test_pause_failure_still_terminates_and_discards_late_reports(monkeypatch):
     assert native.terminated
     assert player.take_positions() == ()
     assert not player.take_eof()
+
+
+def test_only_a_failure_to_open_the_current_file_is_reported(monkeypatch):
+    native = NativePlayer()
+    commands = []
+    native.loadfile = lambda path, mode, **options: commands.append(path)
+    native.command = lambda *args: commands.append(args)
+    end_file = SimpleNamespace(EOF=0, ABORTED=2, ERROR=4)
+    monkeypatch.setitem(sys.modules, 'mpv', SimpleNamespace(
+        MPV=lambda **kwargs: native, MpvEventEndFile=end_file,
+        ErrorCode=SimpleNamespace(human_readable={-17: 'unrecognized file format'}.get)))
+    player = MpvPlayer(1)
+
+    def ended(entry, reason, error=0):
+        native.events['end-file'](SimpleNamespace(data=SimpleNamespace(reason=reason, error=error, playlist_entry_id=entry)))
+    native.playlist = [{'id': 1, 'filename': 'first.mkv'}]
+    assert player.take_load_failure() is None
+    ended(1, end_file.ERROR, -17)
+    native.playlist = [{'id': 2, 'filename': 'second.mkv'}]
+    assert player.take_load_failure() is None
+    ended(2, end_file.ABORTED)
+    ended(2, end_file.EOF)
+    assert player.take_load_failure() is None
+    ended(2, end_file.ERROR, -17)
+    assert player.take_load_failure() == 'unrecognized file format'
+    assert player.take_load_failure() is None
+    ended(2, end_file.ERROR, -17)
+    player.close()
+    assert player.take_load_failure() is None

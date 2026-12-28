@@ -565,6 +565,13 @@ class MpvPlayer:
                         self._positions.put((duration, False))
                     self._eof.put(True)
 
+        self._load_failures = SimpleQueue()
+
+        @self._player.event_callback("end-file")
+        def file_ended(event):
+            if event.data.reason == mpv.MpvEventEndFile.ERROR:
+                self._load_failures.put((event.data.playlist_entry_id, mpv.ErrorCode.human_readable(event.data.error)))
+
     def _app_subtitle_tracks(self):
         if self._subtitle_path is None:
             return []
@@ -599,6 +606,19 @@ class MpvPlayer:
                 positions.append(self._positions.get_nowait())
             except Empty:
                 return tuple(positions)
+
+    def take_load_failure(self) -> str | None:
+        """지금 파일을 열거나 재생하지 못했으면 그 까닭을 한 번 돌려준다. 앞서 튼 파일의 늦은 실패는 버린다."""
+        with self._callback_lock:
+            if self._closing:
+                return None
+            failures = []
+            while not self._load_failures.empty():
+                failures.append(self._load_failures.get_nowait())
+            if not failures:
+                return None
+            current = {entry["id"] for entry in self._player.playlist}
+            return next((detail for entry, detail in failures if entry in current), None)
 
     def execute(self, command: Command) -> None:
         if command.kind == CommandType.TOGGLE_PAUSE:
