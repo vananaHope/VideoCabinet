@@ -528,6 +528,20 @@ def test_result_keys_stay_when_other_results_come_and_go_or_the_result_itself_ch
     assert set(before.values()) < set(after) and len(after) == 5
 
 
+def test_a_new_note_or_tag_does_not_take_the_key_of_a_deleted_one(library):
+    core, video, _ = library
+    h = note(core, video.id, "표적 메모", 25)
+    tag = core.add_video_tag(video.id, "표적 태그")
+    before = {result.source: result.key for result in core.search("표적").results}
+    assert set(before) == {"note", "tag"}
+    core.delete_highlight(h.id)
+    core.delete_tag(tag.id)
+    note(core, video.id, "표적 메모", 60)
+    core.add_video_tag(video.id, "표적 다른 태그")
+    after = {result.source: result.key for result in core.search("표적").results}
+    assert set(after) == {"note", "tag"} and not set(before.values()) & set(after.values())
+
+
 def test_subtitle_results_carry_the_end_of_their_line(library):
     core, video, _ = library
     subtitle_file(video, ".en.srt", (20, 27, "체중이동 external"))

@@ -1,7 +1,7 @@
 """영상 옆의 읽기 전용 자막 파일을 찾고, 언어별 줄과 읽기 경고를 보관한다."""
 
 from bisect import bisect_left
-from collections import Counter
+from collections import Counter, defaultdict, deque
 from concurrent.futures import CancelledError
 from dataclasses import dataclass
 import errno
@@ -12,6 +12,8 @@ import math
 import os
 from pathlib import Path
 import re
+
+from .fresh_ids import FreshIds
 
 
 EXTENSIONS = {".srt", ".vtt", ".smi"}
@@ -302,6 +304,7 @@ class ExternalSubtitles:
                 id INTEGER PRIMARY KEY, subtitle_id INTEGER NOT NULL REFERENCES external_subtitles(id)
                 ON DELETE CASCADE, start REAL NOT NULL, end REAL NOT NULL, text TEXT NOT NULL)""")
             db.execute("CREATE INDEX IF NOT EXISTS external_subtitle_lines_track ON external_subtitle_lines(subtitle_id)")
+        self._line_ids = FreshIds(connect, "external_subtitle_lines")
 
     def files(self, video_id):
         with self._connect() as db:
@@ -462,8 +465,14 @@ class ExternalSubtitles:
                     tracks = ()
                 if warning:
                     warnings.append((path, warning))
+                kept_ids = defaultdict(deque)
                 if saved:
                     file_id = saved["id"]
+                    for row in db.execute("""SELECT s.language, s.language_class, l.start, l.end, l.text, l.id
+                            FROM external_subtitle_lines l JOIN external_subtitles s ON s.id=l.subtitle_id
+                            WHERE s.file_id=? ORDER BY l.id""", (file_id,)):
+                        *line, line_id = row
+                        kept_ids[tuple(line)].append(line_id)
                     db.execute("DELETE FROM external_subtitles WHERE file_id=?", (file_id,))
                     db.execute("UPDATE external_subtitle_files SET size=?, mtime_ns=?, encoding=?, warning=? WHERE id=?",
                                (size, mtime, encoding, warning, file_id))
@@ -474,8 +483,10 @@ class ExternalSubtitles:
                 for track in tracks:
                     track_id = db.execute("INSERT INTO external_subtitles(file_id, language, language_class) VALUES (?, ?, ?)",
                                           (file_id, track.language, track.language_class)).lastrowid
-                    db.executemany("INSERT INTO external_subtitle_lines(subtitle_id, start, end, text) VALUES (?, ?, ?, ?)",
-                                   [(track_id, line.start, line.end, line.text) for line in track.lines])
+                    for line in track.lines:
+                        same = kept_ids[track.language, track.language_class, line.start, line.end, line.text]
+                        db.execute("INSERT INTO external_subtitle_lines(id, subtitle_id, start, end, text) VALUES (?, ?, ?, ?, ?)",
+                                   (same.popleft() if same else self._line_ids.take(db), track_id, line.start, line.end, line.text))
                 # File signature, warning, tracks and search rows commit together.
                 # No write transaction spans reading/parsing the next file.
                 db.commit()

@@ -1240,3 +1240,48 @@ def test_scan_issue_kinds_keep_subtitle_warnings_apart_from_failures(library, mo
     monkeypatch.setattr(Media, "read", failing)
     kinds = {issue.path: issue.kind for issue in core.scan().issues}
     assert kinds[broken] is ScanIssueKind.FAILURE and kinds[video.with_suffix(".srt")] is ScanIssueKind.SUBTITLE
+
+
+def cues(*lines):
+    return "\n\n".join(f"{number}\n00:00:{start:02},000 --> 00:00:{end:02},000\n{text}"
+                       for number, (start, end, text) in enumerate(lines, 1))
+
+
+def listed(core, query):
+    results = core.search(query).results
+    assert len({result.key for result in results}) == len(results)
+    return results
+
+
+def test_search_keys_follow_the_same_line_when_a_changed_file_is_read_again(library):
+    core, video = library
+    core.add_file(video)
+
+    def rescanned(korean, english):
+        video.with_suffix(".ko.srt").write_text(cues(*korean), encoding="utf-8")
+        video.with_suffix(".en.srt").write_text(cues(*english), encoding="utf-8")
+        core.scan()
+        results = listed(core, "표적")
+        assert len(results) == len(korean) + len(english)
+        return {(result.language, result.start, result.text): result for result in results}
+    first = rescanned([(30, 32, "표적 원래"), (30, 32, "표적 같은 시각"), (40, 42, "표적 바뀔 줄")], [(30, 32, "표적 원래")])
+    second = rescanned([(10, 12, "표적 새 줄"), (30, 32, "표적 같은 시각"), (30, 32, "표적 원래"), (40, 42, "표적 바뀐 줄")],
+                       [(20, 22, "표적 새 줄"), (30, 32, "표적 원래")])
+    kept = first.keys() & second.keys()
+    assert len(kept) == 3 and all(first[line].key == second[line].key for line in kept)
+    old_keys = {result.key for result in first.values()}
+    assert not old_keys & {second[line].key for line in second.keys() - kept}
+    assert {result.text for result in core.still_found("표적", tuple(first.values()))} == {"표적 원래", "표적 같은 시각"}
+    third = rescanned([(40, 42, "표적 바뀔 줄")], [(50, 52, "표적 마지막")])
+    assert not (old_keys | {result.key for result in second.values()}) & {result.key for result in third.values()}
+
+
+def test_repeated_identical_lines_each_keep_a_key_of_their_own(library):
+    core, video = library
+    core.add_file(video)
+    keys = []
+    for added in ([], [(10, 12, "앞줄")]):
+        video.with_suffix(".ko.srt").write_text(cues(*added, *[(30, 32, "되풀이")] * 2), encoding="utf-8")
+        core.scan()
+        keys.append({result.key for result in listed(core, "되풀이")})
+    assert len(keys[0]) == 2 and keys[0] == keys[1]
