@@ -25,10 +25,17 @@ class Engine:
         self.paused = False
         self.seeks, self.positions, self.eof = [], [], False
         self.failure = self.stop_error = None
+        self.opens_at_once = True
         self.closed = Event()
 
     def play(self, path, start=0, *, subtitle=None):
         self.path, self.start, self.subtitle, self.paused = path, start, subtitle, False
+        self.positions = []
+        if self.opens_at_once:
+            self.opened()
+
+    def opened(self):
+        self.positions.append((self.start, True))
 
     def stop(self):
         if self.stop_error is not None:
@@ -84,7 +91,7 @@ class Engine:
 
 class Preview:
     def __init__(self, window):
-        self.window, self.engines, self.run = window, [], 0
+        self.window, self.engines, self.run, self.opens_at_once = window, [], 0, True
         window.player_factory = self.create
         self.seconds = 1000.0
         window.monotonic = lambda: self.seconds
@@ -97,7 +104,8 @@ class Preview:
 
     def create(self, surface):
         self.engines.append(Engine(surface))
-        return self.engines[-1]
+        self.engine.opens_at_once = self.opens_at_once
+        return self.engine
 
     def find(self, query):
         self.page.bridge.find(query)
@@ -466,6 +474,81 @@ def test_a_highlight_saved_while_previewing_keeps_the_preview_and_can_be_undone_
     assert spans(core) == [] and offer(preview) is None and offers[-1] is None
     assert shown[-1]['entries'] == []
     assert undo(preview, identifier) == {'error': '되돌릴 수 있는 시간이 지났습니다.'}
+
+
+def press_h(preview):
+    return json.loads(preview.page.bridge.highlightPreview())
+
+
+OPEN_FAILED = '미리보기 실패: 영상을 열지 못했습니다 · unrecognized file format'
+CLOSED_BEFORE_OPENING = '하이라이트를 저장하지 못했습니다: 영상이 열리기 전에 미리보기가 닫혔습니다.'
+
+
+def test_h_saves_nothing_when_the_file_has_already_failed_to_open(preview, core):
+    found, *_ = preview.find('Python')
+    preview.hold(found['key'])
+    preview.engine.failure = 'unrecognized file format'
+    assert press_h(preview) == {'ok': True}
+    assert spans(core) == [] and offer(preview) is None
+    assert preview.closings == [1] and preview.popup() is None
+    assert preview.window.statusBar().currentMessage() == OPEN_FAILED
+
+
+@pytest.mark.parametrize('opens', [True, False])
+def test_h_pressed_before_the_file_opens_waits_for_it(preview, core, opens):
+    preview.opens_at_once = False
+    found, *_ = preview.find('Python')
+    preview.hold(found['key'])
+    assert press_h(preview) == {'ok': True} and press_h(preview) == {'ok': True}
+    QTest.qWait(100)
+    assert spans(core) == [] and preview.closings == []
+    if opens:
+        preview.engine.opened()
+        wait_for(lambda: spans(core) == [(0, 5)])
+        QTest.qWait(100)
+        assert spans(core) == [(0, 5)] and offer(preview) is not None and preview.closings == []
+        assert preview.window.statusBar().currentMessage() == ''
+    else:
+        preview.engine.failure = 'unrecognized file format'
+        wait_for(lambda: preview.closings == [1])
+        assert spans(core) == [] and preview.window.statusBar().currentMessage() == OPEN_FAILED
+
+
+@pytest.mark.parametrize('ends', ['unknown', 'opened', 'failed'])
+def test_letting_go_right_after_h_saves_or_says_why_not(preview, core, ends):
+    preview.opens_at_once = False
+    found, *_ = preview.find('Python')
+    preview.hold(found['key'])
+    press_h(preview)
+    if ends == 'opened':
+        preview.engine.opened()
+    elif ends == 'failed':
+        preview.engine.failure = 'unrecognized file format'
+    preview.let_go()
+    assert preview.closings == [1] and preview.engine.path is None
+    assert spans(core) == ([(0, 5)] if ends == 'opened' else [])
+    assert preview.window.statusBar().currentMessage() == {'unknown': CLOSED_BEFORE_OPENING, 'opened': '', 'failed': OPEN_FAILED}[ends]
+    preview.opens_at_once = preview.engine.opens_at_once = True
+    preview.hold(found['key'])
+    QTest.qWait(100)
+    assert len(spans(core)) == (ends == 'opened')
+
+
+def test_a_waiting_h_that_cannot_be_saved_says_why_and_keeps_the_preview(preview, core, monkeypatch):
+    preview.opens_at_once = False
+    errors = []
+    preview.page.bridge.error.connect(errors.append)
+    found, *_ = preview.find('Python')
+    preview.hold(found['key'])
+    press_h(preview)
+
+    def refuse(plan):
+        raise ValueError('저장할 수 없습니다.')
+    monkeypatch.setattr(core, 'save_preview_highlight_unless_saved', refuse)
+    preview.engine.opened()
+    wait_for(lambda: errors)
+    QTest.qWait(100)
+    assert errors == ['저장할 수 없습니다.'] and preview.closings == []
 
 
 def test_the_undo_offer_ends_after_eight_seconds(preview, core):

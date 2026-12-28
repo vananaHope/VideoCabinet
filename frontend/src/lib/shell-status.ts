@@ -16,6 +16,7 @@ const prefixes: readonly (readonly [string, NoticeTone])[] = [
   ["썸네일 채우기 실패: ", "error"],
   ["해상도 채우기 실패: ", "error"],
   ["미리보기 실패: ", "error"],
+  ["하이라이트를 저장하지 못했습니다: ", "error"],
   // 결과는 남았거나 자동으로 다시 시도하는 실패는 경고다.
   ["번역 보류 · ", "warning"],
   ["다듬기 보류 · ", "warning"],

@@ -4,15 +4,18 @@ from PySide6.QtWidgets import QWidget
 
 POLL_MS = 30
 FAILED = '미리보기 실패: '
+CLOSED_BEFORE_OPENING = '하이라이트를 저장하지 못했습니다: 영상이 열리기 전에 미리보기가 닫혔습니다.'
 
 
 class PreviewPopup(QObject):
     run_closed = Signal(int)
+    highlight_ready = Signal(object)
 
     def __init__(self, page):
         super().__init__(page)
         self.page, self.host, self.window, self.core = page, page.host, page.window, page.core
         self.run, self.key, self.plan = 0, '', None
+        self.opened = self.highlight_waiting = False
         self.player, self.surface = None, None
         self.timer = QTimer(self)
         self.timer.setInterval(POLL_MS)
@@ -31,6 +34,7 @@ class PreviewPopup(QObject):
             self.window.player.pause()
         self.show_surface(css_box)
         self.run, self.key, self.plan = run, result.key, plan
+        self.opened = self.highlight_waiting = False
         try:
             player = self.player
             self.window.apply_audio(player)
@@ -73,29 +77,48 @@ class PreviewPopup(QObject):
             zoom = self.host.view.zoomFactor()
             self.surface.setGeometry(QRect(*(round(value * zoom) for value in css_box)) & self.host.rect())
 
+    def highlight(self):
+        if self.plan is not None:
+            self.highlight_waiting = True
+            self.follow()
+
     def follow(self):
+        failure = self.advance()
+        if failure is not None:
+            self.highlight_waiting = False
+            self.stop()
+            self.report(failure)
+        elif self.opened and self.highlight_waiting:
+            self.highlight_waiting = False
+            self.highlight_ready.emit(self.plan)
+
+    def advance(self):
         try:
             unopened = self.player.take_current_file_failure()
-            if unopened is None:
-                self.repeat_span()
-                return
-            failure = f'영상을 열지 못했습니다 · {unopened}'
+            if unopened is not None:
+                return f'영상을 열지 못했습니다 · {unopened}'
+            self.repeat_span()
         except Exception as error:
-            failure = error
-        self.stop()
-        self.report(failure)
+            return str(error)
 
     def report(self, failure):
         self.window.statusBar().showMessage(f'{FAILED}{failure}')
 
     def repeat_span(self):
-        ended = any(position >= self.plan.end for position, _ in self.player.take_positions())
+        positions = self.player.take_positions()
+        self.opened = self.opened or bool(positions)
+        ended = any(position >= self.plan.end for position, _ in positions)
         if self.player.take_eof() or ended:
             self.player.seek_to(self.plan.start, resume=True)
 
     def stop(self):
+        if self.highlight_waiting:
+            self.follow()
         if self.plan is None:
             return
+        if self.highlight_waiting:
+            self.highlight_waiting = False
+            self.window.statusBar().showMessage(CLOSED_BEFORE_OPENING, 5000)
         self.timer.stop()
         self.key, self.plan = '', None
         self.surface.hide()

@@ -11,7 +11,7 @@ from .web_search_contract import SEARCH
 from .web_json import encode
 from .web_page import WebPageController
 from .web_search_data import result_data, scene_status_data
-from .web_search_preview import PreviewPopup
+from .web_search_preview import CLOSED_BEFORE_OPENING, PreviewPopup
 
 UNKNOWN_RESULT = '현재 목록에 없는 검색 결과입니다.'
 MISSING_FILE = '파일 없음: 영상의 위치를 다시 연결한 뒤 재생하세요.'
@@ -104,21 +104,7 @@ class SearchBridge(QObject):
 
     @SEARCH.slot('highlightPreview')
     def highlightPreview(self):
-        plan = self.page.preview.plan
-        if plan is None:
-            return encode({'ok': True})
-        try:
-            highlight = self.page.core.save_preview_highlight_unless_saved(plan)
-        except (ValueError, sqlite3.Error) as error:
-            return encode({'error': str(error)})
-        status = self.page.window.statusBar()
-        if highlight is None:
-            status.showMessage(ALREADY_SAVED, 5000)
-        else:
-            if status.currentMessage() == ALREADY_SAVED:
-                status.clearMessage()
-            self.page.host.highlight_undo.offer(highlight)
-            self.page.host.noteless_highlight_changed()
+        self.page.preview.highlight()
         return encode({'ok': True})
 
     def perform_play(self, result):
@@ -161,8 +147,24 @@ class WebSearchPage(WebPageController):
         self.bridge = SearchBridge(self)
         self.preview = PreviewPopup(self)
         self.preview.run_closed.connect(self.bridge.previewClosed)
+        self.preview.highlight_ready.connect(self.save_highlight)
         self.focus_requested = self.bridge.focusRequested
         host.register_page(self)
+
+    def save_highlight(self, plan):
+        try:
+            highlight = self.core.save_preview_highlight_unless_saved(plan)
+        except (ValueError, sqlite3.Error) as error:
+            self.bridge.error.emit(str(error))
+            return
+        status = self.window.statusBar()
+        if highlight is None:
+            status.showMessage(ALREADY_SAVED, 5000)
+        else:
+            if status.currentMessage() in (ALREADY_SAVED, CLOSED_BEFORE_OPENING):
+                status.clearMessage()
+            self.host.highlight_undo.offer(highlight)
+            self.host.noteless_highlight_changed()
 
     def payload(self):
         return dict(query=self.query, results=[result_data(r, self.query) for r in self.results],

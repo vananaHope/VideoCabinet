@@ -189,7 +189,7 @@ class StillEngine:
         return lambda *args, **kwargs: None
 
     def take_positions(self):
-        return ()
+        return ((0.0, True),)
 
     def take_eof(self):
         return False
@@ -475,6 +475,7 @@ def real():
 
         search(window, '열 수 없는 영상', 2)
         key(SPACE)
+        tap(H)
         wait_until(lambda: any(CANNOT_OPEN in text for text in notices(window)), '열 수 없는 파일 안내')
         closed('열 수 없는 파일')
         tap(H)
@@ -485,10 +486,10 @@ def real():
 
         search(window, '장면 대사', 2)
         key(SPACE)
-        moving((9, 14), 'H 전')
         tap(H)
         wait_until(lambda: any(SAVED in text for text in notices(window)), 'H 저장 안내')
         assert [(h.start, h.end, h.note) for h in core.all_highlights()] == [(9, 14, None)]
+        moving((9, 14), '바로 누른 H 뒤')
         tap(H)
         wait_until(lambda: any(DUPLICATE in text for text in notices(window)), 'H 중복 안내')
         assert len(core.all_highlights()) == 1 and popup.plan is not None
@@ -499,7 +500,7 @@ def real():
         tap(ENTER)
         wait_until(lambda: not core.all_highlights(), '되돌리기')
         wait_until(focused, '되돌린 뒤 목록 초점')
-        checks.append('H 저장·중복 안내·미리보기를 닫은 뒤 되돌리기·초점 복귀')
+        checks.append('Space 직후 바로 누른 H의 저장·재생 중 H의 중복 안내·미리보기를 닫은 뒤 되돌리기·초점 복귀')
 
         key(SPACE)
         moving((9, 14), '탭 전환 전')
