@@ -113,7 +113,7 @@
   gap: calc(2 * var(--spacing));
   overflow-x: scroll;
 }
-@utility preview-frame { position: fixed; box-sizing: content-box; left: calc(var(--preview-left) - 1px); top: calc(var(--preview-top) - 1px); width: var(--preview-width); height: var(--preview-height); pointer-events: none; }
+@utility preview-frame { position: fixed; left: var(--preview-left); top: var(--preview-top); width: var(--preview-width); height: var(--preview-height); pointer-events: none; }
 @utility virtual-row { position: absolute; inset-inline: 0; top: var(--virtual-top); height: var(--grid-row-height); display: grid; grid-template-columns: repeat(var(--virtual-columns), minmax(0, 1fr)); }
 
 @utility library-grid-small { --grid-card-width: var(--library-card-small); }

@@ -195,7 +195,7 @@ def assert_clear_of_the_row_and_the_notice(window, *, smallest):
     assert not overlap(surface, data['row']) and data['notice'] and not overlap(surface, data['notice'])
     assert 0 <= surface[0] and 0 <= surface[1] and surface[2] <= data['window'][2] and surface[3] <= data['list'][3]
     assert surface[2] - surface[0] >= smallest
-    assert data['preview'] == [surface[0] - 1, surface[1] - 1, surface[2] + 1, surface[3] + 1]
+    assert data['preview'] == surface
 
 
 @pytest.mark.parametrize('size,smallest', [((1100, 720), 470), ((1700, 1000), 480), ((760, 520), 200)])

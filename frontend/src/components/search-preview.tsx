@@ -110,6 +110,6 @@ export function useSearchPreview(bridge: SearchBridge | null, onError: (error: u
 
 export function SearchPreviewFrame({ box }: { box: Box | null }) {
   useLayoutEffect(announceLayoutChange, [box])
-  return box && <div data-slot="search-preview" aria-hidden="true" className="preview-frame z-30 border bg-popover shadow-lg"
+  return box && <div data-slot="search-preview" aria-hidden="true" className="preview-frame z-30 bg-popover outline outline-border shadow-lg"
     style={{ "--preview-left": `${box.left}px`, "--preview-top": `${box.top}px`, "--preview-width": `${box.width}px`, "--preview-height": `${box.height}px` } as CSSProperties} />
 }
