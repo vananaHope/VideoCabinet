@@ -11,6 +11,7 @@ SEARCH = BridgeContract(name='search', interface='SearchBridge', slots={
     'play': (Argument('key', str, 'string'),),
     'stopScenes': (),
     'preview': (Argument('run', int, 'number'), Argument('key', str, 'string'), *PREVIEW_BOX), 'placePreview': PREVIEW_BOX, 'stopPreview': (),
+    'highlightPreview': (),
 }, signals={'changed': str, 'focusRequested': str, 'error': str, 'previewClosed': int},
     data_types=(web_search_data.SearchTextData, web_search_data.SearchResultData, web_search_data.SceneStatusData,
                 web_search_data.SearchData))

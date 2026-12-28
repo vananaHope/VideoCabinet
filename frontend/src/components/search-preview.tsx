@@ -20,12 +20,12 @@ function previewBox(list: HTMLElement): Box {
   const rowBottom = Math.min(Math.max(row.bottom, area.top), area.bottom)
   const notices = noticeCorner(list.closest("[data-page]") ?? list)
   const boxes = [[rowBottom + GAP, area.bottom], [top, rowTop - GAP]].flatMap(([from, to]) => [
-    { from, to, right: Math.min(area.right, notices.left - GAP) },
-    { from, to: Math.min(to, notices.top - GAP), right: area.right },
+    { from, to, right: Math.min(row.right, notices.left - GAP) },
+    { from, to: Math.min(to, notices.top - GAP), right: row.right },
   ].map(space => {
-    const width = Math.floor(Math.max(0, Math.min(MAX_WIDTH, space.right - area.left, (space.to - space.from) * RATIO)))
+    const width = Math.floor(Math.max(0, Math.min(MAX_WIDTH, space.right - row.left, (space.to - space.from) * RATIO)))
     const height = Math.floor(width / RATIO)
-    return { left: Math.round(area.left), top: Math.round(from > rowTop ? from : Math.max(from, to - height)), width, height }
+    return { left: Math.round(row.left), top: Math.round(from > rowTop ? from : Math.max(from, to - height)), width, height }
   }))
   return boxes.reduce((best, box) => box.width > best.width ? box : best)
 }
@@ -99,13 +99,18 @@ export function useSearchPreview(bridge: SearchBridge | null, onError: (error: u
       if (!event.repeat && !active.current && key !== undefined) start(key)
       return true
     }
+    if (active.current && event.code === "KeyH") {
+      event.preventDefault()
+      if (!event.repeat && bridge) request(reply => bridge.highlightPreview(reply)).catch(onError)
+      return true
+    }
     if (active.current && event.key === "Escape") {
       event.preventDefault(); event.stopPropagation()
       stop()
       return true
     }
     return false
-  }, [start, stop])
+  }, [bridge, onError, start, stop])
   /** 다른 결과로 옮길 때. 미리보던 결과를 그대로 고르면 닫지 않는다. */
   const leave = useCallback((key: string) => { if (key !== active.current) stop() }, [stop])
   return { box: shown?.box ?? null, onKeyDown, stop, leave }
@@ -115,6 +120,6 @@ export function useSearchPreview(bridge: SearchBridge | null, onError: (error: u
 export function SearchPreviewFrame({ box }: { box: Box | null }) {
   // 셸 안내 묶음이 이 자리를 피하게 한다.
   useLayoutEffect(announceLayoutChange, [box])
-  return box && <div data-slot="search-preview" aria-hidden="true" className="preview-frame z-30 rounded-lg border bg-popover shadow-lg"
+  return box && <div data-slot="search-preview" aria-hidden="true" className="preview-frame z-30 border bg-popover shadow-lg"
     style={{ "--preview-left": `${box.left}px`, "--preview-top": `${box.top}px`, "--preview-width": `${box.width}px`, "--preview-height": `${box.height}px` } as CSSProperties} />
 }

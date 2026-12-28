@@ -1546,6 +1546,15 @@ class AppCore:
     def delete_highlight(self, highlight_id: int) -> None:
         self._highlights.delete(highlight_id)
 
+    def save_preview_highlight(self, preview: SearchPreview) -> Highlight | None:
+        """미리보던 장면을 재생 없이 구간 하이라이트로 남긴다. 같은 장면이 이미 저장돼 있으면 None이다."""
+        return self._highlights.add_range(preview.video_id, preview.highlight_start, preview.highlight_end)
+
+    def undo_highlight(self, highlight: Highlight) -> bool:
+        """방금 만든 하이라이트를 지운다. 그 뒤 구간·메모·태그를 바꿨거나 이미 지웠으면 그대로 두고 False다."""
+        tagged = self.highlight_tags_map(highlight.video_id).get(highlight.id)
+        return not tagged and self._highlights.delete_unchanged(highlight)
+
     @property
     def open_highlight_start(self) -> float | None:
         return self._highlights.open_start

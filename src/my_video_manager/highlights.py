@@ -30,6 +30,22 @@ def nearest_highlight(highlights: Iterable[Highlight], position: float) -> Highl
     ), default=None)
 
 
+# 이미 저장한 하이라이트로 보는 기준: 시작이 이만큼 가깝거나, 새 구간의 이 비율 이상을 하나가 덮는다.
+SAME_START_SECONDS = 2.0
+SAME_OVERLAP_RATIO = 0.5
+_ROUNDING = 1e-6
+
+
+def already_saved(existing: Iterable[Highlight], start: float, end: float) -> bool:
+    """새 구간이 기존 하이라이트 가운데 하나와 같은 장면인지. 지점 하이라이트는 시작만 견준다."""
+    def same(highlight):
+        if abs(highlight.start - start) <= SAME_START_SECONDS + _ROUNDING:
+            return True
+        overlap = min(highlight.end, end) - max(highlight.start, start) if highlight.end is not None else 0
+        return overlap >= (end - start) * SAME_OVERLAP_RATIO - _ROUNDING
+    return any(map(same, existing))
+
+
 class Highlights:
     def __init__(self, connect, *, on_created=None):
         self._connect = connect
@@ -118,6 +134,21 @@ class Highlights:
             if not db.execute("DELETE FROM highlights WHERE id = ?", (highlight_id,)).rowcount:
                 raise ValueError("하이라이트를 찾을 수 없습니다.")
 
+    def add_range(self, video_id: int, start: float, end: float) -> Highlight | None:
+        """재생과 상관없이 구간 하나를 남긴다. 같은 장면의 하이라이트가 이미 있으면 만들지 않고 None이다."""
+        with self._connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            existing = map(self._highlight, db.execute("SELECT * FROM highlights WHERE video_id = ?", (video_id,)))
+            return None if already_saved(existing, start, end) else self._insert(db, video_id, start, end)
+
+    def delete_unchanged(self, highlight: Highlight) -> bool:
+        """저장한 그대로일 때만 지운다. 지운 번호는 새 하이라이트가 다시 쓸 수 있어 번호만으로 지우지 않는다."""
+        with self._connect() as db:
+            return bool(db.execute("""DELETE FROM highlights
+                WHERE id = ? AND video_id = ? AND start = ? AND end IS ? AND note IS ?""",
+                (highlight.id, highlight.video_id, highlight.start, highlight.end,
+                 highlight.note.text if highlight.note else None)).rowcount)
+
     def playback_started(self, session: PlaybackSession, position: float) -> None:
         duration = self._duration_for(session.video_id)
         self._video_id = session.video_id
@@ -169,8 +200,10 @@ class Highlights:
         if self._video_id is None:
             raise ValueError("재생 중인 영상이 없습니다.")
         with self._connect() as db:
-            cursor = db.execute("INSERT INTO highlights (video_id, start, end) VALUES (?, ?, ?)",
-                                (self._video_id, start, end))
-            if self._on_created is not None:
-                self._on_created(db, cursor.lastrowid)
-            return Highlight(cursor.lastrowid, self._video_id, start, end, None)
+            return self._insert(db, self._video_id, start, end)
+
+    def _insert(self, db, video_id: int, start: float, end: float | None) -> Highlight:
+        cursor = db.execute("INSERT INTO highlights (video_id, start, end) VALUES (?, ?, ?)", (video_id, start, end))
+        if self._on_created is not None:
+            self._on_created(db, cursor.lastrowid)
+        return Highlight(cursor.lastrowid, video_id, start, end, None)

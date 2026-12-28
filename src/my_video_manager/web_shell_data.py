@@ -3,9 +3,16 @@
 from typing import TypedDict
 
 
+class HighlightUndoData(TypedDict):
+    """검색 미리보기에서 방금 저장한 하이라이트의 되돌리기 안내. 되돌릴 수 있는 동안만 있다."""
+    id: str
+    message: str
+
+
 class ShellData(TypedDict):
     tab: str
     status: str
+    highlightUndo: HighlightUndoData | None
 
 
 class ShellEntryData(TypedDict):

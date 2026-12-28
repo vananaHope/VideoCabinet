@@ -318,3 +318,109 @@ def test_an_engine_that_cannot_start_leaves_no_popup(preview, core, monkeypatch)
     monkeypatch.setattr(Engine, 'play', lambda *args, **options: refuse(None))
     assert preview.hold(found['key']) == {'error': '엔진을 만들 수 없습니다.'}
     assert preview.popup() is None and preview.closings == [2]
+
+
+def spans(core):
+    return [(highlight.start, highlight.end) for highlight in core.all_highlights() if highlight.end is not None]
+
+
+def offer(preview):
+    return json.loads(preview.window.web_host.bridge.shellSnapshot())['highlightUndo']
+
+
+def undo(preview, identifier):
+    return json.loads(preview.window.web_host.bridge.undoHighlight(identifier))
+
+
+def save_one(preview, core, start=30):
+    note(core, start)
+    found = next(result for result in preview.find('찾기') if result['start'] == start)
+    core.delete_highlight(next(h for h in core.all_highlights() if h.start == start and h.end is None).id)
+    preview.hold(found['key'])
+    assert json.loads(preview.page.bridge.highlightPreview()) == {'ok': True}
+    return found
+
+
+def test_a_highlight_saved_while_previewing_keeps_the_preview_and_can_be_undone_after_it_closes(preview, core):
+    offers = []
+    preview.window.web_host.bridge.shellHighlightUndoChanged.connect(lambda value: offers.append(json.loads(value)))
+    save_one(preview, core)
+    assert spans(core) == [(29, 34)] and preview.engine.path is not None and preview.closings == []
+    assert offer(preview)['message'] == '하이라이트를 저장했습니다.' and offers == [offer(preview)]
+    identifier = offer(preview)['id']
+    preview.let_go()
+    preview.window.navigate_web_tab('reel')
+    reel = preview.window.web_host.controllers['reel']
+    assert len(json.loads(reel.bridge.snapshot())['entries']) == 1
+    shown = []
+    reel.bridge.changed.connect(lambda value: shown.append(json.loads(value)))
+    assert undo(preview, identifier) == {'ok': True}
+    assert spans(core) == [] and offer(preview) is None and offers[-1] is None
+    assert shown[-1]['entries'] == []
+    assert undo(preview, identifier) == {'error': '되돌릴 수 있는 시간이 지났습니다.'}
+
+
+def test_the_undo_offer_ends_after_eight_seconds(preview, core):
+    save_one(preview, core)
+    timer = preview.window.web_host.highlight_undo.timer
+    assert timer.interval() == 8000 and timer.isActive()
+    identifier = offer(preview)['id']
+    timer.setInterval(1)
+    wait_for(lambda: offer(preview) is None)
+    assert undo(preview, identifier) == {'error': '되돌릴 수 있는 시간이 지났습니다.'}
+    assert spans(core) == [(29, 34)]
+
+
+def test_undo_removes_only_the_latest_saved_highlight(preview, core):
+    save_one(preview, core, 30)
+    earlier = offer(preview)['id']
+    save_one(preview, core, 60)
+    assert undo(preview, earlier) == {'error': '되돌릴 수 있는 시간이 지났습니다.'}
+    assert undo(preview, offer(preview)['id']) == {'ok': True}
+    assert spans(core) == [(29, 34)]
+
+
+def test_undo_leaves_a_highlight_that_was_changed_and_says_so(preview, core):
+    save_one(preview, core)
+    saved = next(h for h in core.all_highlights() if h.end == 34)
+    core.update_highlight(saved.id, start=29, end=34, note='남길 메모')
+    undo(preview, offer(preview)['id'])
+    assert spans(core) == [(29, 34)] and offer(preview) is None
+    assert '그대로 두었습니다' in preview.window.statusBar().currentMessage()
+
+
+def test_an_already_saved_scene_is_only_announced(preview, core):
+    note(core, 30)
+    found, = preview.find('찾기')
+    preview.hold(found['key'])
+    preview.page.bridge.highlightPreview()
+    assert spans(core) == [] and offer(preview) is None
+    assert preview.window.statusBar().currentMessage() == '이미 저장된 하이라이트가 있습니다'
+    assert preview.engine.path is not None
+
+
+def test_no_highlight_is_saved_without_a_preview(preview, core):
+    found = save_one(preview, core)
+    preview.let_go()
+    before = core.all_highlights()
+    preview.page.bridge.select(found['key'])
+    preview.page.bridge.highlightPreview()
+    assert core.all_highlights() == before
+
+
+def test_saving_and_undoing_leave_the_search_list_and_selection_alone(preview, core):
+    note(core, 30)
+    note(core, 60)
+    found = preview.find('찾기')
+    preview.page.bridge.select(found[1]['key'])
+    before = json.loads(preview.page.bridge.snapshot())
+    core.delete_highlight(next(h for h in core.all_highlights() if h.start == 60).id)
+    sent = []
+    preview.page.bridge.changed.connect(sent.append)
+    preview.hold(found[1]['key'])
+    preview.page.bridge.highlightPreview()
+    assert spans(core) == [(59, 64)]
+    undo(preview, offer(preview)['id'])
+    after = json.loads(preview.page.bridge.snapshot())
+    assert sent == [] and spans(core) == [] and preview.engine.path is not None
+    assert {**after, 'generation': 0} == {**before, 'generation': 0}

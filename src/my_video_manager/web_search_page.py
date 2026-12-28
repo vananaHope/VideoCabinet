@@ -1,5 +1,6 @@
 """검색 상태는 컨트롤러에 보존하고 색인 준비만 기존 작업자에 맡긴다."""
 from dataclasses import replace
+import sqlite3
 
 from PySide6.QtCore import QObject, QTimer
 
@@ -14,6 +15,7 @@ from .web_search_preview import PreviewPopup
 
 UNKNOWN_RESULT = '현재 목록에 없는 검색 결과입니다.'
 MISSING_FILE = '파일 없음: 영상의 위치를 다시 연결한 뒤 재생하세요.'
+ALREADY_SAVED = '이미 저장된 하이라이트가 있습니다'
 SCENE_WAIT_MS = 50
 
 
@@ -99,6 +101,26 @@ class SearchBridge(QObject):
     @SEARCH.slot('stopPreview')
     def stopPreview(self):
         self.page.preview.stop()
+        return encode({'ok': True})
+
+    @SEARCH.slot('highlightPreview')
+    def highlightPreview(self):
+        """미리보던 장면을 하이라이트로 남긴다. 그사이 미리보기가 닫혔으면 아무것도 하지 않는다."""
+        plan = self.page.preview.plan
+        if plan is None:
+            return encode({'ok': True})
+        try:
+            highlight = self.page.core.save_preview_highlight(plan)
+        except (ValueError, sqlite3.Error) as error:
+            return encode({'error': str(error)})
+        status = self.page.window.statusBar()
+        if highlight is None:
+            status.showMessage(ALREADY_SAVED, 5000)
+        else:
+            if status.currentMessage() == ALREADY_SAVED:
+                status.clearMessage()
+            self.page.host.highlight_undo.offer(highlight)
+            self.page.host.highlights_changed()
         return encode({'ok': True})
 
     def perform_play(self, result):

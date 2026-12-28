@@ -16,10 +16,10 @@ import { firstData } from "@/lib/entry"
 // 이 화면에서만 쓰는 키. pages/index.ts의 pageKeyGuides에 등록해 키 안내 '지금 화면'에 보인다.
 export const keyGuide: readonly KeyGuideGroup[] = [
   { title: "검색 칸", rows: [{ keys: ["↓", "Enter"], label: "결과 목록으로 이동" }] },
-  { title: "검색 결과", rows: [...listKeyRows, { keys: ["Space"], label: "누르는 동안 미리보기" }] },
+  { title: "검색 결과", rows: [...listKeyRows, { keys: ["Space"], label: "누르는 동안 미리보기" }, { keys: ["H"], label: "미리보기 중 하이라이트 저장" }] },
 ]
 
-const searchHints = [{ keys: ["↓"], label: "결과 선택" }, { keys: ["Enter"], label: "또는 클릭으로 재생" }, { keys: ["Space"], label: "누르는 동안 미리보기" }] as const
+const searchHints = [{ keys: ["↓"], label: "결과 선택" }, { keys: ["Enter"], label: "또는 클릭으로 재생" }, { keys: ["Space"], label: "누르는 동안 미리보기" }, { keys: ["H"], label: "미리보기 중 하이라이트" }] as const
 
 export default function SearchPage() {
   const [bridge, setBridge] = useState<SearchBridge | null>(null)

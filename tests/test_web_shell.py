@@ -255,7 +255,7 @@ def test_tab_routes_keep_one_web_view_and_native_numbering(window_factory):
         route = page.routes[tab]
         target = page
         assert window.pages.currentWidget() is target
-        assert json.loads(page.bridge.shellSnapshot()) == {'tab': tab, 'status': ''}
+        assert json.loads(page.bridge.shellSnapshot()) == {'tab': tab, 'status': '', 'highlightUndo': None}
         assert window.pages.count() == 2
         assert not window.menuBar().isVisible()
         assert not window.statusBar().isVisible()

@@ -3,14 +3,14 @@ import { flushSync } from "react-dom"
 import { cva } from "class-variance-authority"
 import { pages } from "@/pages"
 import { connectBridge, request, type ShellBridge } from "@/bridge"
-import { appName, tabs, type Tab, type ShellData } from "@/bridge-types"
+import { appName, tabs, type Tab, type HighlightUndoData, type ShellData } from "@/bridge-types"
 import { Tabs } from "@/components/page-parts"
 import { KeyGuideButton, KeyGuideDialog } from "@/components/key-guide"
 import DialogsLayer from "@/dialogs/DialogsLayer"
 import ShellModals from "@/dialogs/ShellModals"
 import SubtitlePreparation from "@/components/subtitle-preparation"
 import UpdateNotice from "@/components/update-notice"
-import { ShellTagUndo } from "@/components/tag-undo-notice"
+import { ShellHighlightUndo, ShellTagUndo } from "@/components/undo-notice"
 import { NoticeLayer, NoticeStack } from "@/components/ui/notice"
 import { shellStatusTone } from "@/lib/shell-status"
 import { focusPage, markPageShown, rememberPageFocus } from "@/lib/page-focus"
@@ -31,6 +31,7 @@ export default function App() {
   const shown = useRef<string>(startTab)
   const setTab = (next: string) => { tabOpened(next); shown.current = next; setView(previous => previous.tab === next ? previous : { tab: next, entering: false }) }
   const [status, setStatus] = useState("")
+  const [highlightUndo, setHighlightUndo] = useState<HighlightUndoData | null>(null)
   const [error, setError] = useState("")
   const [keyGuide, setKeyGuide] = useState(false)
   useEffect(() => {
@@ -54,6 +55,8 @@ export default function App() {
       }
       api.shellChanged.connect(changed)
       api.shellStatusChanged.connect(setStatus)
+      const undoChanged = (json: string) => setHighlightUndo(JSON.parse(json))
+      api.shellHighlightUndoChanged.connect(undoChanged)
       const focus = (target: string) => focusPage(shown.current, target)
       api.shellFocusRequested.connect(focus)
       // F1 예약 키. 대화상자·IME 조합 중에는 셸이 보내지 않는다.
@@ -72,13 +75,13 @@ export default function App() {
         }))
       }
       api.shellPrepareReturn.connect(prepareReturn)
-      disconnect = () => { api.shellChanged.disconnect(changed); api.shellFocusRequested.disconnect(focus); api.shellStatusChanged.disconnect(setStatus); api.shellKeyGuideRequested.disconnect(openKeyGuide); api.shellPrepareReturn.disconnect(prepareReturn) }
+      disconnect = () => { api.shellChanged.disconnect(changed); api.shellFocusRequested.disconnect(focus); api.shellStatusChanged.disconnect(setStatus); api.shellHighlightUndoChanged.disconnect(undoChanged); api.shellKeyGuideRequested.disconnect(openKeyGuide); api.shellPrepareReturn.disconnect(prepareReturn) }
       const state = await request<ShellData>(reply => api.shellSnapshot(reply))
       if (disposed) return
       // 스냅숏 응답은 탭이 보이게 된 순간이 아니다. 이미 보이는 탭이면 그 뒤의 사용자 입력 이력을 그대로 두고,
       // 다른 탭으로 바뀔 때만 새로 보인 것으로 친다(첫 화면은 첫 렌더부터 보이는 시작 탭, 스냅숏·데이터 도착 순서와 무관).
       if (state.tab !== shown.current) markPageShown(state.tab)
-      setBridge(api); setTab(state.tab); setStatus(state.status)
+      setBridge(api); setTab(state.tab); setStatus(state.status); setHighlightUndo(state.highlightUndo)
     }).catch(error => { shellShown(); setError(String(error)) })
     return () => { disposed = true; disconnect() }
   }, [])
@@ -102,10 +105,11 @@ export default function App() {
       {Object.entries(pages).map(([name, Page]) => Page && <div key={name} data-page={name} hidden={tab !== name} onFocus={event => rememberPageFocus(name, event.target)} className={pageArea({ entering: view.entering && tab === name })}><Page /></div>)}
       {/* 셸 안내는 페이지를 밀지 않고 페이지 영역 모서리(기본 오른쪽 아래)에 떠 있는 한 묶음으로 쌓는다. 머리글·탭 줄은 덮지 않고,
           지금 페이지의 툴바·작업 단추 줄 같은 고정 조작 요소를 가장 적게 가리는 모서리를 고른다.
-          자막 기능 준비가 먼저, 그 아래 태그 되돌리기, 연결 오류와 작업 알림, 마지막에 새 버전 알림이 온다. 묶음은 접을 수 있고 넘치면 안에서 스크롤한다. */}
+          자막 기능 준비가 먼저, 그 아래 태그·하이라이트 되돌리기, 연결 오류와 작업 알림, 마지막에 새 버전 알림이 온다. 묶음은 접을 수 있고 넘치면 안에서 스크롤한다. */}
       <NoticeLayer aria-label="앱 안내" avoid={`[data-page="${tab}"]`}>
         <SubtitlePreparation />
         <ShellTagUndo page={tab} onError={setError} />
+        <ShellHighlightUndo bridge={bridge} undo={highlightUndo} page={tab} onError={setError} />
         <NoticeStack items={[
           error && { tone: "error", message: error, onDismiss: () => setError("") },
           status && { tone: shellStatusTone(status), message: status, label: "작업 알림", onDismiss: () => setStatus("") },

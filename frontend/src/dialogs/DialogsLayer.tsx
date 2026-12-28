@@ -9,7 +9,7 @@ import { Input } from '@/components/ui/input'
 import { NoticeStack } from '@/components/ui/notice'
 import { ConfirmDialog } from '@/components/page-parts'
 import { TagPicker } from '@/components/tag-picker'
-import { TagUndoNotice } from '@/components/tag-undo-notice'
+import { UndoNotice } from '@/components/undo-notice'
 import { Choice, DialogFrame, DialogList, TextArea } from './dialog-parts'
 import { TranslationForm } from './TranslationForm'
 import { RandomScopeForm, randomScopeReady } from './RandomScopeForm'
@@ -110,7 +110,7 @@ function DialogBody({ bridge, data, undo, drafts }: { bridge: DialogsBridge; dat
   async function attach() {
     if (await act('attach', { members: suggested })) setForm(previous => ({ ...previous, members: previous.members.filter(id => !suggested.includes(id)) }))
   }
-  const undoNotice = undo && <TagUndoNotice undo={undo} compact={kind === 'tag-suggestions'} onUndo={() => void send(reply => bridge.undoTags(undo.id, reply))} />
+  const undoNotice = undo && <UndoNotice label="태그 붙이기 되돌리기" message={undo.message} compact={kind === 'tag-suggestions'} onUndo={() => void send(reply => bridge.undoTags(undo.id, reply))} />
   // 확인 창만 있는 대화상자: 영상 제외, 화면 자막 영역 지우기, 장면 색인 만들기.
   if (kind === 'video-exclude' || kind === 'onscreen-region-delete' || kind === 'scene-index') return <ConfirmDialog open onOpenChange={open => { if (!open) void act('cancel-confirm') }}
     title={data.confirm_title} description={data.confirmation} confirmLabel={kind === 'onscreen-region-delete' ? '영역 지우기' : kind === 'scene-index' ? '색인 시작' : undefined}

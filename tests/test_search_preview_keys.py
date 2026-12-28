@@ -229,3 +229,71 @@ def test_popup_stays_inside_the_window_and_off_the_chosen_row_and_the_notice(
     keyboard.down(repeated=True)
     keyboard.down(repeated=True)
     assert_clear_of_the_row_and_the_notice(results, smallest=min(smallest, 400) - 80)
+
+
+UNDO = 'section[aria-label="앱 안내"] [aria-label="하이라이트 저장 되돌리기"]'
+
+
+def test_h_saves_only_while_previewing_and_the_offer_outlives_the_preview(results, core):
+    keyboard = Keyboard(results)
+    before = core.all_highlights()
+    keyboard.down(Qt.Key.Key_H, 'ㅗ')
+    keyboard.up(Qt.Key.Key_H, 'ㅗ')
+    assert core.all_highlights() == before
+    for highlight in before:
+        core.delete_highlight(highlight.id)
+
+    keyboard.down()
+    keyboard.down(Qt.Key.Key_H, 'ㅗ')
+    for _ in range(3):
+        keyboard.down(Qt.Key.Key_H, 'ㅗ', repeated=True)
+    saved, = core.all_highlights()
+    assert (saved.start, saved.end) == (19, 24) and playing(results) == 19
+    wait_for(lambda: js(results, f"document.querySelectorAll('{UNDO}').length") == 1)
+    keyboard.up(Qt.Key.Key_H, 'ㅗ')
+    keyboard.down(Qt.Key.Key_H, 'ㅗ')
+    wait_for(lambda: '이미 저장된 하이라이트가 있습니다' in js(results, 'document.body.innerText'))
+    assert core.all_highlights() == (saved,)
+    keyboard.up()
+    assert playing(results) is None
+
+    js(results, f"document.querySelector('{UNDO} button').focus()")
+    keyboard.down(Qt.Key.Key_Return, '\r')
+    wait_for(lambda: core.all_highlights() == () and js(results, f"document.querySelectorAll('{UNDO}').length") == 0)
+    wait_for(lambda: js(results, FOCUSED) == 'search-results')
+    assert js(results, OPTIONS) == 3 and js(results, ACTIVE) == 'search-result-0'
+
+
+def test_focus_returns_to_the_list_when_the_undo_offer_expires(results, core):
+    for highlight in core.all_highlights():
+        core.delete_highlight(highlight.id)
+    keyboard = Keyboard(results)
+    keyboard.down()
+    keyboard.down(Qt.Key.Key_H, 'h')
+    keyboard.up()
+    wait_for(lambda: js(results, f"document.querySelectorAll('{UNDO}').length") == 1)
+    js(results, f"document.querySelector('{UNDO} button').focus()")
+    results.web_host.highlight_undo.clear()
+    wait_for(lambda: js(results, FOCUSED) == 'search-results')
+
+
+def test_a_saved_highlight_is_in_the_library_details_when_that_tab_is_shown_again(results, core):
+    for highlight in core.all_highlights():
+        core.delete_highlight(highlight.id)
+    library, video = results.web_host.controllers['library'], core.videos()[0]
+    results.navigate_web_tab('library')
+    library.move_selection(video.id)
+    tab = "document.querySelector('[aria-label=\"영상 상세 탭\"] [data-tab=highlights]')"
+    wait_for(lambda: js(results, f'!!{tab}'))
+    js(results, f'{tab}.click()')
+    page_text = "document.querySelector('[data-page=library]').innerText"
+    wait_for(lambda: js(results, f"{tab}.getAttribute('aria-current')") == 'page')
+    assert '00:19' not in js(results, page_text)
+    results.navigate_web_tab('search')
+    wait_for(lambda: js(results, FOCUSED) == 'search-results')
+    keyboard = Keyboard(results)
+    keyboard.down()
+    keyboard.down(Qt.Key.Key_H, 'h')
+    keyboard.up()
+    results.navigate_web_tab('library')
+    wait_for(lambda: '00:19' in js(results, page_text))
