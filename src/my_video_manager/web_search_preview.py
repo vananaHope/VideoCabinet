@@ -18,7 +18,7 @@ class PreviewPopup(QObject):
         self.timer.timeout.connect(self.follow)
         self.window.installEventFilter(self)
 
-    def start(self, run, result, box):
+    def start(self, run, result, css_box):
         self.stop()
         if not self.window.isActiveWindow():
             self.closed.emit(run)
@@ -28,7 +28,7 @@ class PreviewPopup(QObject):
         subtitle = self.core.preview_subtitle(result.video_id)
         if self.window.player is not None:
             self.window.player.pause()
-        self.show_surface(box)
+        self.show_surface(css_box)
         self.run, self.key, self.plan = run, result.key, plan
         try:
             player = self.player
@@ -45,7 +45,7 @@ class PreviewPopup(QObject):
     def subtitles_shown(self):
         return self.window.player.playback_options()[1] if self.window.player is not None else True
 
-    def show_surface(self, box):
+    def show_surface(self, css_box):
         if self.player is None:
             surface = QWidget(self.host)
             surface.setObjectName('search-preview')
@@ -63,14 +63,14 @@ class PreviewPopup(QObject):
                 raise
             self.player.measures_start = False
             self.surface = surface
-        self.place(box)
+        self.place(css_box)
         self.surface.show()
         self.surface.raise_()
 
-    def place(self, box):
+    def place(self, css_box):
         if self.surface is not None:
             zoom = self.host.view.zoomFactor()
-            self.surface.setGeometry(QRect(*(round(value * zoom) for value in box)) & self.host.rect())
+            self.surface.setGeometry(QRect(*(round(value * zoom) for value in css_box)) & self.host.rect())
 
     def follow(self):
         ended = any(position >= self.plan.end for position, _ in self.player.take_positions())
