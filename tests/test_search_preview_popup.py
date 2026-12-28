@@ -514,6 +514,17 @@ def test_h_pressed_before_the_file_opens_waits_for_it(preview, core, opens):
         assert spans(core) == [] and preview.window.statusBar().currentMessage() == OPEN_FAILED
 
 
+def test_an_earlier_file_that_opened_does_not_speak_for_the_next_one(preview, core):
+    found, *_ = preview.find('Python')
+    preview.hold(found['key'])
+    QTest.qWait(100)
+    preview.let_go()
+    preview.engine.opens_at_once = False
+    preview.hold(found['key'])
+    press_h(preview)
+    assert spans(core) == []
+
+
 @pytest.mark.parametrize('ends', ['unknown', 'opened', 'failed'])
 def test_letting_go_right_after_h_saves_or_says_why_not(preview, core, ends):
     preview.opens_at_once = False

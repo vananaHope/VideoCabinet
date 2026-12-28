@@ -103,6 +103,7 @@ def test_the_app_comes_to_the_front_by_a_click_on_its_own_title_bar(desktop, key
 
 @pytest.mark.parametrize('trouble', [
     {'shown_at': {(300, 112): OTHER}}, {'moves': False}, {'pointer_goes_to': (900, 900)}, {'pointer_goes_to': (300, 113)},
+    {'pointer_goes_to': (300, 400), 'shown_at': {(300, 112): APP, (300, 400): APP}}, {'moves': False, 'pointer': (300, 112)},
     {'covered_after_move': True}, {'knows_frame': False},
 ])
 def test_nothing_is_clicked_unless_the_pointer_is_on_the_app(desktop, keyboard, trouble):
@@ -110,6 +111,13 @@ def test_nothing_is_clicked_unless_the_pointer_is_on_the_app(desktop, keyboard, 
     with refused():
         keyboard.bring_to_front(APP, reached)
     assert desktop.sent == [] and desktop.front == OTHER and not desktop.topmost
+
+
+def test_the_pointer_stays_where_it_was_when_the_app_is_covered(desktop, keyboard):
+    desktop.shown_at[300, 112] = OTHER
+    with refused():
+        keyboard.bring_to_front(APP, reached)
+    assert desktop.pointer == (900, 900)
 
 
 def test_refusals_stay_when_python_drops_assertions():
