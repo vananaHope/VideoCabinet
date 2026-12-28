@@ -5,8 +5,8 @@ from contextlib import nullcontext
 from collections.abc import Iterable
 import math
 
-from .run_unique_ids import RunUniqueIds
 from .playback import PlaybackSession
+from .run_unique_ids import RunUniqueIds
 
 
 @dataclass(frozen=True)
