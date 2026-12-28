@@ -309,10 +309,42 @@ def viewing_rows():
 
 def real():
     import ctypes
+    from ctypes import wintypes
     user32 = ctypes.windll.user32
+    user32.GetForegroundWindow.restype = user32.WindowFromPoint.restype = user32.GetAncestor.restype = wintypes.HWND
+    user32.WindowFromPoint.argtypes = [wintypes.POINT]
+    user32.GetAncestor.argtypes = [wintypes.HWND, wintypes.UINT]
+    user32.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
+    user32.GetWindowRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
+    user32.SetWindowPos.argtypes = [wintypes.HWND, wintypes.HWND, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, wintypes.UINT]
+    ROOT_WINDOW, LEFT_DOWN, LEFT_UP = 2, 0x2, 0x4
+    TOPMOST, NOT_TOPMOST, KEEP_PLACE_AND_FOCUS = -1, -2, 0x13
     SPACE, H, ESCAPE, DOWN, ENTER = 0x20, 0x48, 0x1B, 0x28, 0x0D
 
+    def app_is_in_front():
+        owner = wintypes.DWORD()
+        user32.GetWindowThreadProcessId(user32.GetForegroundWindow(), ctypes.byref(owner))
+        return owner.value == os.getpid()
+
+    def bring_to_front(window):
+        handle = int(window.winId())
+        if user32.GetForegroundWindow() == handle:
+            return
+        user32.SetWindowPos(handle, TOPMOST, 0, 0, 0, 0, KEEP_PLACE_AND_FOCUS)
+        try:
+            frame = wintypes.RECT()
+            user32.GetWindowRect(handle, ctypes.byref(frame))
+            title_bar = wintypes.POINT(frame.left + 200, frame.top + 12)
+            assert user32.GetAncestor(user32.WindowFromPoint(title_bar), ROOT_WINDOW) == handle, '앱 창의 제목 줄이 다른 창에 가려짐'
+            user32.SetCursorPos(title_bar.x, title_bar.y)
+            user32.mouse_event(LEFT_DOWN, 0, 0, 0, 0)
+            user32.mouse_event(LEFT_UP, 0, 0, 0, 0)
+            wait_until(lambda: user32.GetForegroundWindow() == handle, '앱 창을 앞으로 가져옴', timeout=5)
+        finally:
+            user32.SetWindowPos(handle, NOT_TOPMOST, 0, 0, 0, 0, KEEP_PLACE_AND_FOCUS)
+
     def key(vk, *, up=False):
+        assert up or app_is_in_front(), f'다른 앱이 앞에 있어 키를 보내지 않음 · {describe()}'
         scan = user32.MapVirtualKeyW(vk, 0)
         user32.keybd_event(vk, scan, (0x1 if vk == DOWN else 0) | (0x2 if up else 0), 0)
         if up:
@@ -348,6 +380,7 @@ def real():
     window = open_search(core)
     popup = preview_of(window)
     try:
+        bring_to_front(window)
         search(window, '장면 대사', 2)
 
         def focused():
