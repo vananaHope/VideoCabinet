@@ -23,7 +23,7 @@ def summary(times):
     return {
         'count': len(values),
         'min_ms': values[0],
-        'median_ms': statistics.median(values),
+        'median_ms': round(statistics.median(values), 2),
         'p95_ms': values[math.ceil(0.95 * len(values)) - 1],
         'max_ms': values[-1],
         'over_150_ms': sum(ms > 150 for ms in values),

@@ -57,3 +57,17 @@ def test_missing_or_invalid_data_cannot_look_like_fast_playback(measurement, tmp
     assert result.value.code == 2
     captured = capsys.readouterr()
     assert not captured.out and text not in captured.err
+
+
+def test_preload_summary_excludes_warmups_and_adds_costs_of_the_same_trial(monkeypatch):
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1] / 'scripts'))
+    import compare_preload
+
+    direct = iter([(0, 999), (0, 111), (0, 123), (0, 144)])
+    prepared = iter([(999, 999), (200, 5), (50, 10), (100, 20)])
+    monkeypatch.setattr(compare_preload, 'trial', lambda window, path, preload: next(prepared if preload else direct))
+    stats = compare_preload.compare(None, None, 3)
+    assert stats['direct']['max_ms'] == 144
+    assert stats['prepared']['median_ms'] == 10
+    assert stats['preparation']['median_ms'] == 100
+    assert stats['total_with_preparation']['median_ms'] == 120
