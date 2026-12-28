@@ -243,6 +243,40 @@ def test_period_change_keeps_previous_result_and_shows_only_pending_status(open_
         assert frame['skeletons'] == 0, frame
 
 
+def test_charts_follow_window_size_across_hidden_tab_without_warnings(open_window, monkeypatch):
+    window = open_window()
+    window.resize(1100, 720)
+    page = window.web_host.engine_page
+    warnings = []
+    original = page.javaScriptConsoleMessage
+
+    def capture(level, message, line, source):
+        if 'of chart should be greater than 0' in message:
+            warnings.append(message)
+        return original(level, message, line, source)
+
+    monkeypatch.setattr(page, 'javaScriptConsoleMessage', capture)
+    chart_width = """(() => {
+      const charts = [...document.querySelectorAll('[data-statistics-results] [data-slot=chart]')]
+      if (charts.length !== 3 || !charts.every(chart => {
+        const svg = chart.querySelector('svg')?.getBoundingClientRect()
+        return svg?.width > 0 && svg.height > 0 &&
+          Math.abs(svg.width - chart.clientWidth) <= 1 && Math.abs(svg.height - chart.clientHeight) <= 1
+      })) return 0
+      return charts[0].clientWidth
+    })()"""
+    window.navigate_web_tab('statistics')
+    wait_for(lambda: js(window, chart_width) > 0)
+    before = js(window, chart_width)
+    window.navigate_web_tab('library')
+    wait_for(lambda: js(window, chart_width) == 0)
+    window.resize(850, 720)
+    wait_for(lambda: js(window, 'window.innerWidth') <= 850)
+    window.navigate_web_tab('statistics')
+    wait_for(lambda: 0 < js(window, chart_width) < before)
+    assert not warnings
+
+
 def test_missing_chart_code_keeps_statistics_and_inventory_usable(open_window, monkeypatch):
     # 첫 화면에 필요한 파일은 모두 읽고 통계 탭에서 처음 읽는 스크립트만 실패시킨다.
     requested = []
