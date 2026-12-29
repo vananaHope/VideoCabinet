@@ -1,4 +1,5 @@
 from contextlib import closing
+from itertools import combinations, product
 import math
 import sqlite3
 import threading
@@ -279,6 +280,23 @@ def test_five_thousand_videos_are_compared_in_little_memory_without_missing_a_pa
     assert peak <= 8 * 1024 * 1024
 
 
+def test_a_large_dismissed_group_is_left_out_in_little_memory():
+    summaries = library_of(5000)
+    dismissed_group = list(summaries)[:450]
+    for name in dismissed_group:
+        summaries[name] = summaries[dismissed_group[0]]
+    summaries['04999'] = summaries['04000']
+    durations, dismissed = dict.fromkeys(summaries, 1400.0), set(combinations(dismissed_group, 2))
+    tracemalloc.start()
+    try:
+        groups = find_near_duplicates(durations, summaries, dismissed)
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    assert groups == (('04000', '04999'),)
+    assert peak <= 8 * 1024 * 1024
+
+
 def test_rounding_does_not_drop_a_dense_summary_at_the_boundary():
     generator = np.random.default_rng(94)
     for _ in range(200):
@@ -410,6 +428,14 @@ def test_dismissed_pairs_are_left_out_across_blocks():
     for first, second in (('000', '599'), ('255', '256'), ('300', '301')):
         summaries[second] = summaries[first]
     assert find_near_duplicates(durations, summaries, {('000', '599'), ('300', '301'), ('000', '없음')}) == (('255', '256'),)
+
+
+def test_videos_dismissed_against_every_other_half_split_into_two_groups():
+    names = [f'{number:03}' for number in range(600)]
+    odd, even = names[1::2], names[::2]
+    dismissed = {tuple(sorted(pair)) for pair in product(odd, even)}
+    groups = find_near_duplicates(dict.fromkeys(names, 60.0), dict.fromkeys(names, FRONT), dismissed)
+    assert groups == (tuple(even), tuple(odd))
 
 
 def test_codecs_are_read_for_every_file_of_a_group(shelf):

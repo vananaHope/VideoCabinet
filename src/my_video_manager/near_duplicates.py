@@ -1,5 +1,5 @@
 from collections import defaultdict
-from collections.abc import Callable, Collection, Mapping
+from collections.abc import Callable, Mapping, Set
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from itertools import combinations
@@ -153,11 +153,12 @@ def _original_order(video: ComparedVideo):
 
 
 def find_near_duplicates(durations: Mapping[str, float], summaries: Mapping[str, object],
-                         dismissed: Collection[tuple[str, str]] = (), *,
+                         dismissed: Set[tuple[str, str]] = frozenset(), *,
                          cancelled: Callable[[], bool] = lambda: False) -> tuple[tuple[str, ...], ...]:
     """화면과 길이가 거의 같은 지문의 그룹. 한 그룹 안에는 직접 닮지 않고 다른 영상을 거쳐 이어진 지문도 있다.
 
-    summaries는 (D,) float32 단위 벡터이고 durations에 모두 있어야 한다. dismissed의 쌍은 닮은 것으로 보지 않는다.
+    summaries는 (D,) float32 단위 벡터이고 durations에 모두 있어야 한다. dismissed의 쌍은 닮은 것으로 보지 않으며,
+    쌍 안의 지문은 작은 것이 앞이다.
     """
     import numpy as np
     order = sorted(summaries, key=lambda fingerprint: (durations[fingerprint], fingerprint))
@@ -167,8 +168,11 @@ def find_near_duplicates(durations: Mapping[str, float], summaries: Mapping[str,
     shortest_match = lengths - np.minimum(NEAR_DUPLICATE_MAX_SECONDS_APART, lengths * NEAR_DUPLICATE_MAX_RATIO_APART)
     length_match_end = np.searchsorted(shortest_match, lengths + _SECONDS_ROUNDING, side="right")
     place = {fingerprint: index for index, fingerprint in enumerate(order)}
-    ignored = np.array([sorted((place[a], place[b])) for a, b in dismissed if a in place and b in place],
-                       dtype=np.int32).reshape(-1, 2)
+    has_dismissal = np.zeros(len(order), dtype=bool)
+    for pair in dismissed:
+        for fingerprint in pair:
+            if fingerprint in place:
+                has_dismissal[place[fingerprint]] = True
     labels = np.arange(len(order))
     for top in range(0, len(order), _BLOCK):
         bottom = min(top + _BLOCK, len(order))
@@ -182,10 +186,17 @@ def find_near_duplicates(durations: Mapping[str, float], summaries: Mapping[str,
             near = shorter @ longer.T >= NEAR_DUPLICATE_MIN_SCORE - _SCORE_ROUNDING
             columns = np.arange(left, right)
             near &= (columns > np.arange(top, bottom)[:, None]) & (columns < length_match_end[top:bottom, None])
-            here = ignored[np.all((ignored >= (top, left)) & (ignored < (bottom, right)), axis=1)]
-            near[here[:, 0] - top, here[:, 1] - left] = False
-            rows, columns = np.nonzero(near)
+            uncertain = near & has_dismissal[top:bottom, None] & has_dismissal[left:right]
+            rows, columns = np.nonzero(near & ~uncertain)
             _join(labels, rows + top, columns + left)
+            for row in np.flatnonzero(uncertain.any(axis=1)):
+                first = top + row
+                others = left + np.flatnonzero(uncertain[row])
+                # 이미 한 그룹인 쌍은 무시했는지와 상관없이 결과를 바꾸지 않는다. 큰 그룹에서 볼 쌍이 크게 준다.
+                others = others[labels[others] != labels[first]]
+                similar = [other for other in others.tolist()
+                           if tuple(sorted((order[first], order[other]))) not in dismissed]
+                _join(labels, np.full(len(similar), first), np.array(similar, dtype=np.intp))
     groups = defaultdict(list)
     for fingerprint, label in zip(order, labels.tolist()):
         groups[label].append(fingerprint)
