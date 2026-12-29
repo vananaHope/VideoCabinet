@@ -4,6 +4,7 @@ from datetime import datetime
 from enum import Enum
 import hashlib
 import json
+from typing import NamedTuple
 from uuid import uuid4
 
 from .highlights import Highlights, same_highlight
@@ -28,6 +29,11 @@ class RecordKind(Enum):
     ONSCREEN = "onscreen"
     ONSCREEN_TRANSLATION = "onscreen_translation"
     SUBTITLE_SETTINGS = "subtitle_settings"
+
+
+class ComparableRecords(NamedTuple):
+    count: int
+    content: object = ()
 
 
 @dataclass(frozen=True)
@@ -78,25 +84,26 @@ class MergedRecords:
     def copied(self, source: str) -> MergedSubtitles | None:
         return next((subtitles for subtitles in self.subtitles if subtitles.source == source), None)
 
-    def contents(self) -> dict[RecordKind, tuple[int, object]]:
-        contents = {
-            RecordKind.TAGS: (len(self.tag_ids), self.tag_ids),
-            RecordKind.NEW_HIGHLIGHTS: (len(self.new_highlights),
-                                        tuple(replace(highlight, id=0) for highlight in self.new_highlights)),
-            RecordKind.ENRICHED_HIGHLIGHTS: (len(self.enriched_highlights), self.enriched_highlights),
-            RecordKind.VIEWINGS: (len(self.viewings), self.viewings),
-            RecordKind.SUBTITLE_SETTINGS: ((self.subtitle_delay is not None) + len(self.glossary),
-                                           (self.subtitle_delay, self.glossary))}
+    def comparable(self) -> dict[RecordKind, ComparableRecords]:
+        new_highlights_without_ids = tuple(replace(highlight, id=0) for highlight in self.new_highlights)
+        comparable = {
+            RecordKind.TAGS: ComparableRecords(len(self.tag_ids), self.tag_ids),
+            RecordKind.NEW_HIGHLIGHTS: ComparableRecords(len(self.new_highlights), new_highlights_without_ids),
+            RecordKind.ENRICHED_HIGHLIGHTS: ComparableRecords(len(self.enriched_highlights), self.enriched_highlights),
+            RecordKind.VIEWINGS: ComparableRecords(len(self.viewings), self.viewings),
+            RecordKind.SUBTITLE_SETTINGS: ComparableRecords((self.subtitle_delay is not None) + len(self.glossary),
+                                                            (self.subtitle_delay, self.glossary))}
         for source, lines, translation in ((TRANSCRIPT, RecordKind.TRANSCRIPT, RecordKind.TRANSCRIPT_TRANSLATION),
                                            (ONSCREEN, RecordKind.ONSCREEN, RecordKind.ONSCREEN_TRANSLATION)):
             copied = self.copied(source)
-            contents[lines] = (copied.lines, copied.line_digest) if copied else (0, "")
-            contents[translation] = (copied.translated, copied.translation_digest) if copied else (0, "")
-        return contents
+            comparable[lines] = ComparableRecords(copied.lines, copied.line_digest) if copied else ComparableRecords(0)
+            comparable[translation] = (ComparableRecords(copied.translated, copied.translation_digest) if copied
+                                       else ComparableRecords(0))
+        return comparable
 
     def changes_from(self, expected: "MergedRecords") -> tuple[RecordChange, ...]:
-        before, now = expected.contents(), self.contents()
-        return tuple(RecordChange(kind, before[kind][0], now[kind][0]) for kind in RecordKind if before[kind] != now[kind])
+        before, now = expected.comparable(), self.comparable()
+        return tuple(RecordChange(kind, before[kind].count, now[kind].count) for kind in RecordKind if before[kind] != now[kind])
 
 
 def combined(merges: Iterable[MergedRecords]) -> MergedRecords:

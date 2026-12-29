@@ -253,5 +253,5 @@ def _videos(db, choice: NearCleanupChoice) -> dict[int, _Video]:
 def _token(choice: NearCleanupChoice, videos: dict[int, _Video], disconnects: Iterable[Path],
            expected: dict[int, MergedRecords]) -> str:
     confirmed = (choice.keep, choice.discard, [list(map(str, videos[video_id].paths)) for video_id in choice.video_ids],
-                 list(map(str, disconnects)), [list(expected[video_id].contents().values()) for video_id in choice.discard])
+                 list(map(str, disconnects)), [list(expected[video_id].comparable().values()) for video_id in choice.discard])
     return hashlib.sha256(repr(confirmed).encode()).hexdigest()
