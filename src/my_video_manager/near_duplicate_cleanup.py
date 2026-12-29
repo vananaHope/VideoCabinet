@@ -171,6 +171,6 @@ def _token(choice: NearCleanupChoice, videos: dict[int, _Video], disconnects: It
         return [(highlight.start, highlight.end, highlight.note, highlight.added_tag_ids) for highlight in highlights]
     shown = (choice.keep, choice.discard, [list(map(str, videos[video_id].paths)) for video_id in choice.video_ids],
              list(map(str, disconnects)), records.tag_ids, content(records.new_highlights),
-             content(records.enriched_highlights), records.viewing_ids, records.resume_point,
+             content(records.enriched_highlights), records.source_viewing_ids, records.resume_point,
              [(copied.source, copied.source_generations, copied.lines, copied.translated) for copied in records.subtitles])
     return hashlib.sha256(json.dumps(shown).encode()).hexdigest()

@@ -37,7 +37,7 @@ class MergedRecords:
     tag_ids: tuple[int, ...] = ()
     new_highlights: tuple[MergedHighlight, ...] = ()
     enriched_highlights: tuple[MergedHighlight, ...] = ()
-    viewing_ids: tuple[int, ...] = ()
+    source_viewing_ids: tuple[int, ...] = ()
     resume_point: float | None = None
     subtitles: tuple[MergedSubtitles, ...] = ()
 
@@ -52,7 +52,7 @@ def combined(merges: Iterable[MergedRecords]) -> MergedRecords:
                 if highlight.id not in new}
     return MergedRecords(
         tuple(tag_id for merge in merges for tag_id in merge.tag_ids), tuple(new.values()), tuple(enriched.values()),
-        tuple(viewing_id for merge in merges for viewing_id in merge.viewing_ids),
+        tuple(viewing_id for merge in merges for viewing_id in merge.source_viewing_ids),
         next((merge.resume_point for merge in reversed(merges) if merge.resume_point is not None), None),
         tuple(subtitles for merge in merges for subtitles in merge.subtitles))
 

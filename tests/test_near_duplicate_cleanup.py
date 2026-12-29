@@ -288,7 +288,7 @@ def test_viewings_follow_to_the_original_and_are_counted_once(shelf):
     before = totals(shelf)
     assert (before['seconds'], before['count'], before['all_time']) == (215, 4, 215)
 
-    assert len(shelf.preview(keep, discarded).records.viewing_ids) == 3
+    assert len(shelf.preview(keep, discarded).records.source_viewing_ids) == 3
     shelf.merge(keep, discarded)
 
     assert totals(shelf) == before
@@ -307,7 +307,7 @@ def test_viewings_follow_to_the_original_and_are_counted_once(shelf):
     shelf.core.playback.end()
     assert playing == ranking(shelf) == {'원본': (165, 3), '무관': (50, 1), '다른 화질': (20, 1)}
     again = shelf.merge(keep, discarded)
-    assert len(again.discards[0].records.viewing_ids) == 1
+    assert len(again.discards[0].records.source_viewing_ids) == 1
     assert len(shelf.core.viewings(keep)) == 5
     assert ranking(shelf) == {'원본': (185, 4), '무관': (50, 1)}
 
