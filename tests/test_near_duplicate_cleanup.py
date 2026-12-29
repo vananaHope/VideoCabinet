@@ -10,7 +10,7 @@ import pytest
 from my_video_manager.core import AppCore, Command, CommandType, MediaInfo
 from my_video_manager.near_duplicate_cleanup import DiscardState, NearCleanupChoice, NearCleanupRequest
 from my_video_manager.near_duplicates import DismissalRequest
-from my_video_manager.onscreen_subtitles import RegionOrigin, RegionRect
+from my_video_manager.onscreen_subtitles import CHECKPOINT_SAMPLES, RegionOrigin, RegionRect
 from my_video_manager.subtitle_queue_kind import ONSCREEN_SUBTITLE
 from my_video_manager.subtitles import TranscriberResult, TranscriptSegment
 from my_video_manager.translation import TranslatedLine, TranslationResponse
@@ -326,6 +326,25 @@ def test_a_video_that_was_seen_only_in_the_discarded_copy_is_no_longer_unwatched
     assert shelf.core.statistics_dashboard(30, tz=timezone.utc).inventory.never_played_count == 0
 
 
+def test_a_copied_viewing_counts_once_for_taste(shelf):
+    keep, discarded, other = shelf.add('원본'), shelf.add('다른 화질'), shelf.add('무관', look=scene(0, 1))
+    lecture, trip = shelf.add('강의 후보', look=scene(0, 0, 1)), shelf.add('여행 후보', look=scene(0, 0, 0, 1))
+    for video_id, tag in ((discarded, '강의'), (lecture, '강의'), (other, '여행'), (trip, '여행')):
+        shelf.core.add_video_tag(video_id, tag)
+    watch(shelf, discarded, 30)
+    watch(shelf, other, 45)
+    shelf.now += timedelta(days=20)
+
+    def taste():
+        row, = (row for row in shelf.core.recommendations() if row.kind == 'taste')
+        return [item.video.id for item in row.items if item.video.id in (lecture, trip)]
+    assert taste() == [trip, lecture]
+    shelf.merge(keep, discarded)
+    assert taste() == [trip, lecture]
+    shelf.restore(discarded)
+    assert taste() == [trip, lecture]
+
+
 @pytest.mark.parametrize('order, resume', [
     (['원본', '다른 화질'], 40), (['다른 화질', '원본'], 30), (['다른 화질'], 40), (['원본'], 30)])
 def test_the_most_recent_resume_point_wins(shelf, order, resume):
@@ -536,6 +555,8 @@ def test_onscreen_subtitles_of_the_original_are_never_replaced(shelf):
     assert onscreen(shelf, keep) == before
 
 
+CHECKPOINTS = """SELECT COUNT(*) FROM onscreen_subtitle_checkpoints c
+    JOIN onscreen_subtitle_regions r ON r.id = c.region_id WHERE r.video_id = :video"""
 NEAR_BAND = RegionRect(0.1, 0.77, 0.8, 0.2)
 
 
@@ -551,14 +572,16 @@ def test_a_region_the_original_has_not_read_yet_takes_the_copied_lines(shelf, st
         shelf.media.hook = None
     else:
         if state == 'failed':
-            shelf.media.error_at = 8
+            shelf.media.error_at = CHECKPOINT_SAMPLES + 8
             assert shelf.core.process_next_onscreen_subtitle().state == 'failed'
+            assert saved(shelf, CHECKPOINTS, keep) == [(1,)]
         elif state == 'removed':
             shelf.core.remove_from_subtitle_queue(keep, kind=ONSCREEN_SUBTITLE)
         shelf.merge(keep, discarded)
     assert onscreen(shelf, keep) == [(NEAR_BAND, 'en', [('Hello', 'Hello 번역', False, False)])]
     assert shelf.core.subtitle_queue(kind=None) == ()
     assert keep not in {item.video_id for item in shelf.core.subtitle_queue_items()}
+    assert saved(shelf, CHECKPOINTS, keep) == [(0,)]
 
 
 def test_a_region_where_the_original_found_no_text_takes_the_copied_lines(shelf):
