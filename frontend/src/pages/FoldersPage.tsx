@@ -6,12 +6,14 @@ import { Button } from "@/components/ui/button"
 import { InlineNotice, Notice, NoticeStack, noticeStackVariants, type NoticeItem } from "@/components/ui/notice"
 import { ConfirmDialog, EmptyState, PageHeader, StatusBadge, Tabs } from "@/components/page-parts"
 import { MinimumDuration } from "@/components/minimum-duration"
-import { hasScanGroup, hasScanNotices, ScanReport } from "@/components/scan-report"
+import { DuplicateCleanup } from "@/components/duplicate-cleanup"
+import { hasScanGroup, hasScanNotices, IssueList, ScanReport } from "@/components/scan-report"
 import { listFrame, listRow } from "@/components/ui/list"
 import type { KeyGuideGroup } from "@/lib/key-guide"
 import { useLayoutChange } from "@/lib/layout-change"
 import { useGenerationGuard } from "@/lib/generation"
-import { focusPage } from "@/lib/page-focus"
+import { focusAfterRender, focusPage } from "@/lib/page-focus"
+import { fileSize } from "@/lib/file-size"
 import { firstData } from "@/lib/entry"
 
 // 안내가 없으면 띠를 그리지 않는다. 검사 안내 구역은 그대로 남아 마지막 안내를 닫은 뒤 초점을 받는다.
@@ -54,7 +56,7 @@ export default function FoldersPage() {
       const changed = (json: string) => { const next: FoldersData = JSON.parse(json); if (fresh(next)) setData(next) }
       const focus = (target: string) => {
         const next = target.replace('folders-', '')
-        if (['folders', 'excluded', 'dismissed'].includes(next)) setSection(next)
+        if (['folders', 'excluded', 'dismissed', 'duplicates'].includes(next)) setSection(next)
         // 구역을 바꾼 렌더가 끝난 뒤 공용 규칙이 초점을 둔다.
         focusPage('folders', target)
       }
@@ -99,6 +101,12 @@ export default function FoldersPage() {
     const remaining = [...section?.querySelectorAll<HTMLElement>('button[aria-label="안내 닫기"]') ?? []]
     ;(remaining[Math.min(pending.index, remaining.length - 1)] ?? section)?.focus()
   }
+  function dismissCleanup(revision: number) {
+    if (!bridge) return
+    request(reply => bridge.dismissCleanup(revision, reply))
+      .then(() => focusAfterRender(() => document.activeElement === document.body ? document.getElementById("folders-section") : null))
+      .catch(error => setError(String(error)))
+  }
   function act(name: FolderAction, target = "") {
     setError("")
     if (bridge) request(reply => bridge.action(name, target, reply)).catch(error => setError(String(error)))
@@ -112,27 +120,34 @@ export default function FoldersPage() {
     ] as (NoticeItem | false | "")[]).filter((item): item is NoticeItem => !!item)
   // 목록만 스크롤한다. 바깥 스크롤은 목록이 최소 높이까지 줄어든 아주 작은 창에서만 생긴다.
   return <main className="flex h-full min-h-0 flex-col gap-3 overflow-y-auto p-4" aria-label="폴더 관리">
-    <PageHeader title="폴더 관리" description="감시 폴더의 하위 폴더까지 검사합니다. 실제 파일과 영상 기록은 유지합니다." actions={<Button variant="outline" onClick={() => act('manageTags')}>모든 태그 관리</Button>} />
+    <PageHeader title="폴더 관리" description="감시 폴더의 하위 폴더까지 검사합니다. 영상 기록은 유지하고, 실제 파일은 중복 정리에서 확인한 복사본만 휴지통으로 옮깁니다." actions={<Button variant="outline" onClick={() => act('manageTags')}>모든 태그 관리</Button>} />
     <div className="flex flex-wrap gap-2">
       <Button id="folders-add" disabled={data.scanning} onClick={() => act('addFolder')}>감시 폴더 추가</Button>
       <Button variant="outline" disabled={data.scanning} onClick={() => act('scan')}>다시 검사</Button>
       <Button variant="outline" disabled={data.scanning} onClick={() => act('addFile')}>파일 직접 추가</Button>
-      {data.scanning && <StatusBadge variant="info">검사 중 · 폴더 및 제외 변경 잠금</StatusBadge>}
+      {data.scanning && <StatusBadge variant="info">{data.cleaning ? "중복 정리 중" : "검사 중"} · 폴더 및 제외 변경 잠금</StatusBadge>}
     </div>
     {/* 최소 길이 카드는 목록 위에 둔다. 목록 아래 끝에 두면 셸 안내 묶음이 고를 모서리(조작 요소가 없는 왼쪽 아래)가 이 카드 제목·설명 자리라 글자를 덮는다(#412). */}
     <MinimumDuration id="folders-minimum" value={data.minimum} scanning={data.scanning} onSave={async value => { await request(reply => bridge.setMinimum(value, reply)) }} />
-    <Tabs label="폴더 관리 구역" value={section} onChange={setSection} items={[{ value: 'folders', label: `감시 폴더 ${data.folders.length}` }, { value: 'excluded', label: `제외 목록 ${data.excluded.length}` }, { value: 'dismissed', label: `관심 없음 되돌리기 ${data.dismissed.length}` }]} />
+    <Tabs label="폴더 관리 구역" value={section} onChange={setSection} items={[{ value: 'folders', label: `감시 폴더 ${data.folders.length}` }, { value: 'excluded', label: `제외 목록 ${data.excluded.length}` }, { value: 'dismissed', label: `관심 없음 되돌리기 ${data.dismissed.length}` }, { value: 'duplicates', label: `중복 정리 ${data.duplicateCount}` }]} />
     {/* 폴더 목록 영역. 페이지 안내와 검사 안내는 목록을 밀지 않고 라이브러리처럼 목록 위쪽에 떠 있는 띠로 보인다(영역 높이의 절반까지, 넘치면 띠 안에서 스크롤).
         띠는 안내가 있을 때만 그린다. 검사 중 표시는 목록 위 가장자리의 가는 막대라 자리를 차지하지 않는다. */}
     <div className="relative flex min-h-32 flex-1 flex-col">
-      <section id="folders-section" tabIndex={-1} className={listFrame({ surface: "card", class: "flex-1" })} aria-label={section === 'folders' ? '감시 폴더 목록' : '되돌리기 목록'}>
+      <section id="folders-section" tabIndex={-1} className={listFrame({ surface: "card", class: "flex-1 scroll-pt-(--folders-band)" })} aria-label={section === 'folders' ? '감시 폴더 목록' : section === 'duplicates' ? '중복 정리 목록' : '되돌리기 목록'}>
         <div aria-hidden="true" className="h-(--folders-band) shrink-0" />
         {section === 'folders' ? (data.folders.length ? <ul className="flex flex-col gap-0.5">{data.folders.map(path => <li key={path} className={listRow()}><p className="min-w-0 flex-1 break-all" title={path}>{path}</p>{data.unwatched.includes(path) && <InlineNotice tone="warning" text="감시 안 됨" className="shrink-0" />}<Button variant="outline" size="sm" disabled={data.scanning} aria-label={`${path} 해제`} onClick={() => setRemove(path)}>해제</Button></li>)}</ul> : <div className="p-2"><EmptyState title="감시 폴더가 없습니다" description="감시 폴더 추가로 영상이 있는 폴더를 고르면 자동으로 검사합니다." /></div>)
+        : section === 'duplicates' ? <DuplicateCleanup bridge={bridge} libraryChange={data.libraryChange} onError={setError} lockReason={!data.scanning ? "" : data.cleaning ? "중복 정리 중입니다. 끝나면 다시 정리할 수 있습니다." : "검사 중에는 정리할 수 없습니다. 검사가 끝나면 다시 누르세요."} />
         : <><p className="px-3 py-2 text-body text-muted-foreground">{section === 'excluded' ? '되돌리면 라이브러리에 다시 보입니다. 파일과 기록은 그대로 남아 있습니다.' : '되돌린 영상은 다시 추천에 나올 수 있습니다. 라이브러리 표시는 그대로입니다.'}</p>{videos.length ? <ul className="flex flex-col gap-0.5">{videos.map(video => <li key={video.id} className={listRow()}><div className="min-w-0 flex-1"><p className="break-all text-body-strong">{video.title}</p>{(video.missing || (section !== 'excluded' && video.excluded)) && <p className="text-label text-muted-foreground">{section !== 'excluded' && video.excluded ? '제외' : '파일 없음'}</p>}</div><Button variant="outline" size="sm" disabled={section === 'excluded' && data.scanning} onClick={() => act(section === 'excluded' ? 'restoreExcluded' : 'restoreDismissed', String(video.id))}>되돌리기</Button></li>)}</ul> : <div className="p-2"><EmptyState title={section === 'excluded' ? '제외한 영상이 없습니다' : '관심 없음으로 뺀 영상이 없습니다'} description="되돌릴 영상이 있으면 여기에 표시합니다." /></div>}</>}
       </section>
-      {data.scanning && <div role="progressbar" aria-label="영상 검사 중" className="absolute inset-x-3 top-0 z-20 h-1 animate-pulse rounded-full bg-primary" />}
-      <div ref={band} className={noticeBand({ shown: pageNotices.length > 0 || hasScanNotices(data.report) })} data-folders-notices>
+      {data.scanning && <div role="progressbar" aria-label={data.cleaning ? "중복 정리 중" : "영상 검사 중"} className="absolute inset-x-3 top-0 z-20 h-1 animate-pulse rounded-full bg-primary" />}
+      <div ref={band} className={noticeBand({ shown: pageNotices.length > 0 || data.cleanup !== null || hasScanNotices(data.report) })} data-folders-notices>
         <NoticeStack items={pageNotices} />
+        {data.cleanup && <NoticeStack clamp={false} items={[{
+          key: "cleanup", role: "note", tone: data.cleanup.error || !data.cleanup.moved ? "error" : data.cleanup.failures.length ? "warning" : "success",
+          title: `${data.cleanup.message}${data.cleanup.movedBytes ? ` · ${fileSize(data.cleanup.movedBytes)}` : ""}`,
+          message: data.cleanup.failures.length ? <IssueList label="정리하지 못한 복사본" issues={data.cleanup.failures} size="tall" /> : undefined,
+          onDismiss: () => dismissCleanup(data.cleanup!.revision),
+        }]} />}
         <section id="folders-report" tabIndex={-1} className="outline-none" aria-label="검사 안내"><ScanReport layout="auto" report={data.report} onDismiss={(group, index) => dismissReport(data.report.revision, group, index)} /></section>
       </div>
     </div>

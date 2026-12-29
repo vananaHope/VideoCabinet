@@ -189,7 +189,7 @@ class TrayControls(QObject):
         if self.window.web_host.controllers['settings'].backups.busy:
             return "백업 작업이 끝난 뒤 완전 종료해 주세요."
         if self.window.worker and self.window.worker.isRunning():
-            return "검사가 끝난 뒤 완전 종료해 주세요."
+            return f"{'중복 정리가' if self.window.library_page.cleaning else '검사가'} 끝난 뒤 완전 종료해 주세요."
         return ""
 
     def restart(self):

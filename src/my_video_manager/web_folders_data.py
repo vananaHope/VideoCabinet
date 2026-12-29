@@ -36,6 +36,15 @@ class ScanReportData(TypedDict):
     notes: list[ScanIssueData]
 
 
+class CleanupReportData(TypedDict):
+    revision: int
+    message: str
+    moved: int
+    movedBytes: int
+    failures: list[ScanIssueData]
+    error: str
+
+
 class FoldersData(GenerationData):
     folders: list[str]
     excluded: list[RestorableVideoData]
@@ -46,6 +55,10 @@ class FoldersData(GenerationData):
     automaticDetection: bool
     unwatched: list[str]
     watchStartFailed: bool
+    duplicateCount: int
+    libraryChange: int
+    cleaning: bool
+    cleanup: CleanupReportData | None
 
 
 def scan_report_data(report, revision) -> ScanReportData:
@@ -62,3 +75,12 @@ def scan_report_data(report, revision) -> ScanReportData:
         message=report.message if shown['summary'] else '', notes=groups[ScanIssueKind.NOTE] if shown['summary'] else [],
         failures=groups[ScanIssueKind.FAILURE] if shown['failures'] else [],
         subtitleWarnings=groups[ScanIssueKind.SUBTITLE] if shown['subtitleWarnings'] else [])
+
+
+def cleanup_report_data(report, revision) -> CleanupReportData:
+    result = report.result
+    return CleanupReportData(
+        revision=revision, message=report.message, moved=len(result.moved) if result else 0,
+        movedBytes=result.moved_bytes if result else 0, error=report.error,
+        failures=[ScanIssueData(path=str(failure.path), message=failure.reason)
+                  for failure in ((*result.failures, *result.unrecorded) if result else ())])

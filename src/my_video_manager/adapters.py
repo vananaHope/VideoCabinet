@@ -18,7 +18,7 @@ import unicodedata
 from . import playback_timing
 from .audio import AudioTrack
 from .core import Command, CommandType, MediaInfo, playback_speed
-from .media import parse_ffprobe_result
+from .media import MediaCodecs, parse_codecs, parse_ffprobe_result
 from .onscreen_playback import OnScreenBand
 from .onscreen_subtitles import RegionImage, RegionRect
 
@@ -100,6 +100,36 @@ class FFmpegMediaReader:
             if process.poll() is None:
                 process.kill()
             process.communicate()
+
+    def read_codecs(self, path: Path, *, cancellation, timeout: float = 15) -> MediaCodecs | None:
+        job, process, flags = None, None, 0
+        if sys.platform == 'win32':
+            from .windows_job import CREATE_SUSPENDED, WindowsJob
+            job = WindowsJob()
+            flags = subprocess.CREATE_NO_WINDOW | subprocess.BELOW_NORMAL_PRIORITY_CLASS | CREATE_SUSPENDED
+        deadline = time.monotonic() + timeout
+        try:
+            process = subprocess.Popen([self.ffprobe, '-v', 'error', '-show_streams', '-of', 'json', str(path)],
+                                       stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                       text=True, encoding='utf-8', errors='replace', creationflags=flags)
+            if job:
+                job.attach_and_resume(process.pid)
+            while not cancellation.is_set():
+                if time.monotonic() >= deadline:
+                    raise TimeoutError(f'코덱 읽기 제한 시간({timeout:g}초)을 넘겼습니다. 다시 펼치면 다시 읽습니다.')
+                try:
+                    output, error = process.communicate(timeout=0.05)
+                    return parse_codecs(output, returncode=process.returncode, error=error)
+                except subprocess.TimeoutExpired:
+                    pass
+            return None
+        finally:
+            if job:
+                job.close()
+            if process:
+                if process.poll() is None:
+                    process.kill()
+                process.communicate()
 
     def capture(self, path: Path, destination: Path, seconds: float) -> None:
         result = self._run([self.ffmpeg, "-v", "error", "-nostdin", "-y", "-ss", str(seconds),

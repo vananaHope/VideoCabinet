@@ -10,7 +10,7 @@ const issueList = cva("space-y-0.5 overflow-y-auto rounded-md text-label", {
   defaultVariants: { size: "default" },
 })
 
-function IssueList({ id, label, issues, size }: { id?: string; label: string; issues: ScanIssueData[]; size?: "default" | "tall" }) {
+export function IssueList({ id, label, issues, size }: { id?: string; label: string; issues: ScanIssueData[]; size?: "default" | "tall" }) {
   // 스크롤 영역은 키보드로도 내려 볼 수 있게 포커스를 받는다.
   return <ul id={id} tabIndex={0} aria-label={label} className={issueList({ size })}>
     {issues.map((issue, index) => <li key={index} className="wrap-anywhere">{issue.path}<span className="text-muted-foreground">: {issue.message}</span></li>)}

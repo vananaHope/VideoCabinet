@@ -71,6 +71,16 @@ Linux 클라우드 세션에서 초점·단축키·mpv 재생 왕복까지 확�
 이 검사는 QTest 키 입력과 테스트 재생 어댑터를 사용합니다. Windows 한국어 IME, 기본 파일 선택
 대화상자에서의 실제 경로 선택과 실제 mpv 영상·음성은 사람이 추가 확인합니다.
 
+통계의 복사본 지표에서 중복 정리까지는 따로 검사합니다. FFmpeg가 필요합니다.
+
+```powershell
+.venv/Scripts/python scripts/check_web_duplicates.py --offscreen
+.venv/Scripts/python scripts/check_web_duplicates.py --real
+```
+
+`--offscreen`은 그룹 0개·적음·500개, 긴 경로, 코덱 상태, 확인 창, 부분 실패, 검사 중 잠금을 `.local/screens-609/`에 남깁니다.
+`--real`은 실제 창에서 키보드만으로 정리하고, 만든 파일 하나를 실제 휴지통으로 옮겨 확인한 뒤 그 항목만 지웁니다.
+
 설정의 추천 기간 배치와 키보드 저장·추천 탭 반영은 `scripts/check_web_settings_recommend.py --offscreen`이 `.local/screens-204/`에 기본값·모두 바꾼 값·여러 칸 오류·긴 설명 화면으로 남깁니다.
 
 설정의 업데이트 상태별 이미지(셸 새 버전 알림·내려받기·설치 전 확인·다음 실행 결과 포함)는 `scripts/check_web_update.py --offscreen`이 `.local/screens-140/`에 만듭니다.

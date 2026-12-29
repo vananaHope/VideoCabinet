@@ -516,6 +516,17 @@ class Translations:
                 """, (TRANSCRIPT, queue["id"] if queue else None, transcript[0])).fetchone()[0]
             return TranslationSummary(count, queue["state"] if queue else None)
 
+    @staticmethod
+    def translated_video_ids(video_ids, *, connection) -> frozenset[int]:
+        return frozenset(row[0] for row in connection.execute("""
+            SELECT t.video_id FROM transcripts t WHERE t.video_id IN (SELECT value FROM json_each(?)) AND EXISTS (
+                SELECT 1 FROM transcript_lines l
+                LEFT JOIN translation_lines tr ON tr.line_id = l.id AND tr.source = ?
+                LEFT JOIN translation_queue q ON q.video_id = t.video_id AND q.source = ?
+                LEFT JOIN translation_targets target ON target.queue_id = q.id AND target.line_id = l.id
+                WHERE l.transcript_id = t.id AND COALESCE(tr.text, target.text) IS NOT NULL)
+        """, (json.dumps(list(video_ids)), TRANSCRIPT, TRANSCRIPT)))
+
     def stop_processing(self):
         self._cancellation.set()
         with self._activity:

@@ -1,13 +1,12 @@
 """영상 옆의 읽기 전용 자막 파일을 찾고, 언어별 줄과 읽기 경고를 보관한다."""
 
-from bisect import bisect_left
 from collections import Counter, defaultdict, deque
+from collections.abc import Callable
 from concurrent.futures import CancelledError
 from dataclasses import dataclass
 import errno
 from html import unescape
 from html.parser import HTMLParser
-from itertools import islice
 import math
 import os
 from pathlib import Path
@@ -99,6 +98,17 @@ def _read_error_message(error, *, folder=False):
         return f"{message} (원인: {detail})"
     return ("자막 형식을 해석하지 못했습니다. 파일 내용과 자막 시각을 확인해 주세요. "
             f"(원인: {type(error).__name__})")
+
+
+def matching_key(path: Path) -> str:
+    return path.stem.casefold()
+
+
+def longest_video_key(subtitle_key: str, is_video_key: Callable[[str], bool]) -> str | None:
+    if is_video_key(subtitle_key):
+        return subtitle_key
+    return next((subtitle_key[:end] for end in range(len(subtitle_key) - 1, 0, -1)
+                 if subtitle_key[end] in "._- [(" and is_video_key(subtitle_key[:end])), None)
 
 
 def _language(value):
@@ -394,35 +404,29 @@ class ExternalSubtitles:
             found = {}
             warnings = []
             unavailable = set()
-            owners = {}
+            videos = [(matching_key(path), path, row) for row in locations for path in (Path(row["path"]),)]
+            video_names = {(path.parent, stem) for stem, path, _ in videos}
             # 확장자를 뺀 뒤 casefold한 같은 기준으로 접두어 길이와 언어 위치를 잰다(ß → ss).
-            for location in sorted(locations, key=lambda row: len(Path(row["path"]).stem.casefold()), reverse=True):
-                path = Path(location["path"])
-                if path.parent not in directories:
+            for stem, path, location in sorted(videos, key=lambda video: len(video[0]), reverse=True):
+                folder = path.parent
+                if folder not in directories:
                     try:
-                        with os.scandir(path.parent) as entries:
-                            candidates = sorted((Path(entry.name).stem.casefold(), Path(entry.path)) for entry in entries
+                        with os.scandir(folder) as entries:
+                            candidates = sorted((matching_key(Path(entry.name)), Path(entry.path)) for entry in entries
                                                 if Path(entry.name).suffix.casefold() in EXTENSIONS
                                                 and entry.is_file(follow_symlinks=False))
-                        directories[path.parent] = candidates
+                        owned = directories[folder] = defaultdict(list)
+                        for name, candidate in candidates:
+                            owner = longest_video_key(name, lambda video: (folder, video) in video_names)
+                            owned[owner].append((name, candidate))
                     except (FileNotFoundError, NotADirectoryError):
-                        directories[path.parent] = []
+                        directories[folder] = {}
                     except OSError as error:
-                        unavailable.add(path.parent)
-                        warnings.append((path.parent, f"{WARNING_PREFIX}{_read_error_message(error, folder=True)}"))
-                        directories[path.parent] = []
-                candidates = directories[path.parent]
-                stem = path.stem.casefold()
-                index = bisect_left(candidates, (stem,))
-                for name, candidate in islice(candidates, index, None):
-                    if not name.startswith(stem):
-                        break
+                        unavailable.add(folder)
+                        warnings.append((folder, f"{WARNING_PREFIX}{_read_error_message(error, folder=True)}"))
+                        directories[folder] = {}
+                for name, candidate in directories[folder].get(stem, ()):
                     remainder = name[len(stem):]
-                    if remainder and remainder[0] not in "._- [(":
-                        continue
-                    if owners.get(candidate, len(stem)) > len(stem):
-                        continue
-                    owners[candidate] = len(stem)
                     # 영상 읽기 실패가 계속되면 그 영상의 미완료 표지는 유지하되,
                     # 이미 읽은 정상 자막까지 매 검사마다 다시 파싱하지 않는다.
                     retry_location = (any(path.is_relative_to(root) for root in pending)

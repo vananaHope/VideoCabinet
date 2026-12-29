@@ -89,6 +89,10 @@ export default function StatisticsPage() {
     setError("")
     if (bridge.current) request(reply => bridge.current!.playVideo(id, reply)).catch(reason => setError(String(reason)))
   }
+  const openDuplicates = () => {
+    setError("")
+    if (bridge.current) request(reply => bridge.current!.openDuplicates(reply)).catch(reason => setError(String(reason)))
+  }
   const result = state.result ?? undefined
   const data = result?.period
   // 첫 결과 전에는 결과 자리에 자리 표시를 둔다. 탭을 열면 바로 계산을 시작하므로 첫 프레임부터 보인다.
@@ -99,7 +103,7 @@ export default function StatisticsPage() {
   const description = section === "inventory" ? "현재 라이브러리 현황 · 기간 선택과 무관"
     : data ? `${formatDate(data.start_date)} ~ ${formatDate(data.end_date)} · 1회 평균 ${duration(data.average_seconds)} · 오늘을 포함한 로컬 날짜 기준, 틀어보기와 모아보기 복습 제외` : ""
   const content = (dashboard?: StatisticsDashboard) => section === "inventory"
-    ? <Inventory inventory={dashboard?.inventory} library={dashboard?.period.library} />
+    ? <Inventory inventory={dashboard?.inventory} library={dashboard?.period.library} onDuplicates={openDuplicates} />
     : <Activity result={dashboard} metric={metric} onMetric={setMetric} onPlay={play} />
   const pending = <Placeholder data-statistics-results label="시청 기록을 계산하는 중"><div className="space-y-5">{content()}</div></Placeholder>
   return <main aria-label="통계" className="flex h-full min-h-0 flex-1 flex-col gap-3 overflow-y-auto scroll-stable p-4">

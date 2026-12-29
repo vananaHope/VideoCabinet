@@ -1,5 +1,6 @@
 """고정 ffprobe 출력으로 검증할 수 있는 순수 미디어 판정."""
 
+from dataclasses import dataclass
 import json
 import math
 
@@ -7,6 +8,12 @@ from .core import MediaInfo
 
 
 VIDEO_SUFFIXES = {".mp4", ".mkv", ".avi", ".mov", ".webm", ".m4v", ".wmv", ".ts", ".m2ts"}
+
+
+@dataclass(frozen=True)
+class MediaCodecs:
+    video: str
+    audio: tuple[str, ...] = ()
 
 
 def _display_dimensions(stream):
@@ -48,11 +55,7 @@ def parse_ffprobe_result(output: str, *, suffix: str, returncode: int = 0, error
     formats = format_name.split(",")
     if any(name in {"gif", "image2", "image2pipe"} or name.endswith("_pipe") for name in formats):
         return None
-    streams = [stream for stream in data.get("streams", [])
-               if stream.get("codec_type") == "video"
-               and not stream.get("disposition", {}).get("attached_pic")
-               and not stream.get("disposition", {}).get("still_image")
-               and str(stream.get("nb_frames")) != "1"]
+    streams = _video_streams(data)
     if not streams:
         return None
     for value in [media_format.get("duration"), *(stream.get("duration") for stream in streams)]:
@@ -64,6 +67,29 @@ def parse_ffprobe_result(output: str, *, suffix: str, returncode: int = 0, error
             return MediaInfo(duration, format_name, *_display_dimensions(streams[0]),
                              chapters=_chapters(data["chapters"]) if "chapters" in data else None)
     return None
+
+
+def parse_codecs(output: str, *, returncode: int = 0, error: str = "") -> MediaCodecs:
+    if returncode:
+        raise RuntimeError(error.strip() or "영상 정보를 읽을 수 없습니다.")
+    try:
+        data = json.loads(output)
+    except json.JSONDecodeError as exception:
+        raise RuntimeError("ffprobe JSON을 읽을 수 없습니다.") from exception
+    streams = _video_streams(data)
+    if not streams:
+        raise RuntimeError("영상 정보를 읽을 수 없습니다.")
+    audio = dict.fromkeys(stream.get("codec_name") or "unknown" for stream in data["streams"]
+                          if stream.get("codec_type") == "audio")
+    return MediaCodecs(streams[0].get("codec_name") or "unknown", tuple(audio))
+
+
+def _video_streams(data) -> list[dict]:
+    return [stream for stream in data.get("streams", [])
+            if stream.get("codec_type") == "video"
+            and not stream.get("disposition", {}).get("attached_pic")
+            and not stream.get("disposition", {}).get("still_image")
+            and str(stream.get("nb_frames")) != "1"]
 
 
 def _chapters(items) -> tuple[tuple[str, float, float], ...]:

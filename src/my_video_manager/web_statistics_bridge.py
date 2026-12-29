@@ -30,6 +30,11 @@ class StatisticsBridge(QObject):
         self.page.refresh()
         return encode({'ok': True})
 
+    @STATISTICS.slot('openDuplicates')
+    def openDuplicates(self):
+        QTimer.singleShot(0, lambda: self.page.host.controllers['folders'].open_section('duplicates'))
+        return encode({'ok': True})
+
     @STATISTICS.slot('playVideo')
     def playVideo(self, video_id):
         result = self.page.result

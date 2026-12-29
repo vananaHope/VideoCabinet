@@ -6,6 +6,7 @@ from PySide6.QtCore import QThread, QUrl, Signal
 from PySide6.QtGui import QDesktopServices, QGuiApplication
 from PySide6.QtWidgets import QFileDialog, QMessageBox
 
+from .duplicates import CleanupResult
 from .library import ScanIssue
 from .web_dialogs_entries import TagEditor, TagManager, TagSuggestions
 
@@ -27,6 +28,21 @@ class ScanReport:
         return replace(self, dismissed=self.dismissed | {group})
 
 
+@dataclass(frozen=True)
+class CleanupReport:
+    result: CleanupResult | None = None
+    error: str = ""
+
+    @property
+    def message(self):
+        if self.result is None:
+            return f"복사본을 옮기지 않았습니다: {self.error}"
+        failed = f" · {len(self.result.failures)}개는 옮기지 못했습니다" if self.result.failures else ""
+        unrecorded = (f" · {len(self.result.unrecorded)}개는 라이브러리에 기록하지 못했습니다"
+                      if self.result.unrecorded else "")
+        return f"복사본 {len(self.result.moved)}개를 휴지통으로 옮겼습니다{failed}{unrecorded}"
+
+
 SCAN_RUNNING_MESSAGE = "영상을 검사하고 썸네일을 만드는 중입니다…"
 # 조용한 시작 검사가 끝난 뒤 복원할지 판단하는 기준 안내.
 SCAN_RUNNING = ScanReport(SCAN_RUNNING_MESSAGE)
@@ -44,7 +60,7 @@ class ScanWorker(QThread):
         try:
             self.completed.emit(self.operation())
         except Exception as error:
-            logging.getLogger(__name__).exception('라이브러리 검사 실패')
+            logging.getLogger(__name__).exception('라이브러리 작업 실패')
             self.failed.emit(str(error))
 
 
@@ -96,15 +112,37 @@ class LibraryOperations:
         self._known_issues = known_issues
         if quiet_if_unchanged:
             self._previous_scan_report = self.window.web_host.controllers['folders'].report
+        self.start_worker(operation, self.scan_completed,
+                          lambda error: self.report_scan(ScanReport(f"검사 실패: {error}", failed=True, finished=True)))
+        self.report_scan(SCAN_RUNNING)
+        self.worker.start()
+
+    def start_worker(self, operation, completed, failed):
         self.worker = ScanWorker(self.core, self, operation)
-        self.worker.completed.connect(self.scan_completed)
-        self.worker.failed.connect(
-            lambda error: self.report_scan(ScanReport(f"검사 실패: {error}", failed=True, finished=True)))
+        self.worker.completed.connect(completed)
+        self.worker.failed.connect(failed)
         self.worker.finished.connect(self.scan_finished)
         self.scan_state_changed.emit(True)
         self.publish_library(preserve_selection=True)
-        self.report_scan(SCAN_RUNNING)
+
+    def clean_duplicates(self, request):
+        if self.worker is not None:
+            raise ValueError("진행 중인 검사가 끝난 뒤 다시 시도하세요.")
+        self.cleaning = True
+        self.start_worker(lambda: self.core.clean_duplicates(request),
+                          lambda result: self.cleanup_completed(CleanupReport(result)),
+                          lambda error: self.cleanup_completed(CleanupReport(error=error)))
+        self._show_cleanup_status("복사본을 휴지통으로 옮기는 중입니다…")
         self.worker.start()
+
+    def cleanup_completed(self, report):
+        self.refresh(preserve_selection=True)
+        self.cleaned.emit(report)
+        self._show_cleanup_status(report.message)
+
+    def _show_cleanup_status(self, text):
+        shown_on_page = self.window.web_host.active_tab == 'folders'
+        self.window.show_status("" if shown_on_page else text)
 
     def open_folder(self, path):
         """폴더를 Windows 탐색기에서 연다. 열지 못하면 화면의 오류 자리에 보이도록 예외로 올린다."""
@@ -137,7 +175,7 @@ class LibraryOperations:
 
     def scan_finished(self):
         self.worker.deleteLater()
-        self.worker = None
+        self.worker, self.cleaning = None, False
         self.scan_state_changed.emit(False)
         self.publish_library(preserve_selection=True)
 

@@ -7,7 +7,7 @@ from .web_contract_types import Argument, BridgeContract
 
 STATISTICS = BridgeContract(name='statistics', interface='StatisticsBridge', slots={
     'ready': (), 'snapshot': (), 'setPeriod': (Argument('days', int, 'number'),),
-    'playVideo': (Argument('videoId', int, 'number'),),
+    'playVideo': (Argument('videoId', int, 'number'),), 'openDuplicates': (),
 }, signals={'statisticsChanged': str, 'statisticsFocusRequested': str},
     data_types=(DailyViewingStatistics, TopViewedVideo, LibraryStatistics, ViewingStatistics,
                 DistributionBucket, LibraryInventory, StatisticsDashboard,

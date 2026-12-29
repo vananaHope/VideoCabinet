@@ -9,7 +9,7 @@ import os
 from pathlib import Path
 import sqlite3
 from threading import Lock, RLock
-from typing import Callable, Iterable, Mapping
+from typing import Callable, Iterable, Iterator, Mapping
 
 from .library import (Library, Location, MediaInfo, MediaReader, ScanIssue, ScanIssueKind, ScanResult, Video,
                       WatchedFolder)
@@ -66,6 +66,7 @@ from .scene_index import (SCENE_ACCELERATION_DEFAULT, SCENE_ACCELERATION_KEY, SC
 from .seek_preview import PreviewFrame, SeekPreviews
 from .similar_videos import SIMILAR_MIN_EXAMPLES, SimilarVideo, SimilarVideos, SuggestionOffer, rank_similar
 from .subtitle_delay import STEP as SUBTITLE_DELAY_STEP, SubtitleDelays
+from .duplicates import CleanupRequest, CleanupResult, CodecReading, DuplicateGroup, Duplicates, Trash
 from .random_continuous_play import RandomContinuousPlay, RandomPlayScope, ScopeLabel
 
 
@@ -221,6 +222,7 @@ class AppCore:
         api_keys: ApiKeyStore | None = None,
         gemma_assets: GemmaAssets | None = None,
         llama_server: LlamaServer | None = None,
+        trash: Trash | None = None,
     ):
         self.database = (Path(database) if database is not None else default_data_directory() / "library.sqlite3").resolve()
         self.database.parent.mkdir(parents=True, exist_ok=True)
@@ -321,6 +323,8 @@ class AppCore:
             self._highlight_loop = HighlightLoop()
             self.playback.subscribe(self._highlight_loop)
             self._search = Search(self._connect)
+            self._duplicates = Duplicates(self._connect, self._thumbnails, media, trash, self._is_playing,
+                                          self._library.external_subtitles.refresh)
             self._resolution = ResolutionBackfill(self._connect, media)
             self._thumbnail_backfill = ThumbnailBackfill(self._connect, media, self._thumbnails, self.settings)
             # 진행 막대 미리보기: 재생이 시작되면(영상 전환·모아보기·무작위 이어 재생 모두) 그 영상의 장면을 뒤에서 만든다.
@@ -1658,6 +1662,48 @@ class AppCore:
 
     def excluded_videos(self) -> tuple[Video, ...]:
         return self._library.videos(excluded=True)
+
+    def duplicate_video_count(self) -> int:
+        """복사본이 있는 영상(제외 영상은 뺌)의 수. duplicate_groups()의 길이와 같다."""
+        return self._duplicates.count()
+
+    def duplicate_groups(self) -> tuple[DuplicateGroup, ...]:
+        """복사본이 있는 영상마다 위치와 비교할 정보를 묶는다. 확보할 수 있는 용량이 큰 순서다. 파일은 읽지 않는다."""
+        return self._duplicates.groups(self.viewing_status_map(), self._translations.translated_video_ids)
+
+    def read_duplicate_codecs(self, video_id: int, *, cancellation) -> Iterator[CodecReading]:
+        """이 영상의 복사본마다 코덱을 지금 파일에서 읽는다. 돌려준 반복자는 화면 스레드가 아닌 곳에서 돌린다.
+
+        취소하면 남은 파일을 읽지 않고 끝난다. 바뀌지 않은 파일은 앞서 읽은 결과를 쓴다. 복사본이 없는 영상이면 ValueError.
+        """
+        return self._duplicates.read_codecs(video_id, cancellation)
+
+    def _is_playing(self, video_id: int) -> bool:
+        session = self.playback.session
+        return session is not None and session.video_id == video_id
+
+    def clean_duplicates(self, request: CleanupRequest) -> CleanupResult:
+        """확인받은 복사본을 휴지통으로 옮긴다. 파일을 읽고 옮기므로 화면 스레드가 아닌 곳에서 부른다.
+
+        검사 중이거나 재생 중이거나 그룹·끊길 자막이 확인한 것과 다르면 아무것도 옮기지 않고 ValueError를 낸다. 파일마다의 실패는 결과에 담는다.
+        """
+        if not self._lock.acquire(blocking=False):
+            raise ValueError("검사 중입니다. 검사가 끝난 뒤 정리하세요.")
+        try:
+            with self._library.location_lock():
+                result = self._duplicates.clean(request)
+                if result.moved:
+                    self._follow_moved_copies(request.video_id)
+            return result
+        finally:
+            self._lock.release()
+
+    def _follow_moved_copies(self, video_id: int) -> None:
+        try:
+            self._duplicates.refresh_subtitles(video_id)
+            self._regroup()
+        except (OSError, ValueError, sqlite3.Error):
+            logging.getLogger(__name__).exception("정리한 영상의 자막 연결과 시리즈를 맞추지 못했습니다")
 
     @property
     def minimum_duration(self) -> float:
