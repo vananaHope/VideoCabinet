@@ -149,3 +149,91 @@ def test_a_preview_changes_nothing(shelf):
     before = shelf.everything()
     assert len(shelf.preview(keep, other).records.tag_ids) == 1
     assert shelf.everything() == before
+
+
+def highlight(shelf, video_id, start, end=None, note='', tags=()):
+    core = shelf.core
+    known = {highlight.id for highlight in core.highlights(video_id)}
+    core.switch_to(video_id)
+    core.execute_highlight_command(core.command_for_key('Insert'))
+    core.playback.end()
+    added = next(highlight for highlight in core.highlights(video_id) if highlight.id not in known)
+    core.update_highlight(added.id, start=start, end=end, note=note)
+    for tag in tags:
+        core.add_highlight_tag(added.id, tag)
+    return added.id
+
+
+def highlights(shelf, video_id):
+    return [(highlight.start, highlight.end, highlight.note.text if highlight.note else '',
+             [tag.name for tag in shelf.core.highlight_tags_map(video_id)[highlight.id]])
+            for highlight in shelf.core.highlights(video_id)]
+
+
+@pytest.mark.parametrize('own, other, same', [
+    ((10, None), (12, None), True), ((10, None), (12.1, None), False),
+    ((10, 20), (12, 13), True), ((10, 20), (8, 9), True),
+    ((10, 20), (15, 25), True), ((10, 20), (15.1, 25.1), False),
+    ((10, 20), (0, 100), False), ((0, 100), (40, 50), True),
+    ((10, 20), (13, None), False), ((13, None), (10, 30), False), ((13, None), (12, 30), True),
+])
+def test_a_highlight_near_an_existing_one_is_not_copied(shelf, own, other, same):
+    keep, discarded = shelf.add('원본'), shelf.add('다른 화질')
+    highlight(shelf, keep, *own, note='원래 메모')
+    highlight(shelf, discarded, *other, note='새 메모', tags=['명장면'])
+    shelf.merge(keep, discarded)
+    assert highlights(shelf, keep) == ([(*own, '원래 메모 / 새 메모', ['명장면'])] if same else
+                                       sorted([(*own, '원래 메모', []), (*other, '새 메모', ['명장면'])], key=lambda item: item[0]))
+    assert highlights(shelf, discarded) == [(*other, '새 메모', ['명장면'])]
+
+
+@pytest.mark.parametrize('own, other, kept', [('', '새 메모', '새 메모'), ('원래', '', '원래'), ('원래', '원래', '원래'),
+                                              ('긴 원래 메모', '원래', '긴 원래 메모'), ('원래', '긴 원래 메모', '원래 / 긴 원래 메모')])
+def test_a_note_is_added_without_losing_the_old_one(shelf, own, other, kept):
+    keep, discarded = shelf.add('원본'), shelf.add('다른 화질')
+    highlight(shelf, keep, 10, note=own, tags=['가'])
+    highlight(shelf, discarded, 10, note=other, tags=['가'])
+    preview = shelf.preview(keep, discarded)
+    shelf.merge(keep, discarded)
+    assert highlights(shelf, keep) == [(10, None, kept, ['가'])]
+    assert (len(preview.records.new_highlights), len(preview.records.enriched_highlights)) == (0, int(kept != own))
+
+
+def test_new_highlights_close_to_each_other_are_all_copied(shelf):
+    keep, discarded, last = shelf.add('원본'), shelf.add('다른 화질'), shelf.add('마지막')
+    highlight(shelf, keep, 50, note='원본')
+    for start in (10, 11, 51):
+        highlight(shelf, discarded, start, note=f'{start}초')
+    highlight(shelf, last, 11.2, note='마지막', tags=['끝'])
+    preview = shelf.preview(keep, discarded, last)
+    shelf.merge(keep, discarded, last)
+    assert highlights(shelf, keep) == [(10, None, '10초', []), (11, None, '11초 / 마지막', ['끝']), (50, None, '원본 / 51초', [])]
+    assert (len(preview.records.new_highlights), len(preview.records.enriched_highlights)) == (2, 1)
+
+
+def test_highlights_beyond_the_original_are_cut_to_its_length(shelf):
+    keep, discarded = shelf.add('원본', duration=97.0), shelf.add('다른 화질')
+    for start, end in ((90, 99), (97.5, 99), (98, None)):
+        highlight(shelf, discarded, start, end)
+    assert shelf.preview(keep, discarded).records.new_highlights
+    shelf.merge(keep, discarded)
+    assert [(start, end) for start, end, *_ in highlights(shelf, keep)] == [(90, 97), (97, None), (97, None)]
+
+
+def test_a_copied_highlight_keeps_when_it_was_made_and_last_revisited(shelf):
+    keep, discarded = shelf.add('원본'), shelf.add('다른 화질')
+    highlight(shelf, discarded, 10)
+    shelf.now += timedelta(days=1)
+    shelf.core.start_reel()
+    shelf.core.playback.report(13)
+    shelf.core.playback.end()
+    revisited = shelf.core.last_video_revisited_at(discarded)
+    assert revisited == shelf.now
+    highlight(shelf, discarded, 50)
+    shelf.now += timedelta(days=40)
+    shelf.merge(keep, discarded)
+    first, second = shelf.core.highlights(keep)
+    assert shelf.core.last_highlight_revisited_at(first.id) == revisited
+    assert shelf.core.last_highlight_revisited_at(second.id) is None
+    overdue, = (row for row in shelf.core.recommendations() if row.kind == 'highlight_review')
+    assert [item.video.id for item in overdue.items] == [keep] and '40일' in overdue.items[0].reason

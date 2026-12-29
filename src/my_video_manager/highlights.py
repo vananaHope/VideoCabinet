@@ -78,8 +78,8 @@ class Highlights:
             """)
         self._ids = RunUniqueIds(connect, "highlights")
 
-    def list(self, video_id: int) -> tuple[Highlight, ...]:
-        with self._connect() as db:
+    def list(self, video_id: int, *, connection=None) -> tuple[Highlight, ...]:
+        with (nullcontext(connection) if connection is not None else self._connect()) as db:
             return tuple(self._highlight(row) for row in db.execute(
                 "SELECT * FROM highlights WHERE video_id = ? ORDER BY start, id", (video_id,)))
 

@@ -3,7 +3,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from uuid import uuid4
 
-from .highlights import Highlight, Highlights, Note, same_highlight
+from .highlights import Highlights, same_highlight
 from .onscreen_checkpoint import delete_region_checkpoint
 from .onscreen_subtitles import RegionRect, insert_region, make_direct
 from .onscreen_translation import onscreen_generation_token
@@ -62,7 +62,8 @@ def combined(merges: Iterable[MergedRecords]) -> MergedRecords:
 def merge_records(db, source: int, target: int, highlights: Highlights) -> MergedRecords:
     """source의 기록을 target에 더한다. source의 기록과 두 영상의 대기열은 바꾸지 않는다. 호출자가 쓰기 트랜잭션을 연다."""
     duration = db.execute("SELECT duration FROM videos WHERE id = ?", (target,)).fetchone()[0]
-    return MergedRecords(tag_ids=_merge_tags(db, source, target))
+    new, enriched = _merge_highlights(db, source, target, duration, highlights)
+    return MergedRecords(tag_ids=_merge_tags(db, source, target), new_highlights=new, enriched_highlights=enriched)
 
 
 def _merge_tags(db, source: int, target: int) -> tuple[int, ...]:
@@ -73,3 +74,42 @@ def _merge_tags(db, source: int, target: int) -> tuple[int, ...]:
     db.executemany("""DELETE FROM dismissed_suggestions WHERE tag_id = ?
         AND fingerprint = (SELECT fingerprint FROM videos WHERE id = ?)""", [(tag_id, target) for tag_id in added])
     return added
+
+
+def _merge_highlights(db, source: int, target: int, duration: float,
+                      highlights: Highlights) -> tuple[tuple[MergedHighlight, ...], tuple[MergedHighlight, ...]]:
+    existing = highlights.list(target, connection=db)
+    notes = {highlight.id: highlight.note.text if highlight.note else None for highlight in existing}
+    new, enriched = [], {}
+    for highlight in highlights.list(source, connection=db):
+        note = highlight.note.text if highlight.note else None
+        start, end = min(highlight.start, duration), highlight.end
+        if end is not None:
+            end = min(end, duration)
+            end = end if end > start else None
+        tag_ids = tuple(row[0] for row in db.execute(
+            "SELECT tag_id FROM highlight_tags WHERE highlight_id = ? ORDER BY tag_id", (highlight.id,)))
+        same = same_highlight(existing, start, end)
+        if same is None:
+            copy_id = highlights.take_id(db)
+            db.execute("INSERT INTO highlights (id, video_id, start, end, note) VALUES (?, ?, ?, ?, ?)",
+                       (copy_id, target, start, end, note))
+            for table, time in (("highlight_created_at", "created_at"), ("revisits", "last_revisited_at")):
+                db.execute(f"INSERT INTO {table} (highlight_id, {time}) SELECT ?, {time} FROM {table} WHERE highlight_id = ?",
+                           (copy_id, highlight.id))
+            new.append(MergedHighlight(copy_id, start, end, note, _attach(db, copy_id, tag_ids)))
+            continue
+        added = _attach(db, same.id, tag_ids)
+        known = notes[same.id]
+        if note and note not in (known or ""):
+            notes[same.id] = f"{known}{NOTE_SEPARATOR}{note}" if known else note
+            db.execute("UPDATE highlights SET note = ? WHERE id = ?", (notes[same.id], same.id))
+        if added or notes[same.id] != known:
+            before = enriched[same.id].tag_ids if same.id in enriched else ()
+            enriched[same.id] = MergedHighlight(same.id, same.start, same.end, notes[same.id], before + added)
+    return tuple(new), tuple(enriched.values())
+
+
+def _attach(db, highlight_id: int, tag_ids: tuple[int, ...]) -> tuple[int, ...]:
+    return tuple(tag_id for tag_id in tag_ids if db.execute(
+        "INSERT OR IGNORE INTO highlight_tags (highlight_id, tag_id) VALUES (?, ?)", (highlight_id, tag_id)).rowcount)
