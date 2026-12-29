@@ -923,6 +923,57 @@ def test_a_highlight_moved_while_an_earlier_video_leaves_stops_its_video(shelf):
     assert (stopped.state, stopped.changes) == (DiscardState.STOPPED, (RecordKind.HIGHLIGHTS,))
 
 
+@pytest.mark.parametrize('during', [False, True])
+@pytest.mark.parametrize('change, stops', [
+    (lambda shelf, chosen, near: shelf.core.update_highlight(near, start=11.5, end=None, note='고침'), False),
+    (lambda shelf, chosen, near: shelf.core.add_highlight_tag(near, '새 태그'), False),
+    (lambda shelf, chosen, near: shelf.core.update_highlight(chosen, start=10, end=None, note='고침'), True),
+    (lambda shelf, chosen, near: shelf.core.add_highlight_tag(chosen, '새 태그'), True),
+    (lambda shelf, chosen, near: shelf.core.update_highlight(chosen, start=30, end=None, note='match'), True),
+    (lambda shelf, chosen, near: shelf.core.update_highlight(near, start=10.1, end=None, note='near'), True),
+    (lambda shelf, chosen, near: (shelf.core.update_highlight(chosen, start=30, end=None, note='match'),
+                                  shelf.core.update_highlight(near, start=10, end=None, note='match')), True)],
+    ids=['고르지 않은 메모', '고르지 않은 태그', '고른 메모', '고른 태그', '고른 것이 멀어짐', '다른 것이 가까워짐', '내용이 같은 다른 것'])
+def test_only_the_highlight_that_would_be_enriched_matters(shelf, change, stops, during):
+    keep, second, third = shelf.add('원본'), shelf.add('둘째'), shelf.add('셋째')
+    chosen, near = highlight(shelf, keep, 10, note='match'), highlight(shelf, keep, 11.5, note='near')
+    highlight(shelf, third, 10.2, note='add')
+    request = shelf.request(keep, second, third)
+    if during:
+        shelf.trash.after = lambda path: path.name == '둘째.mkv' and change(shelf, chosen, near)
+        first, last = shelf.core.clean_near_duplicates(request).discards
+        assert (first.state, first.changes) == (DiscardState.MERGED, ())
+        assert (last.state, last.changes) == ((DiscardState.STOPPED, (RecordKind.HIGHLIGHTS,)) if stops else (DiscardState.MERGED, ()))
+        return
+    change(shelf, chosen, near)
+    if stops:
+        assert '다시 확인' in shelf.refused(request)
+    else:
+        result = shelf.core.clean_near_duplicates(request)
+        assert [(discard.state, discard.changes) for discard in result.discards] == [(DiscardState.MERGED, ())] * 2
+
+
+@pytest.mark.parametrize('during', [False, True])
+def test_a_highlight_that_moves_behind_one_from_an_earlier_video_is_a_change(shelf, during):
+    keep, second, third = shelf.add('원본'), shelf.add('둘째'), shelf.add('셋째')
+    chosen = highlight(shelf, keep, 10, note='A')
+    highlight(shelf, second, 13, note='B')
+    highlight(shelf, third, 11.4, note='D')
+    before = shelf.preview(keep, second, third)
+    request = NearCleanupRequest(before.choice, before.token)
+
+    def move():
+        shelf.core.update_highlight(chosen, start=9.5, end=None, note='A')
+    if during:
+        shelf.trash.after = lambda path: path.name == '둘째.mkv' and move()
+        first, last = shelf.core.clean_near_duplicates(request).discards
+        assert (first.state, last.state, last.changes) == (DiscardState.MERGED, DiscardState.STOPPED, (RecordKind.HIGHLIGHTS,))
+        return
+    move()
+    assert (counts(before.records), counts(shelf.preview(keep, second, third).records)) == ([0, 1, 1, 0], [0, 1, 0, 0])
+    assert '다시 확인' in shelf.refused(request)
+
+
 def tag_video(shelf, video_id, name):
     shelf.core.add_video_tag(video_id, name)
 
@@ -1097,6 +1148,45 @@ def test_the_preview_reads_the_records_without_holding_up_other_writes(shelf, mo
     assert shelf.preview(keep, second, third).token == preview.token
     result = shelf.core.clean_near_duplicates(NearCleanupRequest(preview.choice, preview.token))
     assert [(discard.state, discard.changes) for discard in result.discards] == [DONE] * 2
+
+
+def test_the_preview_works_out_its_token_without_holding_up_other_writes(shelf, monkeypatch):
+    videos, _ = near_highlights(shelf)
+    inputs, asked = near_duplicate_cleanup.merge_inputs, []
+
+    def writable(source, target):
+        with closing(sqlite3.connect(shelf.core.database, timeout=0)) as db:
+            db.execute('BEGIN IMMEDIATE')
+            db.rollback()
+        asked.append(source.video_id)
+        return inputs(source, target)
+    monkeypatch.setattr(near_duplicate_cleanup, 'merge_inputs', writable)
+    shelf.preview(*videos)
+    assert asked == list(videos[1:])
+
+
+@pytest.mark.parametrize('commits, tagged, state, changes', [
+    (1, '다른 화질', DiscardState.STOPPED, (RecordKind.TAGS,)), (1, '원본', DiscardState.MERGED, ()),
+    (99, '원본', DiscardState.STOPPED, ())], ids=['합칠 기록', '무관한 기록', '읽을 때마다'])
+def test_a_commit_while_the_records_are_read_for_the_last_time_is_seen(shelf, monkeypatch, commits, tagged, state, changes):
+    videos = {name: shelf.add(name) for name in ('원본', '다른 화질')}
+    request, read, committed, about_to_move = shelf.request(*videos.values()), near_duplicate_cleanup.source_records, [], []
+
+    def commit_before(db, video_id, *args):
+        if about_to_move and len(committed) < commits:
+            writer = threading.Thread(target=lambda: shelf.core.add_video_tag(videos[tagged], f'나중 {len(committed)}'))
+            writer.start()
+            writer.join(10)
+            assert not writer.is_alive()
+            committed.append(len(shelf.trash))
+        return read(db, video_id, *args)
+    monkeypatch.setattr(near_duplicate_cleanup, 'source_records', commit_before)
+    shelf.trash.preparing = about_to_move.append
+    result, = shelf.core.clean_near_duplicates(request).discards
+    assert (result.state, result.changes) == (state, changes) and set(committed) == {0}
+    assert len(shelf.trash) == (state == DiscardState.MERGED)
+    if commits > 1:
+        assert len(committed) < 10 and '다시 정리하세요' in result.error
 
 
 def test_the_same_preview_has_the_same_token(shelf):

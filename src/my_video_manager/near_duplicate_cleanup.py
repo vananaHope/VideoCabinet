@@ -17,8 +17,10 @@ from .record_merge import MergedRecords, combined, merge_records
 
 LENGTHS_DIFFER_SECONDS = 2.0
 _READS_BEFORE_LOCKING = 3
+_READS_BEFORE_STOPPING = 3
 _PLAYED = "정리하는 동안 이 그룹의 영상을 재생해 옮기지 않았습니다. 재생을 끝낸 뒤 다시 정리하세요."
 _CHANGED_MIDWAY = "정리하는 동안 합칠 기록이 바뀌어 옮기지 않았습니다. 목록에서 다시 확인한 뒤 정리하세요."
+_UNSETTLED = "다른 작업이 기록을 계속 저장하고 있어 옮기지 않았습니다. 잠시 뒤 목록에서 다시 정리하세요."
 _UNREADABLE = "합칠 기록을 확인하지 못했습니다."
 _CHANGED = "확인한 뒤로 그룹이나 합칠 기록이 바뀌어 정리하지 않았습니다. 새로 고친 목록에서 다시 확인한 뒤 정리하세요."
 
@@ -161,20 +163,22 @@ class NearDuplicateCleaner:
             for _ in range(_READS_BEFORE_LOCKING):
                 with _undone(db, "BEGIN"):
                     version, group = _data_version(db), _group(db, choice)
+                token = group.token
                 with _undone(db, "BEGIN IMMEDIATE"):
                     if version == _data_version(db):
-                        return self._preview(db, group)
+                        return self._preview(db, group, token)
             with _undone(db, "BEGIN IMMEDIATE"):
-                return self._preview(db, _group(db, choice))
+                group = _group(db, choice)
+                return self._preview(db, group, group.token)
 
-    def _preview(self, db, group: _Group) -> NearCleanupPreview:
+    def _preview(self, db, group: _Group, token: str) -> NearCleanupPreview:
         choice, videos = group.choice, group.videos
         return NearCleanupPreview(
             choice, tuple(location for video_id in choice.discard for location in videos[video_id].locations),
             combined(merge_records(db, source, target_records(db, choice.keep), self._highlights) for source in group.sources.values()),
             group.disconnects,
             any(abs(videos[video_id].duration - videos[choice.keep].duration) > LENGTHS_DIFFER_SECONDS for video_id in choice.discard),
-            group.token)
+            token)
 
     def _confirmed(self, request: NearCleanupRequest) -> _Group:
         with self._connect() as db, _undone(db, "BEGIN"):
@@ -225,18 +229,27 @@ class NearDuplicateCleaner:
                              CleanupResult(video.video_id, files.moved, (), (), files.moved_bytes), records, changes=changes)
 
     def _refuse_changed(self, video_id: int, run: _Run) -> None:
+        settled, changes = False, ()
         try:
-            with self._connect() as db, _undone(db, "BEGIN"):
-                target = target_records(db, run.choice.keep)
-                source = source_records(db, video_id, target.subtitles)
+            with self._connect() as db:
+                for _ in range(_READS_BEFORE_STOPPING):
+                    version = _data_version(db)
+                    with _undone(db, "BEGIN"):
+                        target = target_records(db, run.choice.keep)
+                        source = source_records(db, video_id, target.subtitles)
+                    changes = run.changes(source, target) if run.target else ()
+                    if settled := version == _data_version(db):
+                        break
         except sqlite3.Error as error:
             raise _Stopped(f"{_UNREADABLE} ({error})") from error
         if not self._played.isdisjoint(run.choice.video_ids) or self._duplicates.any_playing(run.choice.video_ids):
             raise _Stopped(_PLAYED)
         if run.target is None:
             raise _Stopped(_UNREADABLE)
-        if changes := run.changes(source, target):
+        if changes:
             raise _Stopped(_CHANGED_MIDWAY, changes)
+        if not settled:
+            raise _Stopped(_UNSETTLED)
 
     def _merge(self, video_id: int, moved: tuple[Path, ...], run: _Run) -> tuple[MergedRecords, tuple[RecordKind, ...]]:
         keep = run.choice.keep

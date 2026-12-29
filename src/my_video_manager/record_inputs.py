@@ -177,13 +177,12 @@ def merge_inputs(source: SourceRecords, target: TargetRecords) -> dict[RecordKin
 
 
 def _highlight_inputs(source: SourceRecords, target: TargetRecords) -> tuple:
-    if not source.highlights:
-        return ()
-    placed = [highlight.within(target.duration) for highlight in source.highlights]
-    near = tuple((highlight.id, highlight.start, highlight.end, highlight.note, tuple(tag.id for tag in highlight.tags))
-                 for highlight in target.highlights if any(same_highlight((highlight,), *place) for place in placed))
-    return tuple((*place, highlight.note, highlight.created_at, highlight.revisited_at, highlight.tags)
-                 for place, highlight in zip(placed, source.highlights)), near
+    def inputs(highlight):
+        place = highlight.within(target.duration)
+        same = same_highlight(target.highlights, *place)
+        enriched = (same.id, same.start, same.end, same.note, tuple(tag.id for tag in same.tags)) if same else None
+        return *place, highlight.note, highlight.created_at, highlight.revisited_at, highlight.tags, enriched
+    return tuple(map(inputs, source.highlights))
 
 
 def source_records(db, video_id: int, kept_subtitles: frozenset[str]) -> SourceRecords:
