@@ -92,6 +92,7 @@ class CleanupResult:
     video_id: int
     moved: tuple[Path, ...]
     failures: tuple[CleanupFailure, ...]
+    unrecorded: tuple[CleanupFailure, ...]
     moved_bytes: int
 
 
@@ -186,7 +187,7 @@ class Duplicates:
         fingerprint = self._fingerprint_of(request)
         if self._is_playing(request.video_id):
             raise ValueError("재생 중인 영상입니다. 재생을 끝낸 뒤 정리하세요.")
-        moved, failures, moved_bytes = [], [], 0
+        moved, failures, unrecorded, moved_bytes = [], [], [], 0
         for path in request.discard:
             try:
                 size = self._check_movable(path, request, fingerprint)
@@ -202,9 +203,9 @@ class Duplicates:
                     db.execute("DELETE FROM locations WHERE path=?", (str(path),))
                     db.execute("DELETE FROM library_file_checks WHERE path=?", (str(path),))
             except sqlite3.Error as error:
-                failures.append(CleanupFailure(path, "휴지통으로 옮겼지만 라이브러리에 기록하지 못했습니다. "
-                                                     f"다시 검사하면 맞춰집니다. ({error})"))
-        return CleanupResult(request.video_id, tuple(moved), tuple(failures), moved_bytes)
+                unrecorded.append(CleanupFailure(path, "휴지통으로 옮겼지만 라이브러리에 기록하지 못했습니다. "
+                                                       f"다시 검사하면 맞춰집니다. ({error})"))
+        return CleanupResult(request.video_id, tuple(moved), tuple(failures), tuple(unrecorded), moved_bytes)
 
     def _fingerprint_of(self, request: CleanupRequest) -> str:
         with self._connect() as db:

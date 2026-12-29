@@ -3,6 +3,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import sqlite3
 import subprocess
 import sys
 import threading
@@ -10,6 +11,7 @@ import threading
 import pytest
 
 from my_video_manager.core import AppCore, MediaInfo
+from my_video_manager.database import busy_timeout
 from my_video_manager.duplicates import CleanupRequest, CodecState
 from my_video_manager.media import MediaCodecs, parse_codecs
 from my_video_manager.trash import RecycleBin, RecycleSettings
@@ -229,6 +231,22 @@ def test_partial_failure_keeps_the_failed_location_and_tells_why(core, videos, t
     assert [(failure.path, failure.reason) for failure in result.failures] == [
         (second, '다른 프로그램이 파일을 쓰고 있습니다.')]
     assert second.exists() and locations(core, video_id) == paths(group_of(core)) == [keep, second]
+
+
+def test_a_moved_copy_that_could_not_be_recorded_is_not_a_failure_to_move(core, videos, trash):
+    video_id, keep, *copies = three_copies(core, videos)
+    other = sqlite3.connect(core.database, isolation_level=None)
+    trash.before = lambda path: other.in_transaction or other.execute('BEGIN IMMEDIATE')
+    with busy_timeout(0.05):
+        result = core.clean_duplicates(CleanupRequest(video_id, (keep,), tuple(copies)))
+    other.execute('ROLLBACK')
+    other.close()
+
+    assert result.moved == tuple(copies) and result.failures == () and len(trash) == 2
+    assert [failure.path for failure in result.unrecorded] == copies
+    assert all('휴지통으로 옮겼지만' in failure.reason for failure in result.unrecorded)
+    core.scan()
+    assert locations(core, video_id) == [keep]
 
 
 def test_clean_disconnects_subtitles_beside_the_moved_copy_without_touching_them(core, videos):

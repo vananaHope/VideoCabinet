@@ -145,7 +145,7 @@ export default function FoldersPage() {
         {data.cleanup && <NoticeStack clamp={false} items={[{
           key: "cleanup", role: "note", tone: data.cleanup.error || !data.cleanup.moved ? "error" : data.cleanup.failures.length ? "warning" : "success",
           title: `${data.cleanup.message}${data.cleanup.movedBytes ? ` · ${fileSize(data.cleanup.movedBytes)}` : ""}`,
-          message: data.cleanup.failures.length ? <IssueList label="옮기지 못한 복사본" issues={data.cleanup.failures} size="tall" /> : undefined,
+          message: data.cleanup.failures.length ? <IssueList label="정리하지 못한 복사본" issues={data.cleanup.failures} size="tall" /> : undefined,
           onDismiss: () => dismissCleanup(data.cleanup!.revision),
         }]} />}
         <section id="folders-report" tabIndex={-1} className="outline-none" aria-label="검사 안내"><ScanReport layout="auto" report={data.report} onDismiss={(group, index) => dismissReport(data.report.revision, group, index)} /></section>

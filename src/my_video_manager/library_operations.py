@@ -38,7 +38,9 @@ class CleanupReport:
         if self.result is None:
             return f"복사본을 옮기지 않았습니다: {self.error}"
         failed = f" · {len(self.result.failures)}개는 옮기지 못했습니다" if self.result.failures else ""
-        return f"복사본 {len(self.result.moved)}개를 휴지통으로 옮겼습니다{failed}"
+        unrecorded = (f" · {len(self.result.unrecorded)}개는 라이브러리에 기록하지 못했습니다"
+                      if self.result.unrecorded else "")
+        return f"복사본 {len(self.result.moved)}개를 휴지통으로 옮겼습니다{failed}{unrecorded}"
 
 
 SCAN_RUNNING_MESSAGE = "영상을 검사하고 썸네일을 만드는 중입니다…"

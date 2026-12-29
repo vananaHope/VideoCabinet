@@ -12,6 +12,7 @@ from qt_wait import wait_for
 from test_duplicate_cleanup import Media, Trash, scan, write
 from test_web_library_page import window_factory
 from my_video_manager.core import AppCore
+from my_video_manager.database import busy_timeout
 from my_video_manager.media import MediaCodecs
 
 
@@ -191,6 +192,27 @@ def test_partial_failure_is_reported_per_path_and_the_group_stays(bridge, window
     assert cleanup['failures'] == [dict(path=str(locked), message='다른 프로그램이 파일을 쓰고 있습니다.')]
     left, = groups(bridge)
     assert [row['path'] for row in left['locations']] == [group['keep'], str(locked)]
+
+
+def test_a_copy_moved_but_not_recorded_is_told_apart(bridge, window, core, trash):
+    group, = groups(bridge)
+    other = sqlite3.connect(core.database, isolation_level=None, check_same_thread=False)
+    trash.before = lambda path: other.in_transaction or other.execute('BEGIN IMMEDIATE')
+    clean = core.clean_duplicates
+
+    def quickly(chosen):
+        with busy_timeout(0.05):
+            result = clean(chosen)
+        other.execute('ROLLBACK')
+        return result
+    core.clean_duplicates = quickly
+    bridge.cleanDuplicate(request(group, [group['keep']]))
+    wait_for(lambda: window.worker is None)
+    other.close()
+
+    cleanup = snapshot(bridge)['cleanup']
+    assert cleanup['message'] == '복사본 2개를 휴지통으로 옮겼습니다 · 2개는 라이브러리에 기록하지 못했습니다'
+    assert cleanup['moved'] == 2 and len(cleanup['failures']) == 2
 
 
 def test_refusals_reach_the_screen(bridge, window, core, trash, tmp_path):

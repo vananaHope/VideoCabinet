@@ -83,4 +83,4 @@ def cleanup_report_data(report, revision) -> CleanupReportData:
         revision=revision, message=report.message, moved=len(result.moved) if result else 0,
         movedBytes=result.moved_bytes if result else 0, error=report.error,
         failures=[ScanIssueData(path=str(failure.path), message=failure.reason)
-                  for failure in (result.failures if result else ())])
+                  for failure in ((*result.failures, *result.unrecorded) if result else ())])
