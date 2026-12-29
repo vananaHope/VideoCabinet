@@ -27,7 +27,7 @@ class MergedHighlight:
 @dataclass(frozen=True)
 class MergedSubtitles:
     source: str
-    generations: tuple[str, ...]
+    source_generations: tuple[str, ...]
     lines: int
     translated: int
 
