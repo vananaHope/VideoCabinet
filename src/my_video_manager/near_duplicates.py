@@ -2,6 +2,8 @@
 from collections import defaultdict
 from collections.abc import Callable, Collection, Mapping
 from dataclasses import dataclass
+from datetime import datetime, timedelta
+from itertools import combinations
 import json
 from pathlib import Path
 
@@ -36,16 +38,71 @@ class NearDuplicateGroup:
 
 
 @dataclass(frozen=True)
+class DismissalRequest:
+    """사용자가 다른 영상이라고 한 것. video_ids는 화면에서 본 그룹이고, apart가 있으면 그 영상과 나머지의 쌍만 무시한다."""
+    video_ids: tuple[int, ...]
+    apart: int | None = None
+
+    def __post_init__(self):
+        if len(self.video_ids) < 2:
+            raise ValueError("무시하려면 영상이 둘 이상 있어야 합니다.")
+        if len(set(self.video_ids)) != len(self.video_ids):
+            raise ValueError("같은 영상을 두 번 골랐습니다.")
+        if self.apart is not None and self.apart not in self.video_ids:
+            raise ValueError("이 그룹에 없는 영상입니다.")
+
+    @property
+    def pairs(self) -> list[tuple[int, int]]:
+        if self.apart is None:
+            return list(combinations(self.video_ids, 2))
+        return [(self.apart, video_id) for video_id in self.video_ids if video_id != self.apart]
+
+
+@dataclass(frozen=True)
+class DismissedVideo:
+    id: int
+    title: str
+    excluded: bool
+    missing: bool
+
+
+@dataclass(frozen=True)
+class Dismissal:
+    """한 번에 무시한 영상. dismissed_at이 무시마다 다르므로 해제할 때 이름으로 쓴다."""
+    dismissed_at: str
+    videos: tuple[DismissedVideo, ...]
+
+
+@dataclass(frozen=True)
 class NearDuplicates:
-    """compared는 비교한 영상 수, unindexed는 장면 요약이 없어 비교하지 못한 영상 수다."""
+    """compared는 비교한 영상 수, unindexed는 장면 요약이 없어 비교하지 못한 영상 수다. dismissals는 최근 것이 앞이다."""
     groups: tuple[NearDuplicateGroup, ...]
     compared: int
     unindexed: int
+    dismissals: tuple[Dismissal, ...]
 
 
 class NearDuplicateFinder:
-    def __init__(self, connect, thumbnails: Path, summaries: Callable):
-        self._connect, self._thumbnails, self._summaries = connect, thumbnails, summaries
+    def __init__(self, connect, clock: Callable[[], datetime], thumbnails: Path, summaries: Callable):
+        self._connect, self._clock, self._thumbnails, self._summaries = connect, clock, thumbnails, summaries
+
+    def dismiss(self, request: DismissalRequest) -> None:
+        with self._connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            fingerprints = dict(db.execute("SELECT id, fingerprint FROM videos WHERE id IN (SELECT value FROM json_each(?))",
+                                           (json.dumps(request.video_ids),)).fetchall())
+            if len(fingerprints) != len(request.video_ids):
+                raise ValueError("라이브러리에 없는 영상이 있어 무시하지 않았습니다. 다시 찾은 목록에서 고르세요.")
+            now = self._clock()
+            while db.execute("SELECT 1 FROM dismissed_duplicate_pairs WHERE created_at = ?", (now.isoformat(),)).fetchone():
+                now += timedelta(microseconds=1)
+            db.executemany("INSERT OR IGNORE INTO dismissed_duplicate_pairs (fp_a, fp_b, created_at) VALUES (?, ?, ?)",
+                           [(*sorted((fingerprints[a], fingerprints[b])), now.isoformat()) for a, b in request.pairs])
+
+    def restore(self, dismissed_at: str) -> None:
+        with self._connect() as db:
+            if not db.execute("DELETE FROM dismissed_duplicate_pairs WHERE created_at = ?", (dismissed_at,)).rowcount:
+                raise ValueError("이미 무시를 해제했습니다.")
 
     def find(self, statuses, translated_video_ids, cancelled: Callable[[], bool]) -> NearDuplicates | None:
         with self._connect() as db:
@@ -53,8 +110,10 @@ class NearDuplicateFinder:
                 """SELECT fingerprint, id, duration FROM videos v WHERE excluded = 0 AND duration >= ?
                     AND EXISTS (SELECT 1 FROM locations WHERE video_id = v.id)""", (NEAR_DUPLICATE_MIN_DURATION,))}
         summaries = self._summaries(videos, cancelled=cancelled)
+        with self._connect() as db:
+            dismissed = db.execute("SELECT fp_a, fp_b, created_at FROM dismissed_duplicate_pairs").fetchall()
         found = find_near_duplicates({fingerprint: duration for fingerprint, (_, duration) in videos.items()},
-                                     summaries, cancelled=cancelled)
+                                     summaries, {(a, b) for a, b, _ in dismissed}, cancelled=cancelled)
         if cancelled():
             return None
         members = [[videos[fingerprint][0] for fingerprint in group] for group in found]
@@ -67,10 +126,26 @@ class NearDuplicateFinder:
                 locations[video_id].append(FileLocation(Path(path), size))
             compared = {video["video_id"]: ComparedVideo(**video, locations=tuple(locations[video["video_id"]]))
                         for video in read_compared(db, ids, self._thumbnails, statuses, translated_video_ids)}
+            dismissals = _dismissals(db, dismissed)
         groups = (NearDuplicateGroup(tuple(sorted((compared[video_id] for video_id in group), key=_original_order)))
                   for group in members)
         return NearDuplicates(tuple(sorted(groups, key=lambda group: (-group.reclaimable, group.suggested))),
-                              len(summaries), len(videos) - len(summaries))
+                              len(summaries), len(videos) - len(summaries), dismissals)
+
+
+def _dismissals(db, dismissed) -> tuple[Dismissal, ...]:
+    members = defaultdict(set)
+    for a, b, dismissed_at in dismissed:
+        members[dismissed_at] |= {a, b}
+    known = {row["fingerprint"]: DismissedVideo(row["id"], row["title"], bool(row["excluded"]), bool(row["missing"]))
+             for row in db.execute("""SELECT fingerprint, id, title, excluded,
+                    NOT EXISTS (SELECT 1 FROM locations WHERE video_id = v.id) AS missing FROM videos v
+                    WHERE fingerprint IN (SELECT fp_a FROM dismissed_duplicate_pairs
+                                          UNION SELECT fp_b FROM dismissed_duplicate_pairs)""")}
+    shown = ((dismissed_at, [known[fingerprint] for fingerprint in fingerprints if fingerprint in known])
+             for dismissed_at, fingerprints in members.items())
+    return tuple(Dismissal(dismissed_at, tuple(sorted(videos, key=lambda video: (video.title, video.id))))
+                 for dismissed_at, videos in sorted(shown, reverse=True, key=lambda item: item[0]) if videos)
 
 
 def _original_order(video: ComparedVideo):
@@ -83,7 +158,7 @@ def find_near_duplicates(durations: Mapping[str, float], summaries: Mapping[str,
                          cancelled: Callable[[], bool] = lambda: False) -> tuple[tuple[str, ...], ...]:
     """화면과 길이가 거의 같은 지문의 그룹. 한 그룹 안에는 직접 닮지 않고 다른 영상을 거쳐 이어진 지문도 있다.
 
-    summaries는 (D,) float32 단위 벡터이고 durations에 모두 있어야 한다. 유사도는 블록끼리만 곱해 전체 행렬을 만들지 않는다.
+    summaries는 (D,) float32 단위 벡터이고 durations에 모두 있어야 한다. dismissed의 쌍은 닮은 것으로 보지 않는다. 유사도는 블록끼리만 곱해 전체 행렬을 만들지 않는다.
     """
     import numpy as np
     order = sorted(summaries, key=lambda fingerprint: (durations[fingerprint], fingerprint))
@@ -93,6 +168,9 @@ def find_near_duplicates(durations: Mapping[str, float], summaries: Mapping[str,
     # 길이순이라, 짧은 쪽이 r일 때 길이 조건에 맞는 긴 쪽은 r 뒤로 이어지다 reach[r]에서 끝난다.
     shortest_match = lengths - np.minimum(NEAR_DUPLICATE_MAX_SECONDS_APART, lengths * NEAR_DUPLICATE_MAX_RATIO_APART)
     reach = np.searchsorted(shortest_match, lengths + _ROUNDING, side="right")
+    place = {fingerprint: index for index, fingerprint in enumerate(order)}
+    ignored = np.array([sorted((place[a], place[b])) for a, b in dismissed if a in place and b in place],
+                       dtype=np.int32).reshape(-1, 2)
     labels = np.arange(len(order))
     for top in range(0, len(order), _BLOCK):
         bottom = min(top + _BLOCK, len(order))
@@ -106,6 +184,8 @@ def find_near_duplicates(durations: Mapping[str, float], summaries: Mapping[str,
             near = shorter @ longer.T >= NEAR_DUPLICATE_MIN_SCORE - _ROUNDING
             columns = np.arange(left, right)
             near &= (columns > np.arange(top, bottom)[:, None]) & (columns < reach[top:bottom, None])
+            here = ignored[np.all((ignored >= (top, left)) & (ignored < (bottom, right)), axis=1)]
+            near[here[:, 0] - top, here[:, 1] - left] = False
             rows, columns = np.nonzero(near)
             _join(labels, rows + top, columns + left)
     groups = defaultdict(list)

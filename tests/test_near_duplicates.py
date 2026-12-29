@@ -1,6 +1,7 @@
 from contextlib import closing
 import math
 import sqlite3
+import threading
 import tracemalloc
 
 import numpy as np
@@ -10,7 +11,7 @@ from legacy_schema import replace_with_frozen
 from test_library import NOW, Transcriber, open_core, record, records, video_file
 from my_video_manager.core import AppCore, MediaInfo
 from my_video_manager.library import LIBRARY_DB_VERSION, migrate_library
-from my_video_manager.near_duplicates import find_near_duplicates
+from my_video_manager.near_duplicates import DismissalRequest, find_near_duplicates
 
 PAIRS = 'dismissed_duplicate_pairs'
 
@@ -110,6 +111,9 @@ class Shelf:
 
     def groups(self):
         return [sorted(video.title for video in group.videos) for group in self.core.near_duplicates().groups]
+
+    def dismissed(self):
+        return [[video.title for video in dismissal.videos] for dismissal in self.core.near_duplicates().dismissals]
 
     def original(self):
         group, = self.core.near_duplicates().groups
@@ -287,3 +291,118 @@ def test_rounding_does_not_drop_a_dense_summary_at_the_boundary():
         summaries = {'a': first.astype(np.float32),
                      'b': (0.94 * first + math.sqrt(1 - 0.94 ** 2) * other).astype(np.float32)}
         assert find_near_duplicates({'a': 60.0, 'b': 60.0}, summaries) == (('a', 'b'),)
+
+
+def test_a_dismissed_group_stays_away_until_it_is_restored(shelf):
+    ids = shelf.add('a', toward(0.95)), shelf.add('b'), shelf.add('c', toward(0.95, side=-1.0))
+    shelf.core.dismiss_near_duplicates(DismissalRequest(ids))
+    assert shelf.groups() == [] and shelf.dismissed() == [['a', 'b', 'c']]
+    shelf.core.close()
+    shelf.core = shelf.open()
+    assert shelf.groups() == []
+    dismissal, = shelf.core.near_duplicates().dismissals
+    # 직접 닮지 않은 a와 c의 쌍도 함께 무시했다. 이 둘을 잇는 영상이 새로 생겨도 a와 c가 서로를 끌어오지 않는다.
+    with closing(sqlite3.connect(shelf.core.database)) as db:
+        assert db.execute(f'SELECT COUNT(*), COUNT(DISTINCT created_at) FROM {PAIRS} WHERE fp_a < fp_b').fetchone() == (3, 1)
+
+    shelf.core.restore_near_duplicates(dismissal.dismissed_at)
+    assert shelf.groups() == [['a', 'b', 'c']] and shelf.dismissed() == []
+    with pytest.raises(ValueError):
+        shelf.core.restore_near_duplicates(dismissal.dismissed_at)
+
+
+def test_one_video_can_be_set_apart_from_the_rest(shelf):
+    a, b, c = (shelf.add(name) for name in 'abc')
+    shelf.core.dismiss_near_duplicates(DismissalRequest((a, b, c), apart=b))
+    assert shelf.groups() == [['a', 'c']]
+    shelf.core.dismiss_near_duplicates(DismissalRequest((c, a)))
+    assert shelf.groups() == [] and shelf.dismissed() == [['a', 'c'], ['a', 'b', 'c']]
+    newer, older = shelf.core.near_duplicates().dismissals
+    shelf.core.restore_near_duplicates(older.dismissed_at)
+    assert shelf.groups() == [['a', 'b', 'c']] and shelf.dismissed() == [['a', 'c']]
+
+
+def test_only_the_videos_the_user_saw_are_dismissed(shelf):
+    a, b = shelf.add('a'), shelf.add('b')
+    shelf.add('c')
+    shelf.core.dismiss_near_duplicates(DismissalRequest((a, b)))
+    assert shelf.groups() == [['a', 'b', 'c']] and shelf.dismissed() == [['a', 'b']]
+
+
+def test_a_pair_is_dismissed_once_whatever_its_order(shelf):
+    a, b, c = (shelf.add(name) for name in 'abc')
+    shelf.core.dismiss_near_duplicates(DismissalRequest((b, a)))
+    first, = shelf.core.near_duplicates().dismissals
+    shelf.core.dismiss_near_duplicates(DismissalRequest((a, b)))
+    assert shelf.core.near_duplicates().dismissals == (first,)
+    shelf.core.dismiss_near_duplicates(DismissalRequest((a, b, c)))
+    assert first in shelf.core.near_duplicates().dismissals
+    with closing(sqlite3.connect(shelf.core.database)) as db:
+        assert db.execute(f'SELECT COUNT(*) FROM {PAIRS} WHERE fp_a < fp_b').fetchone()[0] == 3
+        assert db.execute(f'SELECT COUNT(*) FROM {PAIRS}').fetchone()[0] == 3
+
+
+def test_invalid_dismissals_save_nothing(shelf):
+    a, b = shelf.add('a'), shelf.add('b')
+    for ids, apart in (((), None), ((a,), None), ((a, a), None), ((a, b, b), None), ((a, b), 999)):
+        with pytest.raises(ValueError):
+            DismissalRequest(ids, apart)
+    with pytest.raises(ValueError):
+        shelf.core.dismiss_near_duplicates(DismissalRequest((a, b, 999)))
+    assert shelf.groups() == [['a', 'b']] and shelf.dismissed() == []
+
+
+def test_dismissed_videos_are_shown_with_their_state(shelf):
+    ids = [shelf.add(name) for name in ('남음', '제외함', '파일 없음')]
+    shelf.core.dismiss_near_duplicates(DismissalRequest(tuple(ids)))
+    shelf.core.exclude_video(ids[1])
+    (shelf.folder / 'videos0/파일 없음.mkv').unlink()
+    shelf.core.scan()
+    dismissal, = shelf.core.near_duplicates().dismissals
+    assert [(video.id, video.title, video.excluded, video.missing) for video in dismissal.videos] == [
+        (ids[0], '남음', False, False), (ids[1], '제외함', True, False), (ids[2], '파일 없음', False, True)]
+
+
+def test_dismissals_of_unknown_videos_only_are_not_shown(shelf):
+    a = shelf.add('a')
+    fingerprint = shelf.core.videos()[0].fingerprint
+    with closing(sqlite3.connect(shelf.core.database)) as db, db:
+        db.executemany(f'INSERT INTO {PAIRS} VALUES (?, ?, ?)', [
+            ('없음 1', '없음 2', '2026-12-01T00:00:00+00:00'),
+            (*sorted((fingerprint, '없음 1')), '2026-12-02T00:00:00+00:00')])
+    dismissal, = shelf.core.near_duplicates().dismissals
+    assert [video.id for video in dismissal.videos] == [a]
+
+
+def test_dismissing_does_not_wait_for_a_scan(shelf, monkeypatch):
+    a, b = shelf.add('a'), shelf.add('b')
+    shelf.core.add_watched_folder(shelf.folder / 'videos0')
+    video_file(shelf.folder / 'videos0', 'c.mkv', b'c')
+    scanning, release = threading.Event(), threading.Event()
+
+    def read(path):
+        scanning.set()
+        assert release.wait(30)
+        return MediaInfo(100.0, 'matroska')
+    monkeypatch.setattr(shelf.media, 'read', read)
+    scan = threading.Thread(target=shelf.core.scan)
+    scan.start()
+    try:
+        assert scanning.wait(30)
+        shelf.core.dismiss_near_duplicates(DismissalRequest((a, b)))
+        assert shelf.groups() == []
+        dismissal, = shelf.core.near_duplicates().dismissals
+        shelf.core.restore_near_duplicates(dismissal.dismissed_at)
+        assert shelf.groups() == [['a', 'b']]
+    finally:
+        release.set()
+        scan.join()
+
+
+def test_dismissed_pairs_are_left_out_across_blocks():
+    names = [f'{number:03}' for number in range(600)]
+    summaries = {name: vector for name, vector in zip(names, np.eye(600, dtype=np.float32))}
+    durations = dict.fromkeys(names, 60.0)
+    for first, second in (('000', '599'), ('255', '256'), ('300', '301')):
+        summaries[second] = summaries[first]
+    assert find_near_duplicates(durations, summaries, {('000', '599'), ('300', '301'), ('000', '없음')}) == (('255', '256'),)

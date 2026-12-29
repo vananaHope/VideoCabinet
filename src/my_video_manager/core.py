@@ -67,7 +67,7 @@ from .seek_preview import PreviewFrame, SeekPreviews
 from .similar_videos import SIMILAR_MIN_EXAMPLES, SimilarVideo, SimilarVideos, SuggestionOffer, rank_similar
 from .subtitle_delay import STEP as SUBTITLE_DELAY_STEP, SubtitleDelays
 from .duplicates import CleanupRequest, CleanupResult, CodecReading, DuplicateGroup, Duplicates, Trash
-from .near_duplicates import NearDuplicateFinder, NearDuplicates
+from .near_duplicates import DismissalRequest, NearDuplicateFinder, NearDuplicates
 from .random_continuous_play import RandomContinuousPlay, RandomPlayScope, ScopeLabel
 
 
@@ -337,7 +337,7 @@ class AppCore:
                                       lambda: self.playback.session is not None,
                                       known=self._scene_fingerprints, library=self._scene_library,
                                       acceleration=self.scene_index_acceleration, **injected)
-            self._near_duplicates = NearDuplicateFinder(self._connect, self._thumbnails, self._scenes.summaries)
+            self._near_duplicates = NearDuplicateFinder(self._connect, clock, self._thumbnails, self._scenes.summaries)
         except BaseException:
             self._connections.close()
             raise
@@ -1679,6 +1679,17 @@ class AppCore:
         장면 색인이 끝난 영상만 보며 제외 영상과 파일 없음 영상은 뺀다. cancelled()가 참이 되면 None이다.
         """
         return self._near_duplicates.find(self.viewing_status_map(), self._translations.translated_video_ids, cancelled)
+
+    def dismiss_near_duplicates(self, request: DismissalRequest) -> None:
+        """다른 영상이라고 한 쌍을 저장해 유사 중복 후보로 다시 내지 않는다. 검사를 기다리지 않는다.
+
+        영상의 내용으로 기억해 파일을 옮기거나 이름을 바꿔도 남는다. 없는 영상이 있으면 아무것도 저장하지 않고 ValueError.
+        """
+        self._near_duplicates.dismiss(request)
+
+    def restore_near_duplicates(self, dismissed_at: str) -> None:
+        """한 번의 무시(Dismissal.dismissed_at)를 해제한다. 그런 무시가 없으면 ValueError."""
+        self._near_duplicates.restore(dismissed_at)
 
     def read_duplicate_codecs(self, video_id: int, *, cancellation) -> Iterator[CodecReading]:
         """이 영상의 복사본마다 코덱을 지금 파일에서 읽는다. 돌려준 반복자는 화면 스레드가 아닌 곳에서 돌린다.
