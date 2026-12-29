@@ -262,15 +262,16 @@ class WebFoldersPage(WebPageController):
                          excluded=video.excluded) for video in videos]
         watch = self.window.folder_watch
         self.unwatched = tuple(map(str, watch.unwatched_folders()))
-        self.told_library_change = self.host.change
-        return dict(folders=[str(folder.path) for folder in self.core.watched_folders()],
+        data = dict(folders=[str(folder.path) for folder in self.core.watched_folders()],
                     excluded=rows(self.core.excluded_videos()), dismissed=rows(self.core.dismissed_videos()),
                     minimum=self.core.minimum_duration, scanning=self.library.worker is not None,
                     report=scan_report_data(self.report, self.report_revision), automaticDetection=watch.enabled,
                     unwatched=list(self.unwatched), watchStartFailed=watch.enabled and watch.start_failed,
-                    duplicateCount=self.core.duplicate_video_count(), libraryChange=self.told_library_change,
+                    duplicateCount=self.core.duplicate_video_count(), libraryChange=self.host.change,
                     cleaning=self.library.cleaning,
                     cleanup=cleanup_report_data(self.cleanup, self.cleanup_revision) if self.cleanup else None)
+        self.told_library_change = data['libraryChange']
+        return data
 
     def refresh(self):
         if self.is_active():

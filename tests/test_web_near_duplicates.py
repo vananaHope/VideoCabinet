@@ -327,6 +327,23 @@ def test_an_index_is_followed_after_a_change_the_page_was_not_told(bridge, windo
     assert len(calls) == 2
 
 
+def test_an_index_is_followed_after_the_page_state_could_not_be_read(bridge, window, core, results, calls, monkeypatch):
+    wait_for_startup(window)
+    find(bridge, results)
+
+    def broken():
+        raise sqlite3.OperationalError('database is locked')
+    window.web_host.content_changed()
+    with monkeypatch.context() as patch:
+        patch.setattr(core, 'duplicate_video_count', broken)
+        with pytest.raises(sqlite3.OperationalError):
+            window.web_host.controllers['folders'].refresh()
+    finish_index(core, '색인 안 함')
+    wait_for(lambda: len(results) == 2)
+    let_the_page_check(window)
+    assert results[-1]['found']['unindexed'] == 0 and len(calls) == 2
+
+
 def test_an_old_result_does_not_replace_the_one_after_a_dismissal(bridge, core, results, monkeypatch):
     group, = find(bridge, results)['found']['groups']
     gate = Gate(core, monkeypatch)
