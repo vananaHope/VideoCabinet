@@ -1,16 +1,19 @@
 import json
 import sqlite3
 import threading
+from pathlib import Path
 from time import monotonic
 
 import pytest
 from PySide6.QtCore import QThreadPool
 
 from qt_wait import wait_for
+from test_library import video_file
 from test_near_duplicates import EXACTLY_94, FRONT, Shelf
 from test_web_library_page import window_factory  # noqa: F401
 from my_video_manager.database import busy_timeout
-from my_video_manager.media import MediaCodecs
+from my_video_manager.duplicates import CleanupRequest
+from my_video_manager.media import MediaCodecs, MediaInfo
 
 
 @pytest.fixture
@@ -271,18 +274,23 @@ def test_refused_dismissals_reach_the_screen_and_save_nothing(bridge, core, resu
     assert again['found'] == results[0]['found'] and again['found']['dismissals'] == []
 
 
-def test_dismissing_works_during_a_scan(bridge, window, core, results):
+def test_dismissing_works_during_a_scan(bridge, window, shelf, core, results, monkeypatch):
     group, = find(bridge, results)['found']['groups']
+    keep, discard = (Path(location['path']) for location in group['videos'][0]['locations'])
+    core.add_watched_folder(shelf.folder / 'videos0')
+    video_file(shelf.folder / 'videos0', '새 영상.mkv', b'new')
     entered, release = threading.Event(), threading.Event()
 
-    def blocked():
-        with core._lock:
-            entered.set()
-            assert release.wait(30)
-        return core.scan()
-    window.scan(operation=blocked)
+    def read(path):
+        entered.set()
+        assert release.wait(30)
+        return MediaInfo(100.0, 'matroska')
+    monkeypatch.setattr(shelf.media, 'read', read)
+    window.scan()
     assert entered.wait(30)
     try:
+        with pytest.raises(ValueError, match='검사 중입니다'):
+            core.clean_duplicates(CleanupRequest(group['videos'][0]['videoId'], (keep,), (discard,)))
         assert ok(bridge.dismissNearDuplicates(dismissal([video['videoId'] for video in group['videos']])))
         wait_for(lambda: results[-1]['found']['dismissals'])
         assert ok(bridge.restoreNearDuplicates(results[-1]['found']['dismissals'][0]['dismissedAt']))
