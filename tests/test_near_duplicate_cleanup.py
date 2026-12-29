@@ -237,3 +237,89 @@ def test_a_copied_highlight_keeps_when_it_was_made_and_last_revisited(shelf):
     assert shelf.core.last_highlight_revisited_at(second.id) is None
     overdue, = (row for row in shelf.core.recommendations() if row.kind == 'highlight_review')
     assert [item.video.id for item in overdue.items] == [keep] and '40일' in overdue.items[0].reason
+
+
+def watch(shelf, video_id, seconds, *, start=0.0):
+    """시계를 1시간 넘기고 start부터 seconds만큼 본다."""
+    shelf.now += timedelta(hours=1)
+    shelf.core.playback.start(video_id, start)
+    shelf.now += timedelta(seconds=10)
+    shelf.core.playback.report(start + seconds)
+    shelf.core.playback.end()
+
+
+def totals(shelf):
+    """영상 이름을 뺀 시청 통계의 합."""
+    core = shelf.core
+    period = core.viewing_statistics(30, tz=timezone.utc)
+    dashboard = core.statistics_dashboard(30, tz=timezone.utc)
+    return dict(seconds=period.watched_seconds, count=period.viewing_count, daily=period.daily,
+                previous=(period.previous_watched_seconds, period.previous_viewing_count),
+                ranking=(sum(video.watched_seconds for video in period.top_videos), sum(video.viewing_count for video in period.top_videos)),
+                weekdays=dashboard.weekday_seconds, hours=dashboard.hourly_seconds,
+                all_time=dashboard.inventory.all_watched_seconds)
+
+
+def ranking(shelf):
+    return {video.title: (video.watched_seconds, video.viewing_count)
+            for video in shelf.core.viewing_statistics(30, tz=timezone.utc).top_videos}
+
+
+def test_viewings_follow_to_the_original_and_are_counted_once(shelf):
+    keep, discarded, other = shelf.add('원본', duration=98.0), shelf.add('다른 화질'), shelf.add('무관', look=scene(0, 1))
+    watch(shelf, keep, 30)
+    for seconds in (95, 40, 2):
+        watch(shelf, discarded, seconds)
+    watch(shelf, other, 50)
+    before = totals(shelf)
+    assert (before['seconds'], before['count'], before['all_time']) == (215, 4, 215)
+
+    assert len(shelf.preview(keep, discarded).records.viewing_ids) == 3
+    shelf.merge(keep, discarded)
+
+    assert totals(shelf) == before
+    assert ranking(shelf) == {'원본': (165, 3), '무관': (50, 1)}
+    status = shelf.core.viewing_status(keep)
+    assert status.finished and (status.finished_count, status.viewing_count) == (1, 3)
+    assert status.last_viewed_at == shelf.core.viewing_status(discarded).last_viewed_at
+    assert [viewing.played_seconds for viewing in shelf.core.viewings(discarded)] == [95, 40, 2]
+
+    shelf.restore(discarded)
+    assert totals(shelf) == before and ranking(shelf) == {'원본': (165, 3), '무관': (50, 1)}
+    shelf.now += timedelta(hours=1)
+    shelf.core.playback.start(discarded, 0)
+    shelf.core.playback.report(20)
+    playing = ranking(shelf)
+    shelf.core.playback.end()
+    assert playing == ranking(shelf) == {'원본': (165, 3), '무관': (50, 1), '다른 화질': (20, 1)}
+    again = shelf.merge(keep, discarded)
+    assert len(again.discards[0].records.viewing_ids) == 1
+    assert len(shelf.core.viewings(keep)) == 5
+    assert ranking(shelf) == {'원본': (185, 4), '무관': (50, 1)}
+
+
+def test_a_video_that_was_seen_only_in_the_discarded_copy_is_no_longer_unwatched(shelf):
+    keep, discarded = shelf.add('원본'), shelf.add('다른 화질')
+    watch(shelf, discarded, 95)
+    shelf.merge(keep, discarded)
+    period = shelf.core.viewing_statistics(30, tz=timezone.utc)
+    assert (period.library.finished_count, period.library.unwatched_count) == (1, 0)
+    assert shelf.core.statistics_dashboard(30, tz=timezone.utc).inventory.never_played_count == 0
+
+
+@pytest.mark.parametrize('order, resume', [
+    (['원본', '다른 화질'], 40), (['다른 화질', '원본'], 30), (['다른 화질'], 40), (['원본'], 30)])
+def test_the_most_recent_resume_point_wins(shelf, order, resume):
+    videos = {'원본': shelf.add('원본'), '다른 화질': shelf.add('다른 화질')}
+    for name in order:
+        watch(shelf, videos[name], 20, start=10 if name == '원본' else 20)
+    shelf.merge(*videos.values())
+    assert shelf.core.viewing_status(videos['원본']).resume_point == resume
+
+
+def test_the_resume_point_stays_inside_the_original(shelf):
+    keep, discarded = shelf.add('원본', duration=97.0), shelf.add('다른 화질')
+    watch(shelf, discarded, 20, start=79)
+    shelf.merge(keep, discarded)
+    status = shelf.core.viewing_status(keep)
+    assert status.resume_point == 97.0 and 0 < status.stopped_percent <= 100

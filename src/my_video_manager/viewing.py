@@ -195,9 +195,9 @@ class ViewingSnapshot:
     `per_video`는 영상마다 그 영상의 기록만으로 구하는 값을 돌려준다. 저장소가 만든 스냅샷은 그 값을 남겨 두고,
     기록이 바뀐 영상만 다시 계산한다. 그래서 갱신 비용이 시청 기록 수가 아니라 바뀐 영상 수를 따른다.
     """
-    __slots__ = ("by_video", "_records", "_stored", "_computed")
+    __slots__ = ("by_video", "_records", "_stored", "_computed", "_repeated")
 
-    def __init__(self, by_video, records, *, stored=None, computed=None):
+    def __init__(self, by_video, records, *, stored=None, computed=None, repeated=None):
         # 영상 ID → 그 영상의 기록. 기록이 없는 영상은 들어 있지 않다.
         self.by_video: dict[int, tuple[ViewingRecord, ...]] = by_video
         # 전체 기록(ID 순), 또는 처음 물을 때 그것을 만드는 함수.
@@ -205,6 +205,7 @@ class ViewingSnapshot:
         # 저장된 그대로인 영상별 기록. 이 튜플로 계산한 값만 남겨 둔다(진행분을 겹친 기록은 남기지 않는다).
         self._stored = stored if stored is not None else {}
         self._computed: "_Computed | None" = computed
+        self._repeated: dict[int, tuple[ViewingRecord, ...]] = repeated or {}
 
     @classmethod
     def of(cls, records: Iterable[ViewingRecord]) -> "ViewingSnapshot":
@@ -219,6 +220,24 @@ class ViewingSnapshot:
         if callable(self._records):
             self._records = self._records()
         return self._records
+
+    def without_repeats(self) -> "ViewingSnapshot":
+        """유사 중복 정리로 원본에 옮겨 적은 시청을 원본의 것으로 한 번만 담은 것. 여러 영상의 시청을 더할 때 쓴다."""
+        if not self._repeated:
+            return self
+        by_video, stored = dict(self.by_video), dict(self._stored)
+        for video_id, own in self._repeated.items():
+            if by_video[video_id] is not stored[video_id]:
+                left = {record.id for record in own}
+                dropped = {record.id for record in stored[video_id]} - left
+                by_video[video_id] = tuple(record for record in by_video[video_id] if record.id not in dropped)
+            else:
+                by_video[video_id] = own
+            stored[video_id] = own
+            if not own:
+                del by_video[video_id], stored[video_id]
+        return ViewingSnapshot(by_video, lambda: tuple(sorted(record for own in by_video.values() for record in own)),
+                               stored=stored, computed=self._computed)
 
     def __eq__(self, other):
         """담긴 기록이 같으면 같은 스냅샷이다."""
@@ -423,7 +442,8 @@ class _StoredViewings:
         self._records: dict[int, ViewingRecord] = {}
         self._by_video: dict[int, tuple[ViewingRecord, ...]] = {}
         # 바뀐 것이 없으면 같은 스냅샷을 돌려준다. 전체 기록 튜플도 바뀔 때만 다시 만든다.
-        self._snapshot = _StoredSnapshot(self._records, self._by_video)
+        self._repeats = _Repeats()
+        self._snapshot = _StoredSnapshot(self._records, self._by_video, {})
         self.computed = _Computed()
 
     def read(self, db) -> "_StoredSnapshot":
@@ -453,6 +473,7 @@ class _StoredViewings:
         for video_id in video_ids:
             for record in by_video.pop(video_id, ()):
                 del records[record.id]
+                self._repeats.remove(record)
         last = next(reversed(records), 0)
         in_order = True
         fresh: dict[int, list[ViewingRecord]] = {}
@@ -462,21 +483,70 @@ class _StoredViewings:
             in_order = in_order and record.id > last
             last = record.id
             records[record.id] = record
+            self._repeats.add(record)
         if not in_order:
             # 바뀐 영상의 기록이 다른 영상의 기록 사이에 끼어야 한다(영상을 옮긴 시청, 여러 영상이 함께 바뀜).
             records = dict(sorted(records.items()))
         for video_id, stored in fresh.items():
             by_video[video_id] = tuple(stored)
         self._records, self._by_video = records, by_video
-        self._snapshot = _StoredSnapshot(records, by_video)
+        self._snapshot = _StoredSnapshot(records, by_video, self._repeats.left_out(by_video))
+
+
+class _Repeats:
+    """여러 영상에 있는 같은 시청. 옮겨 적은 시청은 시작·갱신 시각과 길이가 원본과 같고 ID가 더 크므로, ID가 가장 큰 것을 가진
+    영상의 것으로 본다."""
+
+    def __init__(self):
+        self._by_start: dict[str, tuple[ViewingRecord, ...]] = {}
+        self._repeated: dict[int, int] = {}
+        self._left: dict[int, tuple[ViewingRecord, ...]] = {}
+
+    def add(self, record: ViewingRecord) -> None:
+        self._set(record.started_at, (*self._by_start.get(record.started_at, ()), record))
+
+    def remove(self, record: ViewingRecord) -> None:
+        self._set(record.started_at, tuple(other for other in self._by_start[record.started_at] if other.id != record.id))
+        self._repeated.pop(record.id, None)
+
+    def _set(self, started_at: str, records: tuple[ViewingRecord, ...]) -> None:
+        if not records:
+            del self._by_start[started_at]
+            return
+        self._by_start[started_at] = records
+        if len(records) == 1:
+            self._repeated.pop(records[0].id, None)
+            return
+        owners: dict[tuple, ViewingRecord] = {}
+        for record in sorted(records, reverse=True):
+            owner = owners.setdefault(self._key(record), record)
+            self._repeated.pop(record.id, None)
+            if owner.video_id != record.video_id:
+                self._repeated[record.id] = record.video_id
+
+    @staticmethod
+    def _key(record: ViewingRecord) -> tuple:
+        return record.updated_at, record.duration, record.played_seconds, record.covered_seconds
+
+    def left_out(self, by_video) -> dict[int, tuple[ViewingRecord, ...]]:
+        """옮겨 적은 시청이 있는 영상마다 그것을 뺀 나머지. 바뀌지 않은 영상은 같은 튜플이다."""
+        left = {}
+        for video_id in set(self._repeated.values()):
+            stored = by_video[video_id]
+            own = tuple(record for record in stored if record.id not in self._repeated)
+            known = self._left.get(video_id)
+            left[video_id] = known if known is not None and known == own else own
+        self._left = left
+        return left
 
 
 class _StoredSnapshot:
     """읽어 둔 기록의 한 시점. 사전은 만든 뒤 바뀌지 않는다."""
-    __slots__ = ("by_video", "_by_id", "_records")
+    __slots__ = ("by_video", "repeated", "_by_id", "_records")
 
-    def __init__(self, by_id: dict[int, ViewingRecord], by_video: dict[int, tuple[ViewingRecord, ...]]):
-        self.by_video, self._by_id, self._records = by_video, by_id, None
+    def __init__(self, by_id: dict[int, ViewingRecord], by_video: dict[int, tuple[ViewingRecord, ...]],
+                 repeated: dict[int, tuple[ViewingRecord, ...]]):
+        self.by_video, self.repeated, self._by_id, self._records = by_video, repeated, by_id, None
 
     def records(self) -> tuple[ViewingRecord, ...]:
         """전체 기록(ID 순). 처음 물을 때 한 번 만든다."""
@@ -644,7 +714,7 @@ class ViewingStore:
     def _snapshot(self, stored: _StoredSnapshot, active: dict[int, Viewing]) -> ViewingSnapshot:
         if not active:
             return ViewingSnapshot(stored.by_video, stored.records, stored=stored.by_video,
-                                   computed=self._stored.computed)
+                                   computed=self._stored.computed, repeated=stored.repeated)
         # 보고 있는 영상만 진행분을 겹친 새 기록으로 바꾼다. 그 영상의 값은 물을 때마다 다시 계산된다.
         by_video = dict(stored.by_video)
         for video_id in {viewing.video_id for viewing in active.values()}:
@@ -652,7 +722,7 @@ class ViewingStore:
             if own is not None:
                 by_video[video_id] = tuple(ViewingRows(own, active).records())
         return ViewingSnapshot(by_video, lambda: tuple(ViewingRows(stored.records(), active).records()),
-                               stored=stored.by_video, computed=self._stored.computed)
+                               stored=stored.by_video, computed=self._stored.computed, repeated=stored.repeated)
 
     def _read(self, connection=None, *, with_video_ids=False):
         with (nullcontext(connection) if connection is not None else self._connect()) as db:

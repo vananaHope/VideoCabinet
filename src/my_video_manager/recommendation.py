@@ -236,6 +236,7 @@ def select_recommendations(videos, statuses, tags, series, dismissed, revisit_ti
     latest_viewings, tag_scores = {}, {}
     if viewings is None:
         viewings = ViewingSnapshot.of(viewing_records)
+    viewings = viewings.without_repeats()
     counted = counted_viewings(viewings, viewing_settings)
     tastes = viewings.per_video(("taste", viewing_settings), lambda records: _taste(counted[records[0].video_id]))
     for video_id, taste in tastes.items():
