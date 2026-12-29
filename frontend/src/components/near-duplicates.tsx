@@ -86,20 +86,20 @@ function Dismissals({ dismissals, onRestore }: { dismissals: DismissalData[]; on
   </section>
 }
 
-type Spot = { videos: string[]; group: number; dismissal: number }
+type FocusSpot = { videos: string[]; group: number; dismissal: number }
 
-function spotIn(root: HTMLElement): Spot {
+function rememberFocus(root: HTMLElement): FocusSpot {
   const at = (selector: string) => [...root.querySelectorAll(selector)].findIndex(item => item.contains(document.activeElement))
   const group = at("[data-near-duplicate-group]")
   return { group, dismissal: at("[data-dismissal]"), videos: root.querySelectorAll<HTMLElement>("[data-near-duplicate-group]")[group]?.dataset.nearDuplicateGroup?.split(",") ?? [] }
 }
 
-function nearest(root: HTMLElement, spot: Spot): HTMLElement | undefined {
+function focusTarget(root: HTMLElement, focusSpot: FocusSpot): HTMLElement | undefined {
   const groups = [...root.querySelectorAll<HTMLElement>("[data-near-duplicate-group]")]
   const dismissals = [...root.querySelectorAll<HTMLElement>("[data-dismissal]")]
-  const same = groups.find(group => group.dataset.nearDuplicateGroup?.split(",").some(id => spot.videos.includes(id)))
-  const item = spot.dismissal >= 0 ? dismissals[Math.min(spot.dismissal, dismissals.length - 1)] ?? groups[0]
-    : same ?? groups[Math.min(Math.max(spot.group, 0), groups.length - 1)] ?? dismissals[0]
+  const same = groups.find(group => group.dataset.nearDuplicateGroup?.split(",").some(id => focusSpot.videos.includes(id)))
+  const item = focusSpot.dismissal >= 0 ? dismissals[Math.min(focusSpot.dismissal, dismissals.length - 1)] ?? groups[0]
+    : same ?? groups[Math.min(Math.max(focusSpot.group, 0), groups.length - 1)] ?? dismissals[0]
   return item?.querySelector<HTMLElement>("button:not([role=radio])") ?? undefined
 }
 
@@ -118,13 +118,13 @@ export function NearDuplicates({ bridge, libraryChange, expanded, codecs, onTogg
   const [choices, setChoices] = useState<Record<string, number>>({})
   const fresh = useGenerationGuard()
   const root = useRef<HTMLDivElement>(null)
-  const spot = useRef<Spot | null>(null)
+  const focusSpot = useRef<FocusSpot | null>(null)
 
   useEffect(() => {
     const receive = (json: string) => {
       const next: NearDuplicateSearchData = JSON.parse(json)
       if (!fresh(next)) return
-      spot.current = root.current?.contains(document.activeElement) ? spotIn(root.current) : null
+      focusSpot.current = root.current?.contains(document.activeElement) ? rememberFocus(root.current) : null
       const keys = new Set(next.found?.groups.map(keyOf))
       startTransition(() => {
         setSearching(false)
@@ -161,10 +161,10 @@ export function NearDuplicates({ bridge, libraryChange, expanded, codecs, onTogg
   }, [bridge, openIds, openFiles, onError])
 
   useLayoutEffect(() => {
-    const before = spot.current
-    spot.current = null
+    const before = focusSpot.current
+    focusSpot.current = null
     if (!before || !root.current || document.activeElement !== document.body) return
-    ;(nearest(root.current, before) ?? document.getElementById(nearDuplicatesId))?.focus()
+    ;(focusTarget(root.current, before) ?? document.getElementById(nearDuplicatesId))?.focus()
   }, [search])
 
   if (!search) return <Placeholder label="유사 영상을 찾는 중" layout="stack"><PendingStatus pending={searching} label="유사 영상을 찾는 중…" /><Skeleton shape="block" className="h-24" /></Placeholder>
