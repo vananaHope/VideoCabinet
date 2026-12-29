@@ -71,6 +71,7 @@ def toward(score, side=1.0):
 
 
 EXACTLY_94 = scene(47, 17, 1, 1)
+assert np.linalg.norm(EXACTLY_94) == 50 and EXACTLY_94 @ FRONT == 47
 
 
 class Media:
