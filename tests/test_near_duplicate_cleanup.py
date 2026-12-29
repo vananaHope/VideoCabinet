@@ -698,6 +698,7 @@ def full_shelf(shelf):
         highlight(shelf, video_id, 10 * video_id, tags=['장면'])
         watch(shelf, video_id, 30)
     transcribe(shelf, second, 'spoken')
+    set_delay(shelf, second, 1)
     read_screen(shelf, second, (BAND, 'en', ['Hello']))
     return keep, second, third
 
