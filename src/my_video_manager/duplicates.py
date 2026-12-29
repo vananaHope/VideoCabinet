@@ -203,7 +203,6 @@ class Duplicates:
             return self._move_all(request, fingerprint, unchecked)
 
     def refresh_subtitles(self, video_id: int) -> dict[Path, str]:
-        """자막을 확인하지 못한 폴더와 까닭을 돌려준다. 그 폴더와 아래의 자막 기록은 그대로 둔다."""
         with self._connect() as db:
             paths = db.execute("""SELECT path FROM locations WHERE video_id=:id
                 UNION SELECT path FROM external_subtitle_files WHERE video_id=:id""", {"id": video_id}).fetchall()
