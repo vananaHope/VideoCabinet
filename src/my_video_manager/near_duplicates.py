@@ -190,9 +190,9 @@ def find_near_duplicates(durations: Mapping[str, float], summaries: Mapping[str,
             for row in np.flatnonzero(uncertain.any(axis=1)):
                 first = top + row
                 others = left + np.flatnonzero(uncertain[row])
-                others = others[labels[others] != labels[first]]
+                not_joined = others[labels[others] != labels[first]]
                 apart = set(dismissed[order[first]])
-                similar = [other for other in others.tolist() if order[other] not in apart]
+                similar = [other for other in not_joined.tolist() if order[other] not in apart]
                 _join(labels, np.full(len(similar), first), np.array(similar, dtype=np.intp))
     groups = defaultdict(list)
     for fingerprint, label in zip(order, labels.tolist()):
