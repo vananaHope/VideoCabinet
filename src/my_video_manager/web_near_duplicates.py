@@ -37,7 +37,6 @@ class NearDuplicateSearch(QObject):
         self.waiting = waiting
 
     def resume(self):
-        # 떠난 사이 라이브러리가 바뀌었으면 곧 새 상태를 받을 웹이 찾기를 다시 부탁한다. 여기서도 찾으면 두 번이 된다.
         web_will_ask = self.page.outdated and self.library_change != self.page.host.change
         if self.waiting and not web_will_ask:
             self.restart()

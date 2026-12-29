@@ -190,7 +190,6 @@ def find_near_duplicates(durations: Mapping[str, float], summaries: Mapping[str,
             for row in np.flatnonzero(uncertain.any(axis=1)):
                 first = top + row
                 others = left + np.flatnonzero(uncertain[row])
-                # 이미 한 그룹인 쌍은 무시했는지와 상관없이 결과를 바꾸지 않는다. 큰 그룹에서 볼 쌍이 크게 준다.
                 others = others[labels[others] != labels[first]]
                 apart = set(dismissed[order[first]])
                 similar = [other for other in others.tolist() if order[other] not in apart]
