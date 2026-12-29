@@ -4,6 +4,7 @@ import threading
 from time import monotonic
 
 import pytest
+from PySide6.QtCore import QThreadPool
 
 from qt_wait import wait_for
 from test_near_duplicates import EXACTLY_94, FRONT, Shelf
@@ -57,9 +58,13 @@ def ok(reply):
     return json.loads(reply) == {'ok': True}
 
 
+def ask(bridge):
+    assert ok(bridge.findNearDuplicates(json.loads(bridge.snapshot())['libraryChange']))
+
+
 def find(bridge, results):
     before = len(results)
-    assert ok(bridge.findNearDuplicates())
+    ask(bridge)
     wait_for(lambda: len(results) > before)
     return results[-1]
 
@@ -108,11 +113,11 @@ def test_the_section_is_searched_in_the_background_only_when_asked(bridge, resul
 
 def test_asking_again_for_the_same_library_does_not_start_over(bridge, core, results, monkeypatch):
     gate = Gate(core, monkeypatch)
-    bridge.findNearDuplicates()
+    ask(bridge)
     assert gate.entered.wait(30)
     calls, original = [], core.near_duplicates
     monkeypatch.setattr(core, 'near_duplicates', lambda **options: calls.append(1) or original(**options))
-    bridge.findNearDuplicates()
+    ask(bridge)
     gate.release.set()
     wait_for(lambda: len(results) == 1)
     assert calls == [] and not gate.cancelled.is_set()
@@ -121,7 +126,7 @@ def test_asking_again_for_the_same_library_does_not_start_over(bridge, core, res
 @pytest.mark.parametrize('leave', ['section', 'tab', 'quit'])
 def test_leaving_cancels_the_search_and_drops_its_result(bridge, window, core, results, monkeypatch, leave):
     gate = Gate(core, monkeypatch)
-    bridge.findNearDuplicates()
+    ask(bridge)
     assert gate.entered.wait(30)
     started = monotonic()
     if leave == 'section':
@@ -139,7 +144,7 @@ def test_leaving_cancels_the_search_and_drops_its_result(bridge, window, core, r
 
 def test_a_search_cut_by_leaving_the_tab_resumes_once(bridge, window, core, results, monkeypatch):
     gate = Gate(core, monkeypatch)
-    bridge.findNearDuplicates()
+    ask(bridge)
     assert gate.entered.wait(30)
     window.navigate_web_tab('library')
     window.navigate_web_tab('folders')
@@ -156,23 +161,42 @@ def test_returning_to_the_tab_does_not_search_again(bridge, window, results, cal
     assert len(calls) == 1
 
 
-def test_a_library_changed_while_away_is_in_the_resumed_search(bridge, window, shelf, core, results, monkeypatch):
+def test_a_library_changed_while_away_is_searched_once_when_the_page_asks(bridge, window, shelf, core, results, calls, monkeypatch):
     gate = Gate(core, monkeypatch)
-    bridge.findNearDuplicates()
+    ask(bridge)
     assert gate.entered.wait(30)
+    calls.clear()
     window.navigate_web_tab('library')
     shelf.add('떠난 사이', FRONT, size=100, pixels=(640, 360))
     window.library_page.refresh()
     window.navigate_web_tab('folders')
-    bridge.findNearDuplicates()
+    QThreadPool.globalInstance().waitForDone()
+    ask(bridge)
     wait_for(lambda: results)
-    assert titles(results[0]) == [['고화질', '저화질', '떠난 사이']]
+    assert titles(results[0]) == [['고화질', '저화질', '떠난 사이']] and len(calls) == 1
+
+
+@pytest.mark.parametrize('closed', [False, True])
+def test_a_request_that_arrives_after_leaving_waits_for_the_return(bridge, window, results, calls, closed):
+    find(bridge, results)
+    window.library_page.refresh()
+    change = json.loads(bridge.snapshot())['libraryChange']
+    window.navigate_web_tab('library')
+    bridge.findNearDuplicates(change)
+    window.web_host.controllers['folders'].deactivated()
+    QThreadPool.globalInstance().waitForDone()
+    assert len(calls) == 1
+    if closed:
+        bridge.stopNearDuplicates()
+    window.navigate_web_tab('folders')
+    QThreadPool.globalInstance().waitForDone()
+    assert len(calls) == (1 if closed else 2)
 
 
 def test_an_old_result_does_not_replace_the_one_after_a_dismissal(bridge, core, results, monkeypatch):
     group, = find(bridge, results)['found']['groups']
     gate = Gate(core, monkeypatch)
-    bridge.findNearDuplicates()
+    ask(bridge)
     assert gate.entered.wait(30)
     assert ok(bridge.dismissNearDuplicates(dismissal([video['videoId'] for video in group['videos']])))
     assert gate.cancelled.wait(30)

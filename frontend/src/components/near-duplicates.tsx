@@ -142,13 +142,13 @@ export function NearDuplicates({ bridge, libraryChange, expanded, codecs, onTogg
   const [actions] = useState(() => {
     const ask = (send: (reply: (json: string) => void) => void) => request(send).then(() => setSearching(true)).catch(error => onError(String(error)))
     return {
-      find: () => ask(reply => bridge.findNearDuplicates(reply)),
+      find: (libraryChange: number) => ask(reply => bridge.findNearDuplicates(libraryChange, reply)),
       choose: (key: string, original: number) => setChoices(known => ({ ...known, [key]: original })),
       dismiss: (dismissal: NearDuplicateDismissalRequest) => { void ask(reply => bridge.dismissNearDuplicates(JSON.stringify(dismissal), reply)) },
       restore: (dismissedAt: string) => { void ask(reply => bridge.restoreNearDuplicates(dismissedAt, reply)) },
     }
   })
-  useEffect(() => { void actions.find() }, [actions, libraryChange])
+  useEffect(() => { void actions.find(libraryChange) }, [actions, libraryChange])
 
   const found = search?.found
   const open = found?.groups.find(group => keyOf(group) === expanded)
@@ -169,7 +169,7 @@ export function NearDuplicates({ bridge, libraryChange, expanded, codecs, onTogg
 
   if (!search) return <Placeholder label="유사 영상을 찾는 중" layout="stack"><PendingStatus pending={searching} label="유사 영상을 찾는 중…" /><Skeleton shape="block" className="h-24" /></Placeholder>
   return <div ref={root} className="space-y-2">
-    {!found ? <EmptyState title="유사 영상을 찾지 못했습니다" description={search.error} action={<Button variant="outline" aria-disabled={searching || undefined} onClick={() => { if (!searching) void actions.find() }}>다시 시도</Button>} />
+    {!found ? <EmptyState title="유사 영상을 찾지 못했습니다" description={search.error} action={<Button variant="outline" aria-disabled={searching || undefined} onClick={() => { if (!searching) void actions.find(libraryChange) }}>다시 시도</Button>} />
     : <>
       <p className="text-label text-muted-foreground tabular-nums">장면 색인 완료된 {found.compared}편 기준{found.unindexed > 0 && ` (미색인 ${found.unindexed}편은 색인 후 유사 중복 비교에 포함)`}</p>
       {found.groups.length ? <ul className="flex flex-col gap-2">{found.groups.map(group => { const key = keyOf(group); return <Group key={key} group={group} original={choices[key] ?? group.suggested} open={key === expanded}

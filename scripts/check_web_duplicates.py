@@ -850,11 +850,19 @@ def check_near_many():
         ui.window.navigate_web_tab('folders')
         ui.wait(lambda: len(calls) == 3, '바뀐 라이브러리로 돌아온 뒤 찾기')
         ui.settle(500)
-        measured['찾기마다 걸린 ms'] = calls
         assert len(calls) == 3
+        ui.window.refresh()
+        ui.window.navigate_web_tab('library')
+        ui.settle(1000)
+        assert len(calls) == 3, '갱신 직후 떠난 탭에서 찾았습니다'
+        ui.window.navigate_web_tab('folders')
+        ui.wait(lambda: len(calls) == 4, '갱신 직후 떠났다 돌아온 뒤 찾기')
+        ui.settle(1000)
+        measured['찾기마다 걸린 ms'] = calls
+        assert len(calls) == 4
         ui.js(f'document.querySelector("{SECTION}").scrollTop = 1e9')
         ui.capture('near-many-end')
-        checks.append(f'영상 {videos:,}편·유사 그룹 {groups}개: 구역을 열 때와 라이브러리가 바뀔 때만 한 번씩 찾고, 보지 않는 동안은 찾지 않음')
+        checks.append(f'영상 {videos:,}편·유사 그룹 {groups}개: 구역을 열 때와 라이브러리가 바뀔 때만 한 번씩 찾고, 갱신 직후 떠나도 보지 않는 동안은 찾지 않음')
 
 
 def forget_recycled(original, recycled):

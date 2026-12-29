@@ -12,7 +12,7 @@ FOLDERS = BridgeContract(name='folders', interface='FoldersBridge', slots={
     'expandDuplicate': (Argument('videoId', int, 'number'),), 'collapseDuplicate': (),
     'cleanDuplicate': (Argument('request', str, 'string'),),
     'dismissCleanup': (Argument('revision', int, 'number'),),
-    'findNearDuplicates': (), 'stopNearDuplicates': (),
+    'findNearDuplicates': (Argument('libraryChange', int, 'number'),), 'stopNearDuplicates': (),
     'expandNearDuplicate': (Argument('videoIds', str, 'string'),),
     'dismissNearDuplicates': (Argument('request', str, 'string'),),
     'restoreNearDuplicates': (Argument('dismissedAt', str, 'string'),),

@@ -53,8 +53,8 @@ class FoldersBridge(QObject):
             return encode({'error': str(error)})
 
     @FOLDERS.slot('findNearDuplicates')
-    def findNearDuplicates(self):
-        self.page.near_duplicates.find()
+    def findNearDuplicates(self, library_change):
+        self.page.near_duplicates.find(library_change)
         return encode({'ok': True})
 
     @FOLDERS.slot('stopNearDuplicates')

@@ -1208,7 +1208,7 @@ export interface FoldersBridge {
   collapseDuplicate: (reply: Reply) => void
   cleanDuplicate: (request: string, reply: Reply) => void
   dismissCleanup: (revision: number, reply: Reply) => void
-  findNearDuplicates: (reply: Reply) => void
+  findNearDuplicates: (libraryChange: number, reply: Reply) => void
   stopNearDuplicates: (reply: Reply) => void
   expandNearDuplicate: (videoIds: string, reply: Reply) => void
   dismissNearDuplicates: (request: string, reply: Reply) => void

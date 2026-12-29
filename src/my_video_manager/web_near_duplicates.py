@@ -9,31 +9,36 @@ class NearDuplicateSearch(QObject):
         super().__init__(page)
         self.page, self.found = page, found
         self.running = None
-        self.searched_change = None
-        self.interrupted = False
+        self.library_change = None
+        self.waiting = False
 
-    def find(self):
-        if self.running is None or self.searched_change != self.page.host.change:
+    def find(self, library_change):
+        if self.running is None or self.library_change != library_change:
+            self.library_change = library_change
             self.restart()
 
     def restart(self):
         self.stop()
-        self.searched_change = self.page.host.change
-        self.running = SuggestionSearch(self, self, lambda progress, cancelled: self.page.core.near_duplicates(cancelled=cancelled))
+        if self.page.is_active():
+            self.running = SuggestionSearch(self, self, lambda progress, cancelled: self.page.core.near_duplicates(cancelled=cancelled))
+        else:
+            self.waiting = True
 
     def stop(self):
-        self.interrupted = False
+        self.waiting = False
         if self.running is not None:
             self.running.cancel()
             self.running = None
 
     def pause(self):
-        searching = self.running is not None
+        waiting = self.waiting or self.running is not None
         self.stop()
-        self.interrupted = searching
+        self.waiting = waiting
 
     def resume(self):
-        if self.interrupted:
+        # 떠난 사이 라이브러리가 바뀌었으면 곧 새 상태를 받을 웹이 찾기를 다시 부탁한다. 여기서도 찾으면 두 번이 된다.
+        web_will_ask = self.page.outdated and self.library_change != self.page.host.change
+        if self.waiting and not web_will_ask:
             self.restart()
 
     def progressed(self, done, total):
