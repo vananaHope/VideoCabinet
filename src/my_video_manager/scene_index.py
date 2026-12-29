@@ -903,7 +903,6 @@ class SceneIndex:
 
     @property
     def finished_count(self) -> int:
-        """앱을 켠 뒤 색인을 끝낸 영상 수. 색인 도중의 저장에는 오르지 않고, 저장소에 적은 뒤에 오른다."""
         return self._finished_count
 
     def status(self) -> SceneIndexStatus:
