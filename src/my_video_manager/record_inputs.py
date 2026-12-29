@@ -171,7 +171,7 @@ def merge_inputs(source: SourceRecords, target: TargetRecords) -> dict[RecordKin
         RecordKind.SUBTITLE_SETTINGS: settings if settings != (None, ()) else ()}
     for subtitles in subtitles_to_copy(source, target):
         lines, translation = _SUBTITLE_KINDS[subtitles.source]
-        places = tuple(region[1:6] for region in target.regions) if subtitles.source == ONSCREEN else ()
+        places = tuple((region.x, region.y, region.width, region.height, region.language) for region in target.regions) if subtitles.source == ONSCREEN else ()
         inputs[lines], inputs[translation] = (*subtitles.line_inputs(), places), subtitles.translation_inputs()
     return inputs
 
@@ -182,7 +182,8 @@ def _highlight_inputs(source: SourceRecords, target: TargetRecords) -> tuple:
     placed = [highlight.within(target.duration) for highlight in source.highlights]
     near = tuple((highlight.id, highlight.start, highlight.end, highlight.note, tuple(tag.id for tag in highlight.tags))
                  for highlight in target.highlights if any(same_highlight((highlight,), *place) for place in placed))
-    return tuple((*place, *highlight[3:]) for place, highlight in zip(placed, source.highlights)), near
+    return tuple((*place, highlight.note, highlight.created_at, highlight.revisited_at, highlight.tags)
+                 for place, highlight in zip(placed, source.highlights)), near
 
 
 def source_records(db, video_id: int, kept_subtitles: frozenset[str]) -> SourceRecords:
