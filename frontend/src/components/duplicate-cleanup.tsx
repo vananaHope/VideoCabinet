@@ -71,13 +71,13 @@ type GroupProps = {
   choice?: Choice
   open: boolean
   codecs?: Codecs
-  locked: string
+  lockReason: string
   onToggle: (id: number) => void
   onChoose: (id: number, choice: Choice) => void
   onClean: (group: DuplicateGroupData, keep: string[]) => void
 }
 
-const Group = memo(function Group({ group, choice, open, codecs, locked, onToggle, onChoose, onClean }: GroupProps) {
+const Group = memo(function Group({ group, choice, open, codecs, lockReason, onToggle, onChoose, onClean }: GroupProps) {
   const id = useId()
   const keep = keepOf(group, choice)
   const discard = group.locations.filter(location => !keep.includes(location.path))
@@ -90,7 +90,7 @@ const Group = memo(function Group({ group, choice, open, codecs, locked, onToggl
     group.hasSubtitles ? "자막 있음" : "자막 없음", group.hasTranslation ? "번역 있음" : "번역 없음",
     group.finished ? "다 봄" : group.abandoned ? "보다 만 영상" : "아직 안 봄",
   ]
-  const reason = locked || (discard.length ? "" : "모든 위치를 남기기로 골라 옮길 복사본이 없습니다.")
+  const reason = lockReason || (discard.length ? "" : "모든 위치를 남기기로 골라 옮길 복사본이 없습니다.")
   return <li className="deferred-item rounded-lg border p-1" data-duplicate-group={group.videoId}>
     <button type="button" className={header()} aria-expanded={open} aria-controls={open ? id : undefined} onClick={() => onToggle(group.videoId)}>
       <span className="w-24 shrink-0 overflow-hidden rounded-md"><Thumbnail video={group} /></span>
@@ -129,7 +129,7 @@ function Confirmation({ group, keep }: { group: DuplicateGroupData; keep: string
   </>
 }
 
-export function DuplicateCleanup({ bridge, change, locked, onError }: { bridge: FoldersBridge; change: number; locked: string; onError: (error: string) => void }) {
+export function DuplicateCleanup({ bridge, libraryChange, lockReason, onError }: { bridge: FoldersBridge; libraryChange: number; lockReason: string; onError: (error: string) => void }) {
   const [groups, setGroups] = useState<DuplicateGroupData[] | null>(null)
   const [failed, setFailed] = useState(false)
   const [attempt, setAttempt] = useState(0)
@@ -155,7 +155,7 @@ export function DuplicateCleanup({ bridge, change, locked, onError }: { bridge: 
       onError(String(error))
     })
     return () => { disposed = true }
-  }, [bridge, change, attempt, fresh, onError])
+  }, [bridge, libraryChange, attempt, fresh, onError])
 
   useEffect(() => {
     const read = (json: string) => { const codec: DuplicateCodecData = JSON.parse(json); setCodecs(known => ({ ...known, [codec.path]: codec })) }
@@ -197,7 +197,7 @@ export function DuplicateCleanup({ bridge, change, locked, onError }: { bridge: 
     <p className="px-3 py-2 text-body text-muted-foreground">같은 영상 파일이 두 곳 이상에 있습니다. 남길 위치를 고르고 나머지를 휴지통으로 옮깁니다. 태그와 시청 기록은 그대로입니다.</p>
     <ul ref={list} className="flex flex-col gap-2 px-1 pb-1">
       {groups.map(group => <Group key={group.videoId} group={group} choice={choices[group.videoId]} open={group.videoId === expanded} codecs={group.videoId === expanded ? codecs : undefined}
-        locked={group.videoId === expanded ? locked : ""} onToggle={actions.toggle} onChoose={actions.choose} onClean={actions.clean} />)}
+        lockReason={group.videoId === expanded ? lockReason : ""} onToggle={actions.toggle} onChoose={actions.choose} onClean={actions.clean} />)}
     </ul>
     <ConfirmDialog open={confirming !== null} onOpenChange={next => { if (!next) setConfirming(null) }} size="default" variant="destructive"
       title="복사본을 휴지통으로 옮길까요?" description="영구 삭제가 아니라 휴지통으로 옮깁니다. 휴지통에서 되돌릴 수 있고, 휴지통을 비워야 디스크 공간이 늘어납니다."
