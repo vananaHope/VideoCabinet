@@ -53,6 +53,7 @@ class DuplicateCleanupRequest(TypedDict):
     videoId: int
     keep: list[str]
     discard: list[str]
+    disconnects: list[str]
 
 
 def group_data(group) -> DuplicateGroupData:
@@ -79,10 +80,11 @@ def codec_data(video_id, reading) -> DuplicateCodecData:
 def cleanup_request(text) -> CleanupRequest:
     try:
         data = json.loads(text)
-        video_id, keep, discard = data['videoId'], data['keep'], data['discard']
+        video_id = data['videoId']
+        places = [data[name] for name in ('keep', 'discard', 'disconnects')]
     except (ValueError, TypeError, KeyError) as error:
         raise ValueError('정리 요청을 읽을 수 없습니다.') from error
     if type(video_id) is not int or not all(
-            isinstance(paths, list) and all(isinstance(path, str) for path in paths) for paths in (keep, discard)):
+            isinstance(paths, list) and all(isinstance(path, str) for path in paths) for paths in places):
         raise ValueError('정리 요청을 읽을 수 없습니다.')
-    return CleanupRequest(video_id, tuple(map(Path, keep)), tuple(map(Path, discard)))
+    return CleanupRequest(video_id, *(tuple(map(Path, paths)) for paths in places))

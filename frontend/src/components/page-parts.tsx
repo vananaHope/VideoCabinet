@@ -34,14 +34,14 @@ export function Tabs({ label, value, items, onChange, variant }: { label: string
   return <nav aria-label={label} className={tabList({ variant })}>{items.map((item, index) => <button key={item.value} data-tab={item.value} type="button" aria-current={item.value === value ? "page" : undefined} title={item.shortcut ? `${item.label} (${item.shortcut})` : item.label} aria-keyshortcuts={item.shortcut?.replace("Ctrl", "Control")} className={tabButton({ variant, selected: item.value === value, last: variant === "navigation" && index === items.length - 1 })} onClick={() => onChange(item.value)}>{item.label}</button>)}</nav>
 }
 
-export function ConfirmDialog({ open, onOpenChange, title, description, confirmLabel = "확인", cancelLabel = "취소", onConfirm, onCancel, variant = "default", size, children }: { open: boolean; onOpenChange: (open: boolean) => void; title: string; description: string; confirmLabel?: string; cancelLabel?: string; onConfirm: () => void; onCancel?: () => void; variant?: "default" | "destructive"; size?: "compact" | "default"; children?: ReactNode }) {
+export function ConfirmDialog({ open, onOpenChange, title, description, confirmLabel = "확인", confirmDisabled = false, cancelLabel = "취소", onConfirm, onCancel, variant = "default", size, children }: { open: boolean; onOpenChange: (open: boolean) => void; title: string; description: string; confirmLabel?: string; confirmDisabled?: boolean; cancelLabel?: string; onConfirm: () => void; onCancel?: () => void; variant?: "default" | "destructive"; size?: "compact" | "default"; children?: ReactNode }) {
   return <AlertDialog open={open} onOpenChange={onOpenChange}>
     <AlertDialogContent size={size}>
       <AlertDialogHeader title={title} description={description} />
       {children && <DialogBody>{children}</DialogBody>}
       <AlertDialogFooter>
         <AlertDialogCancel asChild><Button variant="outline" onClick={onCancel}>{cancelLabel}</Button></AlertDialogCancel>
-        <AlertDialogAction asChild><Button variant={variant} onClick={onConfirm}>{confirmLabel}</Button></AlertDialogAction>
+        <AlertDialogAction asChild><Button variant={variant} aria-disabled={confirmDisabled || undefined} onClick={event => { if (confirmDisabled) event.preventDefault(); else onConfirm() }}>{confirmLabel}</Button></AlertDialogAction>
       </AlertDialogFooter>
     </AlertDialogContent>
   </AlertDialog>

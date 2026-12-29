@@ -115,17 +115,22 @@ const Group = memo(function Group({ group, choice, open, codecs, lockReason, onT
   </li>
 })
 
-function Confirmation({ group, keep }: { group: DuplicateGroupData; keep: string[] }) {
+function cleanupOf(group: DuplicateGroupData, keep: string[]) {
   const kept = group.locations.filter(location => keep.includes(location.path))
   const discard = group.locations.filter(location => !keep.includes(location.path))
   const connected = new Set(kept.flatMap(location => location.subtitles))
-  const lost = [...new Set(discard.flatMap(location => location.subtitles))].filter(path => !connected.has(path))
+  const disconnects = [...new Set(discard.flatMap(location => location.subtitles))].filter(path => !connected.has(path))
+  return { kept, discard, disconnects }
+}
+
+function Confirmation({ group, keep }: { group: DuplicateGroupData; keep: string[] }) {
+  const { kept, discard, disconnects } = cleanupOf(group, keep)
   return <>
     <section className="space-y-1"><h3 className="text-body-strong">휴지통으로 옮길 파일 {discard.length}개 · 예상 확보 용량 {reclaimable(discard)}</h3>
       <ul tabIndex={0} aria-label="휴지통으로 옮길 파일" className={pathList()}>{discard.map(location => <li key={location.path}>{location.path}</li>)}</ul></section>
     <section className="space-y-1"><h3 className="text-body-strong">남길 파일 {kept.length}개</h3>
       <ul tabIndex={0} aria-label="남길 파일" className={pathList({ size: "short" })}>{kept.map(location => <li key={location.path}>{location.path}</li>)}</ul></section>
-    {lost.length > 0 && <Notice tone="warning" clamp={false} title="외부 자막 연결이 끊깁니다">자막 파일은 그대로 두지만 이 영상과의 연결이 끊깁니다: {lost.map(name).join(", ")}</Notice>}
+    {disconnects.length > 0 && <Notice tone="warning" clamp={false} title="외부 자막 연결이 끊깁니다">자막 파일은 그대로 두지만 이 영상과의 연결이 끊깁니다: {disconnects.map(name).join(", ")}</Notice>}
   </>
 }
 
@@ -148,9 +153,11 @@ export function DuplicateCleanup({ bridge, libraryChange, lockReason, onError }:
       setFailed(false)
       focused.current = [...list.current?.children ?? []].findIndex(item => item.contains(document.activeElement))
       setGroups(previous => reuse(previous, next.groups))
+      if (!next.groups.length) setConfirming(null)
     }).catch(error => {
       if (disposed) return
       setGroups(null)
+      setConfirming(null)
       setFailed(true)
       onError(String(error))
     })
@@ -185,14 +192,15 @@ export function DuplicateCleanup({ bridge, libraryChange, lockReason, onError }:
   }))
   function clean() {
     if (!confirming) return
-    const { group, keep } = confirming
-    const chosen: DuplicateCleanupRequest = { videoId: group.videoId, keep, discard: group.locations.map(location => location.path).filter(path => !keep.includes(path)) }
+    const { kept, discard, disconnects } = cleanupOf(confirming.group, confirming.keep)
+    const chosen: DuplicateCleanupRequest = { videoId: confirming.group.videoId, keep: kept.map(location => location.path), discard: discard.map(location => location.path), disconnects }
     request(reply => bridge.cleanDuplicate(JSON.stringify(chosen), reply)).catch(error => onError(String(error)))
   }
 
   if (failed) return <div className="p-2"><EmptyState title="복사본 목록을 읽지 못했습니다" description="다시 불러오면 지금 라이브러리에서 다시 찾습니다." action={<Button variant="outline" onClick={() => { onError(""); setFailed(false); setAttempt(value => value + 1) }}>다시 불러오기</Button>} /></div>
   if (!groups) return <div className="p-2"><Placeholder label="복사본을 찾는 중" layout="stack"><Skeleton shape="block" className="h-24" /><Skeleton shape="block" className="h-24" /></Placeholder></div>
   if (!groups.length) return <div className="p-2"><EmptyState title="정리할 복사본이 없습니다" description="같은 영상 파일이 두 곳 이상에 있으면 여기에 표시합니다." /></div>
+  const outdated = confirming !== null && !groups.includes(confirming.group)
   return <>
     <p className="px-3 py-2 text-body text-muted-foreground">같은 영상 파일이 두 곳 이상에 있습니다. 남길 위치를 고르고 나머지를 휴지통으로 옮깁니다. 태그와 시청 기록은 그대로입니다.</p>
     <ul ref={list} className="flex flex-col gap-2 px-1 pb-1">
@@ -201,6 +209,6 @@ export function DuplicateCleanup({ bridge, libraryChange, lockReason, onError }:
     </ul>
     <ConfirmDialog open={confirming !== null} onOpenChange={next => { if (!next) setConfirming(null) }} size="default" variant="destructive"
       title="복사본을 휴지통으로 옮길까요?" description="영구 삭제가 아니라 휴지통으로 옮깁니다. 휴지통에서 되돌릴 수 있고, 휴지통을 비워야 디스크 공간이 늘어납니다."
-      confirmLabel="휴지통으로 옮기기" onConfirm={clean}>{confirming && <Confirmation {...confirming} />}</ConfirmDialog>
+      confirmLabel="휴지통으로 옮기기" confirmDisabled={outdated} onConfirm={clean}>{outdated ? <Notice tone="warning" clamp={false} title="확인하는 동안 이 영상이 바뀌었습니다">옮길 파일이나 끊길 자막이 달라졌을 수 있습니다. 취소한 뒤 목록에서 다시 확인하세요.</Notice> : confirming && <Confirmation {...confirming} />}</ConfirmDialog>
   </>
 }

@@ -9,7 +9,7 @@ from time import monotonic
 import pytest
 
 from qt_wait import wait_for
-from test_duplicate_cleanup import Media, Trash, scan, write
+from test_duplicate_cleanup import SRT, Media, Trash, scan, write
 from test_web_library_page import window_factory
 from my_video_manager.core import AppCore
 from my_video_manager.database import busy_timeout
@@ -57,8 +57,8 @@ def groups(bridge):
     return json.loads(bridge.duplicates())['groups']
 
 
-def request(group, keep):
-    return json.dumps(dict(videoId=group['videoId'], keep=keep,
+def request(group, keep, disconnects=()):
+    return json.dumps(dict(videoId=group['videoId'], keep=keep, disconnects=list(disconnects),
                            discard=[row['path'] for row in group['locations'] if row['path'] not in keep]))
 
 
@@ -228,9 +228,11 @@ def test_a_copy_moved_but_not_recorded_is_told_apart(bridge, window, core, trash
 def test_refusals_reach_the_screen(bridge, window, core, trash, tmp_path):
     group, = groups(bridge)
     first, second, third = (row['path'] for row in group['locations'])
-    for broken in ('', '[]', '{}', '{"videoId": "x", "keep": [], "discard": []}', 'null',
-                   json.dumps(dict(videoId=group['videoId'], keep=[], discard=[first, second, third])),
-                   json.dumps(dict(videoId=group['videoId'], keep=[first], discard=[1, 2]))):
+    for broken in ('', '[]', '{}', '{"videoId": "x", "keep": [], "discard": [], "disconnects": []}', 'null',
+                   json.dumps(dict(videoId=group['videoId'], keep=[first], discard=[second, third])),
+                   json.dumps(dict(videoId=group['videoId'], keep=[], discard=[first, second, third], disconnects=[])),
+                   json.dumps(dict(videoId=group['videoId'], keep=[first], discard=[second, third], disconnects='x')),
+                   json.dumps(dict(videoId=group['videoId'], keep=[first], discard=[1, 2], disconnects=[]))):
         assert 'error' in json.loads(bridge.cleanDuplicate(broken)), broken
     assert window.worker is None
 
@@ -240,11 +242,32 @@ def test_refusals_reach_the_screen(bridge, window, core, trash, tmp_path):
     assert '재생 중인 영상' in snapshot(bridge)['cleanup']['error']
     core.playback.end()
 
-    outside = json.dumps(dict(videoId=group['videoId'], keep=[first], discard=[second, str(tmp_path / 'videos/only.mkv')]))
+    outside = json.dumps(dict(videoId=group['videoId'], keep=[first], disconnects=[],
+                              discard=[second, str(tmp_path / 'videos/only.mkv')]))
     bridge.cleanDuplicate(outside)
     wait_for(lambda: window.worker is None)
     assert '복사본 목록이 바뀌었습니다' in snapshot(bridge)['cleanup']['error']
     assert len(trash) == 0 and groups(bridge) == [group]
+
+
+def test_a_confirmation_that_did_not_show_a_subtitle_is_refused(bridge, window, trash):
+    group, = groups(bridge)
+    first, second, third = (row['path'] for row in group['locations'])
+    subtitle = str(write(Path(second).with_suffix('.srt'), SRT))
+    change = snapshot(bridge)['libraryChange']
+
+    bridge.cleanDuplicate(request(group, [first]))
+    wait_for(lambda: window.worker is None)
+
+    state = snapshot(bridge)
+    assert '끊길 자막이 확인한 것과 달라' in state['cleanup']['error'] and len(trash) == 0
+    assert state['libraryChange'] > change
+    group, = groups(bridge)
+    assert [row['subtitles'] for row in group['locations']] == [[], [subtitle], []]
+
+    bridge.cleanDuplicate(request(group, [first], [subtitle]))
+    wait_for(lambda: window.worker is None)
+    assert snapshot(bridge)['cleanup']['moved'] == 2 and len(trash) == 2 and Path(subtitle).exists()
 
 
 def test_cleanup_and_scan_lock_each_other(bridge, window, core, trash, media):

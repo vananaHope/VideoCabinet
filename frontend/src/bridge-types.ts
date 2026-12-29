@@ -1123,6 +1123,7 @@ export interface DuplicateCleanupRequest {
   videoId: number
   keep: Array<string>
   discard: Array<string>
+  disconnects: Array<string>
 }
 
 export type FolderAction = "addFolder" | "removeFolder" | "scan" | "addFile" | "restoreExcluded" | "restoreDismissed" | "manageTags"
