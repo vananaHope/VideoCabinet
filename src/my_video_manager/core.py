@@ -1737,7 +1737,7 @@ class AppCore:
 
         버릴 영상마다 파일을 모두 휴지통으로 옮겼을 때만 그 기록을 원본에 합치고 제외한다. 검사 중이거나, 그룹의 영상이
         재생 중이거나, 원본의 파일을 쓸 수 없거나, 미리 본 것(NearCleanupPreview.token)과 다르면 파일을 옮기거나 기록을 합치지 않고 ValueError를 낸다.
-        이때도 외부 자막 연결은 디스크에 맞춰 다시 읽는다.
+        확인한 뒤 디스크의 외부 자막이 달라져 거절할 때만 그 자막 연결을 새로 읽은 대로 남긴다.
         """
         with self._between_scans():
             result = self._near_duplicate_cleaner.clean(
