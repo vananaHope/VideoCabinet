@@ -921,7 +921,6 @@ def dismiss_cleanup_notice(ui):
 
 
 def near_clean(ui, kept, discarded, path):
-    """확인 창까지 키보드로 가서 유사 영상 하나를 정리한다. kept·discarded는 영상 ID, path는 버릴 영상의 파일이다."""
     core = ui.core
     before = records_of(core, discarded)
     ui.tab_to(near_button('원본만 남기기'), 4)
@@ -954,7 +953,6 @@ def near_clean(ui, kept, discarded, path):
 
 
 def give_records(core, kept, discarded):
-    """합치면 태그 1개, 하이라이트 새로 1개와 보강 1개, 시청 1개가 원본에 더해진다."""
     for video_id, tags in ((kept, ['강의']), (discarded, ['강의', '여행'])):
         for tag in tags:
             core.add_video_tag(video_id, tag)

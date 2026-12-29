@@ -222,7 +222,6 @@ class ViewingSnapshot:
         return self._records
 
     def without_repeats(self) -> "ViewingSnapshot":
-        """유사 중복 정리로 원본에 옮겨 적은 시청을 원본의 것으로 한 번만 담은 것. 여러 영상의 시청을 더할 때 쓴다."""
         if not self._repeated:
             return self
         by_video, stored = dict(self.by_video), dict(self._stored)
@@ -494,9 +493,6 @@ class _StoredViewings:
 
 
 class _Repeats:
-    """여러 영상에 있는 같은 시청. 옮겨 적은 시청은 시작·갱신 시각과 길이가 원본과 같고 ID가 더 크므로, ID가 가장 큰 것을 가진
-    영상의 것으로 본다."""
-
     def __init__(self):
         self._by_start: dict[str, tuple[ViewingRecord, ...]] = {}
         self._repeated: dict[int, int] = {}
@@ -529,7 +525,6 @@ class _Repeats:
         return record.updated_at, record.duration, record.played_seconds, record.covered_seconds
 
     def left_out(self, by_video) -> dict[int, tuple[ViewingRecord, ...]]:
-        """옮겨 적은 시청이 있는 영상마다 그것을 뺀 나머지. 바뀌지 않은 영상은 같은 튜플이다."""
         left = {}
         for video_id in set(self._repeated.values()):
             stored = by_video[video_id]

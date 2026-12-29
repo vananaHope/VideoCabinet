@@ -17,7 +17,6 @@ _VIEWING_KEY = "started_at, updated_at, duration, intervals, skipped"
 
 @dataclass(frozen=True)
 class MergedHighlight:
-    """tag_ids는 이번에 붙은 태그다."""
     id: int
     start: float
     end: float | None
@@ -27,7 +26,6 @@ class MergedHighlight:
 
 @dataclass(frozen=True)
 class MergedSubtitles:
-    """generations는 옮겨 적은 쪽의 세대다."""
     source: str
     generations: tuple[str, ...]
     lines: int
@@ -36,7 +34,6 @@ class MergedSubtitles:
 
 @dataclass(frozen=True)
 class MergedRecords:
-    """합치기가 남긴 것. viewing_ids는 옮겨 적은 쪽의 시청이고, 이미 있어 건너뛴 기록은 들어 있지 않다."""
     tag_ids: tuple[int, ...] = ()
     new_highlights: tuple[MergedHighlight, ...] = ()
     enriched_highlights: tuple[MergedHighlight, ...] = ()
@@ -49,7 +46,6 @@ class MergedRecords:
 
 
 def combined(merges: Iterable[MergedRecords]) -> MergedRecords:
-    """차례로 합친 것을 하나로. 이번에 새로 더한 하이라이트를 뒤이어 보강한 것은 새 하이라이트로만 센다."""
     merges = tuple(merges)
     new = {highlight.id: highlight for merge in merges for highlight in merge.new_highlights}
     enriched = {highlight.id: highlight for merge in merges for highlight in merge.enriched_highlights
@@ -62,7 +58,6 @@ def combined(merges: Iterable[MergedRecords]) -> MergedRecords:
 
 
 def merge_records(db, source: int, target: int, highlights: Highlights) -> MergedRecords:
-    """source의 기록을 target에 더한다. source의 기록과 두 영상의 대기열은 바꾸지 않는다. 호출자가 쓰기 트랜잭션을 연다."""
     duration = db.execute("SELECT duration FROM videos WHERE id = ?", (target,)).fetchone()[0]
     new, enriched = _merge_highlights(db, source, target, duration, highlights)
     viewing_ids, resume_point = _merge_viewings(db, source, target, duration)
@@ -130,9 +125,6 @@ def _viewing_key(row) -> tuple:
 
 
 def _merge_viewings(db, source: int, target: int, duration: float) -> tuple[tuple[int, ...], float | None]:
-    """시청의 길이와 구간은 그 시청을 한 영상의 것이라, 판정과 통계의 합이 그대로이게 자르지 않고 옮긴다.
-
-    옮긴 시청은 ID가 가장 커서 이어볼 위치를 정하게 되므로, 원본의 위치보다 최근인 하나만 위치를 남긴다."""
     copied = {_viewing_key(row) for row in db.execute(f"SELECT {_VIEWING_KEY} FROM viewings WHERE video_id = ?", (target,))}
     rows = [row for row in db.execute(f"SELECT id, ended_at, last_position, {_VIEWING_KEY} FROM viewings "
                                       "WHERE video_id = ? ORDER BY id", (source,)) if _viewing_key(row) not in copied]
@@ -211,7 +203,6 @@ def _has_onscreen_lines(db, video_id: int) -> bool:
 
 
 def _shared_ratio(first, second) -> float:
-    """두 영역이 겹치는 넓이가 작은 쪽에서 차지하는 비율. 읽을 언어가 다르면 0이다."""
     if first["language"] != second["language"]:
         return 0.0
     shared = 1.0
@@ -238,7 +229,6 @@ def _copy_line_rows(db, table: str, lines: dict[str, str], changes: dict, where:
 
 
 def _copy_rows(db, table: str, where: str, values: tuple, changes: dict, **renamed: dict[str, str]) -> None:
-    """조건에 맞는 행을 changes의 열만 바꿔 다시 넣는다. renamed는 열마다 옛 ID → 새 ID다."""
     rows = [dict(row) for row in db.execute(f"SELECT * FROM {table} WHERE {where}", values).fetchall()]
     for row in rows:
         row.update(changes, **{column: ids[row[column]] for column, ids in renamed.items()})

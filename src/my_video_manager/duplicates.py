@@ -128,7 +128,6 @@ _DUPLICATED = """SELECT l.video_id FROM locations l JOIN videos v ON v.id = l.vi
 
 @dataclass(frozen=True)
 class KeptVideo:
-    """옮기는 동안 남아 있어야 하는 영상. paths 가운데 하나는 fingerprint와 같은 내용이어야 한다."""
     video_id: int
     paths: tuple[Path, ...]
     fingerprint: str
@@ -236,7 +235,6 @@ class Duplicates:
         return unchecked | {path: message for path, message in warnings if path in folders}
 
     def kept_problem(self, kept: KeptVideo) -> str | None:
-        """남길 영상을 두고 지금 다른 파일을 옮길 수 없는 까닭."""
         if self._is_playing(kept.video_id):
             return "남길 영상이 재생 중이라 옮기지 않았습니다. 재생을 끝낸 뒤 다시 정리하세요."
         try:
@@ -248,7 +246,6 @@ class Duplicates:
 
     def move_all(self, video_id: int, paths: tuple[Path, ...], fingerprint: str, kept: KeptVideo,
                  unchecked: UncheckedFolders) -> CleanupResult:
-        """video_id의 파일을 하나씩 휴지통으로 옮기고 옮긴 위치를 바로 지운다. file_use를 쥐고 부른다."""
         moved, failures, unrecorded, moved_bytes = [], [], [], 0
         for path in paths:
             try:
@@ -425,7 +422,6 @@ def _locations(db, ids: str) -> dict[int, tuple[DuplicateLocation, ...]]:
 
 
 def subtitles_left_without(db, kept: int, discarded: Collection[int]) -> tuple[Path, ...]:
-    """discarded의 파일을 모두 옮기면 연결이 끊기는 외부 자막. 같은 폴더에서 kept가 이어받을 자막은 뺀다."""
     files = [Path(path) for path, in db.execute("""SELECT DISTINCT path FROM external_subtitle_files
         WHERE video_id IN (SELECT value FROM json_each(?)) ORDER BY path""", (json.dumps(list(discarded)),))]
     video_keys = _video_keys(db, {file.parent for file in files})

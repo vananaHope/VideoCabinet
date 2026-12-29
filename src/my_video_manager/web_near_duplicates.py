@@ -64,8 +64,6 @@ class NearDuplicateSearch(QObject):
 
 
 class NearCleanupPreviews(QObject):
-    """확인 창에 보일 미리보기. 마지막에 물은 것만 답한다."""
-
     def __init__(self, page, bridge):
         super().__init__(page)
         self.core, self.bridge = page.core, bridge

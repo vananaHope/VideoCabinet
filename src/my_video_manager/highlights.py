@@ -37,7 +37,6 @@ _ROUNDING = 1e-6
 
 
 def same_highlight(existing: Iterable[Highlight], start: float, end: float | None) -> Highlight | None:
-    """existing 가운데 새로 더할 하이라이트와 같다고 볼 것. 여럿이면 시작이 가장 가까운 것, 그다음 끝이 가장 가까운 것이다."""
     def same(highlight):
         if abs(highlight.start - start) <= SAME_START_SECONDS + _ROUNDING:
             return True

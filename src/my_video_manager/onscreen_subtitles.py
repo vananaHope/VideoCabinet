@@ -566,8 +566,6 @@ class OnScreenSubtitles:
         self._order.finish(db, video_id, kind=ONSCREEN_SUBTITLE)
 
     def settle_copied(self, db, video_id: int, now: str) -> None:
-        """다른 영상의 화면 자막을 옮겨 적은 뒤의 대기열. 읽을 영역이 남지 않았으면 빼고, 남았으면 순번을 지켜 새 항목으로 바꿔
-        그 전에 읽기 시작한 결과를 버린다. 대기열에 없거나 실패한 읽기를 되살리지는 않는다."""
         entry = db.execute("SELECT state FROM subtitle_queue WHERE video_id = ? AND kind = ?",
                            (video_id, ONSCREEN_SUBTITLE)).fetchone()
         if entry is not None and (entry["state"] != "failed" or not _pending_reads(db, video_id)):

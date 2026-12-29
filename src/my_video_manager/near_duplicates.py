@@ -124,7 +124,6 @@ class NearDuplicateFinder:
                               compared_count, unindexed, shown)
 
     def is_group(self, video_ids: Collection[int]) -> bool:
-        """지금 찾아도 이 영상들만으로 한 그룹인지."""
         members, *_ = self._search(lambda: False)
         return set(video_ids) in map(set, members)
 

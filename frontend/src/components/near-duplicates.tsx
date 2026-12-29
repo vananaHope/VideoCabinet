@@ -44,7 +44,6 @@ function Video({ video, chosen, suggested, open, codecs, onApart }: VideoProps) 
   </div>
 }
 
-/** 검사 중 잠금은 그룹 전체가 아니라 까닭과 단추만 다시 그린다. */
 const LockReason = createContext("")
 
 function GroupSummary({ id, children }: { id: string; children: string }) {

@@ -17,7 +17,6 @@ _CHANGED = "확인한 뒤로 그룹이나 합칠 기록이 바뀌어 정리하�
 
 @dataclass(frozen=True)
 class NearCleanupChoice:
-    """화면에서 본 유사 중복 그룹과 남길 원본. 나머지는 video_ids 순서대로 원본에 합친다."""
     video_ids: tuple[int, ...]
     keep: int
 
@@ -36,7 +35,6 @@ class NearCleanupChoice:
 
 @dataclass(frozen=True)
 class NearCleanupPreview:
-    """확인 창에 보일 것. token은 여기 담긴 것이 정리할 때도 그대로인지 가린다."""
     choice: NearCleanupChoice
     files: tuple[FileLocation, ...]
     records: MergedRecords
@@ -60,7 +58,6 @@ class DiscardState(Enum):
 
 @dataclass(frozen=True)
 class DiscardResult:
-    """버릴 영상 하나의 결과. records는 합쳤을 때만, error는 합치기에 실패했거나 시작하지 않았을 때만 있다."""
     video_id: int
     title: str
     state: DiscardState
@@ -91,7 +88,6 @@ class _Video:
 class NearDuplicateCleaner:
     def __init__(self, connect, duplicates: Duplicates, highlights: Highlights,
                  is_group: Callable[[tuple[int, ...]], bool], settle_queues: Callable):
-        """settle_queues(db, source, target, records)는 합치는 트랜잭션 안에서 두 영상의 대기열을 맞춘다."""
         self._connect, self._duplicates, self._highlights = connect, duplicates, highlights
         self._is_group, self._settle_queues = is_group, settle_queues
 
@@ -113,7 +109,6 @@ class NearDuplicateCleaner:
             _token(choice, videos, disconnects, records))
 
     def clean(self, request: NearCleanupRequest, merged: Callable[[int, MergedRecords], None]) -> NearCleanupResult:
-        """merged(버린 영상, 합친 기록)는 버릴 영상 하나를 커밋할 때마다 부른다."""
         choice = request.choice
         self._duplicates.refuse_without_trash()
         self._duplicates.refuse_playing(choice.video_ids)

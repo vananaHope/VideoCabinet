@@ -101,7 +101,6 @@ class Shelf:
         return result
 
     def restore(self, video_id):
-        """제외한 영상을 휴지통과 제외 목록에서 함께 되돌린다."""
         title = next(video.title for video in self.core.excluded_videos() if video.id == video_id)
         file = next(file for file in self.trash.folder.iterdir() if file.name.endswith(f'-{title}.mkv'))
         file.rename(self.videos / f'{title}.mkv')
@@ -112,7 +111,6 @@ class Shelf:
         return [location.path.relative_to(self.videos).as_posix() for location in self.core.video(video_id).locations]
 
     def everything(self):
-        """파일과 라이브러리에 저장된 것 전부."""
         with closing(sqlite3.connect(self.core.database)) as db:
             tables = [name for name, in db.execute("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'subtitle_search%'")]
             rows = {table: sorted(map(repr, db.execute(f'SELECT * FROM "{table}"'))) for table in tables if table != 'sqlite_sequence'}
@@ -120,7 +118,6 @@ class Shelf:
         return rows, files, len(self.trash)
 
     def refused(self, request):
-        """정리를 거절한 까닭. 파일도 저장된 것도 그대로여야 한다."""
         before = self.everything()
         with pytest.raises(ValueError) as refusal:
             self.core.clean_near_duplicates(request)
@@ -259,7 +256,6 @@ def test_a_copied_highlight_keeps_when_it_was_made_and_last_revisited(shelf):
 
 
 def watch(shelf, video_id, seconds, *, start=0.0):
-    """시계를 1시간 넘기고 start부터 seconds만큼 본다."""
     shelf.now += timedelta(hours=1)
     shelf.core.playback.start(video_id, start)
     shelf.now += timedelta(seconds=10)
@@ -268,7 +264,6 @@ def watch(shelf, video_id, seconds, *, start=0.0):
 
 
 def totals(shelf):
-    """영상 이름을 뺀 시청 통계의 합."""
     core = shelf.core
     period = core.viewing_statistics(30, tz=timezone.utc)
     dashboard = core.statistics_dashboard(30, tz=timezone.utc)
@@ -372,7 +367,6 @@ def transcribe(shelf, video_id, *lines, language='en', translate=True):
 
 
 def transcript(shelf, video_id):
-    """(원어 줄, 번역)"""
     original, translated = shelf.core.transcript(video_id), shelf.core.translation(video_id)
     return ([(line.start, line.end, line.text) for line in original.lines] if original else None,
             [line.text for line in translated.lines] if translated else None)
@@ -505,7 +499,6 @@ BAND, TOP = RegionRect(0.1, 0.75, 0.8, 0.2), RegionRect(0.1, 0.05, 0.8, 0.2)
 
 
 def read_screen(shelf, video_id, *regions, translate=True):
-    """regions는 (사각형, 읽을 언어, 글자들)이다. 글자마다 10초 간격으로 2초씩 보인다."""
     for rect, _, texts in regions:
         shelf.media.captions_by_region[rect] = [(index * 10 + 1, index * 10 + 3, text) for index, text in enumerate(texts)]
     shelf.core.set_onscreen_subtitle_regions(video_id, [(rect, language) for rect, language, _ in regions])
@@ -515,7 +508,6 @@ def read_screen(shelf, video_id, *regions, translate=True):
 
 
 def onscreen(shelf, video_id):
-    """영역마다 (사각형, 읽을 언어, [(원문, 번역, 원문 검수, 번역 검수)])"""
     core = shelf.core
     return [(region.rect, region.language, [(line.original.text, line.translation, line.original_reviewed, line.translation_reviewed)
                                             for line in core.onscreen_review_lines(region.id)])
@@ -635,7 +627,6 @@ def test_copied_regions_do_not_follow_the_series_of_the_original(shelf):
 
 
 def full_shelf(shelf):
-    """합칠 것이 종류마다 있는 (원본, 위치가 둘인 영상, 셋째)."""
     keep, second, third = shelf.add('원본'), shelf.add('둘째', places=('a/둘째.mkv', 'b/둘째.mkv')), shelf.add('셋째')
     for video_id in (second, third):
         shelf.core.add_video_tag(video_id, f'태그 {video_id}')
