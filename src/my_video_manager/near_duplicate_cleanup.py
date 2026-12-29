@@ -145,7 +145,6 @@ class NearDuplicateCleaner:
             _token(choice, videos, disconnects, expected)))
 
     def _expected(self, db, video_ids: Iterable[int], keep: int) -> dict[int, MergedRecords]:
-        """영상마다 지금의 원본에 그 영상만 합쳤을 때의 기록. 합친 것은 바로 되돌린다."""
         expected = {}
         for video_id in video_ids:
             db.execute("SAVEPOINT one_video")

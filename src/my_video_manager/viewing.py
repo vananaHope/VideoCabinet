@@ -229,7 +229,6 @@ class ViewingSnapshot:
         return self._records
 
     def without_repeats(self, visible: Collection[int]) -> "ViewingSnapshot":
-        """여러 영상에 있는 같은 시청을 한 영상의 것으로만 담는다. visible에 있는 영상이 먼저다."""
         if self._shared is None:
             self._shared = _SharedViewings(self.by_video, _Repeats(self.records()).groups(), {})
         left = self._shared.left(visible)

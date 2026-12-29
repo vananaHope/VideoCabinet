@@ -79,7 +79,6 @@ class MergedRecords:
         return next((subtitles for subtitles in self.subtitles if subtitles.source == source), None)
 
     def contents(self) -> dict[RecordKind, tuple[int, object]]:
-        """종류마다 (수, 내용). 같은 기록을 다시 합쳐 보면 같은 값이다."""
         contents = {
             RecordKind.TAGS: (len(self.tag_ids), self.tag_ids),
             RecordKind.NEW_HIGHLIGHTS: (len(self.new_highlights),
