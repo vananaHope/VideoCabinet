@@ -1,7 +1,8 @@
 from PySide6.QtCore import QObject
 
 from .suggestion_search import SuggestionSearch
-from .web_near_duplicates_data import near_duplicates_data
+from .web_json import encode
+from .web_near_duplicates_data import cleanup_preview_data, near_duplicates_data
 
 
 class NearDuplicateSearch(QObject):
@@ -60,3 +61,31 @@ class NearDuplicateSearch(QObject):
         self.bridge.foldersNearDuplicatesSearching.emit(False)
         self.bridge.foldersNearDuplicatesFound.emit(self.page.stamp(dict(
             found=None if result is None else near_duplicates_data(result), error=message)))
+
+
+class NearCleanupPreviews(QObject):
+    """확인 창에 보일 미리보기. 마지막에 물은 것만 답한다."""
+
+    def __init__(self, page, bridge):
+        super().__init__(page)
+        self.core, self.bridge = page.core, bridge
+        self.running = self.choice = None
+
+    def ask(self, choice):
+        self.stop()
+        self.choice = choice
+        self.running = SuggestionSearch(self, self, lambda progress, cancelled: self.core.preview_near_duplicate_cleanup(choice))
+
+    def stop(self):
+        if self.running is not None:
+            self.running.cancel()
+            self.running = None
+
+    def progressed(self, done, total):
+        pass
+
+    def completed(self, preview, message):
+        self.running = None
+        self.bridge.foldersNearCleanupPreviewed.emit(encode(dict(
+            videoIds=list(self.choice.video_ids), keep=self.choice.keep,
+            preview=None if preview is None else cleanup_preview_data(preview), error=message)))

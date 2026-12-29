@@ -10,8 +10,8 @@ from .web_duplicates_data import cleanup_request, group_data
 from .web_folders_contract import FOLDERS
 from .web_folders_data import SCAN_NOTICE_GROUPS, cleanup_report_data, scan_report_data
 from .web_json import encode
-from .web_near_duplicates import NearDuplicateSearch
-from .web_near_duplicates_data import dismissal_request, video_ids
+from .web_near_duplicates import NearCleanupPreviews, NearDuplicateSearch
+from .web_near_duplicates_data import cleanup_choice, dismissal_request, near_cleanup_request, video_ids
 from .web_page import WebPageController
 
 
@@ -22,6 +22,7 @@ class FoldersBridge(QObject):
     foldersCodecRead = FOLDERS.signal('foldersCodecRead')
     foldersNearDuplicatesFound = FOLDERS.signal('foldersNearDuplicatesFound')
     foldersNearDuplicatesSearching = FOLDERS.signal('foldersNearDuplicatesSearching')
+    foldersNearCleanupPreviewed = FOLDERS.signal('foldersNearCleanupPreviewed')
     scan_locked = {'addFolder', 'removeFolder', 'scan', 'addFile', 'restoreExcluded'}
 
     def __init__(self, page):
@@ -101,8 +102,28 @@ class FoldersBridge(QObject):
 
     @FOLDERS.slot('cleanDuplicate')
     def cleanDuplicate(self, request):
+        return self._clean(lambda: self.page.library.clean_duplicates(cleanup_request(request)))
+
+    @FOLDERS.slot('previewNearCleanup')
+    def previewNearCleanup(self, choice):
         try:
-            self.page.clean_duplicate(cleanup_request(request))
+            self.page.near_previews.ask(cleanup_choice(choice))
+        except ValueError as error:
+            return encode({'error': str(error)})
+        return encode({'ok': True})
+
+    @FOLDERS.slot('stopNearCleanupPreview')
+    def stopNearCleanupPreview(self):
+        self.page.near_previews.stop()
+        return encode({'ok': True})
+
+    @FOLDERS.slot('cleanNearDuplicates')
+    def cleanNearDuplicates(self, request):
+        return self._clean(lambda: self.page.library.clean_near_duplicates(near_cleanup_request(request)))
+
+    def _clean(self, start):
+        try:
+            self.page.clean(start)
         except ValueError as error:
             return encode({'error': str(error)})
         return encode({'ok': True})
@@ -184,6 +205,7 @@ class WebFoldersPage(WebPageController):
         self.bridge = FoldersBridge(self)
         self.codecs = CodecReader(self.core, self.bridge.foldersCodecRead, self)
         self.near_duplicates = NearDuplicateSearch(self, self.bridge)
+        self.near_previews = NearCleanupPreviews(self, self.bridge)
         self.unwatched = ()
         self.told_library_change = None
         # 감시 실패와 끝난 장면 색인은 신호 없이 바뀌므로 보이는 동안만 가볍게 확인한다.
@@ -216,6 +238,7 @@ class WebFoldersPage(WebPageController):
     def cancel_work(self):
         self.codecs.stop()
         self.near_duplicates.stop()
+        self.near_previews.stop()
 
     def poll_unwatched(self):
         if tuple(map(str, self.window.folder_watch.unwatched_folders())) != self.unwatched:
@@ -238,10 +261,10 @@ class WebFoldersPage(WebPageController):
             self.report = self.report.dismiss(group)
             self.refresh()
 
-    def clean_duplicate(self, request):
+    def clean(self, start):
         previous, self.cleanup = self.cleanup, None
         try:
-            self.library.clean_duplicates(request)
+            start()
         except ValueError:
             self.cleanup = previous
             raise

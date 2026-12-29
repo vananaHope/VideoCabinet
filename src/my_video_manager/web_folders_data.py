@@ -5,6 +5,7 @@ from .web_contract_types import GenerationData
 
 from .external_subtitles import WARNING_PREFIX
 from .library import ScanIssueKind
+from .near_duplicate_cleanup import DiscardState
 
 # 따로 닫을 수 있는 검사 안내 묶음. summary는 등록 요약·알림 또는 검사 실패 문구다.
 SCAN_NOTICE_GROUPS = ('failures', 'subtitleWarnings', 'summary')
@@ -36,12 +37,20 @@ class ScanReportData(TypedDict):
     notes: list[ScanIssueData]
 
 
+class UnmergedVideoData(TypedDict):
+    title: str
+    message: str
+    moved: list[str]
+    failures: list[ScanIssueData]
+
+
 class CleanupReportData(TypedDict):
     revision: int
     message: str
     moved: int
     movedBytes: int
     failures: list[ScanIssueData]
+    unmerged: list[UnmergedVideoData]
     error: str
 
 
@@ -78,9 +87,24 @@ def scan_report_data(report, revision) -> ScanReportData:
 
 
 def cleanup_report_data(report, revision) -> CleanupReportData:
-    result = report.result
     return CleanupReportData(
-        revision=revision, message=report.message, moved=len(result.moved) if result else 0,
-        movedBytes=result.moved_bytes if result else 0, error=report.error,
-        failures=[ScanIssueData(path=str(failure.path), message=failure.reason)
-                  for failure in ((*result.failures, *result.unrecorded) if result else ())])
+        revision=revision, message=report.message, moved=report.moved, movedBytes=report.moved_bytes, error=report.error,
+        failures=_failures_data(report.failures),
+        unmerged=[UnmergedVideoData(title=discard.title, message=_unmerged_message(discard),
+                                    moved=[str(path) for path in discard.files.moved],
+                                    failures=_failures_data((*discard.files.failures, *discard.files.unrecorded)))
+                  for discard in report.unmerged])
+
+
+def _failures_data(failures) -> list[ScanIssueData]:
+    return [ScanIssueData(path=str(failure.path), message=failure.reason) for failure in failures]
+
+
+def _unmerged_message(discard) -> str:
+    if discard.state == DiscardState.FILES_LEFT:
+        return ("옮기지 못한 파일이 있어 합치지 않았습니다. 기록은 이 영상에 그대로 있습니다. "
+                "까닭을 해결한 뒤 목록에서 다시 정리하면 남은 파일부터 이어서 옮깁니다.")
+    if discard.state == DiscardState.NOT_MERGED:
+        return (f"파일은 모두 옮겼지만 기록을 원본에 합치지 못했습니다({discard.error}). 기록은 이 영상에 그대로 있습니다. "
+                "휴지통에서 파일을 되돌리고 다시 검사한 뒤 정리하세요.")
+    return f"이 영상의 파일은 옮기지 않았습니다. {discard.error}"

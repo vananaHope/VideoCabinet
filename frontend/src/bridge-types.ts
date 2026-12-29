@@ -1054,12 +1054,20 @@ export interface ScanReportData {
   notes: Array<ScanIssueData>
 }
 
+export interface UnmergedVideoData {
+  title: string
+  message: string
+  moved: Array<string>
+  failures: Array<ScanIssueData>
+}
+
 export interface CleanupReportData {
   revision: number
   message: string
   moved: number
   movedBytes: number
   failures: Array<ScanIssueData>
+  unmerged: Array<UnmergedVideoData>
   error: string
 }
 
@@ -1195,6 +1203,42 @@ export interface NearDuplicateDismissalRequest {
   apart: number | null
 }
 
+export interface NearCleanupChoiceData {
+  videoIds: Array<number>
+  keep: number
+}
+
+export interface NearCleanupRequestData {
+  videoIds: Array<number>
+  keep: number
+  token: string
+}
+
+export interface MergedSubtitlesData {
+  kind: string
+  lines: number
+  translated: number
+}
+
+export interface NearCleanupPreviewData {
+  files: Array<FileLocationData>
+  tags: number
+  newHighlights: number
+  enrichedHighlights: number
+  viewings: number
+  subtitles: Array<MergedSubtitlesData>
+  disconnects: Array<string>
+  lengthsDiffer: boolean
+  token: string
+}
+
+export interface NearCleanupAnswerData {
+  videoIds: Array<number>
+  keep: number
+  preview: NearCleanupPreviewData | null
+  error: string
+}
+
 export type FolderAction = "addFolder" | "removeFolder" | "scan" | "addFile" | "restoreExcluded" | "restoreDismissed" | "manageTags"
 export type ScanNoticeGroup = "failures" | "subtitleWarnings" | "summary"
 export interface FoldersBridge {
@@ -1213,12 +1257,16 @@ export interface FoldersBridge {
   expandNearDuplicate: (videoIds: string, reply: Reply) => void
   dismissNearDuplicates: (request: string, reply: Reply) => void
   restoreNearDuplicates: (dismissedAt: string, reply: Reply) => void
+  previewNearCleanup: (choice: string, reply: Reply) => void
+  stopNearCleanupPreview: (reply: Reply) => void
+  cleanNearDuplicates: (request: string, reply: Reply) => void
   foldersChanged: Signal<string>
   foldersFocusRequested: Signal<string>
   foldersError: Signal<string>
   foldersCodecRead: Signal<string>
   foldersNearDuplicatesFound: Signal<string>
   foldersNearDuplicatesSearching: Signal<boolean>
+  foldersNearCleanupPreviewed: Signal<string>
 }
 export function publicFoldersBridge(raw: FoldersBridge): FoldersBridge {
   return Object.freeze({
@@ -1237,12 +1285,16 @@ export function publicFoldersBridge(raw: FoldersBridge): FoldersBridge {
     expandNearDuplicate: raw.expandNearDuplicate.bind(raw),
     dismissNearDuplicates: raw.dismissNearDuplicates.bind(raw),
     restoreNearDuplicates: raw.restoreNearDuplicates.bind(raw),
+    previewNearCleanup: raw.previewNearCleanup.bind(raw),
+    stopNearCleanupPreview: raw.stopNearCleanupPreview.bind(raw),
+    cleanNearDuplicates: raw.cleanNearDuplicates.bind(raw),
     foldersChanged: Object.freeze({ connect: raw.foldersChanged.connect.bind(raw.foldersChanged), disconnect: raw.foldersChanged.disconnect.bind(raw.foldersChanged) }),
     foldersFocusRequested: Object.freeze({ connect: raw.foldersFocusRequested.connect.bind(raw.foldersFocusRequested), disconnect: raw.foldersFocusRequested.disconnect.bind(raw.foldersFocusRequested) }),
     foldersError: Object.freeze({ connect: raw.foldersError.connect.bind(raw.foldersError), disconnect: raw.foldersError.disconnect.bind(raw.foldersError) }),
     foldersCodecRead: Object.freeze({ connect: raw.foldersCodecRead.connect.bind(raw.foldersCodecRead), disconnect: raw.foldersCodecRead.disconnect.bind(raw.foldersCodecRead) }),
     foldersNearDuplicatesFound: Object.freeze({ connect: raw.foldersNearDuplicatesFound.connect.bind(raw.foldersNearDuplicatesFound), disconnect: raw.foldersNearDuplicatesFound.disconnect.bind(raw.foldersNearDuplicatesFound) }),
     foldersNearDuplicatesSearching: Object.freeze({ connect: raw.foldersNearDuplicatesSearching.connect.bind(raw.foldersNearDuplicatesSearching), disconnect: raw.foldersNearDuplicatesSearching.disconnect.bind(raw.foldersNearDuplicatesSearching) }),
+    foldersNearCleanupPreviewed: Object.freeze({ connect: raw.foldersNearCleanupPreviewed.connect.bind(raw.foldersNearCleanupPreviewed), disconnect: raw.foldersNearCleanupPreviewed.disconnect.bind(raw.foldersNearCleanupPreviewed) }),
   })
 }
 
