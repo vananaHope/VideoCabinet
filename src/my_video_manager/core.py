@@ -67,6 +67,7 @@ from .seek_preview import PreviewFrame, SeekPreviews
 from .similar_videos import SIMILAR_MIN_EXAMPLES, SimilarVideo, SimilarVideos, SuggestionOffer, rank_similar
 from .subtitle_delay import STEP as SUBTITLE_DELAY_STEP, SubtitleDelays
 from .duplicates import CleanupRequest, CleanupResult, CodecReading, DuplicateGroup, Duplicates, Trash
+from .near_duplicates import NearDuplicateFinder, NearDuplicates
 from .random_continuous_play import RandomContinuousPlay, RandomPlayScope, ScopeLabel
 
 
@@ -336,6 +337,7 @@ class AppCore:
                                       lambda: self.playback.session is not None,
                                       known=self._scene_fingerprints, library=self._scene_library,
                                       acceleration=self.scene_index_acceleration, **injected)
+            self._near_duplicates = NearDuplicateFinder(self._connect, self._thumbnails, self._scenes.summaries)
         except BaseException:
             self._connections.close()
             raise
@@ -1670,6 +1672,13 @@ class AppCore:
     def duplicate_groups(self) -> tuple[DuplicateGroup, ...]:
         """복사본이 있는 영상마다 위치와 비교할 정보를 묶는다. 확보할 수 있는 용량이 큰 순서다. 파일은 읽지 않는다."""
         return self._duplicates.groups(self.viewing_status_map(), self._translations.translated_video_ids)
+
+    def near_duplicates(self, *, cancelled: Callable[[], bool] = lambda: False) -> NearDuplicates | None:
+        """유사 중복 후보를 확보할 수 있는 용량이 큰 순서로 찾는다. 오래 걸릴 수 있어 화면 스레드가 아닌 곳에서 부른다.
+
+        장면 색인이 끝난 영상만 보며 제외 영상과 파일 없음 영상은 뺀다. cancelled()가 참이 되면 None이다.
+        """
+        return self._near_duplicates.find(self.viewing_status_map(), self._translations.translated_video_ids, cancelled)
 
     def read_duplicate_codecs(self, video_id: int, *, cancellation) -> Iterator[CodecReading]:
         """이 영상의 복사본마다 코덱을 지금 파일에서 읽는다. 돌려준 반복자는 화면 스레드가 아닌 곳에서 돌린다.

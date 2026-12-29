@@ -26,14 +26,18 @@ class Trash(Protocol):
 
 
 @dataclass(frozen=True)
-class DuplicateLocation:
+class FileLocation:
     path: Path
     size: int | None
+
+
+@dataclass(frozen=True)
+class DuplicateLocation(FileLocation):
     subtitles_if_kept: tuple[Path, ...] = ()
 
 
 @dataclass(frozen=True)
-class DuplicateGroup:
+class ComparedVideo:
     video_id: int
     title: str
     duration: float
@@ -41,8 +45,7 @@ class DuplicateGroup:
     thumbnail: Path
     width: int | None
     height: int | None
-    locations: tuple[DuplicateLocation, ...]
-    keep: Path
+    locations: tuple[FileLocation, ...]
     tag_count: int
     highlight_count: int
     has_subtitles: bool
@@ -50,9 +53,18 @@ class DuplicateGroup:
     status: ViewingStatus
 
     @property
+    def size(self) -> int | None:
+        return max((location.size for location in self.locations if location.size is not None), default=None)
+
+    @property
     def bitrate(self) -> float | None:
-        size = max((location.size for location in self.locations if location.size is not None), default=None)
-        return size * 8 / self.duration if size is not None and self.duration > 0 else None
+        return self.size * 8 / self.duration if self.size is not None and self.duration > 0 else None
+
+
+@dataclass(frozen=True)
+class DuplicateGroup(ComparedVideo):
+    locations: tuple[DuplicateLocation, ...]
+    keep: Path
 
 
 class CodecState(Enum):
@@ -135,23 +147,12 @@ class Duplicates:
         with self._connect() as db:
             db.execute("BEGIN")
             ids = json.dumps([row[0] for row in db.execute(_DUPLICATED)])
-            chosen = "IN (SELECT value FROM json_each(?))"
-            videos = db.execute(f"""SELECT id, title, duration, format, thumbnail, width, height
-                FROM videos WHERE id {chosen}""", (ids,)).fetchall()
+            videos = read_compared(db, ids, self._thumbnails, statuses, translated_video_ids)
             locations = _locations(db, ids)
-            tags, highlights, transcripts = (dict(db.execute(
-                f"SELECT video_id, COUNT(*) FROM {table} WHERE video_id {chosen} GROUP BY video_id", (ids,)))
-                for table in ("video_tags", "highlights", "transcripts"))
-            translated = translated_video_ids(transcripts, connection=db)
         groups = []
-        for row in videos:
-            video_id = row["id"]
-            copies = locations[video_id]
-            groups.append(DuplicateGroup(
-                video_id, row["title"], row["duration"], row["format"], self._thumbnails / Path(row["thumbnail"]).name,
-                row["width"], row["height"], copies, suggested_keep(copies), tags.get(video_id, 0),
-                highlights.get(video_id, 0), video_id in transcripts, video_id in translated,
-                statuses.get(video_id, ViewingStatus())))
+        for video in videos:
+            copies = locations[video["video_id"]]
+            groups.append(DuplicateGroup(**video, locations=copies, keep=suggested_keep(copies)))
         return tuple(sorted(groups, key=lambda group: (-_reclaimable(group), group.title, group.video_id)))
 
     def read_codecs(self, video_id: int, cancellation) -> Iterator[CodecReading]:
@@ -342,6 +343,22 @@ def _check_in_place(path: Path) -> None:
 def _disconnected_subtitles(locations: tuple[DuplicateLocation, ...], keep: tuple[Path, ...]) -> set[Path]:
     connected = {file for location in locations for file in location.subtitles_if_kept}
     return connected - {file for location in locations if location.path in keep for file in location.subtitles_if_kept}
+
+
+def read_compared(db, ids: str, thumbnails: Path, statuses, translated_video_ids) -> list[dict]:
+    """영상마다 ComparedVideo의 locations를 뺀 필드. ids는 영상 ID의 JSON 배열이다."""
+    chosen = "IN (SELECT value FROM json_each(?))"
+    videos = db.execute(f"""SELECT id, title, duration, format, thumbnail, width, height
+        FROM videos WHERE id {chosen}""", (ids,)).fetchall()
+    tags, highlights, transcripts = (dict(db.execute(
+        f"SELECT video_id, COUNT(*) FROM {table} WHERE video_id {chosen} GROUP BY video_id", (ids,)))
+        for table in ("video_tags", "highlights", "transcripts"))
+    translated = translated_video_ids(transcripts, connection=db)
+    return [dict(video_id=row["id"], title=row["title"], duration=row["duration"], format=row["format"],
+                 thumbnail=thumbnails / Path(row["thumbnail"]).name, width=row["width"], height=row["height"],
+                 tag_count=tags.get(row["id"], 0), highlight_count=highlights.get(row["id"], 0),
+                 has_subtitles=row["id"] in transcripts, has_translation=row["id"] in translated,
+                 status=statuses.get(row["id"], ViewingStatus())) for row in videos]
 
 
 def _locations(db, ids: str) -> dict[int, tuple[DuplicateLocation, ...]]:
