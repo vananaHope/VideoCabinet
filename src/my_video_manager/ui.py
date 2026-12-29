@@ -787,7 +787,7 @@ class MainWindow(QMainWindow):
         # 아래 waitForDone이 오래 걸리지 않게 대화상자의 계산을 먼저 취소한다.
         self.web_host.dialogs.cancel_work()
         self.library_page.suggestion_banner.cancel()
-        self.web_host.controllers['folders'].stop_codecs()
+        self.web_host.controllers['folders'].cancel_work()
         QThreadPool.globalInstance().waitForDone()
 
     def closeEvent(self, event):
