@@ -821,6 +821,16 @@ def test_one_relinked_location_to_keep_stops_the_move(core, videos, trash, make_
     assert '남길 위치를 쓸 수 없습니다' in reason and '다른 곳으로 연결돼' in reason
 
 
+def test_a_relinked_only_location_to_keep_is_the_reason_even_with_other_content(core, videos, trash, make_directory_link):
+    keep, copy = write(videos / 'one/a.mkv'), write(videos / 'two/b.mkv')
+    scan(core, videos)
+    outside = write(videos.parent / 'outside/a.mkv', '다른 내용')
+    keep.parent.rename(videos.parent / 'before')
+    make_directory_link(keep.parent, outside.parent)
+    reason, = left_in_place(core, group_of(core).video_id, (keep,), (copy,), trash)
+    assert '남길 위치를 쓸 수 없습니다' in reason and '다른 곳으로 연결돼' in reason
+
+
 @pytest.mark.parametrize('order', [1, -1])
 def test_an_absent_location_to_keep_does_not_stop_the_move(core, videos, order):
     keep, copy, absent = write(videos / 'one/a.mkv'), write(videos / 'two/b.mkv'), write(videos / 'three/c.mkv')
