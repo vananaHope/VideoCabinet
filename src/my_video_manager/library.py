@@ -155,7 +155,7 @@ def _identity(path: Path) -> tuple[int, int, int, int]:
     return info.st_size, info.st_mtime_ns, info.st_dev, info.st_ino
 
 
-LIBRARY_DB_VERSION = 20
+LIBRARY_DB_VERSION = 21
 
 
 def migrate_library(db, *, before_upgrade=None) -> None:
@@ -310,6 +310,10 @@ def migrate_library(db, *, before_upgrade=None) -> None:
             from .translation_schema import remove_opencode_go
             remove_opencode_go(db)
             db.execute("PRAGMA user_version = 20")
+        if version < 21:
+            from .near_duplicates import migrate_dismissed_pairs
+            migrate_dismissed_pairs(db)
+            db.execute("PRAGMA user_version = 21")
         db.commit()
     except BaseException:
         db.rollback()
