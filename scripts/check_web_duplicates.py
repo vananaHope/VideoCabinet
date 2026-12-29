@@ -73,8 +73,6 @@ VK = {'Tab': 0x09, 'Return': 0x0D, 'Shift': 0x10, 'Control': 0x11, 'Escape': 0x1
 
 
 class Media:
-    """gate에 있는 파일은 그 신호가 올 때까지 코덱을 읽는 중이다."""
-
     def __init__(self):
         self.gate, self.codecs = {}, {}
 
@@ -111,8 +109,6 @@ class FolderTrash:
 
 
 class RealTrash:
-    """실제 휴지통. 옮긴 항목이 휴지통 안 어디에 있는지 기억한다."""
-
     def __init__(self):
         self.moved, self.bin = [], RecycleBin()
 
@@ -141,12 +137,9 @@ class Player:
 
 
 class App:
-    """창 하나와 그 웹 화면을 읽고 누르는 손."""
-
     def __init__(self, core):
         self.core = core
         self.window = MainWindow(core, player_factory=Player)
-        # 만든 DB 행에는 파일이 없어, 해상도 읽기 실패 안내가 화면을 덮지 않게 한다.
         self.window.resolutions.shutdown()
         self.window.resize(1100, 720)
         self.window.show()
@@ -205,7 +198,6 @@ class App:
         return self.js(f'!!document.activeElement?.matches({json.dumps(selector)})')
 
     def button(self, text, inside='body'):
-        """보이는 단추 가운데 글자가 같은 것에 표시를 달아 선택자로 돌려준다."""
         found = self.js(f'''(() => {{ document.querySelectorAll('[data-check]').forEach(e => e.removeAttribute('data-check'))
           const e = [...document.querySelectorAll({json.dumps(inside)} + ' button')].find(e => e.textContent === {json.dumps(text)} && e.getClientRects().length)
           e?.setAttribute('data-check', ''); return !!e }})()''')
@@ -305,7 +297,6 @@ def locations(core):
 
 
 def keyboard(ui, kept, moved, shown_codec):
-    """Ctrl+6부터 정리까지 키보드만 쓴다. 추천은 moved를 남기므로 남길 위치를 kept로 바꾼 뒤 옮긴다."""
     ui.key('6', 'Control')
     ui.wait(lambda: ui.host.active_tab == 'statistics' and ui.count('main[aria-label=통계] [data-slot=chart]') > 0, 'Ctrl+6 통계')
     ui.wait(lambda: ui.focused('nav[aria-label="통계 기간"] button'), '통계 시작 초점')

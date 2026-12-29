@@ -1686,7 +1686,6 @@ class AppCore:
 
         검사 중이거나 재생 중이거나 그룹이 바뀌었으면 아무것도 옮기지 않고 ValueError를 낸다. 파일마다의 실패는 결과에 담는다.
         """
-        # 검사는 이 잠금을 끝날 때까지 쥔다. 기다리지 않고 거절해 까닭을 바로 알린다.
         if not self._lock.acquire(blocking=False):
             raise ValueError("검사 중입니다. 검사가 끝난 뒤 정리하세요.")
         try:
@@ -1699,7 +1698,6 @@ class AppCore:
             self._lock.release()
 
     def _follow_moved_copies(self, video_id: int) -> None:
-        """줄어든 위치에 외부 자막 연결과 시리즈를 맞춘다. 실패해도 이미 옮긴 결과는 알려야 하고, 다음 검사가 다시 맞춘다."""
         try:
             self._library.external_subtitles.refresh({video_id})
             self._regroup()

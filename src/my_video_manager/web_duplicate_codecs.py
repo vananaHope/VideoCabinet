@@ -1,4 +1,3 @@
-"""펼친 복사본 그룹의 코덱을 뒤에서 읽어 웹에 보낸다."""
 from threading import Event, Thread
 
 from PySide6.QtCore import QObject, Qt, Signal
@@ -8,7 +7,6 @@ from .web_json import encode
 
 
 class CodecReader(QObject):
-    """그룹 하나만 읽는다. 다른 그룹을 펼치거나 접거나 탭을 떠나면 읽던 것을 취소한다."""
     _read = Signal(object, object)
 
     def __init__(self, core, published, parent):
@@ -39,7 +37,6 @@ class CodecReader(QObject):
             self.published.emit(encode(codec_data(self.video_id, reading)))
 
     def pause(self):
-        """탭이 숨은 동안 멈춘다. 펼친 그룹은 기억해 resume이 이어서 읽는다."""
         if self.cancellation is not None:
             self.cancellation.set()
 
@@ -48,7 +45,6 @@ class CodecReader(QObject):
             try:
                 self.start(self.video_id)
             except ValueError:
-                # 숨은 동안 복사본이 정리됐다. 갱신한 목록에서 그 그룹이 빠진다.
                 pass
 
     def stop(self):

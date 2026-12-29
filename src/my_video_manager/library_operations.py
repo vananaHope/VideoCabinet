@@ -30,7 +30,6 @@ class ScanReport:
 
 @dataclass(frozen=True)
 class CleanupReport:
-    """끝난 중복 정리의 안내. 요청 전체가 거절됐으면 result 없이 error에 까닭이 있다."""
     result: CleanupResult | None = None
     error: str = ""
 
@@ -125,7 +124,6 @@ class LibraryOperations:
         self.publish_library(preserve_selection=True)
 
     def clean_duplicates(self, request):
-        """확인받은 복사본을 휴지통으로 옮긴다. 검사와 같은 작업자·잠금을 써서 둘이 겹치지 않는다. 결과는 cleaned로 알린다."""
         if self.worker is not None:
             raise ValueError("진행 중인 검사가 끝난 뒤 다시 시도하세요.")
         self.cleaning = True
@@ -136,7 +134,6 @@ class LibraryOperations:
         self.worker.start()
 
     def cleanup_completed(self, report):
-        # 거절된 정리는 그룹이 바뀌었다는 뜻일 수 있어 그때도 다시 읽는다.
         self.refresh(preserve_selection=True)
         self.cleaned.emit(report)
         self.window.show_status(report.message)

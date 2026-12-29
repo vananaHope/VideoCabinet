@@ -102,12 +102,10 @@ def _read_error_message(error, *, folder=False):
 
 
 def _extends(name, stem):
-    """확장자를 뺀 자막 이름이 영상 이름 그대로이거나 구분 문자로 이어지는지. 둘 다 casefold한 값이다."""
     return name.startswith(stem) and (len(name) == len(stem) or name[len(stem)] in "._- [(")
 
 
 def connects(video: Path, subtitle: Path) -> bool:
-    """이 위치의 영상에 연결될 수 있는 자막 파일인지. 더 긴 이름의 영상이 가져가는 경우는 refresh가 정한다."""
     return subtitle.parent == video.parent and _extends(subtitle.stem.casefold(), video.stem.casefold())
 
 

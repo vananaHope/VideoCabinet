@@ -393,7 +393,6 @@ _FORMAT_NAMES = {'matroska,webm': 'Matroska / WebM', 'matroska': 'Matroska',
 
 
 def format_label(name: str) -> str:
-    """화면에 보일 파일 형식 이름."""
     return _FORMAT_NAMES.get(name, name.upper() or '알 수 없음')
 
 

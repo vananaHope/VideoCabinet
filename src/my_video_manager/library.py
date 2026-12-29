@@ -380,7 +380,6 @@ class Library:
         self.external_subtitles = ExternalSubtitles(connect, settings)
 
     def location_changes(self) -> RLock:
-        """위치를 바꾸는 다른 작업(중복 정리)이 검사와 겹치지 않게 with로 쥐는 잠금."""
         return self._lock
 
     def add_watched_folder(self, path: Path) -> WatchedFolder:

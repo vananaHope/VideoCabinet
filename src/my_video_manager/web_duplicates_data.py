@@ -1,4 +1,3 @@
-"""중복 정리 구역의 공개 JSON 데이터."""
 import json
 from pathlib import Path
 from typing import TypedDict
@@ -13,14 +12,12 @@ _CODEC_NAMES = {'h264': 'H.264', 'hevc': 'HEVC', 'mpeg4': 'MPEG-4', 'mpeg2video'
 
 
 class DuplicateLocationData(TypedDict):
-    """복사본 하나. size가 없으면 용량을 모른다. subtitles는 이 위치만 남아도 연결되는 외부 자막 파일의 경로다."""
     path: str
     size: int | None
     subtitles: list[str]
 
 
 class DuplicateGroupData(TypedDict):
-    """복사본이 있는 영상 하나. keep은 처음에 남길 것으로 고른 위치다."""
     videoId: int
     title: str
     thumbnail: str | None
@@ -44,10 +41,6 @@ class DuplicatesData(GenerationData):
 
 
 class DuplicateCodecData(TypedDict):
-    """펼친 그룹의 파일 하나에서 읽은 코덱. 오지 않은 위치는 아직 읽는 중이다.
-
-    state는 read(읽음)·failed(읽지 못함, message가 까닭)·missing(파일 없음)이다.
-    """
     videoId: int
     path: str
     state: str
@@ -57,7 +50,6 @@ class DuplicateCodecData(TypedDict):
 
 
 class DuplicateCleanupRequest(TypedDict):
-    """cleanDuplicate에 넘기는 요청. keep과 discard를 합치면 화면에서 본 그룹의 위치 전부다."""
     videoId: int
     keep: list[str]
     discard: list[str]
@@ -85,7 +77,6 @@ def codec_data(video_id, reading) -> DuplicateCodecData:
 
 
 def cleanup_request(text) -> CleanupRequest:
-    """화면이 보낸 요청을 읽는다. 모양이 다르면 ValueError이고, 경로가 지금 그룹의 것인지는 코어가 확인한다."""
     try:
         data = json.loads(text)
         video_id, keep, discard = data['videoId'], data['keep'], data['discard']

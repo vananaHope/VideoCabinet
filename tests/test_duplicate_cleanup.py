@@ -1,7 +1,3 @@
-"""중복 정리의 코어 공개 동작: 복사본 그룹 탐지, 정리와 안전 불변식, 온디맨드 코덱.
-
-실제 SQLite와 임시 파일을 쓰고, 휴지통과 미디어만 주입한 어댑터로 바꾼다.
-"""
 from datetime import datetime, timezone
 import json
 import os
@@ -41,8 +37,6 @@ class Media:
 
 
 class Trash:
-    """휴지통 폴더로 옮긴다. refused에 있는 경로는 휴지통이 받지 않는다. before는 옮기기 직전에 부른다."""
-
     def __init__(self, folder):
         self.folder, self.refused, self.before = folder, {}, lambda path: None
         folder.mkdir()
@@ -166,7 +160,6 @@ def test_group_tells_subtitles_and_translation(tmp_path, videos, media):
 
 
 @pytest.mark.parametrize('files, kept', [
-    # 연결된 외부 자막이 많은 위치 → 경로가 짧은 위치 → 경로 사전순
     (['a.mkv', 'longer/name.mkv', 'longer/name.srt'], 'longer/name.mkv'),
     (['longer/a.mkv', 'z.mkv'], 'z.mkv'),
     (['c.mkv', 'b.mkv'], 'b.mkv'),
@@ -183,7 +176,6 @@ def test_location_lists_the_external_subtitles_it_would_keep_connected(core, vid
     copied, beside = write(videos / 'a (1).ko.srt', SRT), write(videos / 'sub/b.srt', SRT)
     scan(core, videos)
     connected = {location.path.name: location.subtitles for location in group_of(core).locations}
-    # 'a (1).ko.srt'는 이름이 이어지는 'a.mkv'만 남아도 연결된다.
     assert connected == {'a.mkv': (copied,), 'a (1).mkv': (copied,), 'b.mkv': (beside,)}
 
 
@@ -195,7 +187,6 @@ def test_groups_that_free_more_space_come_first(core, videos):
 
 
 def three_copies(core, videos):
-    """남길 위치 하나와 옮길 위치 둘."""
     copies = [write(videos / name) for name in ('a.mkv', 'b.mkv', 'c.mkv')]
     scan(core, videos)
     return group_of(core).video_id, *copies
@@ -217,7 +208,6 @@ def test_clean_moves_copies_to_the_trash_and_forgets_only_their_locations(core, 
     assert locations(core, video_id) == [keep]
     assert core.duplicate_groups() == ()
     assert [tag.name for tag in core.video_tags_map()[video_id]] == ['강의']
-    # 휴지통에서 되돌린 파일은 다음 검사에서 다시 이 영상의 위치가 된다.
     write(second)
     core.scan()
     assert locations(core, video_id) == [keep, second]
@@ -255,7 +245,6 @@ def test_clean_disconnects_subtitles_beside_the_moved_copy_without_touching_them
 
 
 def refused(core, video_id, keep, discard, trash):
-    """요청 전체가 거절되고 파일과 라이브러리가 그대로인지 확인한 뒤 까닭을 돌려준다."""
     before = locations(core, video_id)
     with pytest.raises(ValueError) as error:
         core.clean_duplicates(CleanupRequest(video_id, keep, discard))
@@ -264,7 +253,6 @@ def refused(core, video_id, keep, discard, trash):
 
 
 def left_in_place(core, video_id, keep, discard, trash):
-    """옮긴 파일이 없고 라이브러리도 그대로인지 확인한 뒤 위치마다의 까닭을 돌려준다."""
     before = locations(core, video_id)
     result = core.clean_duplicates(CleanupRequest(video_id, keep, discard))
     assert result.moved == () and result.moved_bytes == 0
@@ -277,7 +265,6 @@ def test_the_last_location_cannot_be_moved(core, videos, trash):
     video_id, first, second, third = three_copies(core, videos)
     with pytest.raises(ValueError, match='남길 위치를 하나 이상'):
         CleanupRequest(video_id, (), (first, second, third))
-    # 남길 위치를 빼고 보낸 요청도 그룹 전부와 맞지 않아 거절한다.
     assert '복사본 목록이 바뀌었습니다' in refused(core, video_id, (videos / 'none.mkv',), (first, second, third), trash)
 
 
@@ -379,7 +366,6 @@ def test_cleanup_and_scan_do_not_overlap(core, media, videos, trash):
         release.set()
         scanning.join()
 
-    # 정리 중에 시작한 검사는 정리가 끝난 뒤에 위치를 바꾼다.
     media.read, scanned, scans = original, threading.Event(), []
 
     def rescan(path):
@@ -470,7 +456,6 @@ def test_the_same_file_is_not_probed_again_until_it_changes(core, media, videos)
     media.codecs[third] = TimeoutError('제한 시간을 넘겼습니다.')
     before = read_codecs(core, video_id)
     media.probed.clear()
-    # 시간 초과는 파일의 성질이 아니므로 다시 펼치면 다시 읽는다.
     assert read_codecs(core, video_id) == before and media.probed == [third]
     write(first, '바뀐 내용')
     read_codecs(core, video_id)

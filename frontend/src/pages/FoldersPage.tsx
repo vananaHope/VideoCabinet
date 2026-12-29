@@ -104,7 +104,6 @@ export default function FoldersPage() {
   function dismissCleanup(revision: number) {
     if (!bridge) return
     request(reply => bridge.dismissCleanup(revision, reply))
-      // 닫은 단추가 사라져 초점이 빠졌을 때만 구역으로 옮긴다.
       .then(() => focusAfterRender(() => document.activeElement === document.body ? document.getElementById("folders-section") : null))
       .catch(error => setError(String(error)))
   }

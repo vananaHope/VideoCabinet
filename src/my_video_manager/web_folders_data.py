@@ -37,7 +37,6 @@ class ScanReportData(TypedDict):
 
 
 class CleanupReportData(TypedDict):
-    """마지막 중복 정리의 결과. 요청 전체가 거절됐으면 error에 까닭이 있다."""
     revision: int
     message: str
     moved: int
@@ -47,10 +46,6 @@ class CleanupReportData(TypedDict):
 
 
 class FoldersData(GenerationData):
-    """scanning은 검사나 중복 정리가 폴더와 제외 변경을 잠갔다는 뜻이고, cleaning은 그중 중복 정리다.
-
-    복사본은 수만 담는다. 목록은 중복 정리 구역이 열려 있을 때만 duplicates 슬롯으로 받고, libraryChange가 바뀌면 다시 받는다.
-    """
     folders: list[str]
     excluded: list[RestorableVideoData]
     dismissed: list[RestorableVideoData]

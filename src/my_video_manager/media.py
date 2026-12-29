@@ -12,7 +12,6 @@ VIDEO_SUFFIXES = {".mp4", ".mkv", ".avi", ".mov", ".webm", ".m4v", ".wmv", ".ts"
 
 @dataclass(frozen=True)
 class MediaCodecs:
-    """ffprobe의 코덱 이름. 오디오는 트랙 순서대로 같은 코덱을 한 번만 담고, 소리가 없으면 비어 있다."""
     video: str
     audio: tuple[str, ...] = ()
 
@@ -86,7 +85,6 @@ def parse_codecs(output: str, *, returncode: int = 0, error: str = "") -> MediaC
 
 
 def _video_streams(data) -> list[dict]:
-    """표지 그림과 정지 이미지를 뺀 비디오 스트림."""
     return [stream for stream in data.get("streams", [])
             if stream.get("codec_type") == "video"
             and not stream.get("disposition", {}).get("attached_pic")

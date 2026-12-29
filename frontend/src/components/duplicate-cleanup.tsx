@@ -15,10 +15,8 @@ import { bitRate, fileSize } from "@/lib/file-size"
 import { useGenerationGuard } from "@/lib/generation"
 
 type Codecs = Record<string, DuplicateCodecData>
-/** 사용자가 바꾼 남길 위치. 그룹의 위치가 달라지면 버리고 처음 추천으로 돌아간다. 못 본 위치가 말없이 휴지통으로 가지 않게 한다. */
 type Choice = { places: string; keep: string[] }
 
-// 머리는 muted 썸네일 자리를 담으므로 호버가 카드 바로 위 단계(popover)다.
 const header = cva(["flex w-full min-w-0 items-center gap-3 rounded-md p-2 text-left", selectableItem({ selected: false, inner: "muted" })])
 const pathList = cva("overflow-y-auto rounded-md border p-2 text-label wrap-anywhere", { variants: { size: { default: "max-h-32", short: "max-h-20" } }, defaultVariants: { size: "default" } })
 
@@ -29,7 +27,6 @@ function keepOf(group: DuplicateGroupData, choice: Choice | undefined) {
   return choice?.places === placesOf(group) ? choice.keep : [group.keep]
 }
 
-/** 옮길 위치들의 용량. 용량을 모르는 위치가 있으면 아는 만큼만 더하고 그렇다고 적는다. */
 function reclaimable(locations: DuplicateLocationData[]) {
   const known = locations.filter(location => location.size !== null)
   if (!known.length) return locations.length ? "용량 모름" : "0 B"
@@ -37,7 +34,6 @@ function reclaimable(locations: DuplicateLocationData[]) {
   return known.length < locations.length ? `${total} 이상` : total
 }
 
-/** 값이 같은 그룹은 이전 객체를 그대로 써서 다시 그리지 않는다. */
 function reuse(previous: DuplicateGroupData[] | null, next: DuplicateGroupData[]) {
   const known = new Map(previous?.map(group => [group.videoId, group]))
   return next.map(group => {
@@ -75,7 +71,6 @@ type GroupProps = {
   choice?: Choice
   open: boolean
   codecs?: Codecs
-  /** 지금 정리할 수 없는 까닭. 정리할 수 있으면 빈 문자열이다. */
   locked: string
   onToggle: (id: number) => void
   onChoose: (id: number, choice: Choice) => void
@@ -134,10 +129,6 @@ function Confirmation({ group, keep }: { group: DuplicateGroupData; keep: string
   </>
 }
 
-/**
- * 폴더 관리의 중복 정리 구역. 열려 있을 때만 목록을 받고, change(라이브러리가 바뀐 번호)가 달라지면 다시 받는다.
- * 그룹은 한 번에 하나만 펼친다. 펼친 그룹의 코덱만 뒤에서 읽고, 접거나 구역을 떠나면 취소한다.
- */
 export function DuplicateCleanup({ bridge, change, locked, onError }: { bridge: FoldersBridge; change: number; locked: string; onError: (error: string) => void }) {
   const [groups, setGroups] = useState<DuplicateGroupData[] | null>(null)
   const [failed, setFailed] = useState(false)
@@ -159,7 +150,6 @@ export function DuplicateCleanup({ bridge, change, locked, onError }: { bridge: 
       setGroups(previous => reuse(previous, next.groups))
     }).catch(error => {
       if (disposed) return
-      // 읽지 못한 뒤에 이전 목록으로 정리하지 않게 비운다.
       setGroups(null)
       setFailed(true)
       onError(String(error))
@@ -181,7 +171,6 @@ export function DuplicateCleanup({ bridge, change, locked, onError }: { bridge: 
     return () => { void request(reply => bridge.collapseDuplicate(reply)) }
   }, [bridge, expanded, openPlaces, onError])
 
-  // 초점이 있던 그룹이 정리돼 사라지면 같은 자리에 온 그룹으로, 남은 그룹이 없으면 구역으로 옮긴다.
   useLayoutEffect(() => {
     if (focused.current < 0 || document.activeElement !== document.body) return
     const headers = list.current?.querySelectorAll<HTMLElement>("[data-duplicate-group] > button")

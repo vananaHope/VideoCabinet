@@ -102,15 +102,11 @@ class FFmpegMediaReader:
             process.communicate()
 
     def read_codecs(self, path: Path, *, cancellation, timeout: float = 15) -> MediaCodecs | None:
-        """비디오·오디오 코덱만 읽는다. 취소하면 None, 읽지 못하면 RuntimeError, 제한 시간을 넘기면 TimeoutError다.
-
-        앱이 갑자기 끝나도 ffprobe가 남지 않게 Windows에서는 Job에 넣는다.
-        """
         job, process, flags = None, None, 0
         if sys.platform == 'win32':
             from .windows_job import WindowsJob
             job = WindowsJob()
-            flags = subprocess.CREATE_NO_WINDOW | subprocess.BELOW_NORMAL_PRIORITY_CLASS | 0x4  # CREATE_SUSPENDED
+            flags = subprocess.CREATE_NO_WINDOW | subprocess.BELOW_NORMAL_PRIORITY_CLASS | 0x4
         deadline = time.monotonic() + timeout
         try:
             process = subprocess.Popen([self.ffprobe, '-v', 'error', '-show_streams', '-of', 'json', str(path)],

@@ -1,4 +1,3 @@
-"""중복 정리 구역과 통계 진입점: 공개 브리지 → 코어. 휴지통은 임시 폴더로 바꾼다."""
 from contextlib import closing
 from datetime import datetime, timezone
 import json
@@ -130,7 +129,6 @@ def test_leaving_the_expanded_group_cancels_reading(bridge, window, media, leave
     assert cancelled.wait(30)
     assert events == []
     if leave == 'tab':
-        # 돌아오면 펼친 그룹을 이어서 읽는다.
         media.codecs.clear()
         window.navigate_web_tab('folders')
         wait_for(lambda: len(events) == 3)
@@ -174,7 +172,6 @@ def test_clean_runs_in_the_background_and_updates_every_view(bridge, window, cor
     cleanup = state['cleanup']
     assert cleanup['moved'] == 2 and cleanup['failures'] == [] and cleanup['error'] == ''
     assert cleanup['movedBytes'] == 2 * group['locations'][0]['size']
-    # 검사 안내는 정리가 바꾸지 않는다.
     assert state['report'] == states[0]['report']
     card, = (video for video in window.library_page.payload()['videos'] if video['id'] == group['videoId'])
     assert card['locationCount'] == 1
@@ -244,7 +241,6 @@ def test_cleanup_and_scan_lock_each_other(bridge, window, core, trash, media):
     try:
         assert 'error' in json.loads(bridge.action('scan', ''))
         assert '중복 정리가 끝난 뒤' in window.tray.quit_blocker()
-        # 정리 중에도 화면 스레드의 조회는 기다리지 않는다.
         assert snapshot(bridge)['cleaning'] and groups(bridge)
     finally:
         release.set()
@@ -263,7 +259,6 @@ def test_a_new_cleanup_replaces_the_previous_report(bridge, window, core, trash,
     bridge.cleanDuplicate(request(group, [group['keep']]))
     assert snapshot(bridge)['cleanup'] is None
     wait_for(lambda: window.worker is None)
-    # 이전 결과를 닫으려던 요청은 새 결과를 닫지 않는다.
     bridge.dismissCleanup(revision)
     assert snapshot(bridge)['cleanup']['moved'] == 1
 

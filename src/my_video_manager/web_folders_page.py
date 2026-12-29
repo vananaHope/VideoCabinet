@@ -172,7 +172,6 @@ class WebFoldersPage(WebPageController):
         self.codecs.pause()
 
     def stop_codecs(self):
-        """앱 종료 때 코덱 읽기를 취소한다. 끝나기를 기다리지 않는다."""
         self.codecs.stop()
 
     def poll_unwatched(self):
@@ -210,7 +209,6 @@ class WebFoldersPage(WebPageController):
         self.refresh()
 
     def dismiss_cleanup(self, revision):
-        # 응답 전에 새 결과가 왔으면 사용자가 보지 못한 새 결과를 닫지 않는다.
         if revision == self.cleanup_revision:
             self.cleanup = None
             self.refresh()

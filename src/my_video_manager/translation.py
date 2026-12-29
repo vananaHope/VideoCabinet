@@ -518,7 +518,6 @@ class Translations:
 
     @staticmethod
     def translated_video_ids(video_ids, *, connection) -> frozenset[int]:
-        """이 영상들 가운데 summary가 세는 번역 줄이 하나라도 있는 영상."""
         return frozenset(row[0] for row in connection.execute("""
             SELECT t.video_id FROM transcripts t WHERE t.video_id IN (SELECT value FROM json_each(?)) AND EXISTS (
                 SELECT 1 FROM transcript_lines l

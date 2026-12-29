@@ -7,7 +7,6 @@ import { StatisticsCard } from "./StatisticsCard"
 import { duration } from "./Charts"
 import { fileSize } from "@/lib/file-size"
 
-// 다른 지표와 같은 자리·크기의 값이 그대로 링크다.
 const countLink = cva("flex items-center gap-1 rounded-sm text-body-strong text-primary-text tabular-nums underline-offset-4 hover:underline")
 
 function Distribution({ title, buckets, total, description }: { title: string; buckets: DistributionBucket[]; total: number; description?: string }) {
