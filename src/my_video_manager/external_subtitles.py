@@ -100,7 +100,7 @@ def _read_error_message(error, *, folder=False):
             f"(원인: {type(error).__name__})")
 
 
-def match_name(path: Path) -> str:
+def matching_key(path: Path) -> str:
     return path.stem.casefold()
 
 
@@ -404,7 +404,7 @@ class ExternalSubtitles:
             found = {}
             warnings = []
             unavailable = set()
-            videos = [(match_name(path), path, row) for row in locations for path in (Path(row["path"]),)]
+            videos = [(matching_key(path), path, row) for row in locations for path in (Path(row["path"]),)]
             video_names = {(path.parent, stem) for stem, path, _ in videos}
             # 확장자를 뺀 뒤 casefold한 같은 기준으로 접두어 길이와 언어 위치를 잰다(ß → ss).
             for stem, path, location in sorted(videos, key=lambda video: len(video[0]), reverse=True):
@@ -412,7 +412,7 @@ class ExternalSubtitles:
                 if folder not in directories:
                     try:
                         with os.scandir(folder) as entries:
-                            candidates = sorted((match_name(Path(entry.name)), Path(entry.path)) for entry in entries
+                            candidates = sorted((matching_key(Path(entry.name)), Path(entry.path)) for entry in entries
                                                 if Path(entry.name).suffix.casefold() in EXTENSIONS
                                                 and entry.is_file(follow_symlinks=False))
                         owned = directories[folder] = defaultdict(list)

@@ -10,7 +10,7 @@ import sqlite3
 from threading import Lock
 from typing import TYPE_CHECKING, Protocol
 
-from .external_subtitles import match_name, owning_name
+from .external_subtitles import matching_key, owning_name
 from .library import _fingerprint, _identity
 from .viewing import ViewingStatus
 
@@ -303,12 +303,12 @@ def _locations(db, ids: str) -> dict[int, tuple[DuplicateLocation, ...]]:
         f"SELECT video_id, path, size FROM locations WHERE video_id {chosen} ORDER BY path", (ids,)))
     subtitles = _by_video(db.execute(
         f"SELECT video_id, path FROM external_subtitle_files WHERE video_id {chosen} ORDER BY path", (ids,)))
-    files = {video_id: [(file.parent, match_name(file), file) for file in (Path(path) for path, in rows)]
+    files = {video_id: [(file.parent, matching_key(file), file) for file in (Path(path) for path, in rows)]
              for video_id, rows in subtitles.items()}
     names = _video_names(db, {folder for group in files.values() for folder, _, _ in group})
 
     def location(video_id, path, size):
-        own, folder = match_name(path), path.parent
+        own, folder = matching_key(path), path.parent
         videos = names.get(folder, {})
         return DuplicateLocation(path, size, tuple(
             file for parent, subtitle, file in files.get(video_id, ()) if parent == folder and own == owning_name(
@@ -326,7 +326,7 @@ def _video_names(db, folders: set[Path]) -> dict[Path, dict[str, set[int]]]:
         if folder not in known:
             known[folder] = names.get(Path(folder))
         if known[folder] is not None:
-            known[folder][match_name(Path(name))].add(video_id)
+            known[folder][matching_key(Path(name))].add(video_id)
     return names
 
 
