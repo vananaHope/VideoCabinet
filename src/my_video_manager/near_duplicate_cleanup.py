@@ -135,7 +135,7 @@ class NearDuplicateCleaner:
         with self._connect() as db, _undone(db):
             videos = _videos(db, choice)
             disconnects = subtitles_left_without(db, choice.keep, choice.discard)
-            expected = self._expected(db, choice.discard, choice.keep)
+            expected = self._trial_merges(db, choice.discard, choice.keep)
             records = combined(merge_records(db, video_id, choice.keep, self._highlights) for video_id in choice.discard)
         kept = videos[choice.keep]
         return _Plan(videos, expected, NearCleanupPreview(
@@ -144,16 +144,16 @@ class NearDuplicateCleaner:
             any(abs(videos[video_id].duration - kept.duration) > LENGTHS_DIFFER_SECONDS for video_id in choice.discard),
             _token(choice, videos, disconnects, expected)))
 
-    def _expected(self, db, video_ids: Iterable[int], keep: int) -> dict[int, MergedRecords]:
-        expected = {}
+    def _trial_merges(self, db, video_ids: Iterable[int], keep: int) -> dict[int, MergedRecords]:
+        merged = {}
         for video_id in video_ids:
             db.execute("SAVEPOINT one_video")
             try:
-                expected[video_id] = merge_records(db, video_id, keep, self._highlights)
+                merged[video_id] = merge_records(db, video_id, keep, self._highlights)
             finally:
                 db.execute("ROLLBACK TO one_video")
                 db.execute("RELEASE one_video")
-        return expected
+        return merged
 
     def _confirmed(self, request: NearCleanupRequest) -> _Plan:
         plan = self._plan(request.choice)
@@ -205,7 +205,7 @@ class NearDuplicateCleaner:
             return problem, ()
         try:
             with self._connect() as db, _undone(db):
-                now = self._expected(db, (video_id,), run.choice.keep)[video_id]
+                now = self._trial_merges(db, (video_id,), run.choice.keep)[video_id]
         except sqlite3.Error as error:
             return f"합칠 기록을 확인하지 못했습니다. ({error})", ()
         changes = run.changed.get(video_id) or now.changes_from(run.expected[video_id])
@@ -216,12 +216,12 @@ class NearDuplicateCleaner:
         with self._connect() as db:
             db.execute("BEGIN IMMEDIATE")
             forget_locations(db, moved)
-            changed = {other: changes for other, now in self._expected(db, later, keep).items()
+            changed = {other: changes for other, now in self._trial_merges(db, later, keep).items()
                        if (changes := now.changes_from(run.expected[other]))}
             records = merge_records(db, video_id, keep, self._highlights)
             db.execute("UPDATE videos SET excluded = 1 WHERE id = ?", (video_id,))
             self._settle_queues(db, video_id, keep, records)
-            expected = self._expected(db, later, keep)
+            expected = self._trial_merges(db, later, keep)
         changes = records.changes_from(run.expected[video_id])
         run.expected, run.changed = expected, run.changed | changed
         return records, changes
