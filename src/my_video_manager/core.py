@@ -400,7 +400,7 @@ class AppCore:
 
     @property
     def scene_index_finished_count(self) -> int:
-        """앱을 켠 뒤 장면 색인을 끝낸 영상 수. 저장소를 읽지 않아 화면 스레드에서 자주 불러도 된다."""
+        """앱을 켠 뒤 영상의 장면 색인을 끝낸 횟수. 저장소를 읽지 않아 화면 스레드에서 자주 불러도 된다."""
         return self._scenes.finished_count
 
     def scene_indexed_video_count(self) -> int:
