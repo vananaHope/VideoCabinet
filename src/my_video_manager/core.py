@@ -66,6 +66,7 @@ from .scene_index import (SCENE_ACCELERATION_DEFAULT, SCENE_ACCELERATION_KEY, SC
 from .seek_preview import PreviewFrame, SeekPreviews
 from .similar_videos import SIMILAR_MIN_EXAMPLES, SimilarVideo, SimilarVideos, SuggestionOffer, rank_similar
 from .subtitle_delay import STEP as SUBTITLE_DELAY_STEP, SubtitleDelays
+from .duplicates import DuplicateGroup, Duplicates
 from .random_continuous_play import RandomContinuousPlay, RandomPlayScope, ScopeLabel
 
 
@@ -321,6 +322,7 @@ class AppCore:
             self._highlight_loop = HighlightLoop()
             self.playback.subscribe(self._highlight_loop)
             self._search = Search(self._connect)
+            self._duplicates = Duplicates(self._connect, self._thumbnails)
             self._resolution = ResolutionBackfill(self._connect, media)
             self._thumbnail_backfill = ThumbnailBackfill(self._connect, media, self._thumbnails, self.settings)
             # 진행 막대 미리보기: 재생이 시작되면(영상 전환·모아보기·무작위 이어 재생 모두) 그 영상의 장면을 뒤에서 만든다.
@@ -1658,6 +1660,14 @@ class AppCore:
 
     def excluded_videos(self) -> tuple[Video, ...]:
         return self._library.videos(excluded=True)
+
+    def duplicate_video_count(self) -> int:
+        """복사본이 있는 영상(제외 영상은 뺌)의 수. duplicate_groups()의 길이와 같다."""
+        return self._duplicates.count()
+
+    def duplicate_groups(self) -> tuple[DuplicateGroup, ...]:
+        """복사본이 있는 영상마다 위치와 비교할 정보를 묶는다. 확보할 수 있는 용량이 큰 순서다. 파일은 읽지 않는다."""
+        return self._duplicates.groups(self.viewing_status_map(), self._translations.translated_video_ids)
 
     @property
     def minimum_duration(self) -> float:
