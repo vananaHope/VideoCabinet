@@ -151,10 +151,14 @@ def _merge_viewings(db, source: int, target: int, duration: float) -> tuple[tupl
 
 
 def _copy_transcript(db, source: int, target: int) -> MergedSubtitles | None:
-    original = db.execute("SELECT id FROM transcripts WHERE video_id = ?", (source,)).fetchone()
-    if original is None or db.execute("SELECT 1 FROM transcripts WHERE video_id = ?", (target,)).fetchone():
+    def with_lines(video_id):
+        return db.execute("""SELECT id FROM transcripts t WHERE video_id = ?
+            AND EXISTS (SELECT 1 FROM transcript_lines WHERE transcript_id = t.id)""", (video_id,)).fetchone()
+    original = with_lines(source)
+    if original is None or with_lines(target):
         return None
     old, new = original["id"], uuid4().hex
+    db.execute("DELETE FROM transcripts WHERE video_id = ?", (target,))
     _copy_rows(db, "transcripts", "video_id = ?", (source,), dict(video_id=target, id=new))
     lines = {row[0]: uuid4().hex for row in db.execute("SELECT id FROM transcript_lines WHERE transcript_id = ?", (old,))}
     _copy_rows(db, "transcript_lines", "transcript_id = ?", (old,), dict(transcript_id=new), id=lines)

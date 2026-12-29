@@ -865,6 +865,26 @@ def test_the_discarded_video_leaves_every_view_while_its_records_stay(shelf):
     assert core.subtitle_queue(kind=None) == ()
 
 
+def test_a_transcript_without_lines_is_neither_copied_nor_kept_over_real_lines(shelf):
+    keep, other = shelf.add('원본'), shelf.add('다른 화질')
+    transcribe(shelf, other, translate=False)
+    shelf.core.request_subtitles(keep)
+    assert shelf.preview(keep, other).records.subtitles == ()
+    shelf.transcriber.lines = ()
+    shelf.core.process_next_subtitle()
+    transcribe(shelf, other, 'spoken')
+    shelf.merge(keep, other)
+    assert transcript(shelf, keep) == ([(1, 3, 'spoken')], ['spoken 번역'])
+
+
+def test_an_empty_transcript_does_not_cancel_the_transcription_of_the_original(shelf):
+    keep, other = shelf.add('원본'), shelf.add('다른 화질')
+    transcribe(shelf, other, translate=False)
+    shelf.core.request_subtitles(keep)
+    shelf.merge(keep, other)
+    assert [entry.video_id for entry in shelf.core.subtitle_queue(kind=None)] == [keep]
+
+
 def test_a_waiting_transcription_of_the_discarded_video_is_dropped(shelf):
     keep, other = shelf.add('원본'), shelf.add('다른 화질')
     shelf.core.request_subtitles(other)
