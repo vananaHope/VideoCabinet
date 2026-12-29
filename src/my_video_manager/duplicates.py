@@ -10,7 +10,7 @@ import sqlite3
 from threading import Lock
 from typing import TYPE_CHECKING, Protocol
 
-from .external_subtitles import matching_key, owning_name
+from .external_subtitles import matching_key, longest_video_key
 from .library import _fingerprint, _identity
 from .viewing import ViewingStatus
 
@@ -311,7 +311,7 @@ def _locations(db, ids: str) -> dict[int, tuple[DuplicateLocation, ...]]:
         own, folder = matching_key(path), path.parent
         videos = names.get(folder, {})
         return DuplicateLocation(path, size, tuple(
-            file for parent, subtitle, file in files.get(video_id, ()) if parent == folder and own == owning_name(
+            file for parent, subtitle, file in files.get(video_id, ()) if parent == folder and own == longest_video_key(
                 subtitle, lambda name: name == own or not videos.get(name, set()) <= {video_id})))
 
     return {video_id: tuple(location(video_id, Path(path), size) for path, size in rows)

@@ -104,11 +104,11 @@ def matching_key(path: Path) -> str:
     return path.stem.casefold()
 
 
-def owning_name(subtitle: str, is_video_name: Callable[[str], bool]) -> str | None:
-    if is_video_name(subtitle):
-        return subtitle
-    return next((subtitle[:end] for end in range(len(subtitle) - 1, 0, -1)
-                 if subtitle[end] in "._- [(" and is_video_name(subtitle[:end])), None)
+def longest_video_key(subtitle_key: str, is_video_key: Callable[[str], bool]) -> str | None:
+    if is_video_key(subtitle_key):
+        return subtitle_key
+    return next((subtitle_key[:end] for end in range(len(subtitle_key) - 1, 0, -1)
+                 if subtitle_key[end] in "._- [(" and is_video_key(subtitle_key[:end])), None)
 
 
 def _language(value):
@@ -417,7 +417,7 @@ class ExternalSubtitles:
                                                 and entry.is_file(follow_symlinks=False))
                         owned = directories[folder] = defaultdict(list)
                         for name, candidate in candidates:
-                            owner = owning_name(name, lambda video: (folder, video) in video_names)
+                            owner = longest_video_key(name, lambda video: (folder, video) in video_names)
                             owned[owner].append((name, candidate))
                     except (FileNotFoundError, NotADirectoryError):
                         directories[folder] = {}
