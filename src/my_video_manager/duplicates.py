@@ -249,7 +249,7 @@ class _Relinked(_Refused):
 
 @contextmanager
 def _open_kept(keep: tuple[Path, ...], fingerprint: str) -> Iterator[None]:
-    """남길 파일 하나를 확인하고 열어 둔다. Windows는 열린 파일과 그 상위 폴더를 지우거나 옮기지 못한다."""
+    """Windows는 열린 파일과 그 상위 폴더를 지우거나 옮기지 못한다."""
     refusal = _Refused("남길 위치에 같은 내용의 파일이 없어 옮기지 않았습니다. 다시 검사한 뒤 정리하세요.")
     for path in keep:
         try:
@@ -298,7 +298,6 @@ def _file_id(path: Path) -> tuple[int, int] | None:
 
 
 def _locations(db, ids: str) -> dict[int, tuple[DuplicateLocation, ...]]:
-    """영상마다 위치와, 그 위치를 남기면 연결이 유지되는 외부 자막."""
     chosen = "IN (SELECT value FROM json_each(?))"
     locations = _by_video(db.execute(
         f"SELECT video_id, path, size FROM locations WHERE video_id {chosen} ORDER BY path", (ids,)))

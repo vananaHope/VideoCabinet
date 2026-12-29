@@ -101,12 +101,10 @@ def _read_error_message(error, *, folder=False):
 
 
 def match_name(path: Path) -> str:
-    """영상과 자막의 이름을 맞출 때 쓰는 표기."""
     return path.stem.casefold()
 
 
 def owning_name(subtitle: str, is_video_name: Callable[[str], bool]) -> str | None:
-    """자막을 가져가는 영상 이름. 같은 폴더의 영상 이름 가운데 자막 이름이 이어지는 가장 긴 것이다."""
     if is_video_name(subtitle):
         return subtitle
     return next((subtitle[:end] for end in range(len(subtitle) - 1, 0, -1)
