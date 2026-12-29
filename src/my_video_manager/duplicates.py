@@ -196,24 +196,29 @@ class Duplicates:
         if self._is_playing(request.video_id):
             raise ValueError("재생 중인 영상입니다. 재생을 끝낸 뒤 정리하세요.")
         with self._file_use:
-            self.refresh_subtitles(request.video_id)
+            unchecked = self.refresh_subtitles(request.video_id)
             fingerprint, locations = self._current_group(request)
             if _disconnected_subtitles(locations, request.keep) != set(request.disconnects):
                 raise ValueError("끊길 자막이 확인한 것과 달라 옮기지 않았습니다. 새로 고친 목록에서 다시 확인한 뒤 정리하세요.")
-            return self._move_all(request, fingerprint)
+            return self._move_all(request, fingerprint, unchecked)
 
-    def refresh_subtitles(self, video_id: int) -> None:
+    def refresh_subtitles(self, video_id: int) -> dict[Path, str]:
+        """자막을 확인하지 못한 폴더와 까닭을 돌려준다. 그 폴더와 아래의 자막 기록은 그대로 둔다."""
         with self._connect() as db:
             paths = db.execute("""SELECT path FROM locations WHERE video_id=:id
                 UNION SELECT path FROM external_subtitle_files WHERE video_id=:id""", {"id": video_id}).fetchall()
         folders = {Path(path).parent for path, in paths}
-        self._refresh_subtitles({video_id}, preserved_folders=tuple(
-            folder for folder in folders if not _is_folder_in_place(folder)))
+        unchecked = {folder: reason for folder in folders if (reason := _folder_problem(folder))}
+        warnings = self._refresh_subtitles({video_id}, preserved_folders=tuple(unchecked))
+        return unchecked | {path: message for path, message in warnings if path in folders}
 
-    def _move_all(self, request: CleanupRequest, fingerprint: str) -> CleanupResult:
+    def _move_all(self, request: CleanupRequest, fingerprint: str, unchecked: dict[Path, str]) -> CleanupResult:
         moved, failures, unrecorded, moved_bytes = [], [], [], 0
         for path in request.discard:
             try:
+                for folder, reason in unchecked.items():
+                    if path.is_relative_to(folder):
+                        raise _Refused(f"외부 자막을 확인하지 못해 옮기지 않았습니다({folder}). {reason}")
                 size = self._move(path, request, fingerprint)
             except FileNotFoundError:
                 failures.append(CleanupFailure(path, "파일을 찾을 수 없습니다. 드라이브가 연결됐는지 확인하거나 다시 검사하세요."))
@@ -246,14 +251,14 @@ class Duplicates:
         copy = _identity_in_place(path)
         if _fingerprint(path) != fingerprint:
             raise _Refused(_CHANGED)
-        kept = _present_identities(request.keep)
-        with _open_same_content(kept, fingerprint) as keep:
+        with _open_same_content(request.keep, fingerprint) as (keep, identity):
             move = self._trash.prepare(path)
-            if _present_identities((keep,)).get(keep) != kept[keep]:
+            kept = _present_identities(request.keep)
+            if _present_identities((keep,)).get(keep) != identity:
                 raise _Refused(_NOT_KEPT)
             if _identity_in_place(path) != copy:
                 raise _Refused(_CHANGED)
-            if copy[2:] in {identity[2:] for identity in kept.values()}:
+            if copy[2:] in {present[2:] for present in kept.values()}:
                 raise _Refused("남길 위치와 같은 실제 파일이라 옮기지 않았습니다(하드 링크이거나 표기만 다른 같은 경로).")
             if self._is_playing(request.video_id):
                 raise _Refused("재생을 시작한 영상이라 옮기지 않았습니다. 재생을 끝낸 뒤 다시 정리하세요.")
@@ -282,9 +287,12 @@ def _present_identities(keep: tuple[Path, ...]) -> dict[Path, tuple[int, int, in
 
 
 @contextmanager
-def _open_same_content(paths: Iterable[Path], fingerprint: str) -> Iterator[Path]:
+def _open_same_content(paths: Iterable[Path], fingerprint: str) -> Iterator[tuple[Path, tuple[int, int, int, int]]]:
     """Windows는 열린 파일과 그 상위 폴더를 지우거나 옮기지 못한다."""
     for path in paths:
+        identity = _present_identities((path,)).get(path)
+        if identity is None:
+            continue
         try:
             file = path.open("rb")
         except OSError:
@@ -295,7 +303,7 @@ def _open_same_content(paths: Iterable[Path], fingerprint: str) -> Iterator[Path
             except OSError:
                 continue
             if same:
-                yield path
+                yield path, identity
                 return
     raise _Refused(_NOT_KEPT)
 
@@ -305,12 +313,16 @@ def _identity_in_place(path: Path) -> tuple[int, int, int, int]:
     return _identity(path)
 
 
-def _is_folder_in_place(folder: Path) -> bool:
+def _folder_problem(folder: Path) -> str | None:
     try:
         _check_in_place(folder)
-        return folder.is_dir()
-    except (_Relinked, OSError):
-        return False
+        if folder.is_dir():
+            return None
+    except FileNotFoundError:
+        pass
+    except (_Relinked, OSError) as error:
+        return str(error)
+    return "폴더를 찾을 수 없습니다. 드라이브가 연결됐는지 확인하거나 다시 검사하세요."
 
 
 def _check_in_place(path: Path) -> None:

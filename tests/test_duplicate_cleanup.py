@@ -766,6 +766,47 @@ def test_a_change_at_any_file_access_stops_the_move(core, videos, trash, monkeyp
             break
 
 
+def link_other_to_copy(copy, other, link):
+    other.unlink(missing_ok=True)
+    os.link(copy, other)
+
+
+def relink_other(copy, other, link):
+    outside = write(other.parent.with_name('outside') / other.name)
+    other.parent.rename(other.parent.with_name('before'))
+    link(other.parent, outside.parent)
+
+
+@pytest.mark.parametrize('moment', ['opening', 'preparing'])
+@pytest.mark.parametrize('change, other_exists, reason', [
+    (link_other_to_copy, True, '같은 실제 파일'), (link_other_to_copy, False, '같은 실제 파일'),
+    (relink_other, True, '다른 곳으로 연결돼')])
+def test_a_late_change_to_another_kept_location_stops_the_move(
+        core, videos, trash, monkeypatch, make_directory_link, moment, change, other_exists, reason):
+    keep, copy, other = write(videos / 'one/a.mkv'), write(videos / 'two/b.mkv'), write(videos / 'three/c.mkv')
+    scan(core, videos)
+    video_id = group_of(core).video_id
+    if not other_exists:
+        other.unlink()
+    changed, original = [], Path.open
+
+    def change_once(path):
+        if not changed:
+            changed.append(path)
+            change(copy, other, make_directory_link)
+
+    def open_file(path, *args, **kwargs):
+        if path == keep:
+            change_once(path)
+        return original(path, *args, **kwargs)
+    if moment == 'opening':
+        monkeypatch.setattr(Path, 'open', open_file)
+    else:
+        trash.preparing = change_once
+    assert reason in left_in_place(core, video_id, (keep, other), (copy,), trash)[0]
+    assert changed
+
+
 @pytest.mark.parametrize('order', [1, -1])
 @pytest.mark.parametrize('dangling', [False, True])
 def test_one_relinked_location_to_keep_stops_the_move(core, videos, trash, make_directory_link, order, dangling):
@@ -829,6 +870,33 @@ def test_subtitles_behind_a_relinked_folder_are_not_read(core, videos, trash, ma
 
     assert result.moved == (copy,) and '다른 곳으로 연결돼' in result.failures[0].reason
     assert subtitle_lines(core, video_id) == {subtitle: ['안녕']}
+
+
+@pytest.mark.parametrize('failing, operation', [('sub/deep', 'realpath'), ('sub', 'realpath'), ('sub/deep', 'scandir')])
+def test_a_copy_whose_subtitles_could_not_be_checked_is_not_moved(core, videos, trash, monkeypatch, failing, operation):
+    keep, above = write(videos / 'a.mkv'), write(videos / 'sub/c.mkv')
+    copy, elsewhere = write(videos / 'sub/deep/b.mkv'), write(videos / 'other/d.mkv')
+    known = write(copy.with_suffix('.srt'), SRT)
+    scan(core, videos)
+    video_id = group_of(core).video_id
+    write(copy.with_suffix('.ko.srt'), SRT)
+    owner = os.path if operation == 'realpath' else os
+    original, failed = getattr(owner, operation), []
+
+    def fail_once(path, *args, **kwargs):
+        if Path(path) == videos / failing and not failed:
+            failed.append(path)
+            raise PermissionError('폴더를 읽을 권한이 없습니다')
+        return original(path, *args, **kwargs)
+    monkeypatch.setattr(owner, operation, fail_once)
+
+    result = core.clean_duplicates(CleanupRequest(video_id, (keep, above), (copy, elsewhere), (known,)))
+
+    assert failed and result.moved == (elsewhere,) and copy.exists()
+    failure, = result.failures
+    assert failure.path == copy
+    assert '외부 자막을 확인하지 못해' in failure.reason and str(videos / failing) in failure.reason
+    assert subtitle_lines(core, video_id)[known] == ['안녕']
 
 
 @pytest.mark.skipif(sys.platform != 'win32', reason='Windows는 열린 파일을 지우거나 옮기지 못한다')
