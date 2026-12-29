@@ -1,5 +1,5 @@
 from collections import defaultdict
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from enum import Enum
@@ -19,8 +19,10 @@ if TYPE_CHECKING:
 
 
 class Trash(Protocol):
-    def move(self, path: Path) -> None:
-        """복구할 수 있는 휴지통으로 옮긴다. 옮기지 못하면 파일을 그대로 두고 까닭을 담은 OSError를 낸다."""
+    def prepare(self, path: Path) -> Callable[[], object]:
+        """복구할 수 있는 휴지통으로 옮길 수 있는지 확인하고, 바로 옮기는 함수를 돌려준다.
+
+        옮길 수 없으면 확인할 때든 옮길 때든 파일을 그대로 두고 까닭을 담은 OSError를 낸다."""
 
 
 @dataclass(frozen=True)
@@ -112,15 +114,17 @@ _DUPLICATED = """SELECT l.video_id FROM locations l JOIN videos v ON v.id = l.vi
 
 
 _CHANGED = "파일 내용이 바뀌어 옮기지 않았습니다. 다시 검사하세요."
+_NOT_KEPT = "남길 위치에 같은 내용의 파일이 없어 옮기지 않았습니다. 다시 검사한 뒤 정리하세요."
 
 
 class Duplicates:
-    def __init__(self, connect, thumbnails: Path, media, trash: Trash | None, is_playing: Callable[[int], bool]):
+    def __init__(self, connect, thumbnails: Path, media, trash: Trash | None, is_playing: Callable[[int], bool],
+                 refresh_subtitles: Callable):
         self._connect, self._thumbnails, self._media = connect, thumbnails, media
         self._codecs: dict[Path, tuple[tuple, CodecReading]] = {}
-        # ffprobe가 열고 있는 파일은 휴지통으로 옮길 수 없다. 코덱 읽기와 옮기기를 파일 하나씩 번갈아 한다.
+        # ffprobe가 열고 있는 파일은 휴지통으로 옮길 수 없다.
         self._file_use = Lock()
-        self._trash, self._is_playing = trash, is_playing
+        self._trash, self._is_playing, self._refresh_subtitles = trash, is_playing, refresh_subtitles
 
     def count(self) -> int:
         with self._connect() as db:
@@ -188,14 +192,29 @@ class Duplicates:
     def clean(self, request: CleanupRequest) -> CleanupResult:
         if self._trash is None:
             raise ValueError("휴지통을 쓸 수 없어 복사본을 정리하지 않았습니다.")
-        fingerprint = self._fingerprint_of(request)
+        self._current_group(request)
         if self._is_playing(request.video_id):
             raise ValueError("재생 중인 영상입니다. 재생을 끝낸 뒤 정리하세요.")
+        with self._file_use:
+            self.refresh_subtitles(request.video_id)
+            fingerprint, locations = self._current_group(request)
+            if _disconnected_subtitles(locations, request.keep) != set(request.disconnects):
+                raise ValueError("끊길 자막이 확인한 것과 달라 옮기지 않았습니다. 새로 고친 목록에서 다시 확인한 뒤 정리하세요.")
+            return self._move_all(request, fingerprint)
+
+    def refresh_subtitles(self, video_id: int) -> None:
+        with self._connect() as db:
+            paths = db.execute("""SELECT path FROM locations WHERE video_id=:id
+                UNION SELECT path FROM external_subtitle_files WHERE video_id=:id""", {"id": video_id}).fetchall()
+        folders = {Path(path).parent for path, in paths}
+        self._refresh_subtitles({video_id}, preserved_folders=tuple(
+            folder for folder in folders if not _is_folder_in_place(folder)))
+
+    def _move_all(self, request: CleanupRequest, fingerprint: str) -> CleanupResult:
         moved, failures, unrecorded, moved_bytes = [], [], [], 0
         for path in request.discard:
             try:
-                with self._file_use:
-                    size = self._move(path, request, fingerprint)
+                size = self._move(path, request, fingerprint)
             except FileNotFoundError:
                 failures.append(CleanupFailure(path, "파일을 찾을 수 없습니다. 드라이브가 연결됐는지 확인하거나 다시 검사하세요."))
                 continue
@@ -213,7 +232,7 @@ class Duplicates:
                                                        f"다시 검사하면 맞춰집니다. ({error})"))
         return CleanupResult(request.video_id, tuple(moved), tuple(failures), tuple(unrecorded), moved_bytes)
 
-    def _fingerprint_of(self, request: CleanupRequest) -> str:
+    def _current_group(self, request: CleanupRequest) -> tuple[str, tuple[DuplicateLocation, ...]]:
         with self._connect() as db:
             db.execute("BEGIN")
             video = db.execute("SELECT fingerprint, excluded FROM videos WHERE id=?", (request.video_id,)).fetchone()
@@ -221,22 +240,25 @@ class Duplicates:
         if (video is None or video["excluded"]
                 or {str(location.path) for location in current} != {str(path) for path in (*request.keep, *request.discard)}):
             raise ValueError("복사본 목록이 바뀌었습니다. 새로 고친 목록에서 다시 확인한 뒤 정리하세요.")
-        connected = {file for location in current for file in location.subtitles_if_kept}
-        kept = {file for location in current if location.path in request.keep for file in location.subtitles_if_kept}
-        if connected - kept != set(request.disconnects):
-            raise ValueError("끊길 자막이 확인한 것과 달라 옮기지 않았습니다. 새로 고친 목록에서 다시 확인한 뒤 정리하세요.")
-        return video["fingerprint"]
+        return video["fingerprint"], current
 
     def _move(self, path: Path, request: CleanupRequest, fingerprint: str) -> int:
-        identity = _same_content(path, fingerprint)
-        with _open_kept(request.keep, fingerprint):
+        copy = _identity_in_place(path)
+        if _fingerprint(path) != fingerprint:
+            raise _Refused(_CHANGED)
+        kept = _present_identities(request.keep)
+        with _open_same_content(kept, fingerprint) as keep:
+            move = self._trash.prepare(path)
+            if _present_identities((keep,)).get(keep) != kept[keep]:
+                raise _Refused(_NOT_KEPT)
+            if _identity_in_place(path) != copy:
+                raise _Refused(_CHANGED)
+            if copy[2:] in {identity[2:] for identity in kept.values()}:
+                raise _Refused("남길 위치와 같은 실제 파일이라 옮기지 않았습니다(하드 링크이거나 표기만 다른 같은 경로).")
             if self._is_playing(request.video_id):
                 raise _Refused("재생을 시작한 영상이라 옮기지 않았습니다. 재생을 끝낸 뒤 다시 정리하세요.")
-            _check_unchanged(path, identity)
-            if identity[2:] in {_file_id(keep) for keep in request.keep}:
-                raise _Refused("남길 위치와 같은 실제 파일이라 옮기지 않았습니다(하드 링크이거나 표기만 다른 같은 경로).")
-            self._trash.move(path)
-        return identity[0]
+            move()
+        return copy[0]
 
 
 class _Refused(Exception):
@@ -247,54 +269,67 @@ class _Relinked(_Refused):
     pass
 
 
-@contextmanager
-def _open_kept(keep: tuple[Path, ...], fingerprint: str) -> Iterator[None]:
-    """Windows는 열린 파일과 그 상위 폴더를 지우거나 옮기지 못한다."""
-    refusal = _Refused("남길 위치에 같은 내용의 파일이 없어 옮기지 않았습니다. 다시 검사한 뒤 정리하세요.")
+def _present_identities(keep: tuple[Path, ...]) -> dict[Path, tuple[int, int, int, int]]:
+    present = {}
     for path in keep:
+        try:
+            present[path] = _identity_in_place(path)
+        except FileNotFoundError:
+            continue
+        except (_Relinked, OSError) as error:
+            raise _Refused(f"남길 위치를 쓸 수 없습니다({path}). {error}") from error
+    return present
+
+
+@contextmanager
+def _open_same_content(paths: Iterable[Path], fingerprint: str) -> Iterator[Path]:
+    """Windows는 열린 파일과 그 상위 폴더를 지우거나 옮기지 못한다."""
+    for path in paths:
         try:
             file = path.open("rb")
         except OSError:
             continue
         with file:
             try:
-                _same_content(path, fingerprint)
-            except _Relinked as error:
-                refusal = _Refused(f"남길 위치를 쓸 수 없습니다. {error}")
+                same = _fingerprint(path) == fingerprint
+            except OSError:
                 continue
-            except (_Refused, OSError):
-                continue
-            yield
-            return
-    raise refusal
+            if same:
+                yield path
+                return
+    raise _Refused(_NOT_KEPT)
 
 
-def _same_content(path: Path, fingerprint: str) -> tuple[int, int, int, int]:
-    identity = _identity(path)
-    if _fingerprint(path) != fingerprint:
-        raise _Refused(_CHANGED)
-    _check_unchanged(path, identity)
-    return identity
+def _identity_in_place(path: Path) -> tuple[int, int, int, int]:
+    _check_in_place(path)
+    return _identity(path)
 
 
-def _check_unchanged(path: Path, identity: tuple[int, int, int, int]) -> None:
+def _is_folder_in_place(folder: Path) -> bool:
+    try:
+        _check_in_place(folder)
+        return folder.is_dir()
+    except (_Relinked, OSError):
+        return False
+
+
+def _check_in_place(path: Path) -> None:
+    missing = None
     try:
         real = os.path.realpath(path, strict=True)
-    except FileNotFoundError:
-        raise
+    except FileNotFoundError as error:
+        missing, real = error, os.path.realpath(path)
     except OSError as error:
         raise _Relinked(f"실제 위치를 확인하지 못해 옮기지 않았습니다. ({error})") from error
     if os.path.normcase(real) != os.path.normcase(path):
         raise _Relinked("폴더나 파일이 다른 곳으로 연결돼(정션·심볼릭 링크) 옮기지 않았습니다. 연결을 확인한 뒤 다시 정리하세요.")
-    if _identity(path) != identity:
-        raise _Refused(_CHANGED)
+    if missing is not None:
+        raise missing
 
 
-def _file_id(path: Path) -> tuple[int, int] | None:
-    try:
-        return _identity(path)[2:]
-    except OSError:
-        return None
+def _disconnected_subtitles(locations: tuple[DuplicateLocation, ...], keep: tuple[Path, ...]) -> set[Path]:
+    connected = {file for location in locations for file in location.subtitles_if_kept}
+    return connected - {file for location in locations if location.path in keep for file in location.subtitles_if_kept}
 
 
 def _locations(db, ids: str) -> dict[int, tuple[DuplicateLocation, ...]]:

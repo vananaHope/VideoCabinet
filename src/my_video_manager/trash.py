@@ -1,3 +1,4 @@
+from collections.abc import Callable
 import ctypes
 from dataclasses import dataclass
 import os
@@ -18,8 +19,7 @@ class RecycleBin:
     def __init__(self, settings=None):
         self._settings = settings or read_settings
 
-    def move(self, path: Path) -> Path | None:
-        path = Path(path)
+    def prepare(self, path: Path) -> Callable[[], Path | None]:
         settings = self._settings(path)
         if not settings.available:
             raise OSError("휴지통이 없는 드라이브(네트워크 드라이브 등)라 옮기지 않았습니다.")
@@ -28,10 +28,13 @@ class RecycleBin:
         if settings.capacity_bytes is not None and path.stat().st_size > settings.capacity_bytes:
             raise OSError("이 드라이브의 휴지통 최대 크기보다 큰 파일이라 옮기지 않았습니다.")
         file = QFile(str(path))
-        if not file.moveToTrash() or os.path.lexists(path):
-            raise OSError("휴지통으로 옮기지 못했습니다. 다른 프로그램이 파일을 쓰고 있거나 휴지통이 없는 드라이브인지 확인하세요.")
-        destination = Path(file.fileName())
-        return destination if destination != path else None
+
+        def move():
+            if not file.moveToTrash() or os.path.lexists(path):
+                raise OSError("휴지통으로 옮기지 못했습니다. 다른 프로그램이 파일을 쓰고 있거나 휴지통이 없는 드라이브인지 확인하세요.")
+            destination = Path(file.fileName())
+            return destination if destination != path else None
+        return move
 
 
 def read_settings(path: Path) -> RecycleSettings:

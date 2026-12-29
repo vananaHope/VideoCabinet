@@ -100,20 +100,23 @@ class FolderTrash:
         self.folder, self.refused, self.gate = folder, {}, None
         folder.mkdir()
 
-    def move(self, path):
-        if self.gate:
-            self.gate.wait(10)
-        if path in self.refused:
-            raise OSError(self.refused[path])
-        path.rename(self.folder / f'{len(list(self.folder.iterdir()))}-{path.name}')
+    def prepare(self, path):
+        def move():
+            if self.gate:
+                self.gate.wait(10)
+            if path in self.refused:
+                raise OSError(self.refused[path])
+            path.rename(self.folder / f'{len(list(self.folder.iterdir()))}-{path.name}')
+        return move
 
 
 class RealTrash:
     def __init__(self):
         self.moved, self.bin = [], RecycleBin()
 
-    def move(self, path):
-        self.moved.append((path, self.bin.move(path)))
+    def prepare(self, path):
+        move = self.bin.prepare(path)
+        return lambda: self.moved.append((path, move()))
 
 
 class Player:

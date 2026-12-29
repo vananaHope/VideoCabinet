@@ -323,7 +323,8 @@ class AppCore:
             self._highlight_loop = HighlightLoop()
             self.playback.subscribe(self._highlight_loop)
             self._search = Search(self._connect)
-            self._duplicates = Duplicates(self._connect, self._thumbnails, media, trash, self._is_playing)
+            self._duplicates = Duplicates(self._connect, self._thumbnails, media, trash, self._is_playing,
+                                          self._library.external_subtitles.refresh)
             self._resolution = ResolutionBackfill(self._connect, media)
             self._thumbnail_backfill = ThumbnailBackfill(self._connect, media, self._thumbnails, self.settings)
             # 진행 막대 미리보기: 재생이 시작되면(영상 전환·모아보기·무작위 이어 재생 모두) 그 영상의 장면을 뒤에서 만든다.
@@ -1690,22 +1691,16 @@ class AppCore:
             raise ValueError("검사 중입니다. 검사가 끝난 뒤 정리하세요.")
         try:
             with self._library.location_lock():
-                self._refresh_copy_subtitles(request)
                 result = self._duplicates.clean(request)
                 if result.moved:
-                    self._follow_moved_copies(request)
+                    self._follow_moved_copies(request.video_id)
             return result
         finally:
             self._lock.release()
 
-    def _refresh_copy_subtitles(self, request: CleanupRequest) -> None:
-        folders = {path.parent for path in (*request.keep, *request.discard)}
-        absent = tuple(folder for folder in folders if not folder.is_dir())
-        self._library.external_subtitles.refresh({request.video_id}, preserved_folders=absent)
-
-    def _follow_moved_copies(self, request: CleanupRequest) -> None:
+    def _follow_moved_copies(self, video_id: int) -> None:
         try:
-            self._refresh_copy_subtitles(request)
+            self._duplicates.refresh_subtitles(video_id)
             self._regroup()
         except (OSError, ValueError, sqlite3.Error):
             logging.getLogger(__name__).exception("정리한 영상의 자막 연결과 시리즈를 맞추지 못했습니다")
