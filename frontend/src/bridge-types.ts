@@ -706,6 +706,7 @@ export interface LibraryInventory {
   never_played_count: number
   highlighted_video_count: number
   tagged_video_count: number
+  duplicate_video_count: number
   duration_distribution: Array<DistributionBucket>
   format_distribution: Array<DistributionBucket>
   resolution_distribution: Array<DistributionBucket>
@@ -733,6 +734,7 @@ export interface StatisticsBridge {
   snapshot: (reply: Reply) => void
   setPeriod: (days: number, reply: Reply) => void
   playVideo: (videoId: number, reply: Reply) => void
+  openDuplicates: (reply: Reply) => void
   statisticsChanged: Signal<string>
   statisticsFocusRequested: Signal<string>
 }
@@ -742,6 +744,7 @@ export function publicStatisticsBridge(raw: StatisticsBridge): StatisticsBridge 
     snapshot: raw.snapshot.bind(raw),
     setPeriod: raw.setPeriod.bind(raw),
     playVideo: raw.playVideo.bind(raw),
+    openDuplicates: raw.openDuplicates.bind(raw),
     statisticsChanged: Object.freeze({ connect: raw.statisticsChanged.connect.bind(raw.statisticsChanged), disconnect: raw.statisticsChanged.disconnect.bind(raw.statisticsChanged) }),
     statisticsFocusRequested: Object.freeze({ connect: raw.statisticsFocusRequested.connect.bind(raw.statisticsFocusRequested), disconnect: raw.statisticsFocusRequested.disconnect.bind(raw.statisticsFocusRequested) }),
   })
@@ -1051,6 +1054,15 @@ export interface ScanReportData {
   notes: Array<ScanIssueData>
 }
 
+export interface CleanupReportData {
+  revision: number
+  message: string
+  moved: number
+  movedBytes: number
+  failures: Array<ScanIssueData>
+  error: string
+}
+
 export interface FoldersData {
   generation: number
   folders: Array<string>
@@ -1062,6 +1074,55 @@ export interface FoldersData {
   automaticDetection: boolean
   unwatched: Array<string>
   watchStartFailed: boolean
+  duplicateCount: number
+  libraryChange: number
+  cleaning: boolean
+  cleanup: CleanupReportData | null
+}
+
+export interface DuplicateLocationData {
+  path: string
+  size: number | null
+  subtitles: Array<string>
+}
+
+export interface DuplicateGroupData {
+  videoId: number
+  title: string
+  thumbnail: string | null
+  duration: number
+  format: string
+  width: number | null
+  height: number | null
+  bitrate: number | null
+  locations: Array<DuplicateLocationData>
+  keep: string
+  tagCount: number
+  highlightCount: number
+  hasSubtitles: boolean
+  hasTranslation: boolean
+  finished: boolean
+  abandoned: boolean
+}
+
+export interface DuplicatesData {
+  generation: number
+  groups: Array<DuplicateGroupData>
+}
+
+export interface DuplicateCodecData {
+  videoId: number
+  path: string
+  state: string
+  video: string
+  audio: string
+  message: string
+}
+
+export interface DuplicateCleanupRequest {
+  videoId: number
+  keep: Array<string>
+  discard: Array<string>
 }
 
 export type FolderAction = "addFolder" | "removeFolder" | "scan" | "addFile" | "restoreExcluded" | "restoreDismissed" | "manageTags"
@@ -1072,9 +1133,15 @@ export interface FoldersBridge {
   action: (name: FolderAction, target: string, reply: Reply) => void
   setMinimum: (seconds: number, reply: Reply) => void
   dismissReport: (revision: number, group: ScanNoticeGroup, reply: Reply) => void
+  duplicates: (reply: Reply) => void
+  expandDuplicate: (videoId: number, reply: Reply) => void
+  collapseDuplicate: (reply: Reply) => void
+  cleanDuplicate: (request: string, reply: Reply) => void
+  dismissCleanup: (revision: number, reply: Reply) => void
   foldersChanged: Signal<string>
   foldersFocusRequested: Signal<string>
   foldersError: Signal<string>
+  foldersCodecRead: Signal<string>
 }
 export function publicFoldersBridge(raw: FoldersBridge): FoldersBridge {
   return Object.freeze({
@@ -1083,9 +1150,15 @@ export function publicFoldersBridge(raw: FoldersBridge): FoldersBridge {
     action: raw.action.bind(raw),
     setMinimum: raw.setMinimum.bind(raw),
     dismissReport: raw.dismissReport.bind(raw),
+    duplicates: raw.duplicates.bind(raw),
+    expandDuplicate: raw.expandDuplicate.bind(raw),
+    collapseDuplicate: raw.collapseDuplicate.bind(raw),
+    cleanDuplicate: raw.cleanDuplicate.bind(raw),
+    dismissCleanup: raw.dismissCleanup.bind(raw),
     foldersChanged: Object.freeze({ connect: raw.foldersChanged.connect.bind(raw.foldersChanged), disconnect: raw.foldersChanged.disconnect.bind(raw.foldersChanged) }),
     foldersFocusRequested: Object.freeze({ connect: raw.foldersFocusRequested.connect.bind(raw.foldersFocusRequested), disconnect: raw.foldersFocusRequested.disconnect.bind(raw.foldersFocusRequested) }),
     foldersError: Object.freeze({ connect: raw.foldersError.connect.bind(raw.foldersError), disconnect: raw.foldersError.disconnect.bind(raw.foldersError) }),
+    foldersCodecRead: Object.freeze({ connect: raw.foldersCodecRead.connect.bind(raw.foldersCodecRead), disconnect: raw.foldersCodecRead.disconnect.bind(raw.foldersCodecRead) }),
   })
 }
 

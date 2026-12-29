@@ -5,8 +5,10 @@ import sqlite3
 from PySide6.QtCore import QObject, QTimer
 
 from .library_operations import ScanReport
+from .web_duplicate_codecs import CodecReader
+from .web_duplicates_data import cleanup_request, group_data
 from .web_folders_contract import FOLDERS
-from .web_folders_data import SCAN_NOTICE_GROUPS, scan_report_data
+from .web_folders_data import SCAN_NOTICE_GROUPS, cleanup_report_data, scan_report_data
 from .web_json import encode
 from .web_page import WebPageController
 
@@ -15,6 +17,7 @@ class FoldersBridge(QObject):
     foldersChanged = FOLDERS.signal('foldersChanged')
     foldersFocusRequested = FOLDERS.signal('foldersFocusRequested')
     foldersError = FOLDERS.signal('foldersError')
+    foldersCodecRead = FOLDERS.signal('foldersCodecRead')
     scan_locked = {'addFolder', 'removeFolder', 'scan', 'addFile', 'restoreExcluded'}
 
     def __init__(self, page):
@@ -37,6 +40,39 @@ class FoldersBridge(QObject):
             return encode({'error': '없는 검사 안내입니다.'})
         self.page.dismiss_report(revision, group)
         # 바뀐 상태는 foldersChanged로만 보낸다. 늦게 도착한 응답이 그사이 온 새 결과를 덮지 않게 데이터를 싣지 않는다.
+        return encode({'ok': True})
+
+    @FOLDERS.slot('duplicates')
+    def duplicates(self):
+        try:
+            return self.page.stamp(dict(groups=[group_data(group) for group in self.page.core.duplicate_groups()]))
+        except sqlite3.Error as error:
+            return encode({'error': str(error)})
+
+    @FOLDERS.slot('expandDuplicate')
+    def expandDuplicate(self, video_id):
+        try:
+            self.page.codecs.start(video_id)
+        except (ValueError, sqlite3.Error) as error:
+            return encode({'error': str(error)})
+        return encode({'ok': True})
+
+    @FOLDERS.slot('collapseDuplicate')
+    def collapseDuplicate(self):
+        self.page.codecs.stop()
+        return encode({'ok': True})
+
+    @FOLDERS.slot('cleanDuplicate')
+    def cleanDuplicate(self, request):
+        try:
+            self.page.clean_duplicate(cleanup_request(request))
+        except ValueError as error:
+            return encode({'error': str(error)})
+        return encode({'ok': True})
+
+    @FOLDERS.slot('dismissCleanup')
+    def dismissCleanup(self, revision):
+        self.page.dismiss_cleanup(revision)
         return encode({'ok': True})
 
     @FOLDERS.slot('setMinimum')
@@ -107,7 +143,9 @@ class WebFoldersPage(WebPageController):
         self.library = host.controllers['library']
         self.report = ScanReport('폴더를 추가하면 자동으로 검사합니다.')
         self.report_revision = 0
+        self.cleanup, self.cleanup_revision = None, 0
         self.bridge = FoldersBridge(self)
+        self.codecs = CodecReader(self.core, self.bridge.foldersCodecRead, self)
         self.unwatched = ()
         # 감시 실패는 신호 없이 바뀌므로 보이는 동안만 가볍게 확인한다.
         self.timer = QTimer(self)
@@ -116,11 +154,13 @@ class WebFoldersPage(WebPageController):
         self.focus_requested = self.bridge.foldersFocusRequested
         self.library.scan_state_changed.connect(lambda _: self.refresh())
         self.library.scan_message.connect(self.report_scan)
+        self.library.cleaned.connect(self.report_cleanup)
         self.library.refreshed.connect(self.refresh)
         host.register_page(self)
 
     def activated(self):
         self.timer.start()
+        self.codecs.resume()
 
     def reshown(self):
         # 감시 실패는 알림 없이 바뀌므로 숨어 있던 동안 바뀌었는지 함께 본다.
@@ -129,13 +169,18 @@ class WebFoldersPage(WebPageController):
 
     def deactivated(self):
         self.timer.stop()
+        self.codecs.pause()
+
+    def stop_codecs(self):
+        """앱 종료 때 코덱 읽기를 취소한다. 끝나기를 기다리지 않는다."""
+        self.codecs.stop()
 
     def poll_unwatched(self):
         if tuple(map(str, self.window.folder_watch.unwatched_folders())) != self.unwatched:
             self.refresh()
 
     def open_section(self, section):
-        if section not in ('folders', 'excluded', 'dismissed'):
+        if section not in ('folders', 'excluded', 'dismissed', 'duplicates'):
             raise ValueError('없는 폴더 관리 구역입니다.')
         self.window.navigate_web_tab('folders')
         self.host.request_focus('folders-' + section)
@@ -151,6 +196,25 @@ class WebFoldersPage(WebPageController):
             self.report = self.report.dismiss(group)
             self.refresh()
 
+    def clean_duplicate(self, request):
+        previous, self.cleanup = self.cleanup, None
+        try:
+            self.library.clean_duplicates(request)
+        except ValueError:
+            self.cleanup = previous
+            raise
+
+    def report_cleanup(self, report):
+        self.cleanup = report
+        self.cleanup_revision += 1
+        self.refresh()
+
+    def dismiss_cleanup(self, revision):
+        # 응답 전에 새 결과가 왔으면 사용자가 보지 못한 새 결과를 닫지 않는다.
+        if revision == self.cleanup_revision:
+            self.cleanup = None
+            self.refresh()
+
     def payload(self):
         def rows(videos):
             return [dict(id=video.id, title=video.title, missing=video.missing,
@@ -161,7 +225,10 @@ class WebFoldersPage(WebPageController):
                     excluded=rows(self.core.excluded_videos()), dismissed=rows(self.core.dismissed_videos()),
                     minimum=self.core.minimum_duration, scanning=self.library.worker is not None,
                     report=scan_report_data(self.report, self.report_revision), automaticDetection=watch.enabled,
-                    unwatched=list(self.unwatched), watchStartFailed=watch.enabled and watch.start_failed)
+                    unwatched=list(self.unwatched), watchStartFailed=watch.enabled and watch.start_failed,
+                    duplicateCount=self.core.duplicate_video_count(), libraryChange=self.host.change,
+                    cleaning=self.library.cleaning,
+                    cleanup=cleanup_report_data(self.cleanup, self.cleanup_revision) if self.cleanup else None)
 
     def refresh(self):
         if self.is_active():

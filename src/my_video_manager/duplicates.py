@@ -6,6 +6,7 @@ from enum import Enum
 import json
 from pathlib import Path
 import sqlite3
+from threading import Lock
 from typing import TYPE_CHECKING, Protocol
 
 from .external_subtitles import connects
@@ -117,6 +118,8 @@ class Duplicates:
         self._connect, self._thumbnails, self._media = connect, thumbnails, media
         # 경로 → (파일 크기·수정 시각·식별자, 읽은 결과). 바뀌지 않은 파일을 다시 읽지 않는다.
         self._codecs: dict[Path, tuple[tuple, CodecReading]] = {}
+        # ffprobe가 열고 있는 파일은 휴지통으로 옮길 수 없다. 코덱 읽기와 옮기기를 파일 하나씩 번갈아 한다.
+        self._file_use = Lock()
         self._trash, self._is_playing = trash, is_playing
 
     def count(self) -> int:
@@ -177,7 +180,8 @@ class Duplicates:
             known = self._codecs.get(path)
             if known is None or known[0] != identity:
                 try:
-                    codecs = self._media.read_codecs(path, cancellation=cancellation)
+                    with self._file_use:
+                        codecs = self._media.read_codecs(path, cancellation=cancellation)
                     if codecs is None:
                         return
                     known = identity, CodecReading(path, CodecState.READ, codecs)
@@ -205,7 +209,8 @@ class Duplicates:
         for path in request.discard:
             try:
                 size = self._check_movable(path, request, fingerprint)
-                self._trash.move(path)
+                with self._file_use:
+                    self._trash.move(path)
             except (_Refused, OSError) as error:
                 failures.append(CleanupFailure(path, str(error)))
                 continue

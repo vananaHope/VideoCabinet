@@ -89,6 +89,7 @@ class LibraryInventory:
     never_played_count: int
     highlighted_video_count: int
     tagged_video_count: int
+    duplicate_video_count: int
     duration_distribution: tuple[DistributionBucket, ...]
     format_distribution: tuple[DistributionBucket, ...]
     resolution_distribution: tuple[DistributionBucket, ...]
@@ -385,22 +386,29 @@ class _Activity:
         self.hours[hour] += seconds
 
 
-def _inventory(video_rows, sizes, korean, highlighted, tagged, revisited, activity):
+_FORMAT_NAMES = {'matroska,webm': 'Matroska / WebM', 'matroska': 'Matroska',
+                 'webm': 'WebM', 'mov,mp4,m4a,3gp,3g2,mj2': 'MP4 / QuickTime',
+                 'mp4': 'MP4', 'mov': 'QuickTime', 'avi': 'AVI', 'mpegts': 'MPEG-TS',
+                 'mpeg': 'MPEG', 'flv': 'Flash Video', 'asf': 'ASF / WMV', 'ogg': 'Ogg'}
+
+
+def format_label(name: str) -> str:
+    """화면에 보일 파일 형식 이름."""
+    return _FORMAT_NAMES.get(name, name.upper() or '알 수 없음')
+
+
+def _inventory(video_rows, sizes, duplicated, korean, highlighted, tagged, revisited, activity):
     visible = [row for row in video_rows if not row['excluded']]
     bands = [0] * 5
     resolutions = [0] * 6
     pending = sum(row['resolution_checked'] == 0 for row in visible)
     formats = {}
-    format_names = {'matroska,webm': 'Matroska / WebM', 'matroska': 'Matroska',
-                    'webm': 'WebM', 'mov,mp4,m4a,3gp,3g2,mj2': 'MP4 / QuickTime',
-                    'mp4': 'MP4', 'mov': 'QuickTime', 'avi': 'AVI', 'mpegts': 'MPEG-TS',
-                    'mpeg': 'MPEG', 'flv': 'Flash Video', 'asf': 'ASF / WMV', 'ogg': 'Ogg'}
     for row in visible:
         # 구간의 최소값 이상으로 묶는다. PAL 576p도 SD, 1600p는 1440p다.
         short_side = min(row['width'] or 0, row['height'] or 0)
         resolutions[bisect_right((720, 1080, 1440, 2160), short_side) if short_side > 0 else 5] += 1
         bands[bisect_right((600, 1800, 3600, 7200), row['duration'])] += 1
-        name = format_names.get(row['format'], row['format'].upper() or '알 수 없음')
+        name = format_label(row['format'])
         formats[name] = formats.get(name, 0) + 1
     return LibraryInventory(
         len(visible), sum(row['duration'] for row in visible),
@@ -409,6 +417,7 @@ def _inventory(video_rows, sizes, korean, highlighted, tagged, revisited, activi
         sum(row['id'] in korean for row in visible),
         sum(row['id'] not in activity.played and row['id'] not in revisited for row in visible),
         sum(row['id'] in highlighted for row in visible), sum(row['id'] in tagged for row in visible),
+        sum(row['id'] in duplicated for row in visible),
         tuple(DistributionBucket(label, count) for label, count in zip(
             ('10분 미만', '10~30분', '30~60분', '1~2시간', '2시간 이상'), bands)),
         tuple(DistributionBucket(label, count) for label, count in sorted(formats.items(), key=lambda x: (-x[1], x[0]))),
@@ -462,14 +471,15 @@ class StatisticsReader:
         # 현황은 시청 스냅샷과 별개다. 명시적 BEGIN 없이 각 fetch 직후 읽기 잠금을
         # 풀어 시청·자막 작업자의 커밋이 여러 현황 쿼리 전체를 기다리지 않게 한다.
         with self._connect() as db:
-            locations = db.execute('SELECT video_id, MAX(CASE WHEN size >= 0 THEN size END) FROM locations GROUP BY video_id').fetchall()
+            locations = db.execute('SELECT video_id, MAX(CASE WHEN size >= 0 THEN size END), COUNT(*) FROM locations GROUP BY video_id').fetchall()
             transcripts = db.execute('SELECT video_id FROM transcripts').fetchall()
             highlights = db.execute('SELECT video_id, COUNT(*) FROM highlights GROUP BY video_id').fetchall()
             korean = self._korean_subtitled(db)
             tagged_rows = db.execute('SELECT DISTINCT video_id FROM video_tags').fetchall()
             revisited_rows = db.execute('SELECT DISTINCT h.video_id FROM revisits r JOIN highlights h ON h.id = r.highlight_id').fetchall()
         # 확보한 스냅샷으로 트랜잭션 밖에서 기간별 통계를 집계한다.
-        sizes, highlight_counts = dict(locations), dict(highlights)
+        sizes, highlight_counts = {row[0]: row[1] for row in locations}, dict(highlights)
+        duplicated = {row[0] for row in locations if row[2] > 1}
         subtitled = {row[0] for row in transcripts}
         videos = tuple(StatisticsVideo(
             row['id'], row['title'], datetime.fromisoformat(row['registered_at']),
@@ -479,7 +489,7 @@ class StatisticsReader:
         activity = _Activity()
         period = _period_statistics(snapshot, videos, days, now.date(),
                                     _LocalDates(tz, system_local=tz is None), self._viewings.settings, activity)
-        inventory = _inventory(video_rows, sizes, korean, highlight_counts,
+        inventory = _inventory(video_rows, sizes, duplicated, korean, highlight_counts,
                                {r[0] for r in tagged_rows}, {r[0] for r in revisited_rows}, activity)
         return StatisticsDashboard(period, tuple(activity.weekdays), tuple(activity.hours), inventory)
 

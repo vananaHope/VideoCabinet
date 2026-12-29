@@ -1,6 +1,6 @@
 """폴더 관리 페이지 브리지 계약."""
 
-from . import web_folders_data
+from . import web_duplicates_data, web_folders_data
 from .web_contract_types import Argument, BridgeContract, TypeAlias
 
 FOLDERS = BridgeContract(name='folders', interface='FoldersBridge', slots={
@@ -8,9 +8,16 @@ FOLDERS = BridgeContract(name='folders', interface='FoldersBridge', slots={
     'action': (Argument('name', str, 'FolderAction'), Argument('target', str, 'string')),
     'setMinimum': (Argument('seconds', float, 'number'),),
     'dismissReport': (Argument('revision', int, 'number'), Argument('group', str, 'ScanNoticeGroup')),
-}, signals={'foldersChanged': str, 'foldersFocusRequested': str, 'foldersError': str},
+    'duplicates': (),
+    'expandDuplicate': (Argument('videoId', int, 'number'),), 'collapseDuplicate': (),
+    'cleanDuplicate': (Argument('request', str, 'string'),),
+    'dismissCleanup': (Argument('revision', int, 'number'),),
+}, signals={'foldersChanged': str, 'foldersFocusRequested': str, 'foldersError': str, 'foldersCodecRead': str},
     aliases=(TypeAlias('FolderAction', ('addFolder', 'removeFolder', 'scan', 'addFile',
                                        'restoreExcluded', 'restoreDismissed', 'manageTags')),
              TypeAlias('ScanNoticeGroup', web_folders_data.SCAN_NOTICE_GROUPS)),
     data_types=(web_folders_data.RestorableVideoData, web_folders_data.ScanIssueData,
-                web_folders_data.ScanReportData, web_folders_data.FoldersData))
+                web_folders_data.ScanReportData, web_folders_data.CleanupReportData, web_folders_data.FoldersData,
+                web_duplicates_data.DuplicateLocationData, web_duplicates_data.DuplicateGroupData,
+                web_duplicates_data.DuplicatesData, web_duplicates_data.DuplicateCodecData,
+                web_duplicates_data.DuplicateCleanupRequest))

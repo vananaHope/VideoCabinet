@@ -491,6 +491,31 @@ def test_cancelled_codec_reading_stops_and_can_start_over(core, media, videos):
     assert list(read_codecs(core, video_id)) == [first, second, third]
 
 
+def test_a_copy_being_probed_is_moved_after_the_probe(core, media, videos, trash):
+    video_id, keep, *copies = three_copies(core, videos)
+    probing, release, events = threading.Event(), threading.Event(), []
+
+    def slow(cancellation):
+        probing.set()
+        assert release.wait(30)
+        events.append('probed')
+        return MediaCodecs('h264')
+
+    media.codecs[keep] = slow
+    trash.before = lambda path: events.append('moved')
+    reader = threading.Thread(target=lambda: read_codecs(core, video_id))
+    reader.start()
+    assert probing.wait(30)
+    cleaner = threading.Thread(target=lambda: core.clean_duplicates(CleanupRequest(video_id, (keep,), tuple(copies))))
+    cleaner.start()
+    cleaner.join(0.2)
+    assert events == [] and cleaner.is_alive()
+    release.set()
+    reader.join(30)
+    cleaner.join(30)
+    assert events == ['probed', 'moved', 'moved']
+
+
 def test_codecs_are_read_only_for_a_group(core, media, videos):
     write(videos / 'only.mkv')
     scan(core, videos)

@@ -36,11 +36,14 @@ class WebLibraryPage(LibraryOperations, WebPageController):
     scan_state_changed = Signal(bool)
     scan_message = Signal(object)
     refreshed = Signal()
+    # 중복 정리의 결과(CleanupReport)
+    cleaned = Signal(object)
 
     def __init__(self, host):
         super().__init__(host)
         window = self.window
         self.worker = None
+        self.cleaning = False
         self.snapshot = None
         self.cards = []
         self.card_index = {}

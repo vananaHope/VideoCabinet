@@ -36,7 +36,21 @@ class ScanReportData(TypedDict):
     notes: list[ScanIssueData]
 
 
+class CleanupReportData(TypedDict):
+    """마지막 중복 정리의 결과. 요청 전체가 거절됐으면 error에 까닭이 있다."""
+    revision: int
+    message: str
+    moved: int
+    movedBytes: int
+    failures: list[ScanIssueData]
+    error: str
+
+
 class FoldersData(GenerationData):
+    """scanning은 검사나 중복 정리가 폴더와 제외 변경을 잠갔다는 뜻이고, cleaning은 그중 중복 정리다.
+
+    복사본은 수만 담는다. 목록은 중복 정리 구역이 열려 있을 때만 duplicates 슬롯으로 받고, libraryChange가 바뀌면 다시 받는다.
+    """
     folders: list[str]
     excluded: list[RestorableVideoData]
     dismissed: list[RestorableVideoData]
@@ -46,6 +60,10 @@ class FoldersData(GenerationData):
     automaticDetection: bool
     unwatched: list[str]
     watchStartFailed: bool
+    duplicateCount: int
+    libraryChange: int
+    cleaning: bool
+    cleanup: CleanupReportData | None
 
 
 def scan_report_data(report, revision) -> ScanReportData:
@@ -62,3 +80,12 @@ def scan_report_data(report, revision) -> ScanReportData:
         message=report.message if shown['summary'] else '', notes=groups[ScanIssueKind.NOTE] if shown['summary'] else [],
         failures=groups[ScanIssueKind.FAILURE] if shown['failures'] else [],
         subtitleWarnings=groups[ScanIssueKind.SUBTITLE] if shown['subtitleWarnings'] else [])
+
+
+def cleanup_report_data(report, revision) -> CleanupReportData:
+    result = report.result
+    return CleanupReportData(
+        revision=revision, message=report.message, moved=len(result.moved) if result else 0,
+        movedBytes=result.moved_bytes if result else 0, error=report.error,
+        failures=[ScanIssueData(path=str(failure.path), message=failure.reason)
+                  for failure in (result.failures if result else ())])
