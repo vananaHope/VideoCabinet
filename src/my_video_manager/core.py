@@ -1689,7 +1689,7 @@ class AppCore:
         if not self._lock.acquire(blocking=False):
             raise ValueError("검사 중입니다. 검사가 끝난 뒤 정리하세요.")
         try:
-            with self._library.location_changes():
+            with self._library.location_lock():
                 result = self._duplicates.clean(request)
                 if result.moved:
                     self._follow_moved_copies(request.video_id)

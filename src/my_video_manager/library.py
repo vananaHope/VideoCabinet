@@ -379,7 +379,7 @@ class Library:
             db.execute("CREATE INDEX IF NOT EXISTS locations_video_id ON locations(video_id)")
         self.external_subtitles = ExternalSubtitles(connect, settings)
 
-    def location_changes(self) -> RLock:
+    def location_lock(self) -> RLock:
         return self._lock
 
     def add_watched_folder(self, path: Path) -> WatchedFolder:
