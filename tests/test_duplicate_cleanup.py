@@ -685,7 +685,6 @@ def clean_during_probe(core, media, request, change):
 
 
 def on_access(monkeypatch, path, nth, change):
-    """path를 파일 시스템에 nth번째로 묻기 바로 앞에서 change를 한 번 부른다. 불렀는지는 돌려준 목록으로 안다."""
     asked, called = [], []
 
     def watch(original):
