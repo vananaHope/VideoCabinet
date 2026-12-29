@@ -787,7 +787,13 @@ def check_near_many():
     thumbnail = core.videos()[0].thumbnail.name
     now = datetime.now(timezone.utc).isoformat()
     videos, groups, largest = 5000, 500, 12
-    of = lambda index: index // 2 if index < groups * 2 else 0 if index < groups * 2 + largest - 2 else index
+
+    def vector_of(index):
+        if index < groups * 2:
+            return vectors[index // 2]
+        in_largest_group = index < groups * 2 + largest - 2
+        return vectors[0 if in_largest_group else index]
+
     vectors = np.random.default_rng(610).standard_normal((videos, 512)).astype(np.float32)
     vectors /= np.linalg.norm(vectors, axis=1, keepdims=True)
     with sqlite3.connect(core.database) as db:
@@ -798,7 +804,7 @@ def check_near_many():
     db.close()
     store = core._scenes.store()
     for index in range(videos):
-        store.append(f'demo-{index}', [0.0], [vectors[of(index)]], 2.0)
+        store.append(f'demo-{index}', [0.0], [vector_of(index)], 2.0)
         assert store.finish(f'demo-{index}', 2.0)
     calls, find = [], core.near_duplicates
 
