@@ -158,20 +158,20 @@ def test_a_moved_file_that_was_not_recorded_is_not_told_as_left(bridge, window, 
 def test_records_that_changed_while_the_files_moved_are_told(bridge, window, core, shelf, group, previews):
     keep, second, _ = group
     token = preview(bridge, previews, *group)['preview']['token']
-    shelf.trash.preparing = lambda path: path.name == '둘째.mkv' and core.add_video_tag(second, f'나중 {path.parent.name}')
+    shelf.trash.after = lambda path: path.name == '둘째.mkv' and core.add_video_tag(second, f'나중 {path.parent.name}')
     report = clean(bridge, window, group, token)
     assert report['message'] == ('유사 영상 2편을 원본에 합치고 파일 3개를 휴지통으로 옮겼습니다'
                                  ' · 1편은 확인한 것과 다르게 합쳤습니다')
     told, = report['videos']
     assert (told['title'], told['moved'], told['failures']) == ('둘째', [], [])
-    assert '확인한 것과 다르게' in told['message'] and '태그 1개 → 3개' in told['message']
+    assert '확인한 것과 다르게' in told['message'] and told['message'].endswith('바뀐 것: 태그')
 
 
 def test_a_video_whose_records_changed_before_its_turn_is_told(bridge, window, core, shelf, group, previews):
     token = preview(bridge, previews, *group)['preview']['token']
     shelf.trash.preparing = lambda path: core.add_video_tag(group[2], '나중 태그')
     stopped, = clean(bridge, window, group, token)['videos']
-    assert stopped['title'] == '셋째' and '태그 0개 → 1개' in stopped['message']
+    assert stopped['title'] == '셋째' and stopped['message'].endswith('바뀐 것: 태그')
     assert '다시 확인' in stopped['message'] and (shelf.videos / '셋째.mkv').is_file()
 
 

@@ -6,7 +6,7 @@ from .web_contract_types import GenerationData
 from .external_subtitles import WARNING_PREFIX
 from .library import ScanIssueKind
 from .near_duplicate_cleanup import DiscardState
-from .record_merge import RecordKind
+from .record_inputs import RecordKind
 
 # 따로 닫을 수 있는 검사 안내 묶음. summary는 등록 요약·알림 또는 검사 실패 문구다.
 SCAN_NOTICE_GROUPS = ('failures', 'subtitleWarnings', 'summary')
@@ -105,25 +105,19 @@ def _cleanup_video_data(discard) -> CleanupVideoData:
 
 
 _RECORD_KINDS = {
-    RecordKind.TAGS: ("태그", "개"), RecordKind.NEW_HIGHLIGHTS: ("새 하이라이트", "개"),
-    RecordKind.ENRICHED_HIGHLIGHTS: ("보강한 하이라이트", "개"), RecordKind.VIEWINGS: ("시청 기록", "개"),
-    RecordKind.TRANSCRIPT: ("원어 자막", "줄"), RecordKind.TRANSCRIPT_TRANSLATION: ("원어 자막의 번역", "줄"),
-    RecordKind.ONSCREEN: ("화면 자막", "줄"), RecordKind.ONSCREEN_TRANSLATION: ("화면 자막의 번역", "줄"),
-    RecordKind.SUBTITLE_SETTINGS: ("자막 싱크·용어집", "개")}
+    RecordKind.TAGS: "태그", RecordKind.HIGHLIGHTS: "하이라이트", RecordKind.VIEWINGS: "시청 기록",
+    RecordKind.TRANSCRIPT: "원어 자막", RecordKind.TRANSCRIPT_TRANSLATION: "원어 자막의 번역",
+    RecordKind.ONSCREEN: "화면 자막", RecordKind.ONSCREEN_TRANSLATION: "화면 자막의 번역",
+    RecordKind.SUBTITLE_SETTINGS: "자막 싱크·용어집"}
 
 
 def _changes_text(changes) -> str:
-    def text(change):
-        label, unit = _RECORD_KINDS[change.kind]
-        if change.expected == change.merged:
-            return f"{label} 내용"
-        return f"{label} {change.expected}{unit} → {change.merged}{unit}"
-    return ", ".join(map(text, changes))
+    return ", ".join(_RECORD_KINDS[kind] for kind in changes)
 
 
 def _merged_differently(discard) -> str:
     return ("파일을 옮기는 동안 기록이 바뀌어 확인한 것과 다르게 합쳤습니다. 원본에 있던 기록은 지우지 않았습니다. "
-            f"달라진 것: {_changes_text(discard.changes)}")
+            f"바뀐 것: {_changes_text(discard.changes)}")
 
 
 def _failures_data(failures) -> list[ScanIssueData]:
@@ -138,5 +132,5 @@ def _unmerged_message(discard) -> str:
     if discard.state == DiscardState.NOT_MERGED:
         return (f"파일은 모두 옮겼지만 기록을 원본에 합치지 못했습니다({discard.error}). 기록은 이 영상에 그대로 있습니다. "
                 "휴지통에서 파일을 되돌리고 다시 검사한 뒤 정리하세요.")
-    changed = f" 달라진 것: {_changes_text(discard.changes)}" if discard.changes else ""
+    changed = f" 바뀐 것: {_changes_text(discard.changes)}" if discard.changes else ""
     return f"이 영상의 파일은 옮기지 않았습니다. {discard.error}{changed}"

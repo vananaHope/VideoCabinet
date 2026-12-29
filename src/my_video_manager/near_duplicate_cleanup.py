@@ -1,6 +1,6 @@
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import Enum
 import hashlib
 import json
@@ -12,11 +12,14 @@ from typing import Protocol
 from .duplicates import (CleanupResult, Duplicates, FileLocation, KeptVideo, UncheckedFolders, forget_locations,
                          subtitles_left_without)
 from .highlights import Highlights
-from .record_merge import MergedRecords, RecordChange, combined, merge_records
+from .record_inputs import RecordKind, SourceRecords, TargetRecords, merge_inputs, source_records, target_records
+from .record_merge import MergedRecords, combined, merge_records
 
 LENGTHS_DIFFER_SECONDS = 2.0
+_READS_BEFORE_LOCKING = 3
 _PLAYED = "정리하는 동안 이 그룹의 영상을 재생해 옮기지 않았습니다. 재생을 끝낸 뒤 다시 정리하세요."
 _CHANGED_MIDWAY = "정리하는 동안 합칠 기록이 바뀌어 옮기지 않았습니다. 목록에서 다시 확인한 뒤 정리하세요."
+_UNREADABLE = "합칠 기록을 확인하지 못했습니다."
 _CHANGED = "확인한 뒤로 그룹이나 합칠 기록이 바뀌어 정리하지 않았습니다. 새로 고친 목록에서 다시 확인한 뒤 정리하세요."
 
 
@@ -69,7 +72,7 @@ class DiscardResult:
     files: CleanupResult
     records: MergedRecords = MergedRecords()
     error: str = ""
-    changes: tuple[RecordChange, ...] = ()
+    changes: tuple[RecordKind, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -92,10 +95,18 @@ class _Video:
 
 
 @dataclass(frozen=True)
-class _Plan:
+class _Group:
+    choice: NearCleanupChoice
     videos: dict[int, _Video]
-    expected: dict[int, MergedRecords]
-    preview: NearCleanupPreview
+    disconnects: tuple[Path, ...]
+    target: TargetRecords
+    sources: dict[int, SourceRecords]
+
+    @property
+    def token(self) -> str:
+        confirmed = (self.choice.keep, self.choice.discard, [list(map(str, self.videos[video_id].paths)) for video_id in self.choice.video_ids],
+                     list(map(str, self.disconnects)), [tuple(merge_inputs(source, self.target).values()) for source in self.sources.values()])
+        return hashlib.sha256(repr(confirmed).encode()).hexdigest()
 
 
 @dataclass
@@ -103,9 +114,26 @@ class _Run:
     choice: NearCleanupChoice
     kept: KeptVideo
     unchecked: UncheckedFolders
-    expected: dict[int, MergedRecords]
-    changed: dict[int, tuple[RecordChange, ...]]
+    sources: dict[int, SourceRecords]
+    target: TargetRecords | None
     after_commit: Callable[[int, MergedRecords], None]
+    changed: dict[int, set[RecordKind]] = field(default_factory=dict)
+
+    def changes(self, source: SourceRecords, target: TargetRecords) -> tuple[RecordKind, ...]:
+        expected, now = merge_inputs(self.sources[source.video_id], self.target), merge_inputs(source, target)
+        known = self.changed.get(source.video_id, ())
+        return tuple(kind for kind in RecordKind if kind in known or now[kind] != expected[kind])
+
+    def merged(self, video_id: int, before: TargetRecords, after: TargetRecords | None) -> None:
+        for later in self.choice.discard[self.choice.discard.index(video_id) + 1:]:
+            self.changed[later] = set(self.changes(self.sources[later], before))
+        self.target = after
+
+
+class _Stopped(Exception):
+    def __init__(self, problem: str, changes: tuple[RecordKind, ...] = ()):
+        super().__init__(problem)
+        self.changes = changes
 
 
 class SettleQueues(Protocol):
@@ -129,37 +157,31 @@ class NearDuplicateCleaner:
         pass
 
     def preview(self, choice: NearCleanupChoice) -> NearCleanupPreview:
-        return self._plan(choice).preview
+        with self._connect() as db:
+            for _ in range(_READS_BEFORE_LOCKING):
+                with _undone(db, "BEGIN"):
+                    version, group = _data_version(db), _group(db, choice)
+                with _undone(db, "BEGIN IMMEDIATE"):
+                    if version == _data_version(db):
+                        return self._preview(db, group)
+            with _undone(db, "BEGIN IMMEDIATE"):
+                return self._preview(db, _group(db, choice))
 
-    def _plan(self, choice: NearCleanupChoice) -> _Plan:
-        with self._connect() as db, _undone(db):
-            videos = _videos(db, choice)
-            disconnects = subtitles_left_without(db, choice.keep, choice.discard)
-            expected = self._trial_merges(db, choice.discard, choice.keep)
-            records = combined(merge_records(db, video_id, choice.keep, self._highlights) for video_id in choice.discard)
-        kept = videos[choice.keep]
-        return _Plan(videos, expected, NearCleanupPreview(
+    def _preview(self, db, group: _Group) -> NearCleanupPreview:
+        choice, videos = group.choice, group.videos
+        return NearCleanupPreview(
             choice, tuple(location for video_id in choice.discard for location in videos[video_id].locations),
-            records, disconnects,
-            any(abs(videos[video_id].duration - kept.duration) > LENGTHS_DIFFER_SECONDS for video_id in choice.discard),
-            _token(choice, videos, disconnects, expected)))
+            combined(merge_records(db, source, target_records(db, choice.keep), self._highlights) for source in group.sources.values()),
+            group.disconnects,
+            any(abs(videos[video_id].duration - videos[choice.keep].duration) > LENGTHS_DIFFER_SECONDS for video_id in choice.discard),
+            group.token)
 
-    def _trial_merges(self, db, video_ids: Iterable[int], keep: int) -> dict[int, MergedRecords]:
-        merged = {}
-        for video_id in video_ids:
-            db.execute("SAVEPOINT one_video")
-            try:
-                merged[video_id] = merge_records(db, video_id, keep, self._highlights)
-            finally:
-                db.execute("ROLLBACK TO one_video")
-                db.execute("RELEASE one_video")
-        return merged
-
-    def _confirmed(self, request: NearCleanupRequest) -> _Plan:
-        plan = self._plan(request.choice)
-        if plan.preview.token != request.token:
+    def _confirmed(self, request: NearCleanupRequest) -> _Group:
+        with self._connect() as db, _undone(db, "BEGIN"):
+            group = _group(db, request.choice)
+        if group.token != request.token:
             raise ValueError(_CHANGED)
-        return plan
+        return group
 
     def clean(self, request: NearCleanupRequest,
               after_commit: Callable[[int, MergedRecords], None]) -> NearCleanupResult:
@@ -177,16 +199,20 @@ class NearDuplicateCleaner:
             unchecked: UncheckedFolders = {}
             for video_id in choice.video_ids:
                 unchecked |= self._duplicates.refresh_subtitles(video_id)
-            plan = self._confirmed(request)
-            run = _Run(choice, kept, unchecked, plan.expected, {}, after_commit)
-            return NearCleanupResult(choice.keep, tuple(self._discard(plan.videos[video_id], run) for video_id in choice.discard))
+            group = self._confirmed(request)
+            run = _Run(choice, kept, unchecked, group.sources, group.target, after_commit)
+            return NearCleanupResult(choice.keep, tuple(self._discard(group.videos[video_id], run) for video_id in choice.discard))
 
     def _discard(self, video: _Video, run: _Run) -> DiscardResult:
-        problem, changes = self._problem(video.video_id, run)
-        if problem:
+        try:
+            self._refuse_changed(video.video_id, run)
+            if problem := self._duplicates.kept_problem(run.kept):
+                raise _Stopped(problem)
+            files = self._duplicates.move_all(video.video_id, video.paths, video.fingerprint, run.kept, run.unchecked,
+                                              run.choice.video_ids, lambda: self._refuse_changed(video.video_id, run))
+        except _Stopped as stopped:
             return DiscardResult(video.video_id, video.title, DiscardState.STOPPED,
-                                 CleanupResult(video.video_id, (), (), (), 0), error=problem, changes=changes)
-        files = self._duplicates.move_all(video.video_id, video.paths, video.fingerprint, run.kept, run.unchecked)
+                                 CleanupResult(video.video_id, (), (), (), 0), error=str(stopped), changes=stopped.changes)
         if files.failures:
             return DiscardResult(video.video_id, video.title, DiscardState.FILES_LEFT, files)
         try:
@@ -198,42 +224,61 @@ class NearDuplicateCleaner:
         return DiscardResult(video.video_id, video.title, DiscardState.MERGED,
                              CleanupResult(video.video_id, files.moved, (), (), files.moved_bytes), records, changes=changes)
 
-    def _problem(self, video_id: int, run: _Run) -> tuple[str | None, tuple[RecordChange, ...]]:
-        if not self._played.isdisjoint(run.choice.video_ids):
-            return _PLAYED, ()
-        if problem := self._duplicates.kept_problem(run.kept):
-            return problem, ()
+    def _refuse_changed(self, video_id: int, run: _Run) -> None:
         try:
-            with self._connect() as db, _undone(db):
-                now = self._trial_merges(db, (video_id,), run.choice.keep)[video_id]
+            with self._connect() as db, _undone(db, "BEGIN"):
+                target = target_records(db, run.choice.keep)
+                source = source_records(db, video_id, target.subtitles)
         except sqlite3.Error as error:
-            return f"합칠 기록을 확인하지 못했습니다. ({error})", ()
-        changes = run.changed.get(video_id) or now.changes_from(run.expected[video_id])
-        return (_CHANGED_MIDWAY if changes else None), changes
+            raise _Stopped(f"{_UNREADABLE} ({error})") from error
+        if not self._played.isdisjoint(run.choice.video_ids) or self._duplicates.any_playing(run.choice.video_ids):
+            raise _Stopped(_PLAYED)
+        if run.target is None:
+            raise _Stopped(_UNREADABLE)
+        if changes := run.changes(source, target):
+            raise _Stopped(_CHANGED_MIDWAY, changes)
 
-    def _merge(self, video_id: int, moved: tuple[Path, ...], run: _Run) -> tuple[MergedRecords, tuple[RecordChange, ...]]:
-        keep, later = run.choice.keep, run.choice.discard[run.choice.discard.index(video_id) + 1:]
+    def _merge(self, video_id: int, moved: tuple[Path, ...], run: _Run) -> tuple[MergedRecords, tuple[RecordKind, ...]]:
+        keep = run.choice.keep
         with self._connect() as db:
             db.execute("BEGIN IMMEDIATE")
             forget_locations(db, moved)
-            changed = {other: changes for other, now in self._trial_merges(db, later, keep).items()
-                       if (changes := now.changes_from(run.expected[other]))}
-            records = merge_records(db, video_id, keep, self._highlights)
+            before = target_records(db, keep)
+            source = source_records(db, video_id, before.subtitles)
+            records = merge_records(db, source, before, self._highlights)
             db.execute("UPDATE videos SET excluded = 1 WHERE id = ?", (video_id,))
             self._settle_queues(db, video_id, keep, records)
-            expected = self._trial_merges(db, later, keep)
-        changes = records.changes_from(run.expected[video_id])
-        run.expected, run.changed = expected, run.changed | changed
+            after = _readable_target(db, keep)
+        changes = run.changes(source, before)
+        run.merged(video_id, before, after)
         return records, changes
 
 
 @contextmanager
-def _undone(db) -> Iterator[None]:
-    db.execute("BEGIN IMMEDIATE")
+def _undone(db, begin: str) -> Iterator[None]:
+    db.execute(begin)
     try:
         yield
     finally:
         db.rollback()
+
+
+def _data_version(db) -> int:
+    return db.execute("PRAGMA data_version").fetchone()[0]
+
+
+def _readable_target(db, video_id: int) -> TargetRecords | None:
+    try:
+        return target_records(db, video_id)
+    except sqlite3.Error:
+        logging.getLogger(__name__).exception("합친 원본의 기록을 읽지 못했습니다")
+        return None
+
+
+def _group(db, choice: NearCleanupChoice) -> _Group:
+    videos, target = _videos(db, choice), target_records(db, choice.keep)
+    return _Group(choice, videos, subtitles_left_without(db, choice.keep, choice.discard), target,
+                  {video_id: source_records(db, video_id, target.subtitles) for video_id in choice.discard})
 
 
 def _videos(db, choice: NearCleanupChoice) -> dict[int, _Video]:
@@ -248,10 +293,3 @@ def _videos(db, choice: NearCleanupChoice) -> dict[int, _Video]:
     if len(videos) != len(choice.video_ids):
         raise ValueError(_CHANGED)
     return videos
-
-
-def _token(choice: NearCleanupChoice, videos: dict[int, _Video], disconnects: Iterable[Path],
-           expected: dict[int, MergedRecords]) -> str:
-    confirmed = (choice.keep, choice.discard, [list(map(str, videos[video_id].paths)) for video_id in choice.video_ids],
-                 list(map(str, disconnects)), [list(expected[video_id].comparable().values()) for video_id in choice.discard])
-    return hashlib.sha256(repr(confirmed).encode()).hexdigest()

@@ -42,7 +42,7 @@ class Media:
 class Trash:
     def __init__(self, folder):
         self.folder, self.refused = folder, {}
-        self.preparing = self.before = lambda path: None
+        self.preparing = self.before = self.after = lambda path: None
         folder.mkdir()
 
     def prepare(self, path):
@@ -53,6 +53,7 @@ class Trash:
             if path in self.refused:
                 raise OSError(self.refused[path])
             path.rename(self.folder / f'{len(list(self.folder.iterdir()))}-{path.name}')
+            self.after(path)
         return move
 
     def __len__(self):

@@ -209,8 +209,11 @@ class Duplicates:
         if self._trash is None:
             raise ValueError("휴지통을 쓸 수 없어 복사본을 정리하지 않았습니다.")
 
+    def any_playing(self, video_ids: Iterable[int]) -> bool:
+        return any(map(self._is_playing, video_ids))
+
     def refuse_playing(self, video_ids: Iterable[int]) -> None:
-        if any(map(self._is_playing, video_ids)):
+        if self.any_playing(video_ids):
             raise ValueError("재생 중인 영상입니다. 재생을 끝낸 뒤 정리하세요.")
 
     def clean(self, request: CleanupRequest) -> CleanupResult:
@@ -223,7 +226,7 @@ class Duplicates:
             if _disconnected_subtitles(locations, request.keep) != set(request.disconnects):
                 raise ValueError("끊길 자막이 확인한 것과 달라 옮기지 않았습니다. 새로 고친 목록에서 다시 확인한 뒤 정리하세요.")
             return self.move_all(request.video_id, request.discard, fingerprint,
-                                 KeptVideo(request.video_id, request.keep, fingerprint), unchecked)
+                                 KeptVideo(request.video_id, request.keep, fingerprint), unchecked, (request.video_id,))
 
     def refresh_subtitles(self, video_id: int) -> UncheckedFolders:
         with self._connect() as db:
@@ -245,14 +248,15 @@ class Duplicates:
             return str(error)
 
     def move_all(self, video_id: int, paths: tuple[Path, ...], fingerprint: str, kept: KeptVideo,
-                 unchecked: UncheckedFolders) -> CleanupResult:
+                 unchecked: UncheckedFolders, not_playing: tuple[int, ...],
+                 before_first_move: Callable[[], None] = lambda: None) -> CleanupResult:
         moved, failures, unrecorded, moved_bytes = [], [], [], 0
         for path in paths:
             try:
                 for folder, reason in unchecked.items():
                     if path.is_relative_to(folder):
                         raise _Refused(f"외부 자막을 확인하지 못해 옮기지 않았습니다({folder}). {reason}")
-                size = self._move(path, video_id, fingerprint, kept)
+                size = self._move(path, fingerprint, kept, not_playing, (lambda: None) if moved else before_first_move)
             except FileNotFoundError:
                 failures.append(CleanupFailure(path, "파일을 찾을 수 없습니다. 드라이브가 연결됐는지 확인하거나 다시 검사하세요."))
                 continue
@@ -279,7 +283,8 @@ class Duplicates:
             raise ValueError("복사본 목록이 바뀌었습니다. 새로 고친 목록에서 다시 확인한 뒤 정리하세요.")
         return video["fingerprint"], current
 
-    def _move(self, path: Path, video_id: int, fingerprint: str, kept: KeptVideo) -> int:
+    def _move(self, path: Path, fingerprint: str, kept: KeptVideo, not_playing: tuple[int, ...],
+              before_move: Callable[[], None]) -> int:
         copy = _identity_in_place(path)
         if _fingerprint(path) != fingerprint:
             raise _Refused(_CHANGED)
@@ -292,7 +297,8 @@ class Duplicates:
                 raise _Refused(_CHANGED)
             if copy[2:] in {other[2:] for other in present.values()}:
                 raise _Refused("남길 위치와 같은 실제 파일이라 옮기지 않았습니다(하드 링크이거나 표기만 다른 같은 경로).")
-            if self._is_playing(video_id) or self._is_playing(kept.video_id):
+            before_move()
+            if self.any_playing(not_playing):
                 raise _Refused("재생을 시작한 영상이라 옮기지 않았습니다. 재생을 끝낸 뒤 다시 정리하세요.")
             move()
         return copy[0]

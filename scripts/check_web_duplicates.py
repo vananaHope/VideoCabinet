@@ -1070,7 +1070,7 @@ def check_near_clean():
         ui.wait(lambda: '2편은 합치지 않았습니다' in ui.text(NOTICES), '부분 실패 안내')
         text = ui.text(NOTICES)
         for part in ('유사 영상 2편을 원본에 합치고 파일 15개를', '남은 파일부터 이어서', str(stuck), '다른 프로그램이 파일을 쓰고', '디스크 오류', '휴지통에서 파일을 되돌리고',
-                     '1편은 확인한 것과 다르게 합쳤습니다', '태그 1개 → 2개', '옮기지 못한 파일 1개', '기록하지 못한 파일 1개 · 다시 검사하면'):
+                     '1편은 확인한 것과 다르게 합쳤습니다', '바뀐 것: 태그', '옮기지 못한 파일 1개', '기록하지 못한 파일 1개 · 다시 검사하면'):
             assert part in text, f'{part} 없음: {text}'
         assert str(unrecorded) not in ui.text(f'{NOTICES} [aria-label^="옮기지 못한 파일"]')
         assert stuck.is_file() and {video.id for video in core.excluded_videos()} == {discarded, *others[2:]}
