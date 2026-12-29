@@ -61,7 +61,7 @@ const Group = memo(function Group({ group, original, open, codecs, onToggle, onC
   const Chevron = open ? ChevronUp : ChevronDown
   return <li className="deferred-item space-y-1 rounded-lg border p-1" data-near-duplicate-group={key}>
     <div className="flex min-w-0 items-center gap-2 px-2 pt-1">
-      <p className="min-w-0 flex-1 truncate text-label text-muted-foreground tabular-nums">영상 {group.videos.length}편 · 원본을 뺀 용량 {totalSize(others)}</p>
+      <p className="min-w-0 flex-1 truncate text-label text-muted-foreground tabular-nums">영상 {group.videos.length}편 · 원본을 뺀 용량 {totalSize(others.flatMap(video => video.locations))}</p>
       <Button variant="ghost" size="sm" aria-expanded={open} aria-label={`코덱 비교: ${title}`} onClick={() => onToggle(key)}>코덱 비교<Chevron aria-hidden="true" /></Button>
       <Button variant="outline" size="sm" aria-label={`다른 영상임(무시): ${title}`} onClick={() => onDismiss({ videoIds, apart: null })}>다른 영상임(무시)</Button>
     </div>

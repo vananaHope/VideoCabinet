@@ -690,6 +690,12 @@ def check_near():
         ui.click('nav[aria-label="폴더 관리 구역"] [data-tab=folders]')
         near_dismiss(ui, high, low, 'H.264 · AAC')
         near_restore(ui)
+        assert '원본을 뺀 용량 2.94 KiB' in ui.text(NEAR_GROUP)
+        ui.click(near_video(low) + ' [role=radio]')
+        assert '원본을 뺀 용량 17.6 KiB' in ui.text(NEAR_GROUP), '위치가 둘인 영상의 용량을 한 번만 셌습니다'
+        assert '8.8 KiB' in ui.text(near_video(high))
+        ui.click(near_video(high) + ' [role=radio]')
+        checks.append('원본을 뺀 용량은 나머지 영상의 모든 위치를 더하고, 원본을 바꾸면 다시 셈')
         checks.append('무시 해제하면 그룹이 돌아오고 초점이 그 그룹에 있음')
 
         ui.click(near_button('코덱 비교'))
