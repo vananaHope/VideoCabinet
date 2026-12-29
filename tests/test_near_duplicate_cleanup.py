@@ -1039,13 +1039,15 @@ def test_a_merge_that_fails_does_not_undo_the_one_before(shelf):
     assert shelf.tags(keep) == ['공통', '태그 0', '태그 2']
 
 
-def test_records_that_cannot_be_read_stop_only_the_videos_not_yet_moved(shelf, monkeypatch):
+@pytest.mark.parametrize('failures', [1, 2])
+def test_records_that_cannot_be_read_stop_only_the_videos_not_yet_moved(shelf, monkeypatch, failures):
     keep, second, third = shelf.add('원본'), shelf.add('둘째'), shelf.add('셋째')
     shelf.core.add_video_tag(second, '강의')
-    request, read = shelf.request(keep, second, third), near_duplicate_cleanup.target_records
+    request, read, failed = shelf.request(keep, second, third), near_duplicate_cleanup.target_records, []
 
     def unreadable_once_merged(db, video_id):
-        if db.execute('SELECT 1 FROM video_tags WHERE video_id = ?', (keep,)).fetchone():
+        if len(failed) < failures and db.execute('SELECT 1 FROM video_tags WHERE video_id = ?', (keep,)).fetchone():
+            failed.append(True)
             raise sqlite3.OperationalError('disk I/O error')
         return read(db, video_id)
     monkeypatch.setattr(near_duplicate_cleanup, 'target_records', unreadable_once_merged)
