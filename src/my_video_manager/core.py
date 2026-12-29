@@ -1735,7 +1735,8 @@ class AppCore:
         """유사 중복 그룹에서 원본만 남긴다. 파일을 읽고 옮기므로 화면 스레드가 아닌 곳에서 부른다.
 
         버릴 영상마다 파일을 모두 휴지통으로 옮겼을 때만 그 기록을 원본에 합치고 제외한다. 검사 중이거나, 그룹의 영상이
-        재생 중이거나, 원본의 파일을 쓸 수 없거나, 미리 본 것(NearCleanupPreview.token)과 다르면 아무것도 바꾸지 않고 ValueError를 낸다.
+        재생 중이거나, 원본의 파일을 쓸 수 없거나, 미리 본 것(NearCleanupPreview.token)과 다르면 파일을 옮기거나 기록을 합치지 않고 ValueError를 낸다.
+        이때도 외부 자막 연결은 디스크에 맞춰 다시 읽는다.
         """
         with self._between_scans():
             result = self._near_duplicate_cleaner.clean(
