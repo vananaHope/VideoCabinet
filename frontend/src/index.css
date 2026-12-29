@@ -113,6 +113,8 @@
   gap: calc(2 * var(--spacing));
   overflow-x: scroll;
 }
+/* 수백 개까지 늘 수 있고 높이가 저마다 다른 목록의 항목. 보이는 자리 밖의 배치와 그리기를 미룬다. 높이는 보기 전의 어림값이다. */
+@utility deferred-item { content-visibility: auto; contain-intrinsic-height: auto 8rem; }
 @utility preview-frame { position: fixed; left: var(--preview-left); top: var(--preview-top); width: var(--preview-width); height: var(--preview-height); pointer-events: none; }
 @utility virtual-row { position: absolute; inset-inline: 0; top: var(--virtual-top); height: var(--grid-row-height); display: grid; grid-template-columns: repeat(var(--virtual-columns), minmax(0, 1fr)); }
 

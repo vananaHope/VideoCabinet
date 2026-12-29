@@ -1,7 +1,9 @@
 """중복 정리 구역과 통계 진입점: 공개 브리지 → 코어. 휴지통은 임시 폴더로 바꾼다."""
+from contextlib import closing
 from datetime import datetime, timezone
 import json
 from pathlib import Path
+import sqlite3
 import threading
 from time import monotonic
 
@@ -83,7 +85,7 @@ def test_section_gives_the_count_first_and_the_groups_on_request(bridge, core, t
 
 
 def test_sizes_that_are_not_recorded_stay_unknown(bridge, core):
-    with core._connect() as db:
+    with closing(sqlite3.connect(core.database)) as db, db:
         db.execute('UPDATE locations SET size=NULL')
     group, = groups(bridge)
     assert [row['size'] for row in group['locations']] == [None] * 3 and group['bitrate'] is None

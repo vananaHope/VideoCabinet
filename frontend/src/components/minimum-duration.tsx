@@ -23,7 +23,7 @@ export function MinimumDuration({ value, scanning, onSave, id }: { value: number
     catch (error) { setError(String(error)) }
     finally { setSaving(false) }
   }
-  return <SettingsCard labelFor={id} title="새 영상의 최소 길이" status description={<>저장된 최소 길이: {value}초{scanning && " · 검사 중 변경 잠금"}</>}
+  return <SettingsCard labelFor={id} title="새 영상의 최소 길이" status description={<>저장된 최소 길이: {value}초{scanning && " · 검사·정리 중 변경 잠금"}</>}
     control={<><Input id={id} className="w-28" type="number" min="0" max="31536000" step="0.01" value={text} disabled={scanning || saving} onChange={e => setDraft(e.target.value)} /><span>초</span><Button variant="outline" aria-disabled={locked || undefined} onClick={() => void save()}>저장</Button></>}
     note="기본값 60초 · 0이면 제한 없음. 다시 검사할 때 새 영상에 적용하며 기존 영상은 유지합니다.">
     {error && <Notice tone="error">{error}</Notice>}

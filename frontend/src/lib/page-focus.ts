@@ -30,7 +30,7 @@ const targets: Record<Tab, Record<string, Resolve>> = {
   statistics: { "statistics-period": select('[data-page="statistics"] nav[aria-label="통계 기간"] button[aria-current="page"]') },
   folders: {
     "folders-add": byId("folders-add"),
-    "folders-folders": byId("folders-section"), "folders-excluded": byId("folders-section"), "folders-dismissed": byId("folders-section"),
+    "folders-folders": byId("folders-section"), "folders-excluded": byId("folders-section"), "folders-dismissed": byId("folders-section"), "folders-duplicates": byId("folders-section"),
   },
   settings: { "settings-category": select('#settings-category [aria-current="true"]') },
 }
