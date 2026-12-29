@@ -6,7 +6,7 @@ from itertools import combinations
 import json
 from pathlib import Path
 
-from .duplicates import ComparedVideo, FileLocation, read_compared
+from .duplicates import ComparedVideo, FileLocation, read_compared_fields
 
 NEAR_DUPLICATE_MIN_SCORE = 0.94
 NEAR_DUPLICATE_MIN_DURATION = 10.0
@@ -118,13 +118,13 @@ class NearDuplicateFinder:
         members = [[videos[fingerprint][0] for fingerprint in group] for group in found]
         with self._connect() as db:
             db.execute("BEGIN")
-            ids = json.dumps([video_id for group in members for video_id in group])
+            video_ids = [video_id for group in members for video_id in group]
             locations = defaultdict(list)
             for video_id, path, size in db.execute("""SELECT video_id, path, size FROM locations
-                    WHERE video_id IN (SELECT value FROM json_each(?)) ORDER BY path""", (ids,)):
+                    WHERE video_id IN (SELECT value FROM json_each(?)) ORDER BY path""", (json.dumps(video_ids),)):
                 locations[video_id].append(FileLocation(Path(path), size))
             compared = {video["video_id"]: ComparedVideo(**video, locations=tuple(locations[video["video_id"]]))
-                        for video in read_compared(db, ids, self._thumbnails, statuses, translated_video_ids)}
+                        for video in read_compared_fields(db, video_ids, self._thumbnails, statuses, translated_video_ids)}
             dismissals = _dismissals(db, dismissed)
         groups = (NearDuplicateGroup(tuple(sorted((compared[video_id] for video_id in group), key=_original_order)))
                   for group in members)

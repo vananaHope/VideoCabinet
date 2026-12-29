@@ -1,5 +1,5 @@
 from collections import defaultdict
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Callable, Collection, Iterable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from enum import Enum
@@ -147,9 +147,9 @@ class Duplicates:
     def groups(self, statuses, translated_video_ids) -> tuple[DuplicateGroup, ...]:
         with self._connect() as db:
             db.execute("BEGIN")
-            ids = json.dumps([row[0] for row in db.execute(_DUPLICATED)])
-            videos = read_compared(db, ids, self._thumbnails, statuses, translated_video_ids)
-            locations = _locations(db, ids)
+            video_ids = [row[0] for row in db.execute(_DUPLICATED)]
+            videos = read_compared_fields(db, video_ids, self._thumbnails, statuses, translated_video_ids)
+            locations = _locations(db, json.dumps(video_ids))
         groups = []
         for video in videos:
             copies = locations[video["video_id"]]
@@ -348,7 +348,8 @@ def _disconnected_subtitles(locations: tuple[DuplicateLocation, ...], keep: tupl
     return connected - {file for location in locations if location.path in keep for file in location.subtitles_if_kept}
 
 
-def read_compared(db, ids: str, thumbnails: Path, statuses, translated_video_ids) -> list[dict]:
+def read_compared_fields(db, video_ids: Collection[int], thumbnails: Path, statuses, translated_video_ids) -> list[dict]:
+    ids = json.dumps(video_ids)
     chosen = "IN (SELECT value FROM json_each(?))"
     videos = db.execute(f"""SELECT id, title, duration, format, thumbnail, width, height
         FROM videos WHERE id {chosen}""", (ids,)).fetchall()
