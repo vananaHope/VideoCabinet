@@ -36,13 +36,24 @@ SAME_OVERLAP_RATIO = 0.5
 _ROUNDING = 1e-6
 
 
-def already_saved(existing: Iterable[Highlight], start: float, end: float) -> bool:
+def same_highlight(existing: Iterable[Highlight], start: float, end: float | None) -> Highlight | None:
+    """existing 가운데 새로 더할 하이라이트와 같다고 볼 것. 여럿이면 시작이 가장 가까운 것, 그다음 끝이 가장 가까운 것이다."""
     def same(highlight):
         if abs(highlight.start - start) <= SAME_START_SECONDS + _ROUNDING:
             return True
-        overlap = min(highlight.end, end) - max(highlight.start, start) if highlight.end is not None else 0
-        return overlap >= (end - start) * SAME_OVERLAP_RATIO - _ROUNDING
-    return any(map(same, existing))
+        if highlight.end is None or end is None:
+            return False
+        overlap = min(highlight.end, end) - max(highlight.start, start)
+        return overlap > 0 and overlap >= (end - start) * SAME_OVERLAP_RATIO - _ROUNDING
+
+    def distance(highlight):
+        ends = [highlight.end if highlight.end is not None else highlight.start, end if end is not None else start]
+        return abs(highlight.start - start), abs(ends[0] - ends[1]), highlight.id
+    return min(filter(same, existing), key=distance, default=None)
+
+
+def already_saved(existing: Iterable[Highlight], start: float, end: float) -> bool:
+    return same_highlight(existing, start, end) is not None
 
 
 class Highlights:
@@ -202,9 +213,12 @@ class Highlights:
             return self._insert(db, self._video_id, start, end)
 
     def _insert(self, db, video_id: int, start: float, end: float | None) -> Highlight:
-        highlight_id = self._ids.take(db)
+        highlight_id = self.take_id(db)
         db.execute("INSERT INTO highlights (id, video_id, start, end) VALUES (?, ?, ?, ?)",
                    (highlight_id, video_id, start, end))
         if self._on_created is not None:
             self._on_created(db, highlight_id)
         return Highlight(highlight_id, video_id, start, end, None)
+
+    def take_id(self, db) -> int:
+        return self._ids.take(db)
