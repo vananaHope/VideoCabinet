@@ -1,10 +1,11 @@
 from collections import defaultdict
-from collections.abc import Callable, Mapping, Set
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from itertools import combinations
 import json
 from pathlib import Path
+from sys import intern
 
 from .duplicates import ComparedVideo, FileLocation, read_compared_fields
 
@@ -109,10 +110,15 @@ class NearDuplicateFinder:
                 """SELECT fingerprint, id, duration FROM videos v WHERE excluded = 0 AND duration >= ?
                     AND EXISTS (SELECT 1 FROM locations WHERE video_id = v.id)""", (NEAR_DUPLICATE_MIN_DURATION,))}
         summaries = self._summaries(videos, cancelled=cancelled)
+        dismissed, dismissals = defaultdict(list), defaultdict(set)
         with self._connect() as db:
-            dismissed = db.execute("SELECT fp_a, fp_b, created_at FROM dismissed_duplicate_pairs").fetchall()
+            for a, b, dismissed_at in db.execute("SELECT fp_a, fp_b, created_at FROM dismissed_duplicate_pairs"):
+                a, b = intern(a), intern(b)
+                dismissed[a].append(b)
+                dismissed[b].append(a)
+                dismissals[dismissed_at] |= {a, b}
         found = find_near_duplicates({fingerprint: duration for fingerprint, (_, duration) in videos.items()},
-                                     summaries, {(a, b) for a, b, _ in dismissed}, cancelled=cancelled)
+                                     summaries, dismissed, cancelled=cancelled)
         if cancelled():
             return None
         members = [[videos[fingerprint][0] for fingerprint in group] for group in found]
@@ -125,24 +131,21 @@ class NearDuplicateFinder:
                 locations[video_id].append(FileLocation(Path(path), size))
             compared = {video["video_id"]: ComparedVideo(**video, locations=tuple(locations[video["video_id"]]))
                         for video in read_compared_fields(db, video_ids, self._thumbnails, statuses, translated_video_ids)}
-            dismissals = _dismissals(db, dismissed)
+            shown = _shown_dismissals(db, dismissals)
         groups = (NearDuplicateGroup(tuple(sorted((compared[video_id] for video_id in group), key=_original_order)))
                   for group in members)
         return NearDuplicates(tuple(sorted(groups, key=lambda group: (-group.reclaimable, group.suggested))),
-                              len(summaries), len(videos) - len(summaries), dismissals)
+                              len(summaries), len(videos) - len(summaries), shown)
 
 
-def _dismissals(db, dismissed) -> tuple[Dismissal, ...]:
-    members = defaultdict(set)
-    for a, b, dismissed_at in dismissed:
-        members[dismissed_at] |= {a, b}
+def _shown_dismissals(db, dismissals: Mapping[str, set[str]]) -> tuple[Dismissal, ...]:
     known = {row["fingerprint"]: DismissedVideo(row["id"], row["title"], bool(row["excluded"]), bool(row["missing"]))
              for row in db.execute("""SELECT fingerprint, id, title, excluded,
                     NOT EXISTS (SELECT 1 FROM locations WHERE video_id = v.id) AS missing FROM videos v
                     WHERE fingerprint IN (SELECT fp_a FROM dismissed_duplicate_pairs
                                           UNION SELECT fp_b FROM dismissed_duplicate_pairs)""")}
     shown = ((dismissed_at, [known[fingerprint] for fingerprint in fingerprints if fingerprint in known])
-             for dismissed_at, fingerprints in members.items())
+             for dismissed_at, fingerprints in dismissals.items())
     return tuple(Dismissal(dismissed_at, tuple(sorted(videos, key=lambda video: (video.title, video.id))))
                  for dismissed_at, videos in sorted(shown, reverse=True, key=lambda item: item[0]) if videos)
 
@@ -153,12 +156,12 @@ def _original_order(video: ComparedVideo):
 
 
 def find_near_duplicates(durations: Mapping[str, float], summaries: Mapping[str, object],
-                         dismissed: Set[tuple[str, str]] = frozenset(), *,
+                         dismissed: Mapping[str, Sequence[str]], *,
                          cancelled: Callable[[], bool] = lambda: False) -> tuple[tuple[str, ...], ...]:
     """화면과 길이가 거의 같은 지문의 그룹. 한 그룹 안에는 직접 닮지 않고 다른 영상을 거쳐 이어진 지문도 있다.
 
-    summaries는 (D,) float32 단위 벡터이고 durations에 모두 있어야 한다. dismissed의 쌍은 닮은 것으로 보지 않으며,
-    쌍 안의 지문은 작은 것이 앞이다.
+    summaries는 (D,) float32 단위 벡터이고 durations에 모두 있어야 한다. dismissed는 지문마다 닮은 것으로 보지 않을
+    지문이며, 한 쌍은 두 지문 모두에 있어야 한다.
     """
     import numpy as np
     order = sorted(summaries, key=lambda fingerprint: (durations[fingerprint], fingerprint))
@@ -167,12 +170,7 @@ def find_near_duplicates(durations: Mapping[str, float], summaries: Mapping[str,
     lengths = np.array([durations[fingerprint] for fingerprint in order])
     shortest_match = lengths - np.minimum(NEAR_DUPLICATE_MAX_SECONDS_APART, lengths * NEAR_DUPLICATE_MAX_RATIO_APART)
     length_match_end = np.searchsorted(shortest_match, lengths + _SECONDS_ROUNDING, side="right")
-    place = {fingerprint: index for index, fingerprint in enumerate(order)}
-    has_dismissal = np.zeros(len(order), dtype=bool)
-    for pair in dismissed:
-        for fingerprint in pair:
-            if fingerprint in place:
-                has_dismissal[place[fingerprint]] = True
+    has_dismissal = np.array([fingerprint in dismissed for fingerprint in order])
     labels = np.arange(len(order))
     for top in range(0, len(order), _BLOCK):
         bottom = min(top + _BLOCK, len(order))
@@ -194,8 +192,8 @@ def find_near_duplicates(durations: Mapping[str, float], summaries: Mapping[str,
                 others = left + np.flatnonzero(uncertain[row])
                 # 이미 한 그룹인 쌍은 무시했는지와 상관없이 결과를 바꾸지 않는다. 큰 그룹에서 볼 쌍이 크게 준다.
                 others = others[labels[others] != labels[first]]
-                similar = [other for other in others.tolist()
-                           if tuple(sorted((order[first], order[other]))) not in dismissed]
+                apart = set(dismissed[order[first]])
+                similar = [other for other in others.tolist() if order[other] not in apart]
                 _join(labels, np.full(len(similar), first), np.array(similar, dtype=np.intp))
     groups = defaultdict(list)
     for fingerprint, label in zip(order, labels.tolist()):

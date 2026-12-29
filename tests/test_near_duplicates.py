@@ -1,3 +1,4 @@
+from collections import defaultdict
 from contextlib import closing
 from itertools import combinations, product
 import math
@@ -263,6 +264,14 @@ def library_of(count, dimension=768):
     return {f'{number:05}': vector for number, vector in enumerate(vectors)}
 
 
+def against(pairs):
+    dismissed = defaultdict(list)
+    for a, b in pairs:
+        dismissed[a].append(b)
+        dismissed[b].append(a)
+    return dismissed
+
+
 def test_five_thousand_videos_are_compared_in_little_memory_without_missing_a_pair():
     count = 5000
     summaries = library_of(count)
@@ -272,7 +281,7 @@ def test_five_thousand_videos_are_compared_in_little_memory_without_missing_a_pa
     durations = dict.fromkeys(summaries, 1400.0)
     tracemalloc.start()
     try:
-        groups = find_near_duplicates(durations, summaries)
+        groups = find_near_duplicates(durations, summaries, {})
         peak = tracemalloc.get_traced_memory()[1]
     finally:
         tracemalloc.stop()
@@ -286,7 +295,7 @@ def test_a_large_dismissed_group_is_left_out_in_little_memory():
     for name in dismissed_group:
         summaries[name] = summaries[dismissed_group[0]]
     summaries['04999'] = summaries['04000']
-    durations, dismissed = dict.fromkeys(summaries, 1400.0), set(combinations(dismissed_group, 2))
+    durations, dismissed = dict.fromkeys(summaries, 1400.0), against(combinations(dismissed_group, 2))
     tracemalloc.start()
     try:
         groups = find_near_duplicates(durations, summaries, dismissed)
@@ -294,6 +303,22 @@ def test_a_large_dismissed_group_is_left_out_in_little_memory():
     finally:
         tracemalloc.stop()
     assert groups == (('04000', '04999'),)
+    assert peak <= 8 * 1024 * 1024
+
+
+def test_a_long_dismissal_history_is_read_in_little_memory(shelf):
+    shelf.add('a'), shelf.add('b')
+    pairs = combinations([f'{number:064}' for number in range(450)], 2)
+    with closing(sqlite3.connect(shelf.core.database)) as db, db:
+        db.executemany(f'INSERT INTO {PAIRS} (fp_a, fp_b, created_at) VALUES (?, ?, ?)', ((*pair, NOW.isoformat()) for pair in pairs))
+    shelf.groups()
+    tracemalloc.start()
+    try:
+        groups = shelf.groups()
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    assert groups == [['a', 'b']]
     assert peak <= 8 * 1024 * 1024
 
 
@@ -306,7 +331,7 @@ def test_rounding_does_not_drop_a_dense_summary_at_the_boundary():
         other /= np.linalg.norm(other)
         summaries = {'a': first.astype(np.float32),
                      'b': (0.94 * first + math.sqrt(1 - 0.94 ** 2) * other).astype(np.float32)}
-        assert find_near_duplicates({'a': 60.0, 'b': 60.0}, summaries) == (('a', 'b'),)
+        assert find_near_duplicates({'a': 60.0, 'b': 60.0}, summaries, {}) == (('a', 'b'),)
 
 
 def test_a_dismissed_group_stays_away_until_it_is_restored(shelf):
@@ -427,13 +452,13 @@ def test_dismissed_pairs_are_left_out_across_blocks():
     durations = dict.fromkeys(names, 60.0)
     for first, second in (('000', '599'), ('255', '256'), ('300', '301')):
         summaries[second] = summaries[first]
-    assert find_near_duplicates(durations, summaries, {('000', '599'), ('300', '301'), ('000', '없음')}) == (('255', '256'),)
+    assert find_near_duplicates(durations, summaries, against([('000', '599'), ('300', '301'), ('000', '없음')])) == (('255', '256'),)
 
 
 def test_videos_dismissed_against_every_other_half_split_into_two_groups():
     names = [f'{number:03}' for number in range(600)]
     odd, even = names[1::2], names[::2]
-    dismissed = {tuple(sorted(pair)) for pair in product(odd, even)}
+    dismissed = against(product(odd, even))
     groups = find_near_duplicates(dict.fromkeys(names, 60.0), dict.fromkeys(names, FRONT), dismissed)
     assert groups == (tuple(even), tuple(odd))
 
