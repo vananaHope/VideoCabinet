@@ -75,6 +75,7 @@ class CodecState(Enum):
 
 @dataclass(frozen=True)
 class CodecReading:
+    video_id: int
     path: Path
     state: CodecState
     codecs: "MediaCodecs | None" = None
@@ -155,25 +156,27 @@ class Duplicates:
             groups.append(DuplicateGroup(**video, locations=copies, keep=suggested_keep(copies)))
         return tuple(sorted(groups, key=lambda group: (-_reclaimable(group), group.title, group.video_id)))
 
-    def read_codecs(self, video_id: int, cancellation) -> Iterator[CodecReading]:
+    def read_codecs(self, video_ids: tuple[int, ...], cancellation) -> Iterator[CodecReading]:
         with self._connect() as db:
-            paths = [Path(row[0]) for row in db.execute(
-                f"SELECT path FROM locations WHERE video_id=? AND video_id IN ({_DUPLICATED}) ORDER BY path", (video_id,))]
-        if not paths:
-            raise ValueError("복사본이 있는 영상이 아닙니다.")
-        return self._read_codecs(paths, cancellation)
+            files = [(row[0], Path(row[1])) for row in db.execute(
+                """SELECT l.video_id, l.path FROM locations l JOIN videos v ON v.id = l.video_id
+                    WHERE v.excluded = 0 AND v.id IN (SELECT value FROM json_each(?)) ORDER BY l.video_id, l.path""",
+                (json.dumps(video_ids),))]
+        if len(files) < 2:
+            raise ValueError("비교할 복사본이나 유사 중복이 없는 영상입니다.")
+        return self._read_codecs(files, cancellation)
 
-    def _read_codecs(self, paths, cancellation) -> Iterator[CodecReading]:
-        for path in paths:
+    def _read_codecs(self, files, cancellation) -> Iterator[CodecReading]:
+        for video_id, path in files:
             if cancellation.is_set():
                 return
             try:
                 identity = _identity(path)
             except FileNotFoundError:
-                yield CodecReading(path, CodecState.MISSING)
+                yield CodecReading(video_id, path, CodecState.MISSING)
                 continue
             except OSError as error:
-                yield CodecReading(path, CodecState.FAILED, message=str(error))
+                yield CodecReading(video_id, path, CodecState.FAILED, message=str(error))
                 continue
             known = self._codecs.get(path)
             if known is None or known[0] != identity:
@@ -182,11 +185,11 @@ class Duplicates:
                         codecs = self._media.read_codecs(path, cancellation=cancellation)
                     if codecs is None:
                         return
-                    known = identity, CodecReading(path, CodecState.READ, codecs)
+                    known = identity, CodecReading(video_id, path, CodecState.READ, codecs)
                 except RuntimeError as error:
-                    known = identity, CodecReading(path, CodecState.FAILED, message=str(error))
+                    known = identity, CodecReading(video_id, path, CodecState.FAILED, message=str(error))
                 except OSError as error:
-                    yield CodecReading(path, CodecState.FAILED, message=str(error))
+                    yield CodecReading(video_id, path, CodecState.FAILED, message=str(error))
                     continue
                 self._codecs[path] = known
             yield known[1]

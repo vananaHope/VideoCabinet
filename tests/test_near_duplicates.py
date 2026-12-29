@@ -11,6 +11,7 @@ from legacy_schema import replace_with_frozen
 from test_library import NOW, Transcriber, open_core, record, records, video_file
 from my_video_manager.core import AppCore, MediaInfo
 from my_video_manager.library import LIBRARY_DB_VERSION, migrate_library
+from my_video_manager.media import MediaCodecs
 from my_video_manager.near_duplicates import DismissalRequest, find_near_duplicates
 
 PAIRS = 'dismissed_duplicate_pairs'
@@ -406,3 +407,12 @@ def test_dismissed_pairs_are_left_out_across_blocks():
     for first, second in (('000', '599'), ('255', '256'), ('300', '301')):
         summaries[second] = summaries[first]
     assert find_near_duplicates(durations, summaries, {('000', '599'), ('300', '301'), ('000', '없음')}) == (('255', '256'),)
+
+
+def test_codecs_are_read_for_every_file_of_a_group(shelf):
+    ids = shelf.add('a', copies=2), shelf.add('b')
+    shelf.add('다른 그룹')
+    shelf.media.read_codecs = lambda path, *, cancellation: MediaCodecs('h264' if path.stem == 'a' else 'hevc', ())
+    readings = list(shelf.core.read_duplicate_codecs(*ids, cancellation=threading.Event()))
+    assert [(reading.video_id, reading.path.parent.name, reading.codecs.video) for reading in readings] == [
+        (ids[0], 'videos0', 'h264'), (ids[0], 'videos1', 'h264'), (ids[1], 'videos0', 'hevc')]

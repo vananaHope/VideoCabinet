@@ -1691,12 +1691,12 @@ class AppCore:
         """한 번의 무시(Dismissal.dismissed_at)를 해제한다. 그런 무시가 없으면 ValueError."""
         self._near_duplicates.restore(dismissed_at)
 
-    def read_duplicate_codecs(self, video_id: int, *, cancellation) -> Iterator[CodecReading]:
-        """이 영상의 복사본마다 코덱을 지금 파일에서 읽는다. 돌려준 반복자는 화면 스레드가 아닌 곳에서 돌린다.
+    def read_duplicate_codecs(self, *video_ids: int, cancellation) -> Iterator[CodecReading]:
+        """이 영상들의 파일마다 코덱을 지금 파일에서 읽는다. 돌려준 반복자는 화면 스레드가 아닌 곳에서 돌린다.
 
-        취소하면 남은 파일을 읽지 않고 끝난다. 바뀌지 않은 파일은 앞서 읽은 결과를 쓴다. 복사본이 없는 영상이면 ValueError.
+        취소하면 남은 파일을 읽지 않고 끝난다. 바뀌지 않은 파일은 앞서 읽은 결과를 쓴다. 비교할 파일이 둘이 안 되면 ValueError.
         """
-        return self._duplicates.read_codecs(video_id, cancellation)
+        return self._duplicates.read_codecs(video_ids, cancellation)
 
     def _is_playing(self, video_id: int) -> bool:
         session = self.playback.session

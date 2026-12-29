@@ -68,11 +68,11 @@ def group_data(group) -> DuplicateGroupData:
         finished=group.status.finished, abandoned=group.status.abandoned)
 
 
-def codec_data(video_id, reading) -> DuplicateCodecData:
+def codec_data(reading) -> DuplicateCodecData:
     def label(name):
         return _CODEC_NAMES.get(name, name.upper())
     codecs = reading.codecs
-    return DuplicateCodecData(videoId=video_id, path=str(reading.path), state=reading.state.value,
+    return DuplicateCodecData(videoId=reading.video_id, path=str(reading.path), state=reading.state.value,
                               video=label(codecs.video) if codecs else '',
                               audio=', '.join(map(label, codecs.audio)) if codecs else '', message=reading.message)
 
