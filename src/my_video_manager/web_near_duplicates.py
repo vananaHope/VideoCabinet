@@ -5,8 +5,6 @@ from .web_near_duplicates_data import failure_data, near_duplicates_data
 
 
 class NearDuplicateSearch(QObject):
-    """유사 영상 구역을 보는 동안만 찾는다. 새로 찾기 시작하면 앞의 찾기를 버린다."""
-
     def __init__(self, page, found):
         super().__init__(page)
         self.page, self.found = page, found

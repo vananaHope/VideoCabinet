@@ -88,7 +88,6 @@ function Dismissals({ dismissals, onRestore }: { dismissals: DismissalData[]; on
 
 type Spot = { videos: string[]; group: number; dismissal: number }
 
-/** 지금 초점이 놓인 그룹이나 무시 항목. 새 목록을 그린 뒤 초점이 사라졌으면 여기서 가까운 자리를 찾는다. */
 function spotIn(root: HTMLElement): Spot {
   const at = (selector: string) => [...root.querySelectorAll(selector)].findIndex(item => item.contains(document.activeElement))
   const group = at("[data-near-duplicate-group]")

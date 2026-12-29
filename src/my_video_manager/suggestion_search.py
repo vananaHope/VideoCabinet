@@ -1,4 +1,3 @@
-"""비슷한 영상·유사 중복 찾기를 화면 스레드가 아닌 곳에서 한 번 돌린다. 제안 창과 라이브러리 배너, 중복 정리가 함께 쓴다."""
 from threading import Event
 
 from PySide6.QtCore import QObject, QRunnable, QThreadPool, Signal, Slot

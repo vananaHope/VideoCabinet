@@ -67,11 +67,9 @@ def scene(*components):
 
 
 def toward(score, side=1.0):
-    """FRONT와의 코사인이 score인 벡터. side가 반대인 것끼리는 서로 더 멀다."""
     return scene(score, side * math.sqrt(1 - score * score))
 
 
-# (47, 17, 1, 1)의 길이가 정확히 50이라 FRONT와의 코사인이 반올림 없이 0.94다. 정수라 저장(float16)에서도 바뀌지 않는다.
 EXACTLY_94 = scene(47, 17, 1, 1)
 
 
@@ -87,8 +85,6 @@ class Media:
 
 
 class Shelf:
-    """영상을 등록하고 장면을 색인하는 라이브러리. 두 SQLite 파일은 실제 파일이다."""
-
     def __init__(self, folder):
         self.folder, self.media = folder, Media()
         self.core = self.open()
@@ -302,7 +298,6 @@ def test_a_dismissed_group_stays_away_until_it_is_restored(shelf):
     shelf.core = shelf.open()
     assert shelf.groups() == []
     dismissal, = shelf.core.near_duplicates().dismissals
-    # 직접 닮지 않은 a와 c의 쌍도 함께 무시했다. 이 둘을 잇는 영상이 새로 생겨도 a와 c가 서로를 끌어오지 않는다.
     with closing(sqlite3.connect(shelf.core.database)) as db:
         assert db.execute(f'SELECT COUNT(*), COUNT(DISTINCT created_at) FROM {PAIRS} WHERE fp_a < fp_b').fetchone() == (3, 1)
 

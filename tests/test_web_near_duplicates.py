@@ -73,8 +73,6 @@ def dismissal(ids, apart=None):
 
 
 class Gate:
-    """계산을 붙들어 두고, 취소됐는지 기억한다. 놓아주면 취소와 상관없이 결과를 돌려준다."""
-
     def __init__(self, core, monkeypatch):
         self.entered, self.cancelled, self.release = threading.Event(), threading.Event(), threading.Event()
         original = core.near_duplicates

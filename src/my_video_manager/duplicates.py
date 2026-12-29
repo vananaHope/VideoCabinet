@@ -349,7 +349,6 @@ def _disconnected_subtitles(locations: tuple[DuplicateLocation, ...], keep: tupl
 
 
 def read_compared(db, ids: str, thumbnails: Path, statuses, translated_video_ids) -> list[dict]:
-    """영상마다 ComparedVideo의 locations를 뺀 필드. ids는 영상 ID의 JSON 배열이다."""
     chosen = "IN (SELECT value FROM json_each(?))"
     videos = db.execute(f"""SELECT id, title, duration, format, thumbnail, width, height
         FROM videos WHERE id {chosen}""", (ids,)).fetchall()

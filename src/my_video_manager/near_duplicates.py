@@ -1,4 +1,3 @@
-"""유사 중복: 지문은 다르지만 화면과 길이가 거의 같은 영상을 그룹으로 찾고, 다른 영상이라고 한 쌍은 다시 내지 않는다."""
 from collections import defaultdict
 from collections.abc import Callable, Collection, Mapping
 from dataclasses import dataclass
@@ -13,7 +12,6 @@ NEAR_DUPLICATE_MIN_SCORE = 0.94
 NEAR_DUPLICATE_MIN_DURATION = 10.0
 NEAR_DUPLICATE_MAX_SECONDS_APART = 5.0
 NEAR_DUPLICATE_MAX_RATIO_APART = 0.03
-# float32 요약의 곱과 길이의 뺄셈이 반올림으로 기준에 못 미치는 만큼.
 _ROUNDING = 1e-6
 _BLOCK = 256
 
@@ -158,14 +156,13 @@ def find_near_duplicates(durations: Mapping[str, float], summaries: Mapping[str,
                          cancelled: Callable[[], bool] = lambda: False) -> tuple[tuple[str, ...], ...]:
     """화면과 길이가 거의 같은 지문의 그룹. 한 그룹 안에는 직접 닮지 않고 다른 영상을 거쳐 이어진 지문도 있다.
 
-    summaries는 (D,) float32 단위 벡터이고 durations에 모두 있어야 한다. dismissed의 쌍은 닮은 것으로 보지 않는다. 유사도는 블록끼리만 곱해 전체 행렬을 만들지 않는다.
+    summaries는 (D,) float32 단위 벡터이고 durations에 모두 있어야 한다. dismissed의 쌍은 닮은 것으로 보지 않는다.
     """
     import numpy as np
     order = sorted(summaries, key=lambda fingerprint: (durations[fingerprint], fingerprint))
     if len(order) < 2:
         return ()
     lengths = np.array([durations[fingerprint] for fingerprint in order])
-    # 길이순이라, 짧은 쪽이 r일 때 길이 조건에 맞는 긴 쪽은 r 뒤로 이어지다 reach[r]에서 끝난다.
     shortest_match = lengths - np.minimum(NEAR_DUPLICATE_MAX_SECONDS_APART, lengths * NEAR_DUPLICATE_MAX_RATIO_APART)
     reach = np.searchsorted(shortest_match, lengths + _ROUNDING, side="right")
     place = {fingerprint: index for index, fingerprint in enumerate(order)}

@@ -618,7 +618,6 @@ def keyboard_to_near(ui):
 
 
 def near_dismiss(ui, high, low, shown_codec):
-    """그룹 하나를 키보드로 펼치고, 원본을 바꿨다 되돌리고, 무시한다."""
     keyboard_to_near(ui)
     assert ui.count(NEAR_GROUP) == 1 and original(ui, high) and '추천 원본' in ui.text(near_video(high))
     assert shown_codec not in ui.text(NEAR), '펼치기 전에 코덱을 읽었습니다'
@@ -788,7 +787,6 @@ def check_near_many():
     thumbnail = core.videos()[0].thumbnail.name
     now = datetime.now(timezone.utc).isoformat()
     videos, groups, largest = 5000, 500, 12
-    # 앞의 1000편은 둘씩 500그룹이고 그 다음 몇 편은 첫 그룹에 더해 한 그룹이 크다. 나머지는 서로 닮지 않는다.
     of = lambda index: index // 2 if index < groups * 2 else 0 if index < groups * 2 + largest - 2 else index
     vectors = np.random.default_rng(610).standard_normal((videos, 512)).astype(np.float32)
     vectors /= np.linalg.norm(vectors, axis=1, keepdims=True)
@@ -891,7 +889,6 @@ def check_real():
 
 
 def check_real_near():
-    """무시한 그룹이 앱을 다시 켜도 빠져 있고 해제하면 돌아오는지 실제 키 입력으로 본다."""
     media = FFmpegMediaReader()
     core, folder = open_core('real-near', media, RealTrash())
     ids = []

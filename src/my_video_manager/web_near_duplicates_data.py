@@ -23,7 +23,6 @@ class DismissalData(TypedDict):
 
 
 class NearDuplicatesData(GenerationData):
-    """error가 있으면 찾지 못한 까닭이고 나머지는 비어 있다."""
     groups: list[NearDuplicateGroupData]
     compared: int
     unindexed: int

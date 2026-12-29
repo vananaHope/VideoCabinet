@@ -32,7 +32,6 @@ export function totalSize(files: { size: number | null }[]) {
   return known.length < files.length ? `${total} 이상` : total
 }
 
-/** 내용이 그대로인 그룹은 앞의 객체를 다시 써 다시 그리지 않게 한다. */
 export function reuse<T>(previous: T[] | null | undefined, next: T[], keyOf: (group: T) => string | number) {
   const known = new Map(previous?.map(group => [keyOf(group), group]))
   return next.map(group => {
