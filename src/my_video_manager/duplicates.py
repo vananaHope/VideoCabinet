@@ -1,11 +1,20 @@
 """복사본 찾기와 중복 정리. 같은 영상(내용 지문)의 위치가 둘 이상인 복사본만 다룬다."""
 
+from collections.abc import Callable
 from dataclasses import dataclass
 import json
 from pathlib import Path
+import sqlite3
+from typing import Protocol
 
 from .external_subtitles import connects
+from .library import _fingerprint, _identity
 from .viewing import ViewingStatus
+
+
+class Trash(Protocol):
+    def move(self, path: Path) -> None:
+        """복구할 수 있는 휴지통으로 옮긴다. 옮기지 못하면 파일을 그대로 두고 까닭을 담은 OSError를 낸다."""
 
 
 @dataclass(frozen=True)
@@ -41,6 +50,38 @@ class DuplicateGroup:
         return size * 8 / self.duration if size is not None and self.duration > 0 else None
 
 
+@dataclass(frozen=True)
+class CleanupRequest:
+    """사용자가 확인한 정리. 남길 위치와 옮길 위치를 합치면 화면에서 본 그룹의 위치 전부다."""
+    video_id: int
+    keep: tuple[Path, ...]
+    discard: tuple[Path, ...]
+
+    def __post_init__(self):
+        if not self.keep:
+            raise ValueError("남길 위치를 하나 이상 고르세요.")
+        if not self.discard:
+            raise ValueError("휴지통으로 옮길 복사본을 하나 이상 고르세요.")
+        chosen = [str(path) for path in (*self.keep, *self.discard)]
+        if len(set(chosen)) != len(chosen):
+            raise ValueError("같은 위치를 두 번 골랐습니다.")
+
+
+@dataclass(frozen=True)
+class CleanupFailure:
+    path: Path
+    reason: str
+
+
+@dataclass(frozen=True)
+class CleanupResult:
+    """옮긴 위치는 라이브러리에서 뺐고, 실패한 위치는 파일과 라이브러리 모두 그대로다."""
+    video_id: int
+    moved: tuple[Path, ...]
+    failures: tuple[CleanupFailure, ...]
+    moved_bytes: int
+
+
 def suggested_keep(locations) -> Path:
     """처음에 남길 위치: 연결된 외부 자막이 많은 곳, 경로가 짧은 곳, 경로 사전순."""
     return min(locations, key=lambda location: (-len(location.subtitles), len(str(location.path)),
@@ -53,8 +94,9 @@ _DUPLICATED = """SELECT l.video_id FROM locations l JOIN videos v ON v.id = l.vi
 
 
 class Duplicates:
-    def __init__(self, connect, thumbnails: Path):
+    def __init__(self, connect, thumbnails: Path, trash: Trash | None, is_playing: Callable[[int], bool]):
         self._connect, self._thumbnails = connect, thumbnails
+        self._trash, self._is_playing = trash, is_playing
 
     def count(self) -> int:
         with self._connect() as db:
@@ -88,6 +130,85 @@ class Duplicates:
                 highlights.get(video_id, 0), video_id in transcripts, video_id in translated,
                 statuses.get(video_id, ViewingStatus())))
         return tuple(sorted(groups, key=lambda group: (-_reclaimable(group), group.title, group.video_id)))
+
+
+    def clean(self, request: CleanupRequest) -> CleanupResult:
+        """고른 복사본을 하나씩 휴지통으로 옮기고, 옮긴 위치를 그때마다 라이브러리에서 뺀다.
+
+        검사가 위치를 함께 바꾸지 못하게 부르는 쪽이 라이브러리 잠금을 쥔다. 요청 전체를 받을 수 없으면 아무것도 옮기지 않고
+        ValueError를 낸다. 화면이 보낸 것을 믿지 않고 파일마다 옮기기 직전에 다시 확인한다.
+        """
+        if self._trash is None:
+            raise ValueError("휴지통을 쓸 수 없어 복사본을 정리하지 않았습니다.")
+        fingerprint = self._fingerprint_of(request)
+        if self._is_playing(request.video_id):
+            raise ValueError("재생 중인 영상입니다. 재생을 끝낸 뒤 정리하세요.")
+        moved, failures, moved_bytes = [], [], 0
+        for path in request.discard:
+            try:
+                size = self._check_movable(path, request, fingerprint)
+                self._trash.move(path)
+            except (_Refused, OSError) as error:
+                failures.append(CleanupFailure(path, str(error)))
+                continue
+            moved.append(path)
+            moved_bytes += size
+            try:
+                with self._connect() as db:
+                    db.execute("DELETE FROM locations WHERE path=?", (str(path),))
+                    db.execute("DELETE FROM library_file_checks WHERE path=?", (str(path),))
+            except sqlite3.Error as error:
+                failures.append(CleanupFailure(path, "휴지통으로 옮겼지만 라이브러리에 기록하지 못했습니다. "
+                                                     f"다시 검사하면 맞춰집니다. ({error})"))
+        return CleanupResult(request.video_id, tuple(moved), tuple(failures), moved_bytes)
+
+    def _fingerprint_of(self, request: CleanupRequest) -> str:
+        with self._connect() as db:
+            db.execute("BEGIN")
+            video = db.execute("SELECT fingerprint, excluded FROM videos WHERE id=?", (request.video_id,)).fetchone()
+            current = {row[0] for row in db.execute("SELECT path FROM locations WHERE video_id=?", (request.video_id,))}
+        if (video is None or video["excluded"]
+                or current != {str(path) for path in (*request.keep, *request.discard)}):
+            raise ValueError("복사본 목록이 바뀌었습니다. 새로 고친 목록에서 다시 확인한 뒤 정리하세요.")
+        return video["fingerprint"]
+
+    def _check_movable(self, path: Path, request: CleanupRequest, fingerprint: str) -> int:
+        """옮겨도 되는 복사본인지 지금 파일로 확인하고 용량을 돌려준다. 아니면 까닭을 담은 예외를 낸다."""
+        if self._is_playing(request.video_id):
+            raise _Refused("재생을 시작한 영상이라 옮기지 않았습니다. 재생을 끝낸 뒤 다시 정리하세요.")
+        identity = _same_content(path, fingerprint)
+        if identity[2:] in {_file_id(keep) for keep in request.keep}:
+            raise _Refused("남길 위치와 같은 실제 파일이라 옮기지 않았습니다(하드 링크이거나 표기만 다른 같은 경로).")
+        for keep in request.keep:
+            try:
+                _same_content(keep, fingerprint)
+                return identity[0]
+            except (_Refused, OSError):
+                continue
+        raise _Refused("남길 위치에 같은 내용의 파일이 없어 옮기지 않았습니다. 다시 검사한 뒤 정리하세요.")
+
+
+class _Refused(Exception):
+    """이 복사본을 옮기지 않는 까닭."""
+
+
+def _same_content(path: Path, fingerprint: str) -> tuple[int, int, int, int]:
+    """지금 파일의 내용이 이 지문과 같으면 (크기, 수정 시각, 장치, 파일 번호)를 돌려준다."""
+    try:
+        identity = _identity(path)
+        same = _fingerprint(path) == fingerprint and _identity(path) == identity
+    except FileNotFoundError as error:
+        raise _Refused("파일을 찾을 수 없습니다. 드라이브가 연결됐는지 확인하거나 다시 검사하세요.") from error
+    if not same:
+        raise _Refused("파일 내용이 바뀌어 옮기지 않았습니다. 다시 검사하세요.")
+    return identity
+
+
+def _file_id(path: Path) -> tuple[int, int] | None:
+    try:
+        return _identity(path)[2:]
+    except OSError:
+        return None
 
 
 def _by_video(rows) -> dict[int, list[tuple]]:
