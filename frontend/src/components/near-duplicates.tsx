@@ -1,8 +1,9 @@
-import { memo, startTransition, useEffect, useId, useLayoutEffect, useRef, useState } from "react"
+import { createContext, memo, startTransition, useContext, useEffect, useId, useLayoutEffect, useRef, useState } from "react"
 import { ChevronDown, ChevronUp } from "lucide-react"
 import { request } from "@/bridge"
 import type { DismissalData, FoldersBridge, NearDuplicateDismissalRequest, NearDuplicateGroupData, NearDuplicateSearchData, NearDuplicateVideoData } from "@/bridge-types"
 import { CodecText, factsOf, keepUnchanged, recordsOf, sizeOf, totalSize, type Codecs } from "@/components/duplicate-parts"
+import { NearCleanupDialog, type NearCleanupTarget } from "@/components/near-cleanup"
 import { EmptyState, StatusBadge } from "@/components/page-parts"
 import { Button } from "@/components/ui/button"
 import { listFrame, listRow } from "@/components/ui/list"
@@ -43,17 +44,31 @@ function Video({ video, chosen, suggested, open, codecs, onApart }: VideoProps) 
   </div>
 }
 
+/** 검사 중 잠금은 그룹 전체가 아니라 까닭과 단추만 다시 그린다. */
+const LockReason = createContext("")
+
+function GroupSummary({ id, children }: { id: string; children: string }) {
+  return <p id={id} className="min-w-0 flex-1 truncate text-label text-muted-foreground tabular-nums">{useContext(LockReason) || children}</p>
+}
+
+function CleanButton({ title, reasonId, onClean }: { title?: string; reasonId: string; onClean: () => void }) {
+  const locked = !!useContext(LockReason)
+  return <Button variant="destructive-outline" size="sm" aria-label={`원본만 남기기: ${title}`} aria-disabled={locked || undefined} aria-describedby={reasonId} onClick={() => { if (!locked) onClean() }}>원본만 남기기…</Button>
+}
+
 type GroupProps = {
   group: NearDuplicateGroupData
   original: number
   open: boolean
   codecs?: Codecs
   onToggle: (key: string) => void
+  onClean: (target: NearCleanupTarget) => void
   onChoose: (key: string, original: number) => void
   onDismiss: (request: NearDuplicateDismissalRequest) => void
 }
 
-const Group = memo(function Group({ group, original, open, codecs, onToggle, onChoose, onDismiss }: GroupProps) {
+const Group = memo(function Group({ group, original, open, codecs, onToggle, onClean, onChoose, onDismiss }: GroupProps) {
+  const id = useId()
   const videoIds = idsOf(group)
   const key = keyOf(group)
   const others = group.videos.filter(video => video.videoId !== original)
@@ -61,9 +76,10 @@ const Group = memo(function Group({ group, original, open, codecs, onToggle, onC
   const Chevron = open ? ChevronUp : ChevronDown
   return <li className="deferred-item space-y-1 rounded-lg border p-1" data-near-duplicate-group={key}>
     <div className="flex min-w-0 items-center gap-2 px-2 pt-1">
-      <p className="min-w-0 flex-1 truncate text-label text-muted-foreground tabular-nums">영상 {group.videos.length}편 · 원본을 뺀 용량 {totalSize(others.flatMap(video => video.locations))}</p>
+      <GroupSummary id={id}>{`영상 ${group.videos.length}편 · 원본을 뺀 용량 ${totalSize(others.flatMap(video => video.locations))}`}</GroupSummary>
       <Button variant="ghost" size="sm" aria-expanded={open} aria-label={`코덱 비교: ${title}`} onClick={() => onToggle(key)}>코덱 비교<Chevron aria-hidden="true" /></Button>
       <Button variant="outline" size="sm" aria-label={`다른 영상임(무시): ${title}`} onClick={() => onDismiss({ videoIds, apart: null })}>다른 영상임(무시)</Button>
+      <CleanButton title={title} reasonId={id} onClean={() => onClean({ videos: group.videos, keep: original })} />
     </div>
     <RadioGroup aria-label="원본" value={String(original)} onValueChange={value => onChoose(key, Number(value))}>
       {group.videos.map(video => <Video key={video.videoId} video={video} chosen={video.videoId === original} suggested={video.videoId === group.suggested} open={open} codecs={codecs}
@@ -106,16 +122,18 @@ function focusTarget(root: HTMLElement, focusSpot: FocusSpot): HTMLElement | und
 type Props = {
   bridge: FoldersBridge
   libraryChange: number
+  lockReason: string
   expanded: string | null
   codecs: Codecs
   onToggle: (key: string) => void
   onError: (error: string) => void
 }
 
-export function NearDuplicates({ bridge, libraryChange, expanded, codecs, onToggle, onError }: Props) {
+export function NearDuplicates({ bridge, libraryChange, lockReason, expanded, codecs, onToggle, onError }: Props) {
   const [search, setSearch] = useState<NearDuplicateSearchData | null>(null)
   const [searching, setSearching] = useState(true)
   const [choices, setChoices] = useState<Record<string, number>>({})
+  const [confirming, setConfirming] = useState<NearCleanupTarget | null>(null)
   const fresh = useGenerationGuard()
   const root = useRef<HTMLDivElement>(null)
   const focusSpot = useRef<FocusSpot | null>(null)
@@ -173,12 +191,14 @@ export function NearDuplicates({ bridge, libraryChange, expanded, codecs, onTogg
     {!found ? <EmptyState title="유사 영상을 찾지 못했습니다" description={search.error} action={<Button variant="outline" aria-disabled={searching || undefined} onClick={() => { if (!searching) void actions.find(libraryChange) }}>다시 시도</Button>} />
     : <>
       <p className="text-label text-muted-foreground tabular-nums">장면 색인 완료된 {found.compared}편 기준{found.unindexed > 0 && ` (미색인 ${found.unindexed}편은 색인 후 유사 중복 비교에 포함)`}</p>
-      {found.groups.length ? <ul className="flex flex-col gap-2">{found.groups.map(group => { const key = keyOf(group); return <Group key={key} group={group} original={choices[key] ?? group.suggested} open={key === expanded}
-          codecs={key === expanded ? codecs : undefined} onToggle={onToggle} onChoose={actions.choose} onDismiss={actions.dismiss} /> })}</ul>
+      <LockReason value={lockReason}>{found.groups.length ? <ul className="flex flex-col gap-2">{found.groups.map(group => { const key = keyOf(group); return <Group key={key} group={group} original={choices[key] ?? group.suggested} open={key === expanded}
+          codecs={key === expanded ? codecs : undefined} onToggle={onToggle} onClean={setConfirming} onChoose={actions.choose} onDismiss={actions.dismiss} /> })}</ul>
         : found.compared ? <EmptyState title="유사 중복 후보가 없습니다" description="장면 색인을 마친 영상 가운데 화면과 길이가 거의 같은 영상이 있으면 여기에 표시합니다." />
-        : <EmptyState title="장면 색인을 마친 영상이 없습니다" description="라이브러리에서 영상의 장면 색인을 만들면 화질이나 포맷만 다른 영상을 찾아 여기에 표시합니다." />}
+        : <EmptyState title="장면 색인을 마친 영상이 없습니다" description="라이브러리에서 영상의 장면 색인을 만들면 화질이나 포맷만 다른 영상을 찾아 여기에 표시합니다." />}</LockReason>
       {found.dismissals.length > 0 && <Dismissals dismissals={found.dismissals} onRestore={actions.restore} />}
     </>}
     <PendingStatus pending={searching} label="유사 영상을 다시 찾는 중…" />
+    <NearCleanupDialog bridge={bridge} target={confirming} outdated={confirming !== null && !found?.groups.some(group => group.videos === confirming.videos)}
+      libraryChange={libraryChange} onClose={() => setConfirming(null)} onError={onError} />
   </div>
 }

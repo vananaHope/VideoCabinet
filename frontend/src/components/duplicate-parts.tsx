@@ -1,10 +1,23 @@
+import { cva, type VariantProps } from "class-variance-authority"
 import type { ComparedVideoData, DuplicateCodecData } from "@/bridge-types"
-import { InlineNotice } from "@/components/ui/notice"
+import { InlineNotice, Notice } from "@/components/ui/notice"
 import { PendingStatus } from "@/components/ui/pending-status"
 import { duration } from "@/components/video-card"
 import { bitRate, fileSize } from "@/lib/file-size"
 
 export type Codecs = Record<string, DuplicateCodecData>
+
+const pathList = cva("overflow-y-auto rounded-md border p-2 text-label wrap-anywhere", { variants: { size: { default: "max-h-32", short: "max-h-20" } }, defaultVariants: { size: "default" } })
+
+const name = (path: string) => path.split(/[\\/]/).pop() ?? path
+
+export function PathList({ label, paths, size }: { label: string; paths: string[] } & VariantProps<typeof pathList>) {
+  return <ul tabIndex={0} aria-label={label} className={pathList({ size })}>{paths.map(path => <li key={path}>{path}</li>)}</ul>
+}
+
+export function DisconnectNotice({ paths }: { paths: string[] }) {
+  return paths.length > 0 && <Notice tone="warning" clamp={false} title="외부 자막 연결이 끊깁니다">자막 파일은 그대로 두지만 이 영상과의 연결이 끊깁니다: {paths.map(name).join(", ")}</Notice>
+}
 
 export const sizeOf = (size: number | null) => size === null ? "용량 모름" : fileSize(size)
 
