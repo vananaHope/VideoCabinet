@@ -11,7 +11,8 @@ from enum import Enum
 import json
 from math import isfinite
 from threading import Lock
-from typing import Iterable, Iterator, NamedTuple
+from operator import attrgetter
+from typing import Collection, Iterable, Iterator, NamedTuple
 
 
 @dataclass(frozen=True)
@@ -183,10 +184,16 @@ class ViewingRecord(NamedTuple):
     last_position: float | None
     # 판정에 쓰는 재생된 구간 ∪ 건너뛴 구간의 길이. 없으면 played_seconds와 같다.
     covered_seconds: float | None = None
+    intervals: str | None = None
+    skipped: str | None = None
 
     @property
     def counted_seconds(self) -> float:
         return self.played_seconds if self.covered_seconds is None else self.covered_seconds
+
+
+SAME_VIEWING = ("started_at", "updated_at", "duration", "intervals", "skipped")
+_same_viewing_key = attrgetter(*SAME_VIEWING)
 
 
 class ViewingSnapshot:
@@ -195,9 +202,9 @@ class ViewingSnapshot:
     `per_video`는 영상마다 그 영상의 기록만으로 구하는 값을 돌려준다. 저장소가 만든 스냅샷은 그 값을 남겨 두고,
     기록이 바뀐 영상만 다시 계산한다. 그래서 갱신 비용이 시청 기록 수가 아니라 바뀐 영상 수를 따른다.
     """
-    __slots__ = ("by_video", "_records", "_stored", "_computed", "_repeated")
+    __slots__ = ("by_video", "_records", "_stored", "_computed", "_shared")
 
-    def __init__(self, by_video, records, *, stored=None, computed=None, repeated=None):
+    def __init__(self, by_video, records, *, stored=None, computed=None, shared=None):
         # 영상 ID → 그 영상의 기록. 기록이 없는 영상은 들어 있지 않다.
         self.by_video: dict[int, tuple[ViewingRecord, ...]] = by_video
         # 전체 기록(ID 순), 또는 처음 물을 때 그것을 만드는 함수.
@@ -205,7 +212,7 @@ class ViewingSnapshot:
         # 저장된 그대로인 영상별 기록. 이 튜플로 계산한 값만 남겨 둔다(진행분을 겹친 기록은 남기지 않는다).
         self._stored = stored if stored is not None else {}
         self._computed: "_Computed | None" = computed
-        self._repeated: dict[int, tuple[ViewingRecord, ...]] = repeated or {}
+        self._shared: "_SharedViewings | None" = shared
 
     @classmethod
     def of(cls, records: Iterable[ViewingRecord]) -> "ViewingSnapshot":
@@ -221,20 +228,25 @@ class ViewingSnapshot:
             self._records = self._records()
         return self._records
 
-    def without_repeats(self) -> "ViewingSnapshot":
-        if not self._repeated:
+    def without_repeats(self, visible: Collection[int]) -> "ViewingSnapshot":
+        """여러 영상에 있는 같은 시청을 한 영상의 것으로만 담는다. visible에 있는 영상이 먼저다."""
+        if self._shared is None:
+            self._shared = _SharedViewings(self.by_video, _Repeats(self.records()).groups(), {})
+        left = self._shared.left(visible)
+        if not left:
             return self
-        by_video, stored = dict(self.by_video), dict(self._stored)
-        for video_id, own in self._repeated.items():
-            if by_video[video_id] is not stored[video_id]:
-                left = {record.id for record in own}
-                dropped = {record.id for record in stored[video_id]} - left
+        by_video, stored, whole = dict(self.by_video), dict(self._stored), self._shared.by_video
+        for video_id, own in left.items():
+            if by_video[video_id] is not whole[video_id]:
+                dropped = {record.id for record in whole[video_id]} - {record.id for record in own}
                 by_video[video_id] = tuple(record for record in by_video[video_id] if record.id not in dropped)
             else:
                 by_video[video_id] = own
-            stored[video_id] = own
             if not own:
-                del by_video[video_id], stored[video_id]
+                del by_video[video_id]
+                stored.pop(video_id, None)
+            elif video_id in stored:
+                stored[video_id] = own
         return ViewingSnapshot(by_video, lambda: tuple(sorted(record for own in by_video.values() for record in own)),
                                stored=stored, computed=self._computed)
 
@@ -378,7 +390,7 @@ def counted_viewings(viewings: ViewingSnapshot,
 def _counted(records: tuple[ViewingRecord, ...], settings: ViewingSettings) -> tuple[tuple[datetime, float], ...]:
     counted, parse, glance = [], datetime.fromisoformat, ViewingKind.GLANCE
     # 기록 수만큼 도는 곳이라 필드를 한 번에 푼다. 판정 길이는 ViewingRecord.counted_seconds와 같다.
-    for _, _, duration, played, started, _, _, covered in records:
+    for _, _, duration, played, started, _, _, covered, _, _ in records:
         if classify_viewing(played if covered is None else covered, duration, settings) is glance:
             continue
         counted.append((parse(started) if type(started) is str else started, played))
@@ -415,7 +427,8 @@ class ViewingRows:
 
 def _active_record(viewing: Viewing) -> ViewingRecord:
     return ViewingRecord(viewing.id, viewing.video_id, viewing.duration, viewing.played_seconds,
-                         viewing.started_at, viewing.updated_at, viewing.last_position, viewing.counted_seconds)
+                         viewing.started_at, viewing.updated_at, viewing.last_position, viewing.counted_seconds,
+                         json.dumps(viewing.intervals), json.dumps(viewing.skipped))
 
 
 def _stored_record(row) -> ViewingRecord:
@@ -424,7 +437,7 @@ def _stored_record(row) -> ViewingRecord:
     seconds = sum(end - start for start, end in intervals)
     covered = counted_seconds(intervals, skipped, row["duration"]) if skipped else seconds
     return ViewingRecord(row["id"], row["video_id"], row["duration"], seconds,
-                         row["started_at"], row["updated_at"], row["last_position"], covered)
+                         row["started_at"], row["updated_at"], row["last_position"], covered, row["intervals"], row["skipped"])
 
 
 class _StoredViewings:
@@ -442,7 +455,8 @@ class _StoredViewings:
         self._by_video: dict[int, tuple[ViewingRecord, ...]] = {}
         # 바뀐 것이 없으면 같은 스냅샷을 돌려준다. 전체 기록 튜플도 바뀔 때만 다시 만든다.
         self._repeats = _Repeats()
-        self._snapshot = _StoredSnapshot(self._records, self._by_video, {})
+        self._own: dict[int, tuple[ViewingRecord, ...]] = {}
+        self._snapshot = _StoredSnapshot(self._records, _SharedViewings(self._by_video, (), self._own))
         self.computed = _Computed()
 
     def read(self, db) -> "_StoredSnapshot":
@@ -489,59 +503,81 @@ class _StoredViewings:
         for video_id, stored in fresh.items():
             by_video[video_id] = tuple(stored)
         self._records, self._by_video = records, by_video
-        self._snapshot = _StoredSnapshot(records, by_video, self._repeats.left_out(by_video))
+        self._snapshot = _StoredSnapshot(records, _SharedViewings(by_video, self._repeats.groups(), self._own))
 
 
 class _Repeats:
-    def __init__(self):
-        self._by_start: dict[str, tuple[ViewingRecord, ...]] = {}
-        self._repeated: dict[int, int] = {}
-        self._left: dict[int, tuple[ViewingRecord, ...]] = {}
+    def __init__(self, records: Iterable[ViewingRecord] = ()):
+        self._by_start: dict[str | datetime, tuple[ViewingRecord, ...]] = {}
+        self._groups: dict[str | datetime, tuple[tuple[ViewingRecord, ...], ...]] = {}
+        for record in records:
+            self.add(record)
 
     def add(self, record: ViewingRecord) -> None:
         self._set(record.started_at, (*self._by_start.get(record.started_at, ()), record))
 
     def remove(self, record: ViewingRecord) -> None:
         self._set(record.started_at, tuple(other for other in self._by_start[record.started_at] if other.id != record.id))
-        self._repeated.pop(record.id, None)
 
-    def _set(self, started_at: str, records: tuple[ViewingRecord, ...]) -> None:
+    def groups(self) -> tuple[tuple[ViewingRecord, ...], ...]:
+        return tuple(group for groups in self._groups.values() for group in groups)
+
+    def _set(self, started_at: str | datetime, records: tuple[ViewingRecord, ...]) -> None:
+        self._groups.pop(started_at, None)
         if not records:
             del self._by_start[started_at]
             return
         self._by_start[started_at] = records
         if len(records) == 1:
-            self._repeated.pop(records[0].id, None)
             return
-        owners: dict[tuple, ViewingRecord] = {}
-        for record in sorted(records, reverse=True):
-            owner = owners.setdefault(self._key(record), record)
-            self._repeated.pop(record.id, None)
-            if owner.video_id != record.video_id:
-                self._repeated[record.id] = record.video_id
+        same: dict[tuple, list[ViewingRecord]] = {}
+        for record in records:
+            if record.intervals is not None:
+                same.setdefault(_same_viewing_key(record), []).append(record)
+        groups = tuple(tuple(group) for group in same.values() if len({record.video_id for record in group}) > 1)
+        if groups:
+            self._groups[started_at] = groups
 
-    @staticmethod
-    def _key(record: ViewingRecord) -> tuple:
-        return record.updated_at, record.duration, record.played_seconds, record.covered_seconds
 
-    def left_out(self, by_video) -> dict[int, tuple[ViewingRecord, ...]]:
+class _SharedViewings:
+    __slots__ = ("by_video", "_groups", "_videos", "_own", "_last")
+
+    def __init__(self, by_video: dict[int, tuple[ViewingRecord, ...]], groups: tuple[tuple[ViewingRecord, ...], ...],
+                 own: dict[int, tuple[ViewingRecord, ...]]):
+        self.by_video, self._groups = by_video, groups
+        self._videos = frozenset(record.video_id for group in groups for record in group)
+        self._own, self._last = own, None
+
+    def left(self, visible: Collection[int]) -> dict[int, tuple[ViewingRecord, ...]]:
+        if not self._groups:
+            return {}
+        visible = self._videos.intersection(visible)
+        last = self._last
+        if last is None or last[0] != visible:
+            self._last = last = visible, self._left(visible)
+        return last[1]
+
+    def _left(self, visible: frozenset[int]) -> dict[int, tuple[ViewingRecord, ...]]:
+        dropped: dict[int, set[int]] = {}
+        for group in self._groups:
+            owner = max(group, key=lambda record: (record.video_id in visible, record.id)).video_id
+            for record in group:
+                if record.video_id != owner:
+                    dropped.setdefault(record.video_id, set()).add(record.id)
         left = {}
-        for video_id in set(self._repeated.values()):
-            stored = by_video[video_id]
-            own = tuple(record for record in stored if record.id not in self._repeated)
-            known = self._left.get(video_id)
-            left[video_id] = known if known is not None and known == own else own
-        self._left = left
+        for video_id, ids in dropped.items():
+            own = tuple(record for record in self.by_video[video_id] if record.id not in ids)
+            known = self._own.get(video_id)
+            left[video_id] = self._own[video_id] = known if known == own else own
         return left
 
 
 class _StoredSnapshot:
     """읽어 둔 기록의 한 시점. 사전은 만든 뒤 바뀌지 않는다."""
-    __slots__ = ("by_video", "repeated", "_by_id", "_records")
+    __slots__ = ("by_video", "shared", "_by_id", "_records")
 
-    def __init__(self, by_id: dict[int, ViewingRecord], by_video: dict[int, tuple[ViewingRecord, ...]],
-                 repeated: dict[int, tuple[ViewingRecord, ...]]):
-        self.by_video, self.repeated, self._by_id, self._records = by_video, repeated, by_id, None
+    def __init__(self, by_id: dict[int, ViewingRecord], shared: _SharedViewings):
+        self.by_video, self.shared, self._by_id, self._records = shared.by_video, shared, by_id, None
 
     def records(self) -> tuple[ViewingRecord, ...]:
         """전체 기록(ID 순). 처음 물을 때 한 번 만든다."""
@@ -709,7 +745,7 @@ class ViewingStore:
     def _snapshot(self, stored: _StoredSnapshot, active: dict[int, Viewing]) -> ViewingSnapshot:
         if not active:
             return ViewingSnapshot(stored.by_video, stored.records, stored=stored.by_video,
-                                   computed=self._stored.computed, repeated=stored.repeated)
+                                   computed=self._stored.computed, shared=stored.shared)
         # 보고 있는 영상만 진행분을 겹친 새 기록으로 바꾼다. 그 영상의 값은 물을 때마다 다시 계산된다.
         by_video = dict(stored.by_video)
         for video_id in {viewing.video_id for viewing in active.values()}:
@@ -717,7 +753,7 @@ class ViewingStore:
             if own is not None:
                 by_video[video_id] = tuple(ViewingRows(own, active).records())
         return ViewingSnapshot(by_video, lambda: tuple(ViewingRows(stored.records(), active).records()),
-                               stored=stored.by_video, computed=self._stored.computed, repeated=stored.repeated)
+                               stored=stored.by_video, computed=self._stored.computed, shared=stored.shared)
 
     def _read(self, connection=None, *, with_video_ids=False):
         with (nullcontext(connection) if connection is not None else self._connect()) as db:

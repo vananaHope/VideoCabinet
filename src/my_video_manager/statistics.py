@@ -5,6 +5,7 @@ from .translation_source import ONSCREEN, TRANSCRIPT
 from dataclasses import dataclass
 from bisect import bisect_left, bisect_right
 from datetime import date, datetime, timedelta, tzinfo
+import json
 from typing import Iterable
 
 from .viewing import (VideoViewingStatistics, Viewing, ViewingRecord, ViewingSettings,
@@ -112,7 +113,7 @@ def _records(viewings: Iterable[Viewing]) -> Iterable[ViewingRecord]:
         yield ViewingRecord(viewing.id, viewing.video_id, viewing.duration, seconds,
                             viewing.started_at, viewing.updated_at, viewing.last_position,
                             counted_seconds(merge_intervals(viewing.intervals, viewing.duration), viewing.skipped,
-                                            viewing.duration))
+                                            viewing.duration), json.dumps(viewing.intervals), json.dumps(viewing.skipped))
 
 
 class _LocalDates:
@@ -299,7 +300,7 @@ def _period_statistics(viewings: ViewingSnapshot, videos, days, today, local_dat
     video_counts: dict[int, int] = {}
     previous_seconds, previous_count = 0.0, 0
     summaries = video_summaries(viewings, settings)
-    once = viewings.without_repeats()
+    once = viewings.without_repeats({video.id for video in videos.values() if not video.excluded})
     # 요일·시간대 활동을 볼 때만 시(時)를 구한다. 시를 구한 값은 기간 통계에도 그대로 쓴다.
     hours = activity is not None
     starts = _LocalStarts(local_date.tz, system_local=local_date.system_local, hours=hours)
