@@ -228,10 +228,10 @@ class ViewingSnapshot:
             self._records = self._records()
         return self._records
 
-    def without_repeats(self, visible: Collection[int]) -> "ViewingSnapshot":
+    def without_repeats(self, preferred_owners: Collection[int]) -> "ViewingSnapshot":
         if self._shared is None:
             self._shared = _SharedViewings(self.by_video, _Repeats(self.records()).groups(), {})
-        left = self._shared.left(visible)
+        left = self._shared.left(preferred_owners)
         if not left:
             return self
         by_video, stored, whole = dict(self.by_video), dict(self._stored), self._shared.by_video
@@ -547,19 +547,19 @@ class _SharedViewings:
         self._videos = frozenset(record.video_id for group in groups for record in group)
         self._own, self._last = own, None
 
-    def left(self, visible: Collection[int]) -> dict[int, tuple[ViewingRecord, ...]]:
+    def left(self, preferred_owners: Collection[int]) -> dict[int, tuple[ViewingRecord, ...]]:
         if not self._groups:
             return {}
-        visible = self._videos.intersection(visible)
+        preferred = self._videos.intersection(preferred_owners)
         last = self._last
-        if last is None or last[0] != visible:
-            self._last = last = visible, self._left(visible)
+        if last is None or last[0] != preferred:
+            self._last = last = preferred, self._left(preferred)
         return last[1]
 
-    def _left(self, visible: frozenset[int]) -> dict[int, tuple[ViewingRecord, ...]]:
+    def _left(self, preferred: frozenset[int]) -> dict[int, tuple[ViewingRecord, ...]]:
         dropped: dict[int, set[int]] = {}
         for group in self._groups:
-            owner = max(group, key=lambda record: (record.video_id in visible, record.id)).video_id
+            owner = max(group, key=lambda record: (record.video_id in preferred, record.id)).video_id
             for record in group:
                 if record.video_id != owner:
                     dropped.setdefault(record.video_id, set()).add(record.id)
