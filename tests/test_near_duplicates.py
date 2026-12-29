@@ -299,13 +299,20 @@ def test_a_dismissed_group_stays_away_until_it_is_restored(shelf):
     shelf.core = shelf.open()
     assert shelf.groups() == []
     dismissal, = shelf.core.near_duplicates().dismissals
-    with closing(sqlite3.connect(shelf.core.database)) as db:
-        assert db.execute(f'SELECT COUNT(*), COUNT(DISTINCT created_at) FROM {PAIRS} WHERE fp_a < fp_b').fetchone() == (3, 1)
-
     shelf.core.restore_near_duplicates(dismissal.dismissed_at)
     assert shelf.groups() == [['a', 'b', 'c']] and shelf.dismissed() == []
     with pytest.raises(ValueError):
         shelf.core.restore_near_duplicates(dismissal.dismissed_at)
+
+
+def test_dismissing_a_group_also_dismisses_videos_linked_only_through_another(shelf):
+    a, middle, c = shelf.add('a', toward(0.95)), shelf.add('b'), shelf.add('c', toward(0.95, side=-1.0))
+    fingerprints = {video.id: video.fingerprint for video in shelf.core.videos()}
+    shelf.core.dismiss_near_duplicates(DismissalRequest((a, middle, c)))
+    with closing(sqlite3.connect(shelf.core.database)) as db:
+        pairs = db.execute(f'SELECT fp_a, fp_b, created_at FROM {PAIRS}').fetchall()
+    assert len(pairs) == 3 and len({created_at for _, _, created_at in pairs}) == 1
+    assert tuple(sorted((fingerprints[a], fingerprints[c]))) in {(first, second) for first, second, _ in pairs}
 
 
 def test_one_video_can_be_set_apart_from_the_rest(shelf):
