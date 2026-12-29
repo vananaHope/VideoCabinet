@@ -586,6 +586,12 @@ def check_many():
         checks.append(f'영상 5,000편·그룹 {groups}개: 구역을 열 때만 목록을 한 번 읽음, 가로 넘침 없음')
 
 
+def count_codec_reads(media):
+    probed, read = [], media.read_codecs
+    media.read_codecs = lambda path, **options: probed.append(path) or read(path, **options)
+    return probed
+
+
 def delay_ok_replies(ui, milliseconds):
     ui.js(f'''(() => {{ const transport = qt.webChannelTransport; window.undelayed ??= transport.onmessage
       transport.onmessage = message => {{ const {{ type, data }} = JSON.parse(message.data)
@@ -628,10 +634,11 @@ def keyboard_to_near(ui):
     ui.wait(lambda: ui.focused(NEAR), '둘째 섹션으로 가기')
 
 
-def near_dismiss(ui, high, low, shown_codec):
+def near_dismiss(ui, probed, high, low, shown_codec):
     keyboard_to_near(ui)
     assert ui.count(NEAR_GROUP) == 1 and original(ui, high) and '추천 원본' in ui.text(near_video(high))
-    assert shown_codec not in ui.text(NEAR), '펼치기 전에 코덱을 읽었습니다'
+    ui.settle(500)
+    assert not probed and shown_codec not in ui.text(NEAR), '펼치기 전에 코덱을 읽었습니다'
     ui.tab_to(near_button('코덱 비교'), 2)
     ui.key('Return')
     ui.wait(lambda: all(shown_codec in ui.text(near_video(video_id)) for video_id in (high, low)), '펼친 유사 그룹의 코덱')
@@ -662,6 +669,7 @@ def near_restore(ui):
 
 def check_near():
     media = Media()
+    probed = count_codec_reads(media)
     core, folder = open_core('near', media, FolderTrash(directory / 'near-trash'))
 
     def add(name, vector, size, pixels, *more, duration=5400):
@@ -699,7 +707,7 @@ def check_near():
         ui.capture('near-few')
         checks.append('두 섹션과 미색인 안내, 영상마다 비교할 정보가 보이고 파일을 옮기는 단추가 없음')
         ui.click('nav[aria-label="폴더 관리 구역"] [data-tab=folders]')
-        near_dismiss(ui, high, low, 'H.264 · AAC')
+        near_dismiss(ui, probed, high, low, 'H.264 · AAC')
         near_restore(ui)
         assert '원본을 뺀 용량 2.94 KiB' in ui.text(NEAR_GROUP)
         ui.click(near_video(low) + ' [role=radio]')
@@ -956,6 +964,7 @@ def check_real():
 
 def check_real_near():
     media = FFmpegMediaReader()
+    probed = count_codec_reads(media)
     core, folder = open_core('real-near', media, RealTrash())
     ids = []
     for name, pixels, vector in (('원본 화질', '640x360', (1, 0)), ('낮은 화질', '320x180', (0.99, 0.1))):
@@ -969,7 +978,7 @@ def check_real_near():
         ui.real_input.bring_to_front(int(ui.window.winId()), lambda reached: ui.wait(reached, '앱 창을 앞으로 가져옴', timeout=5))
     with App(core) as ui:
         front(ui)
-        near_dismiss(ui, *ids, 'H.264 · AAC')
+        near_dismiss(ui, probed, *ids, 'H.264 · AAC')
     core, _ = open_core('real-near', media, RealTrash())
     with App(core) as ui:
         front(ui)
