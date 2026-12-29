@@ -440,6 +440,20 @@ def test_files_that_windows_would_delete_for_good_are_not_moved(tmp_path, settin
 
 
 @pytest.mark.skipif(sys.platform != 'win32', reason='Windows 휴지통')
+def test_unreadable_recycle_settings_are_not_taken_as_safe(tmp_path, monkeypatch):
+    import winreg
+    path = write(tmp_path / 'a.mkv')
+
+    def denied(*args):
+        raise PermissionError('설정을 읽을 권한이 없습니다')
+    monkeypatch.setattr(winreg, 'OpenKey', denied)
+    monkeypatch.setattr('my_video_manager.trash.QFile', None)
+    with pytest.raises(OSError, match='휴지통 설정을 읽지 못해'):
+        RecycleBin().move(path)
+    assert path.exists()
+
+
+@pytest.mark.skipif(sys.platform != 'win32', reason='Windows 휴지통')
 def test_recycle_bin_leaves_a_file_in_use_and_a_network_path(tmp_path):
     path = write(tmp_path / 'a.mkv')
     with path.open('rb'), pytest.raises(OSError, match='다른 프로그램'):

@@ -67,6 +67,8 @@ def _registry_number(root, key: str, name: str) -> int | None:
     try:
         with winreg.OpenKey(root, key) as opened:
             value, _ = winreg.QueryValueEx(opened, name)
-    except OSError:
+    except FileNotFoundError:
         return None
+    except OSError as error:
+        raise OSError(f"휴지통 설정을 읽지 못해 옮기지 않았습니다: {error}") from error
     return value if isinstance(value, int) else None
