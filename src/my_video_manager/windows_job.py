@@ -3,6 +3,8 @@
 import ctypes
 from ctypes import wintypes
 
+CREATE_SUSPENDED = 0x4
+
 
 class _BasicLimits(ctypes.Structure):
     _fields_ = [("PerProcessUserTimeLimit", ctypes.c_longlong),

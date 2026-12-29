@@ -104,9 +104,9 @@ class FFmpegMediaReader:
     def read_codecs(self, path: Path, *, cancellation, timeout: float = 15) -> MediaCodecs | None:
         job, process, flags = None, None, 0
         if sys.platform == 'win32':
-            from .windows_job import WindowsJob
+            from .windows_job import CREATE_SUSPENDED, WindowsJob
             job = WindowsJob()
-            flags = subprocess.CREATE_NO_WINDOW | subprocess.BELOW_NORMAL_PRIORITY_CLASS | 0x4
+            flags = subprocess.CREATE_NO_WINDOW | subprocess.BELOW_NORMAL_PRIORITY_CLASS | CREATE_SUSPENDED
         deadline = time.monotonic() + timeout
         try:
             process = subprocess.Popen([self.ffprobe, '-v', 'error', '-show_streams', '-of', 'json', str(path)],
