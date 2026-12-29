@@ -383,7 +383,7 @@ def test_copies_stay_when_no_kept_file_really_exists(core, videos, trash):
 
 def test_a_kept_file_that_disappears_midway_stops_the_rest(core, videos, monkeypatch):
     video_id, keep, second, third = three_copies(core, videos)
-    on_access(monkeypatch, third, 1, keep.unlink)
+    change_just_before_access(monkeypatch, third, 1, keep.unlink)
     result = core.clean_duplicates(CleanupRequest(video_id, (keep,), (second, third)))
     assert result.moved == (second,) and [failure.path for failure in result.failures] == [third]
     assert third.exists()
@@ -684,21 +684,21 @@ def clean_during_probe(core, media, request, change):
     return results[0]
 
 
-def on_access(monkeypatch, path, nth, change):
-    asked, called = [], []
+def change_just_before_access(monkeypatch, path, nth, change):
+    asked, changed = [], threading.Event()
 
     def watch(original):
         def ask(target, *args, **kwargs):
-            if not called and Path(target) == path:
+            if not changed.is_set() and Path(target) == path:
                 asked.append(target)
                 if len(asked) == nth:
-                    called.append(True)
+                    changed.set()
                     change()
             return original(target, *args, **kwargs)
         return ask
     for owner, name in ((Path, 'stat'), (Path, 'open'), (os.path, 'realpath')):
         monkeypatch.setattr(owner, name, watch(getattr(owner, name)))
-    return called
+    return changed
 
 
 def play(core, video_id, keep, copy, other, link):
@@ -757,11 +757,11 @@ def test_a_change_at_any_file_access_stops_the_move(core, videos, trash, monkeyp
             changed.append(True)
         before = len(trash)
         with monkeypatch.context() as patch:
-            called = on_access(patch, files[asked], nth, change_now)
+            reached = change_just_before_access(patch, files[asked], nth, change_now)
             result = core.clean_duplicates(CleanupRequest(video_id, (files['keep'], files['other']), (files['copy'],)))
         core.playback.end()
         assert (result.moved, len(trash)) == (((), before) if changed else ((files['copy'],), before + 1)), (nth, result)
-        if not called:
+        if not reached.is_set():
             assert nth > 1
             break
 
@@ -861,7 +861,7 @@ def test_a_location_that_became_a_link_to_another_folder_is_not_used(
         linked.rename(outside)
         make_directory_link(linked, outside)
     if late:
-        on_access(monkeypatch, copy if side == 'keep' else keep, 1, relink)
+        change_just_before_access(monkeypatch, copy if side == 'keep' else keep, 1, relink)
     else:
         relink()
     reason, = left_in_place(core, video_id, (keep,), (copy,), trash)
