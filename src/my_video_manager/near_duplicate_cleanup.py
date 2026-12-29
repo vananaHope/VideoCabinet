@@ -108,7 +108,8 @@ class NearDuplicateCleaner:
             any(abs(videos[video_id].duration - kept.duration) > LENGTHS_DIFFER_SECONDS for video_id in choice.discard),
             _token(choice, videos, disconnects, records))
 
-    def clean(self, request: NearCleanupRequest, merged: Callable[[int, MergedRecords], None]) -> NearCleanupResult:
+    def clean(self, request: NearCleanupRequest,
+              after_commit: Callable[[int, MergedRecords], None]) -> NearCleanupResult:
         choice = request.choice
         self._duplicates.refuse_without_trash()
         self._duplicates.refuse_playing(choice.video_ids)
@@ -127,9 +128,10 @@ class NearDuplicateCleaner:
             if problem := self._duplicates.kept_problem(kept):
                 raise ValueError(problem)
             return NearCleanupResult(choice.keep, tuple(
-                self._discard(videos[video_id], kept, unchecked, merged) for video_id in choice.discard))
+                self._discard(videos[video_id], kept, unchecked, after_commit) for video_id in choice.discard))
 
-    def _discard(self, video: _Video, kept: KeptVideo, unchecked: UncheckedFolders, merged) -> DiscardResult:
+    def _discard(self, video: _Video, kept: KeptVideo, unchecked: UncheckedFolders,
+                 after_commit: Callable[[int, MergedRecords], None]) -> DiscardResult:
         if problem := self._duplicates.kept_problem(kept):
             return DiscardResult(video.video_id, video.title, DiscardState.STOPPED,
                                  CleanupResult(video.video_id, (), (), (), 0), error=problem)
@@ -146,7 +148,7 @@ class NearDuplicateCleaner:
         except Exception as error:
             logging.getLogger(__name__).exception("유사 중복의 기록을 합치지 못했습니다")
             return DiscardResult(video.video_id, video.title, DiscardState.NOT_MERGED, files, error=str(error))
-        merged(video.video_id, records)
+        after_commit(video.video_id, records)
         return DiscardResult(video.video_id, video.title, DiscardState.MERGED,
                              CleanupResult(video.video_id, files.moved, (), (), files.moved_bytes), records)
 
