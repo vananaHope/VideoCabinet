@@ -9,7 +9,7 @@ import os
 from pathlib import Path
 import sqlite3
 from threading import Lock, RLock
-from typing import Callable, Iterable, Mapping
+from typing import Callable, Iterable, Iterator, Mapping
 
 from .library import (Library, Location, MediaInfo, MediaReader, ScanIssue, ScanIssueKind, ScanResult, Video,
                       WatchedFolder)
@@ -66,7 +66,7 @@ from .scene_index import (SCENE_ACCELERATION_DEFAULT, SCENE_ACCELERATION_KEY, SC
 from .seek_preview import PreviewFrame, SeekPreviews
 from .similar_videos import SIMILAR_MIN_EXAMPLES, SimilarVideo, SimilarVideos, SuggestionOffer, rank_similar
 from .subtitle_delay import STEP as SUBTITLE_DELAY_STEP, SubtitleDelays
-from .duplicates import CleanupRequest, CleanupResult, DuplicateGroup, Duplicates, Trash
+from .duplicates import CleanupRequest, CleanupResult, CodecReading, DuplicateGroup, Duplicates, Trash
 from .random_continuous_play import RandomContinuousPlay, RandomPlayScope, ScopeLabel
 
 
@@ -323,7 +323,7 @@ class AppCore:
             self._highlight_loop = HighlightLoop()
             self.playback.subscribe(self._highlight_loop)
             self._search = Search(self._connect)
-            self._duplicates = Duplicates(self._connect, self._thumbnails, trash, self._is_playing)
+            self._duplicates = Duplicates(self._connect, self._thumbnails, media, trash, self._is_playing)
             self._resolution = ResolutionBackfill(self._connect, media)
             self._thumbnail_backfill = ThumbnailBackfill(self._connect, media, self._thumbnails, self.settings)
             # 진행 막대 미리보기: 재생이 시작되면(영상 전환·모아보기·무작위 이어 재생 모두) 그 영상의 장면을 뒤에서 만든다.
@@ -1669,6 +1669,13 @@ class AppCore:
     def duplicate_groups(self) -> tuple[DuplicateGroup, ...]:
         """복사본이 있는 영상마다 위치와 비교할 정보를 묶는다. 확보할 수 있는 용량이 큰 순서다. 파일은 읽지 않는다."""
         return self._duplicates.groups(self.viewing_status_map(), self._translations.translated_video_ids)
+
+    def read_duplicate_codecs(self, video_id: int, *, cancellation) -> Iterator[CodecReading]:
+        """이 영상의 복사본마다 코덱을 지금 파일에서 읽는다. 돌려준 반복자는 화면 스레드가 아닌 곳에서 돌린다.
+
+        취소하면 남은 파일을 읽지 않고 끝난다. 바뀌지 않은 파일은 앞서 읽은 결과를 쓴다. 복사본이 없는 영상이면 ValueError.
+        """
+        return self._duplicates.read_codecs(video_id, cancellation)
 
     def _is_playing(self, video_id: int) -> bool:
         session = self.playback.session

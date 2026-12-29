@@ -1,15 +1,19 @@
 """복사본 찾기와 중복 정리. 같은 영상(내용 지문)의 위치가 둘 이상인 복사본만 다룬다."""
 
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
+from enum import Enum
 import json
 from pathlib import Path
 import sqlite3
-from typing import Protocol
+from typing import TYPE_CHECKING, Protocol
 
 from .external_subtitles import connects
 from .library import _fingerprint, _identity
 from .viewing import ViewingStatus
+
+if TYPE_CHECKING:
+    from .media import MediaCodecs
 
 
 class Trash(Protocol):
@@ -48,6 +52,21 @@ class DuplicateGroup:
         """평균 비트레이트(bit/s). 용량을 아는 위치가 없거나 길이가 0이면 None이다."""
         size = max((location.size for location in self.locations if location.size is not None), default=None)
         return size * 8 / self.duration if size is not None and self.duration > 0 else None
+
+
+class CodecState(Enum):
+    READ = "read"
+    FAILED = "failed"
+    MISSING = "missing"
+
+
+@dataclass(frozen=True)
+class CodecReading:
+    """복사본 하나의 코덱을 지금 파일에서 읽은 결과. codecs는 읽었을 때만, message는 읽지 못했을 때만 있다."""
+    path: Path
+    state: CodecState
+    codecs: "MediaCodecs | None" = None
+    message: str = ""
 
 
 @dataclass(frozen=True)
@@ -94,8 +113,10 @@ _DUPLICATED = """SELECT l.video_id FROM locations l JOIN videos v ON v.id = l.vi
 
 
 class Duplicates:
-    def __init__(self, connect, thumbnails: Path, trash: Trash | None, is_playing: Callable[[int], bool]):
-        self._connect, self._thumbnails = connect, thumbnails
+    def __init__(self, connect, thumbnails: Path, media, trash: Trash | None, is_playing: Callable[[int], bool]):
+        self._connect, self._thumbnails, self._media = connect, thumbnails, media
+        # 경로 → (파일 크기·수정 시각·식별자, 읽은 결과). 바뀌지 않은 파일을 다시 읽지 않는다.
+        self._codecs: dict[Path, tuple[tuple, CodecReading]] = {}
         self._trash, self._is_playing = trash, is_playing
 
     def count(self) -> int:
@@ -131,6 +152,43 @@ class Duplicates:
                 statuses.get(video_id, ViewingStatus())))
         return tuple(sorted(groups, key=lambda group: (-_reclaimable(group), group.title, group.video_id)))
 
+
+    def read_codecs(self, video_id: int, cancellation) -> Iterator[CodecReading]:
+        """그룹의 파일을 경로순으로 하나씩 읽는다. DB는 부를 때 바로 읽고, 파일은 돌려준 반복자를 돌 때 읽는다."""
+        with self._connect() as db:
+            paths = [Path(row[0]) for row in db.execute(
+                f"SELECT path FROM locations WHERE video_id=? AND video_id IN ({_DUPLICATED}) ORDER BY path", (video_id,))]
+        if not paths:
+            raise ValueError("복사본이 있는 영상이 아닙니다.")
+        return self._read_codecs(paths, cancellation)
+
+    def _read_codecs(self, paths, cancellation) -> Iterator[CodecReading]:
+        for path in paths:
+            if cancellation.is_set():
+                return
+            try:
+                identity = _identity(path)
+            except FileNotFoundError:
+                yield CodecReading(path, CodecState.MISSING)
+                continue
+            except OSError as error:
+                yield CodecReading(path, CodecState.FAILED, message=str(error))
+                continue
+            known = self._codecs.get(path)
+            if known is None or known[0] != identity:
+                try:
+                    codecs = self._media.read_codecs(path, cancellation=cancellation)
+                    if codecs is None:
+                        return
+                    known = identity, CodecReading(path, CodecState.READ, codecs)
+                except RuntimeError as error:
+                    known = identity, CodecReading(path, CodecState.FAILED, message=str(error))
+                except OSError as error:
+                    # 시간 초과처럼 파일의 성질이 아닌 실패는 기억하지 않아 다음에 다시 읽는다.
+                    yield CodecReading(path, CodecState.FAILED, message=str(error))
+                    continue
+                self._codecs[path] = known
+            yield known[1]
 
     def clean(self, request: CleanupRequest) -> CleanupResult:
         """고른 복사본을 하나씩 휴지통으로 옮기고, 옮긴 위치를 그때마다 라이브러리에서 뺀다.

@@ -3,20 +3,36 @@
 실제 SQLite와 임시 파일을 쓰고, 휴지통과 미디어만 주입한 어댑터로 바꾼다.
 """
 from datetime import datetime, timezone
+import json
 import os
 from pathlib import Path
+import shutil
+import subprocess
+import sys
 import threading
 
 import pytest
 
 from my_video_manager.core import AppCore, MediaInfo
-from my_video_manager.duplicates import CleanupRequest
+from my_video_manager.duplicates import CleanupRequest, CodecState
+from my_video_manager.media import MediaCodecs, parse_codecs
+from my_video_manager.trash import RecycleBin, RecycleSettings
 
 NOW = datetime(2026, 12, 29, tzinfo=timezone.utc)
 SRT = '1\n00:00:01,000 --> 00:00:02,000\n안녕\n'
 
 
 class Media:
+    def __init__(self):
+        self.probed, self.codecs = [], {}
+
+    def read_codecs(self, path, *, cancellation):
+        self.probed.append(path)
+        result = self.codecs.get(path, MediaCodecs('h264', ('aac',)))
+        if isinstance(result, Exception):
+            raise result
+        return result(cancellation) if callable(result) else result
+
     def read(self, path):
         return MediaInfo(100, 'matroska', 1920, 1080) if path.suffix == '.mkv' else None
 
@@ -405,3 +421,108 @@ def test_cleanup_is_refused_without_a_trash(tmp_path, media, videos):
         core.clean_duplicates(CleanupRequest(video_id, (keep,), tuple(copies)))
     assert all(path.exists() for path in (keep, *copies)) and locations(core, video_id) == [keep, *copies]
     core.close()
+
+
+@pytest.mark.parametrize('settings, reason', [
+    (RecycleSettings(available=False), '휴지통이 없는 드라이브'),
+    (RecycleSettings(deletes_immediately=True), '버리지 않기'),
+    (RecycleSettings(capacity_bytes=1), '최대 크기보다 큰'),
+])
+def test_files_that_windows_would_delete_for_good_are_not_moved(tmp_path, settings, reason):
+    path = write(tmp_path / 'a.mkv')
+    with pytest.raises(OSError, match=reason):
+        RecycleBin(lambda path: settings).move(path)
+    assert path.exists()
+
+
+@pytest.mark.skipif(sys.platform != 'win32', reason='Windows 휴지통')
+def test_recycle_bin_leaves_a_file_in_use_and_a_network_path(tmp_path):
+    path = write(tmp_path / 'a.mkv')
+    with path.open('rb'), pytest.raises(OSError, match='다른 프로그램'):
+        RecycleBin().move(path)
+    with pytest.raises(OSError, match='휴지통이 없는 드라이브'):
+        RecycleBin().move(Path(r'\\localhost\none$') / 'a.mkv')
+    assert path.exists()
+
+
+def read_codecs(core, video_id, cancellation=None):
+    readings = core.read_duplicate_codecs(video_id, cancellation=cancellation or threading.Event())
+    return {reading.path: reading for reading in readings}
+
+
+def test_codecs_are_read_only_on_demand_and_tell_failures_apart(core, media, videos):
+    video_id, first, second, third = three_copies(core, videos)
+    core.duplicate_groups()
+    assert media.probed == []
+    media.codecs[second] = RuntimeError('moov atom not found')
+    third.unlink()
+
+    readings = read_codecs(core, video_id)
+
+    assert [reading.state for reading in readings.values()] == [CodecState.READ, CodecState.FAILED, CodecState.MISSING]
+    assert readings[first].codecs == MediaCodecs('h264', ('aac',))
+    assert readings[second].message == 'moov atom not found'
+
+
+def test_the_same_file_is_not_probed_again_until_it_changes(core, media, videos):
+    video_id, first, second, third = three_copies(core, videos)
+    media.codecs[second] = RuntimeError('손상된 파일')
+    media.codecs[third] = TimeoutError('제한 시간을 넘겼습니다.')
+    before = read_codecs(core, video_id)
+    media.probed.clear()
+    # 시간 초과는 파일의 성질이 아니므로 다시 펼치면 다시 읽는다.
+    assert read_codecs(core, video_id) == before and media.probed == [third]
+    write(first, '바뀐 내용')
+    read_codecs(core, video_id)
+    assert media.probed == [third, first, third]
+
+
+def test_cancelled_codec_reading_stops_and_can_start_over(core, media, videos):
+    video_id, first, second, third = three_copies(core, videos)
+    cancellation = threading.Event()
+
+    def cancelled(event):
+        cancellation.set()
+
+    media.codecs[second] = cancelled
+    assert list(read_codecs(core, video_id, cancellation)) == [first]
+    assert media.probed == [first, second]
+    del media.codecs[second]
+    assert list(read_codecs(core, video_id)) == [first, second, third]
+
+
+def test_codecs_are_read_only_for_a_group(core, media, videos):
+    write(videos / 'only.mkv')
+    scan(core, videos)
+    with pytest.raises(ValueError, match='복사본'):
+        read_codecs(core, core.videos()[0].id)
+    assert media.probed == []
+
+
+def test_parse_codecs_skips_cover_art_and_keeps_every_audio_codec_once():
+    streams = [dict(codec_type='video', codec_name='mjpeg', disposition=dict(attached_pic=1)),
+               dict(codec_type='video', codec_name='hevc'), dict(codec_type='audio', codec_name='dts'),
+               dict(codec_type='audio', codec_name='ac3'), dict(codec_type='audio', codec_name='dts'),
+               dict(codec_type='subtitle', codec_name='subrip')]
+    assert parse_codecs(json.dumps(dict(streams=streams))) == MediaCodecs('hevc', ('dts', 'ac3'))
+    assert parse_codecs(json.dumps(dict(streams=streams[1:2]))) == MediaCodecs('hevc', ())
+    with pytest.raises(RuntimeError, match='moov atom'):
+        parse_codecs('{}', returncode=1, error='moov atom not found')
+    with pytest.raises(RuntimeError, match='영상 정보'):
+        parse_codecs(json.dumps(dict(streams=streams[2:])))
+
+
+@pytest.mark.skipif(not (shutil.which('ffprobe') and shutil.which('ffmpeg')), reason='FFmpeg 필요')
+def test_real_ffprobe_reads_codecs_and_reports_broken_or_cancelled_files(tmp_path):
+    from my_video_manager.adapters import FFmpegMediaReader
+    reader, path = FFmpegMediaReader(), tmp_path / '영상.mkv'
+    subprocess.run([reader.ffmpeg, '-v', 'error', '-f', 'lavfi', '-i', 'testsrc=size=64x64:rate=5', '-f', 'lavfi', '-i', 'sine',
+                    '-t', '1', '-c:v', 'mpeg4', '-c:a', 'aac', str(path)], check=True, timeout=60)
+    assert reader.read_codecs(path, cancellation=threading.Event()) == MediaCodecs('mpeg4', ('aac',))
+    with pytest.raises(RuntimeError):
+        reader.read_codecs(write(tmp_path / 'broken.mkv'), cancellation=threading.Event())
+    cancellation = threading.Event()
+    cancellation.set()
+    assert reader.read_codecs(path, cancellation=cancellation) is None
+    with pytest.raises(TimeoutError):
+        reader.read_codecs(path, cancellation=threading.Event(), timeout=0)

@@ -21,6 +21,7 @@ def main():
     from .adapters import FFmpegMediaReader
     from .core import AppCore, default_data_directory
     from .transcription import FasterWhisperTranscriber
+    from .trash import RecycleBin
     from .windows_ocr import WindowsOcrEngine
     from .translation_cli import SubscriptionCLITranslator
     from .ui import MainWindow
@@ -52,7 +53,7 @@ def main():
             lambda: AppCore(media=FFmpegMediaReader(), clock=lambda: datetime.now(timezone.utc),
                        transcriber=FasterWhisperTranscriber(data_directory / "models"),
                        translator=translator,
-                       ocr_engine=WindowsOcrEngine(),
+                       ocr_engine=WindowsOcrEngine(), trash=RecycleBin(),
                        database=args.data_dir / "library.sqlite3" if args.data_dir else None))
         if core is None:
             instance.close()
