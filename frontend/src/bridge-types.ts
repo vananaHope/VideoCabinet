@@ -1218,6 +1218,7 @@ export interface FoldersBridge {
   foldersError: Signal<string>
   foldersCodecRead: Signal<string>
   foldersNearDuplicatesFound: Signal<string>
+  foldersNearDuplicatesSearching: Signal<boolean>
 }
 export function publicFoldersBridge(raw: FoldersBridge): FoldersBridge {
   return Object.freeze({
@@ -1241,6 +1242,7 @@ export function publicFoldersBridge(raw: FoldersBridge): FoldersBridge {
     foldersError: Object.freeze({ connect: raw.foldersError.connect.bind(raw.foldersError), disconnect: raw.foldersError.disconnect.bind(raw.foldersError) }),
     foldersCodecRead: Object.freeze({ connect: raw.foldersCodecRead.connect.bind(raw.foldersCodecRead), disconnect: raw.foldersCodecRead.disconnect.bind(raw.foldersCodecRead) }),
     foldersNearDuplicatesFound: Object.freeze({ connect: raw.foldersNearDuplicatesFound.connect.bind(raw.foldersNearDuplicatesFound), disconnect: raw.foldersNearDuplicatesFound.disconnect.bind(raw.foldersNearDuplicatesFound) }),
+    foldersNearDuplicatesSearching: Object.freeze({ connect: raw.foldersNearDuplicatesSearching.connect.bind(raw.foldersNearDuplicatesSearching), disconnect: raw.foldersNearDuplicatesSearching.disconnect.bind(raw.foldersNearDuplicatesSearching) }),
   })
 }
 

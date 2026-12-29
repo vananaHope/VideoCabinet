@@ -127,20 +127,21 @@ export function NearDuplicates({ bridge, libraryChange, expanded, codecs, onTogg
       focusSpot.current = root.current?.contains(document.activeElement) ? rememberFocus(root.current) : null
       const keys = new Set(next.found?.groups.map(keyOf))
       startTransition(() => {
-        setSearching(false)
         setChoices(known => Object.fromEntries(Object.entries(known).filter(([key]) => keys.has(key))))
         setSearch(previous => ({ ...next, found: next.found && { ...next.found, groups: keepUnchanged(previous?.found?.groups, next.found.groups, keyOf) } }))
       })
     }
     bridge.foldersNearDuplicatesFound.connect(receive)
+    bridge.foldersNearDuplicatesSearching.connect(setSearching)
     return () => {
+      bridge.foldersNearDuplicatesSearching.disconnect(setSearching)
       bridge.foldersNearDuplicatesFound.disconnect(receive)
       void request(reply => bridge.stopNearDuplicates(reply))
     }
   }, [bridge, fresh])
 
   const [actions] = useState(() => {
-    const ask = (send: (reply: (json: string) => void) => void) => request(send).then(() => setSearching(true)).catch(error => onError(String(error)))
+    const ask = (send: (reply: (json: string) => void) => void) => request(send).catch(error => onError(String(error)))
     return {
       find: (libraryChange: number) => ask(reply => bridge.findNearDuplicates(libraryChange, reply)),
       choose: (key: string, original: number) => setChoices(known => ({ ...known, [key]: original })),
@@ -167,7 +168,7 @@ export function NearDuplicates({ bridge, libraryChange, expanded, codecs, onTogg
     ;(focusTarget(root.current, before) ?? document.getElementById(nearDuplicatesId))?.focus()
   }, [search])
 
-  if (!search) return <Placeholder label="유사 영상을 찾는 중" layout="stack"><PendingStatus pending={searching} label="유사 영상을 찾는 중…" /><Skeleton shape="block" className="h-24" /></Placeholder>
+  if (!search) return <Placeholder label="유사 영상을 찾는 중" layout="stack"><PendingStatus pending label="유사 영상을 찾는 중…" /><Skeleton shape="block" className="h-24" /></Placeholder>
   return <div ref={root} className="space-y-2">
     {!found ? <EmptyState title="유사 영상을 찾지 못했습니다" description={search.error} action={<Button variant="outline" aria-disabled={searching || undefined} onClick={() => { if (!searching) void actions.find(libraryChange) }}>다시 시도</Button>} />
     : <>

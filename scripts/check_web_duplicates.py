@@ -586,6 +586,17 @@ def check_many():
         checks.append(f'영상 5,000편·그룹 {groups}개: 구역을 열 때만 목록을 한 번 읽음, 가로 넘침 없음')
 
 
+def delay_ok_replies(ui, milliseconds):
+    ui.js(f'''(() => {{ const transport = qt.webChannelTransport; window.undelayed ??= transport.onmessage
+      transport.onmessage = message => {{ const {{ type, data }} = JSON.parse(message.data)
+        if (type === 10 && /"ok": *true/.test(data)) setTimeout(() => window.undelayed.call(transport, message), {milliseconds})
+        else window.undelayed.call(transport, message) }} }})()''')
+
+
+def restore_replies(ui):
+    ui.js('qt.webChannelTransport.onmessage = window.undelayed')
+
+
 def near_button(text, index=1):
     return f'{NEAR_GROUP}:nth-child({index}) button[aria-label^="{text}"]'
 
@@ -762,11 +773,46 @@ def check_near():
         assert '장면 색인을 읽지 못했습니다' in ui.text(NEAR) and ui.count(HEADERS) == 1 and '장면 색인을' not in ui.text(NOTICES)
         ui.show(NEAR)
         ui.capture('near-failed')
+        failures = []
+        core.near_duplicates = lambda **options: failures.append(1) or broken(**options)
+        delay_ok_replies(ui, 700)
+        ui.click(ui.button('다시 시도', NEAR))
+        ui.wait(lambda: failures, '응답보다 먼저 온 두 번째 실패')
+        ui.settle(1600)
+        assert '다시 찾는 중' not in ui.text(NEAR), '끝난 찾기가 진행 중으로 남았습니다'
+        assert not ui.js('document.querySelector("[data-check]").ariaDisabled === "true"'), '다시 시도가 잠겼습니다'
         core.near_duplicates = find
         ui.click(ui.button('다시 시도', NEAR))
         ui.wait(lambda: ui.count(NEAR_GROUP) == 1, '다시 시도')
         ui.wait(lambda: ui.focused(NEAR_GROUP + ' button'), '다시 시도한 뒤 초점')
-        checks.append('찾기에 실패하면 둘째 섹션에만 까닭과 다시 시도가 보이고, 성공하면 초점이 그룹으로 감')
+        checks.append('찾기에 실패하면 둘째 섹션에만 까닭과 다시 시도가 보이고, 성공하면 초점이 그룹으로 감. 응답이 실패 신호보다 늦어도 다시 누를 수 있음')
+
+        ui.click(near_button('다른 영상임'))
+        ui.wait(lambda: ui.count(DISMISSAL) == 2 and ui.count(NEAR_GROUP) == 0, '응답보다 먼저 온 무시 결과')
+        ui.settle(1600)
+        assert '다시 찾는 중' not in ui.text(NEAR), '끝난 찾기가 진행 중으로 남았습니다'
+        restore_replies(ui)
+        ui.click(DISMISSAL + ' button')
+        ui.wait(lambda: ui.count(NEAR_GROUP) == 1, '무시 해제')
+
+        searching, resume_search = threading.Event(), threading.Event()
+
+        def held(*, cancelled):
+            searching.set()
+            resume_search.wait(20)
+            return find(cancelled=cancelled)
+        core.near_duplicates = held
+        core.dismiss_near_duplicates = locked
+        ui.window.refresh()
+        ui.wait(lambda: searching.is_set() and '다시 찾는 중' in ui.text(NEAR), '따로 도는 찾기')
+        ui.click(near_button('다른 영상임'))
+        ui.wait(lambda: 'database is locked' in ui.text(NOTICES), '찾는 동안의 저장 실패')
+        assert '다시 찾는 중' in ui.text(NEAR), '저장 실패가 따로 도는 찾기의 진행 표시를 껐습니다'
+        resume_search.set()
+        ui.wait(lambda: '다시 찾는 중' not in ui.text(NEAR), '찾기 끝')
+        core.near_duplicates, core.dismiss_near_duplicates = find, dismiss
+        ui.click(f'{NOTICES} button[aria-label="안내 닫기"]')
+        checks.append('무시 응답이 결과보다 늦어도 진행 표시가 남지 않고, 저장 실패는 따로 도는 찾기의 진행 표시를 끄지 않음')
 
         entered, cancelled_search = threading.Event(), threading.Event()
 

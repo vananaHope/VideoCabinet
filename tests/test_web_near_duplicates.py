@@ -218,6 +218,20 @@ def test_a_failure_is_told_and_can_be_tried_again(bridge, core, results, monkeyp
     assert titles(find(bridge, results)) == [['고화질', '저화질']]
 
 
+def test_searching_is_told_from_start_to_just_before_the_result(bridge, core, results, monkeypatch):
+    events = []
+    bridge.foldersNearDuplicatesSearching.connect(events.append)
+    bridge.foldersNearDuplicatesFound.connect(lambda text: events.append('결과'))
+    gate = Gate(core, monkeypatch)
+    ask(bridge)
+    assert gate.entered.wait(30)
+    assert 'error' in json.loads(bridge.dismissNearDuplicates(''))
+    assert events == [True]
+    gate.release.set()
+    wait_for(lambda: results)
+    assert events == [True, False, '결과']
+
+
 def test_dismissing_and_restoring_search_again(bridge, shelf, results):
     shelf.add('셋째', FRONT, size=100, pixels=(640, 360))
     group, = find(bridge, results)['found']['groups']

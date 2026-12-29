@@ -17,7 +17,7 @@ FOLDERS = BridgeContract(name='folders', interface='FoldersBridge', slots={
     'dismissNearDuplicates': (Argument('request', str, 'string'),),
     'restoreNearDuplicates': (Argument('dismissedAt', str, 'string'),),
 }, signals={'foldersChanged': str, 'foldersFocusRequested': str, 'foldersError': str, 'foldersCodecRead': str,
-            'foldersNearDuplicatesFound': str},
+            'foldersNearDuplicatesFound': str, 'foldersNearDuplicatesSearching': bool},
     aliases=(TypeAlias('FolderAction', ('addFolder', 'removeFolder', 'scan', 'addFile',
                                        'restoreExcluded', 'restoreDismissed', 'manageTags')),
              TypeAlias('ScanNoticeGroup', web_folders_data.SCAN_NOTICE_GROUPS)),

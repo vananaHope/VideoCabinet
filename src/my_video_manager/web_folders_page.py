@@ -21,6 +21,7 @@ class FoldersBridge(QObject):
     foldersError = FOLDERS.signal('foldersError')
     foldersCodecRead = FOLDERS.signal('foldersCodecRead')
     foldersNearDuplicatesFound = FOLDERS.signal('foldersNearDuplicatesFound')
+    foldersNearDuplicatesSearching = FOLDERS.signal('foldersNearDuplicatesSearching')
     scan_locked = {'addFolder', 'removeFolder', 'scan', 'addFile', 'restoreExcluded'}
 
     def __init__(self, page):
@@ -182,7 +183,7 @@ class WebFoldersPage(WebPageController):
         self.cleanup, self.cleanup_revision = None, 0
         self.bridge = FoldersBridge(self)
         self.codecs = CodecReader(self.core, self.bridge.foldersCodecRead, self)
-        self.near_duplicates = NearDuplicateSearch(self, self.bridge.foldersNearDuplicatesFound)
+        self.near_duplicates = NearDuplicateSearch(self, self.bridge)
         self.unwatched = ()
         # 감시 실패는 신호 없이 바뀌므로 보이는 동안만 가볍게 확인한다.
         self.timer = QTimer(self)
