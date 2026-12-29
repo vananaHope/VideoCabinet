@@ -37,8 +37,8 @@ class NearDuplicateSearch(QObject):
         self.waiting = waiting
 
     def resume(self):
-        web_will_ask = self.page.outdated and self.library_change != self.page.host.change
-        if self.waiting and not web_will_ask:
+        refresh_will_ask_again = self.page.outdated and self.library_change != self.page.host.change
+        if self.waiting and not refresh_will_ask_again:
             self.restart()
 
     def progressed(self, done, total):
