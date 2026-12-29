@@ -1,13 +1,16 @@
+from collections import defaultdict
 from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from enum import Enum
 import json
+import os
 from pathlib import Path
 import sqlite3
 from threading import Lock
 from typing import TYPE_CHECKING, Protocol
 
-from .external_subtitles import connects
+from .external_subtitles import match_name, owning_name
 from .library import _fingerprint, _identity
 from .viewing import ViewingStatus
 
@@ -66,10 +69,13 @@ class CodecReading:
 
 @dataclass(frozen=True)
 class CleanupRequest:
-    """사용자가 확인한 정리. 남길 위치와 옮길 위치를 합치면 화면에서 본 그룹의 위치 전부다."""
+    """사용자가 확인한 정리. 남길 위치와 옮길 위치를 합치면 화면에서 본 그룹의 위치 전부다.
+
+    disconnects는 확인 창이 끊긴다고 알린 외부 자막이다."""
     video_id: int
     keep: tuple[Path, ...]
     discard: tuple[Path, ...]
+    disconnects: tuple[Path, ...] = ()
 
     def __post_init__(self):
         if not self.keep:
@@ -105,6 +111,9 @@ _DUPLICATED = """SELECT l.video_id FROM locations l JOIN videos v ON v.id = l.vi
     WHERE v.excluded = 0 GROUP BY l.video_id HAVING COUNT(*) > 1"""
 
 
+_CHANGED = "파일 내용이 바뀌어 옮기지 않았습니다. 다시 검사하세요."
+
+
 class Duplicates:
     def __init__(self, connect, thumbnails: Path, media, trash: Trash | None, is_playing: Callable[[int], bool]):
         self._connect, self._thumbnails, self._media = connect, thumbnails, media
@@ -124,10 +133,7 @@ class Duplicates:
             chosen = "IN (SELECT value FROM json_each(?))"
             videos = db.execute(f"""SELECT id, title, duration, format, thumbnail, width, height
                 FROM videos WHERE id {chosen}""", (ids,)).fetchall()
-            locations = _by_video(db.execute(
-                f"SELECT video_id, path, size FROM locations WHERE video_id {chosen} ORDER BY path", (ids,)))
-            subtitles = _by_video(db.execute(
-                f"SELECT video_id, path FROM external_subtitle_files WHERE video_id {chosen} ORDER BY path", (ids,)))
+            locations = _locations(db, ids)
             tags, highlights, transcripts = (dict(db.execute(
                 f"SELECT video_id, COUNT(*) FROM {table} WHERE video_id {chosen} GROUP BY video_id", (ids,)))
                 for table in ("video_tags", "highlights", "transcripts"))
@@ -135,9 +141,7 @@ class Duplicates:
         groups = []
         for row in videos:
             video_id = row["id"]
-            sidecars = [Path(path) for path, in subtitles.get(video_id, ())]
-            copies = tuple(DuplicateLocation(path, size, tuple(file for file in sidecars if connects(path, file)))
-                           for path, size in ((Path(path), size) for path, size in locations[video_id]))
+            copies = locations[video_id]
             groups.append(DuplicateGroup(
                 video_id, row["title"], row["duration"], row["format"], self._thumbnails / Path(row["thumbnail"]).name,
                 row["width"], row["height"], copies, suggested_keep(copies), tags.get(video_id, 0),
@@ -190,9 +194,11 @@ class Duplicates:
         moved, failures, unrecorded, moved_bytes = [], [], [], 0
         for path in request.discard:
             try:
-                size = self._check_movable(path, request, fingerprint)
                 with self._file_use:
-                    self._trash.move(path)
+                    size = self._move(path, request, fingerprint)
+            except FileNotFoundError:
+                failures.append(CleanupFailure(path, "파일을 찾을 수 없습니다. 드라이브가 연결됐는지 확인하거나 다시 검사하세요."))
+                continue
             except (_Refused, OSError) as error:
                 failures.append(CleanupFailure(path, str(error)))
                 continue
@@ -211,40 +217,77 @@ class Duplicates:
         with self._connect() as db:
             db.execute("BEGIN")
             video = db.execute("SELECT fingerprint, excluded FROM videos WHERE id=?", (request.video_id,)).fetchone()
-            current = {row[0] for row in db.execute("SELECT path FROM locations WHERE video_id=?", (request.video_id,))}
+            current = _locations(db, json.dumps([request.video_id])).get(request.video_id, ())
         if (video is None or video["excluded"]
-                or current != {str(path) for path in (*request.keep, *request.discard)}):
+                or {str(location.path) for location in current} != {str(path) for path in (*request.keep, *request.discard)}):
             raise ValueError("복사본 목록이 바뀌었습니다. 새로 고친 목록에서 다시 확인한 뒤 정리하세요.")
+        connected = {file for location in current for file in location.subtitles}
+        kept = {file for location in current if location.path in request.keep for file in location.subtitles}
+        if connected - kept != set(request.disconnects):
+            raise ValueError("끊길 자막이 확인한 것과 달라 옮기지 않았습니다. 새로 고친 목록에서 다시 확인한 뒤 정리하세요.")
         return video["fingerprint"]
 
-    def _check_movable(self, path: Path, request: CleanupRequest, fingerprint: str) -> int:
-        if self._is_playing(request.video_id):
-            raise _Refused("재생을 시작한 영상이라 옮기지 않았습니다. 재생을 끝낸 뒤 다시 정리하세요.")
+    def _move(self, path: Path, request: CleanupRequest, fingerprint: str) -> int:
         identity = _same_content(path, fingerprint)
-        if identity[2:] in {_file_id(keep) for keep in request.keep}:
-            raise _Refused("남길 위치와 같은 실제 파일이라 옮기지 않았습니다(하드 링크이거나 표기만 다른 같은 경로).")
-        for keep in request.keep:
-            try:
-                _same_content(keep, fingerprint)
-                return identity[0]
-            except (_Refused, OSError):
-                continue
-        raise _Refused("남길 위치에 같은 내용의 파일이 없어 옮기지 않았습니다. 다시 검사한 뒤 정리하세요.")
+        with _open_kept(request.keep, fingerprint):
+            if self._is_playing(request.video_id):
+                raise _Refused("재생을 시작한 영상이라 옮기지 않았습니다. 재생을 끝낸 뒤 다시 정리하세요.")
+            _check_unchanged(path, identity)
+            if identity[2:] in {_file_id(keep) for keep in request.keep}:
+                raise _Refused("남길 위치와 같은 실제 파일이라 옮기지 않았습니다(하드 링크이거나 표기만 다른 같은 경로).")
+            self._trash.move(path)
+        return identity[0]
 
 
 class _Refused(Exception):
     pass
 
 
+class _Relinked(_Refused):
+    pass
+
+
+@contextmanager
+def _open_kept(keep: tuple[Path, ...], fingerprint: str) -> Iterator[None]:
+    """남길 파일 하나를 확인하고 열어 둔다. Windows는 열린 파일과 그 상위 폴더를 지우거나 옮기지 못한다."""
+    refusal = _Refused("남길 위치에 같은 내용의 파일이 없어 옮기지 않았습니다. 다시 검사한 뒤 정리하세요.")
+    for path in keep:
+        try:
+            file = path.open("rb")
+        except OSError:
+            continue
+        with file:
+            try:
+                _same_content(path, fingerprint)
+            except _Relinked as error:
+                refusal = _Refused(f"남길 위치를 쓸 수 없습니다. {error}")
+                continue
+            except (_Refused, OSError):
+                continue
+            yield
+            return
+    raise refusal
+
+
 def _same_content(path: Path, fingerprint: str) -> tuple[int, int, int, int]:
-    try:
-        identity = _identity(path)
-        same = _fingerprint(path) == fingerprint and _identity(path) == identity
-    except FileNotFoundError as error:
-        raise _Refused("파일을 찾을 수 없습니다. 드라이브가 연결됐는지 확인하거나 다시 검사하세요.") from error
-    if not same:
-        raise _Refused("파일 내용이 바뀌어 옮기지 않았습니다. 다시 검사하세요.")
+    identity = _identity(path)
+    if _fingerprint(path) != fingerprint:
+        raise _Refused(_CHANGED)
+    _check_unchanged(path, identity)
     return identity
+
+
+def _check_unchanged(path: Path, identity: tuple[int, int, int, int]) -> None:
+    try:
+        real = os.path.realpath(path, strict=True)
+    except FileNotFoundError:
+        raise
+    except OSError as error:
+        raise _Relinked(f"실제 위치를 확인하지 못해 옮기지 않았습니다. ({error})") from error
+    if os.path.normcase(real) != os.path.normcase(path):
+        raise _Relinked("폴더나 파일이 다른 곳으로 연결돼(정션·심볼릭 링크) 옮기지 않았습니다. 연결을 확인한 뒤 다시 정리하세요.")
+    if _identity(path) != identity:
+        raise _Refused(_CHANGED)
 
 
 def _file_id(path: Path) -> tuple[int, int] | None:
@@ -252,6 +295,40 @@ def _file_id(path: Path) -> tuple[int, int] | None:
         return _identity(path)[2:]
     except OSError:
         return None
+
+
+def _locations(db, ids: str) -> dict[int, tuple[DuplicateLocation, ...]]:
+    """영상마다 위치와, 그 위치를 남기면 연결이 유지되는 외부 자막."""
+    chosen = "IN (SELECT value FROM json_each(?))"
+    locations = _by_video(db.execute(
+        f"SELECT video_id, path, size FROM locations WHERE video_id {chosen} ORDER BY path", (ids,)))
+    subtitles = _by_video(db.execute(
+        f"SELECT video_id, path FROM external_subtitle_files WHERE video_id {chosen} ORDER BY path", (ids,)))
+    files = {video_id: [(file.parent, match_name(file), file) for file in (Path(path) for path, in rows)]
+             for video_id, rows in subtitles.items()}
+    names = _video_names(db, {folder for group in files.values() for folder, _, _ in group})
+
+    def location(video_id, path, size):
+        own, folder = match_name(path), path.parent
+        videos = names.get(folder, {})
+        return DuplicateLocation(path, size, tuple(
+            file for parent, subtitle, file in files.get(video_id, ()) if parent == folder and own == owning_name(
+                subtitle, lambda name: name == own or not videos.get(name, set()) <= {video_id})))
+
+    return {video_id: tuple(location(video_id, Path(path), size) for path, size in rows)
+            for video_id, rows in locations.items()}
+
+
+def _video_names(db, folders: set[Path]) -> dict[Path, dict[str, set[int]]]:
+    names = {folder: defaultdict(set) for folder in folders}
+    known = {}
+    for video_id, path in db.execute("SELECT video_id, path FROM locations") if folders else ():
+        folder, name = os.path.split(path)
+        if folder not in known:
+            known[folder] = names.get(Path(folder))
+        if known[folder] is not None:
+            known[folder][match_name(Path(name))].add(video_id)
+    return names
 
 
 def _by_video(rows) -> dict[int, list[tuple]]:

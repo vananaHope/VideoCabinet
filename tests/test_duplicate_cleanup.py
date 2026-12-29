@@ -10,6 +10,7 @@ import threading
 
 import pytest
 
+from my_video_manager import duplicates
 from my_video_manager.core import AppCore, MediaInfo
 from my_video_manager.database import busy_timeout
 from my_video_manager.duplicates import CleanupRequest, CodecState
@@ -181,6 +182,45 @@ def test_location_lists_the_external_subtitles_it_would_keep_connected(core, vid
     assert connected == {'a.mkv': (copied,), 'a (1).mkv': (copied,), 'b.mkv': (beside,)}
 
 
+def kept_subtitles(group):
+    return {location.path.name: [path.name for path in location.subtitles] for location in group.locations}
+
+
+def test_a_subtitle_that_another_video_would_take_is_not_promised(core, videos):
+    short, long = write(videos / 'a.mkv'), write(videos / 'a-b-c.mkv')
+    write(videos / 'a-b.mkv', '다른 영상')
+    subtitle = write(videos / 'a-b-c.ko.srt', SRT)
+    scan(core, videos)
+    group = group_of(core)
+    assert kept_subtitles(group) == {'a.mkv': [], 'a-b-c.mkv': ['a-b-c.ko.srt']}
+    assert group.keep == long
+
+    core.clean_duplicates(CleanupRequest(group.video_id, (short,), (long,), (subtitle,)))
+    assert core.external_subtitle_summaries(group.video_id) == ()
+
+
+@pytest.mark.parametrize('others', [(), ('a.b.mkv',), ('A (1).avi.mkv',), ('a.b.c.mkv', 'a.b.mkv'), ('sub/a.b.mkv',)])
+@pytest.mark.parametrize('keep', ['a.mkv', 'a.b.mp4.mkv', 'sub/a.mkv'])
+def test_promised_subtitles_are_the_ones_connected_after_cleanup(core, videos, others, keep):
+    for name in ('a.mkv', 'a.b.mp4.mkv', 'sub/a.mkv'):
+        write(videos / name)
+    for index, name in enumerate(others):
+        write(videos / name, f'다른 영상 {index}')
+    for name in ('a.srt', 'a.ko.srt', 'a.b.en.srt', 'a.b.mp4.ja.srt', 'A (1).ko.srt', 'a.b.c.srt', 'ab.srt', 'sub/a.b.srt'):
+        write(videos / name, SRT)
+    scan(core, videos)
+    group = group_of(core)
+    kept = videos / keep
+    promised = next(location.subtitles for location in group.locations if location.path == kept)
+    connected = {path for location in group.locations for path in location.subtitles}
+    assert connected == {file.path for file in core.external_subtitles(group.video_id)}
+
+    discard = tuple(path for path in paths(group) if path != kept)
+    result = core.clean_duplicates(CleanupRequest(group.video_id, (kept,), discard, tuple(connected.difference(promised))))
+    assert result.moved == discard
+    assert {file.path for file in core.external_subtitles(group.video_id)} == set(promised)
+
+
 def test_groups_that_free_more_space_come_first(core, videos):
     for name, size in (('small', 10), ('large', 1000)):
         write(videos / f'{name}.mkv', bytes(size)), write(videos / f'{name}-copy.mkv', bytes(size))
@@ -213,6 +253,18 @@ def test_clean_moves_copies_to_the_trash_and_forgets_only_their_locations(core, 
     write(second)
     core.scan()
     assert locations(core, video_id) == [keep, second]
+
+
+def test_a_file_restored_from_the_trash_as_it_was_is_found_again(core, videos, trash):
+    video_id, keep, second, third = three_copies(core, videos)
+    before = second.stat()
+    core.clean_duplicates(CleanupRequest(video_id, (keep, third), (second,)))
+    assert locations(core, video_id) == [keep, third]
+    restored, = trash.folder.iterdir()
+    restored.rename(second)
+    assert (second.stat().st_size, second.stat().st_mtime_ns) == (before.st_size, before.st_mtime_ns)
+    core.scan()
+    assert locations(core, video_id) == [keep, second, third]
 
 
 def test_clean_can_keep_several_locations(core, videos):
@@ -256,16 +308,45 @@ def test_clean_disconnects_subtitles_beside_the_moved_copy_without_touching_them
     video_id = group_of(core).video_id
     assert len(core.external_subtitle_summaries(video_id)) == 2
 
-    core.clean_duplicates(CleanupRequest(video_id, (keep,), (copy,)))
+    core.clean_duplicates(CleanupRequest(video_id, (keep,), (copy,), (copied,)))
 
     assert [file.name for file in core.external_subtitle_summaries(video_id)] == ['a.srt']
     assert beside.exists() and copied.exists()
 
 
-def refused(core, video_id, keep, discard, trash):
+def test_cleanup_is_refused_when_other_subtitles_would_be_disconnected(core, videos, trash):
+    keep, copy = write(videos / 'a.mkv'), write(videos / 'sub/b.mkv')
+    scan(core, videos)
+    video_id = group_of(core).video_id
+    changed = '끊길 자막이 확인한 것과 달라'
+    subtitle = write(videos / 'sub/b.srt', SRT)
+    assert changed in refused(core, video_id, (keep,), (copy,), trash)
+    assert next(location.subtitles for location in group_of(core).locations if location.path == copy) == (subtitle,)
+    beside = write(videos / 'sub/b.en.srt', SRT)
+    core.scan()
+    assert changed in refused(core, video_id, (keep,), (copy,), trash, (subtitle,))
+    beside.unlink()
+    subtitle.unlink()
+    core.scan()
+    assert changed in refused(core, video_id, (keep,), (copy,), trash, (subtitle,))
+    assert core.clean_duplicates(CleanupRequest(video_id, (keep,), (copy,))).moved == (copy,)
+
+
+def test_subtitles_of_a_kept_copy_on_an_absent_drive_stay_connected(core, videos, trash):
+    keep, copy, absent = write(videos / 'a.mkv'), write(videos / 'b.mkv'), write(videos.parent / 'drive/c.mkv')
+    subtitle = write(videos.parent / 'drive/c.srt', SRT)
+    scan(core, videos.parent / 'drive')
+    scan(core, videos)
+    video_id = group_of(core).video_id
+    absent.parent.rename(videos.parent / 'unplugged')
+    assert core.clean_duplicates(CleanupRequest(video_id, (keep, absent), (copy,))).moved == (copy,)
+    assert [file.path for file in core.external_subtitles(video_id)] == [subtitle]
+
+
+def refused(core, video_id, keep, discard, trash, disconnects=()):
     before = locations(core, video_id)
     with pytest.raises(ValueError) as error:
-        core.clean_duplicates(CleanupRequest(video_id, keep, discard))
+        core.clean_duplicates(CleanupRequest(video_id, keep, discard, disconnects))
     assert locations(core, video_id) == before and len(trash) == 0
     return str(error.value)
 
@@ -295,9 +376,9 @@ def test_copies_stay_when_no_kept_file_really_exists(core, videos, trash):
     left_in_place(core, video_id, (first,), (second, third), trash)
 
 
-def test_a_kept_file_that_disappears_midway_stops_the_rest(core, videos, trash):
+def test_a_kept_file_that_disappears_midway_stops_the_rest(core, videos, monkeypatch):
     video_id, keep, second, third = three_copies(core, videos)
-    trash.before = lambda path: keep.unlink()
+    after_reading(monkeypatch, third, keep.unlink)
     result = core.clean_duplicates(CleanupRequest(video_id, (keep,), (second, third)))
     assert result.moved == (second,) and [failure.path for failure in result.failures] == [third]
     assert third.exists()
@@ -531,6 +612,144 @@ def test_a_copy_being_probed_is_moved_after_the_probe(core, media, videos, trash
     reader.join(30)
     cleaner.join(30)
     assert events == ['probed', 'moved', 'moved']
+
+
+def replace_with_link(path, target):
+    path.unlink()
+    os.link(target, path)
+
+
+CHANGES = [
+    (lambda core, video_id, keep, copy: keep.unlink(), '남길 위치에 같은 내용의 파일이 없어'),
+    (lambda core, video_id, keep, copy: write(keep, '바뀐 내용'), '남길 위치에 같은 내용의 파일이 없어'),
+    (lambda core, video_id, keep, copy: write(copy, '바뀐 내용'), '내용이 바뀌어'),
+    (lambda core, video_id, keep, copy: core.playback.start(video_id, 0), '재생을 시작한 영상'),
+    (lambda core, video_id, keep, copy: replace_with_link(copy, keep), '같은 실제 파일'),
+]
+
+
+@pytest.mark.parametrize('change, reason', CHANGES)
+def test_a_change_while_waiting_for_a_probe_stops_the_move(core, media, videos, trash, change, reason):
+    keep, copy = write(videos / 'a.mkv'), write(videos / 'b.mkv')
+    scan(core, videos)
+    video_id = group_of(core).video_id
+    probing, release, results = threading.Event(), threading.Event(), []
+
+    def slow(cancellation):
+        probing.set()
+        assert release.wait(30)
+        return MediaCodecs('h264')
+
+    media.codecs[keep] = slow
+    reader = threading.Thread(target=lambda: read_codecs(core, video_id))
+    reader.start()
+    assert probing.wait(30)
+    cleaner = threading.Thread(target=lambda: results.append(
+        core.clean_duplicates(CleanupRequest(video_id, (keep,), (copy,)))))
+    cleaner.start()
+    cleaner.join(0.2)
+    assert cleaner.is_alive()
+    change(core, video_id, keep, copy)
+    release.set()
+    reader.join(30)
+    cleaner.join(30)
+    assert results[0].moved == () and copy.exists() and len(trash) == 0
+    assert reason in results[0].failures[0].reason
+
+
+def after_reading(monkeypatch, path, change):
+    read = duplicates._fingerprint
+
+    def fingerprint(target):
+        result = read(target)
+        if target == path:
+            change()
+        return result
+    monkeypatch.setattr(duplicates, '_fingerprint', fingerprint)
+
+
+LAST_CHANGES = [
+    (lambda core, video_id, keep, copy: write(copy, '바뀐 내용'), '내용이 바뀌어'),
+    (lambda core, video_id, keep, copy: core.playback.start(video_id, 0), '재생을 시작한 영상'),
+    (lambda core, video_id, keep, copy: replace_with_link(copy, keep), '내용이 바뀌어'),
+    (lambda core, video_id, keep, copy: write(keep, '바뀐 내용'), '남길 위치에 같은 내용의 파일이 없어'),
+]
+
+
+@pytest.mark.parametrize('change, reason', LAST_CHANGES)
+def test_a_change_after_the_contents_were_read_stops_the_move(core, videos, trash, monkeypatch, change, reason):
+    keep, copy = write(videos / 'a.mkv'), write(videos / 'b.mkv')
+    scan(core, videos)
+    video_id = group_of(core).video_id
+    after_reading(monkeypatch, keep, lambda: change(core, video_id, keep, copy))
+    assert reason in left_in_place(core, video_id, (keep,), (copy,), trash)[0]
+
+
+@pytest.mark.skipif(sys.platform != 'win32', reason='Windows는 열린 파일을 지우거나 옮기지 못한다')
+def test_the_kept_file_cannot_disappear_while_a_copy_moves(core, videos, trash):
+    video_id, keep, second, third = three_copies(core, videos)
+    blocked = []
+
+    def disappear(path):
+        for attempt in (keep.unlink, lambda: keep.rename(videos / 'z.mkv'), lambda: videos.rename(videos.parent / 'z')):
+            with pytest.raises(PermissionError):
+                attempt()
+            blocked.append(path)
+
+    trash.before = disappear
+    core.clean_duplicates(CleanupRequest(video_id, (keep,), (second, third)))
+    assert blocked == [second] * 3 + [third] * 3 and keep.exists()
+
+
+@pytest.mark.parametrize('late', [False, True])
+@pytest.mark.parametrize('side', ['keep', 'copy'])
+def test_a_location_that_became_a_link_to_another_folder_is_not_used(
+        core, videos, trash, monkeypatch, make_directory_link, side, late):
+    keep, copy = write(videos / 'one/a.mkv'), write(videos / 'two/a.mkv')
+    scan(core, videos)
+    video_id = group_of(core).video_id
+    linked = (keep if side == 'keep' else copy).parent
+    outside = videos.parent / 'outside'
+
+    def relink():
+        linked.rename(outside)
+        make_directory_link(linked, outside)
+    if late:
+        after_reading(monkeypatch, copy if side == 'keep' else keep, relink)
+    else:
+        relink()
+    reason, = left_in_place(core, video_id, (keep,), (copy,), trash)
+    assert '다른 곳으로 연결돼' in reason and ('남길 위치를 쓸 수 없습니다' in reason) == (side == 'keep')
+    assert (outside / 'a.mkv').exists()
+
+
+def test_a_location_whose_real_path_cannot_be_checked_is_not_moved(core, videos, trash, monkeypatch):
+    keep, copy = write(videos / 'a.mkv'), write(videos / 'b.mkv')
+    scan(core, videos)
+
+    def unknown(path, *, strict=False):
+        raise OSError('지원하지 않는 드라이브')
+    monkeypatch.setattr(os.path, 'realpath', unknown)
+    reason, = left_in_place(core, group_of(core).video_id, (keep,), (copy,), trash)
+    assert '실제 위치를 확인하지 못해' in reason
+
+
+def test_ordinary_locations_are_not_taken_for_links(core, videos, make_directory_link):
+    real = videos.parent / 'real'
+    real.mkdir()
+    make_directory_link(videos.parent / 'link', real)
+    keep, linked = write(videos / 'a.mkv'), write(real / 'b.mkv')
+    core.add_file(keep)
+    core.add_file(videos.parent / 'link/b.mkv')
+    recased = write(videos / 'Case/C.mkv')
+    core.add_file(recased)
+    if sys.platform == 'win32':
+        (videos / 'Case').rename(videos / 'case')
+        (videos / 'case/C.mkv').rename(videos / 'case/c.mkv')
+    video_id = group_of(core).video_id
+    discard = tuple(path for path in locations(core, video_id) if path != keep)
+    assert set(discard) == {linked, recased}
+    assert core.clean_duplicates(CleanupRequest(video_id, (keep,), discard)).moved == discard
 
 
 def test_codecs_are_read_only_for_a_group(core, media, videos):

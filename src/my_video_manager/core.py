@@ -1684,22 +1684,28 @@ class AppCore:
     def clean_duplicates(self, request: CleanupRequest) -> CleanupResult:
         """확인받은 복사본을 휴지통으로 옮긴다. 파일을 읽고 옮기므로 화면 스레드가 아닌 곳에서 부른다.
 
-        검사 중이거나 재생 중이거나 그룹이 바뀌었으면 아무것도 옮기지 않고 ValueError를 낸다. 파일마다의 실패는 결과에 담는다.
+        검사 중이거나 재생 중이거나 그룹·끊길 자막이 확인한 것과 다르면 아무것도 옮기지 않고 ValueError를 낸다. 파일마다의 실패는 결과에 담는다.
         """
         if not self._lock.acquire(blocking=False):
             raise ValueError("검사 중입니다. 검사가 끝난 뒤 정리하세요.")
         try:
             with self._library.location_lock():
+                self._refresh_copy_subtitles(request)
                 result = self._duplicates.clean(request)
                 if result.moved:
-                    self._follow_moved_copies(request.video_id)
+                    self._follow_moved_copies(request)
             return result
         finally:
             self._lock.release()
 
-    def _follow_moved_copies(self, video_id: int) -> None:
+    def _refresh_copy_subtitles(self, request: CleanupRequest) -> None:
+        folders = {path.parent for path in (*request.keep, *request.discard)}
+        absent = tuple(folder for folder in folders if not folder.is_dir())
+        self._library.external_subtitles.refresh({request.video_id}, preserved_folders=absent)
+
+    def _follow_moved_copies(self, request: CleanupRequest) -> None:
         try:
-            self._library.external_subtitles.refresh({video_id})
+            self._refresh_copy_subtitles(request)
             self._regroup()
         except (OSError, ValueError, sqlite3.Error):
             logging.getLogger(__name__).exception("정리한 영상의 자막 연결과 시리즈를 맞추지 못했습니다")
