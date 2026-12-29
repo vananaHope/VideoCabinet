@@ -1083,7 +1083,7 @@ export interface FoldersData {
 export interface DuplicateLocationData {
   path: string
   size: number | null
-  subtitles: Array<string>
+  subtitlesIfKept: Array<string>
 }
 
 export interface DuplicateGroupData {

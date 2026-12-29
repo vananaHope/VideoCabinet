@@ -263,7 +263,7 @@ def test_a_confirmation_that_did_not_show_a_subtitle_is_refused(bridge, window, 
     assert '끊길 자막이 확인한 것과 달라' in state['cleanup']['error'] and len(trash) == 0
     assert state['libraryChange'] > change
     group, = groups(bridge)
-    assert [row['subtitles'] for row in group['locations']] == [[], [subtitle], []]
+    assert [row['subtitlesIfKept'] for row in group['locations']] == [[], [subtitle], []]
 
     bridge.cleanDuplicate(request(group, [first], [subtitle]))
     wait_for(lambda: window.worker is None)

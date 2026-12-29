@@ -178,12 +178,12 @@ def test_location_lists_the_external_subtitles_it_would_keep_connected(core, vid
     write(videos / 'a.mkv'), write(videos / 'a (1).mkv'), write(videos / 'sub/b.mkv')
     copied, beside = write(videos / 'a (1).ko.srt', SRT), write(videos / 'sub/b.srt', SRT)
     scan(core, videos)
-    connected = {location.path.name: location.subtitles for location in group_of(core).locations}
+    connected = {location.path.name: location.subtitles_if_kept for location in group_of(core).locations}
     assert connected == {'a.mkv': (copied,), 'a (1).mkv': (copied,), 'b.mkv': (beside,)}
 
 
 def kept_subtitles(group):
-    return {location.path.name: [path.name for path in location.subtitles] for location in group.locations}
+    return {location.path.name: [path.name for path in location.subtitles_if_kept] for location in group.locations}
 
 
 def test_a_subtitle_that_another_video_would_take_is_not_promised(core, videos):
@@ -211,8 +211,8 @@ def test_promised_subtitles_are_the_ones_connected_after_cleanup(core, videos, o
     scan(core, videos)
     group = group_of(core)
     kept = videos / keep
-    promised = next(location.subtitles for location in group.locations if location.path == kept)
-    connected = {path for location in group.locations for path in location.subtitles}
+    promised = next(location.subtitles_if_kept for location in group.locations if location.path == kept)
+    connected = {path for location in group.locations for path in location.subtitles_if_kept}
     assert connected == {file.path for file in core.external_subtitles(group.video_id)}
 
     discard = tuple(path for path in paths(group) if path != kept)
@@ -321,7 +321,7 @@ def test_cleanup_is_refused_when_other_subtitles_would_be_disconnected(core, vid
     changed = '끊길 자막이 확인한 것과 달라'
     subtitle = write(videos / 'sub/b.srt', SRT)
     assert changed in refused(core, video_id, (keep,), (copy,), trash)
-    assert next(location.subtitles for location in group_of(core).locations if location.path == copy) == (subtitle,)
+    assert next(location.subtitles_if_kept for location in group_of(core).locations if location.path == copy) == (subtitle,)
     beside = write(videos / 'sub/b.en.srt', SRT)
     core.scan()
     assert changed in refused(core, video_id, (keep,), (copy,), trash, (subtitle,))

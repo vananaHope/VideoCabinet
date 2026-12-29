@@ -27,7 +27,7 @@ class Trash(Protocol):
 class DuplicateLocation:
     path: Path
     size: int | None
-    subtitles: tuple[Path, ...] = ()
+    subtitles_if_kept: tuple[Path, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -103,7 +103,7 @@ class CleanupResult:
 
 
 def suggested_keep(locations) -> Path:
-    return min(locations, key=lambda location: (-len(location.subtitles), len(str(location.path)),
+    return min(locations, key=lambda location: (-len(location.subtitles_if_kept), len(str(location.path)),
                                                 str(location.path))).path
 
 
@@ -221,8 +221,8 @@ class Duplicates:
         if (video is None or video["excluded"]
                 or {str(location.path) for location in current} != {str(path) for path in (*request.keep, *request.discard)}):
             raise ValueError("복사본 목록이 바뀌었습니다. 새로 고친 목록에서 다시 확인한 뒤 정리하세요.")
-        connected = {file for location in current for file in location.subtitles}
-        kept = {file for location in current if location.path in request.keep for file in location.subtitles}
+        connected = {file for location in current for file in location.subtitles_if_kept}
+        kept = {file for location in current if location.path in request.keep for file in location.subtitles_if_kept}
         if connected - kept != set(request.disconnects):
             raise ValueError("끊길 자막이 확인한 것과 달라 옮기지 않았습니다. 새로 고친 목록에서 다시 확인한 뒤 정리하세요.")
         return video["fingerprint"]
@@ -305,29 +305,31 @@ def _locations(db, ids: str) -> dict[int, tuple[DuplicateLocation, ...]]:
         f"SELECT video_id, path FROM external_subtitle_files WHERE video_id {chosen} ORDER BY path", (ids,)))
     files = {video_id: [(file.parent, matching_key(file), file) for file in (Path(path) for path, in rows)]
              for video_id, rows in subtitles.items()}
-    names = _video_names(db, {folder for group in files.values() for folder, _, _ in group})
+    video_keys = _video_keys(db, {folder for group in files.values() for folder, _, _ in group})
 
-    def location(video_id, path, size):
-        own, folder = matching_key(path), path.parent
-        videos = names.get(folder, {})
-        return DuplicateLocation(path, size, tuple(
-            file for parent, subtitle, file in files.get(video_id, ()) if parent == folder and own == longest_video_key(
-                subtitle, lambda name: name == own or not videos.get(name, set()) <= {video_id})))
+    def subtitles_if_only_kept(video_id, path):
+        own, videos = matching_key(path), video_keys.get(path.parent, {})
 
-    return {video_id: tuple(location(video_id, Path(path), size) for path, size in rows)
+        def would_remain(key):
+            return key == own or not videos.get(key, set()) <= {video_id}
+        return tuple(file for folder, key, file in files.get(video_id, ())
+                     if folder == path.parent and longest_video_key(key, would_remain) == own)
+
+    return {video_id: tuple(DuplicateLocation(path, size, subtitles_if_only_kept(video_id, path))
+                            for path, size in ((Path(path), size) for path, size in rows))
             for video_id, rows in locations.items()}
 
 
-def _video_names(db, folders: set[Path]) -> dict[Path, dict[str, set[int]]]:
-    names = {folder: defaultdict(set) for folder in folders}
+def _video_keys(db, folders: set[Path]) -> dict[Path, dict[str, set[int]]]:
+    keys = {folder: defaultdict(set) for folder in folders}
     known = {}
     for video_id, path in db.execute("SELECT video_id, path FROM locations") if folders else ():
         folder, name = os.path.split(path)
         if folder not in known:
-            known[folder] = names.get(Path(folder))
+            known[folder] = keys.get(Path(folder))
         if known[folder] is not None:
             known[folder][matching_key(Path(name))].add(video_id)
-    return names
+    return keys
 
 
 def _by_video(rows) -> dict[int, list[tuple]]:

@@ -58,7 +58,7 @@ function LocationChoice({ location, kept, last, codec, onKeep }: { location: Dup
       <div id={`${id}-facts`} className="flex min-w-0 flex-wrap items-center gap-x-3 text-label text-muted-foreground tabular-nums">
         <span>{location.size === null ? "용량 모름" : fileSize(location.size)}</span>
         <CodecText codec={codec} />
-        {location.subtitles.length > 0 && <span>외부 자막 {location.subtitles.length}개</span>}
+        {location.subtitlesIfKept.length > 0 && <span>외부 자막 {location.subtitlesIfKept.length}개</span>}
       </div>
       {last && <p id={`${id}-last`} className="text-label text-muted-foreground">남길 위치가 하나는 있어야 해서 해제할 수 없습니다. 바꾸려면 다른 위치를 먼저 고르세요.</p>}
     </div>
@@ -118,8 +118,8 @@ const Group = memo(function Group({ group, choice, open, codecs, lockReason, onT
 function cleanupOf(group: DuplicateGroupData, keep: string[]) {
   const kept = group.locations.filter(location => keep.includes(location.path))
   const discard = group.locations.filter(location => !keep.includes(location.path))
-  const connected = new Set(kept.flatMap(location => location.subtitles))
-  const disconnects = [...new Set(discard.flatMap(location => location.subtitles))].filter(path => !connected.has(path))
+  const connected = new Set(kept.flatMap(location => location.subtitlesIfKept))
+  const disconnects = [...new Set(discard.flatMap(location => location.subtitlesIfKept))].filter(path => !connected.has(path))
   return { kept, discard, disconnects }
 }
 

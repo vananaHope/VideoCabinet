@@ -14,7 +14,7 @@ _CODEC_NAMES = {'h264': 'H.264', 'hevc': 'HEVC', 'mpeg4': 'MPEG-4', 'mpeg2video'
 class DuplicateLocationData(TypedDict):
     path: str
     size: int | None
-    subtitles: list[str]
+    subtitlesIfKept: list[str]
 
 
 class DuplicateGroupData(TypedDict):
@@ -62,7 +62,7 @@ def group_data(group) -> DuplicateGroupData:
         duration=group.duration, format=format_label(group.format), width=group.width, height=group.height,
         bitrate=group.bitrate, keep=str(group.keep), tagCount=group.tag_count, highlightCount=group.highlight_count,
         locations=[DuplicateLocationData(path=str(location.path), size=location.size,
-                                         subtitles=[str(path) for path in location.subtitles])
+                                         subtitlesIfKept=[str(path) for path in location.subtitles_if_kept])
                    for location in group.locations],
         hasSubtitles=group.has_subtitles, hasTranslation=group.has_translation,
         finished=group.status.finished, abandoned=group.status.abandoned)
