@@ -3,7 +3,7 @@ import { cva } from "class-variance-authority"
 import { ChevronDown, ChevronUp } from "lucide-react"
 import { request } from "@/bridge"
 import type { DuplicateCleanupRequest, DuplicateCodecData, DuplicateGroupData, DuplicateLocationData, DuplicatesData, FoldersBridge } from "@/bridge-types"
-import { CodecText, factsOf, recordsOf, reuse, sizeOf, totalSize, type Codecs } from "@/components/duplicate-parts"
+import { CodecText, factsOf, keepUnchanged, recordsOf, sizeOf, totalSize, type Codecs } from "@/components/duplicate-parts"
 import { NearDuplicates, nearDuplicatesId } from "@/components/near-duplicates"
 import { ConfirmDialog, EmptyState, PageHeader, StatusBadge } from "@/components/page-parts"
 import { Button } from "@/components/ui/button"
@@ -122,7 +122,7 @@ function Copies({ bridge, libraryChange, lockReason, expanded, codecs, onToggle,
       if (disposed || !fresh(next)) return
       setFailed(false)
       focused.current = [...list.current?.children ?? []].findIndex(item => item.contains(document.activeElement))
-      setGroups(previous => reuse(previous, next.groups, group => group.videoId))
+      setGroups(previous => keepUnchanged(previous, next.groups, group => group.videoId))
       if (!next.groups.length) setConfirming(null)
     }).catch(error => {
       if (disposed) return

@@ -2,7 +2,7 @@ import { memo, startTransition, useEffect, useId, useLayoutEffect, useRef, useSt
 import { ChevronDown, ChevronUp } from "lucide-react"
 import { request } from "@/bridge"
 import type { DismissalData, FoldersBridge, NearDuplicateDismissalRequest, NearDuplicateGroupData, NearDuplicateSearchData, NearDuplicateVideoData } from "@/bridge-types"
-import { CodecText, factsOf, recordsOf, reuse, sizeOf, totalSize, type Codecs } from "@/components/duplicate-parts"
+import { CodecText, factsOf, keepUnchanged, recordsOf, sizeOf, totalSize, type Codecs } from "@/components/duplicate-parts"
 import { EmptyState, StatusBadge } from "@/components/page-parts"
 import { Button } from "@/components/ui/button"
 import { listFrame, listRow } from "@/components/ui/list"
@@ -129,7 +129,7 @@ export function NearDuplicates({ bridge, libraryChange, expanded, codecs, onTogg
       startTransition(() => {
         setSearching(false)
         setChoices(known => Object.fromEntries(Object.entries(known).filter(([key]) => keys.has(key))))
-        setSearch(previous => ({ ...next, found: next.found && { ...next.found, groups: reuse(previous?.found?.groups, next.found.groups, keyOf) } }))
+        setSearch(previous => ({ ...next, found: next.found && { ...next.found, groups: keepUnchanged(previous?.found?.groups, next.found.groups, keyOf) } }))
       })
     }
     bridge.foldersNearDuplicatesFound.connect(receive)

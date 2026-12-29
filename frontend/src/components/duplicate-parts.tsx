@@ -32,7 +32,7 @@ export function totalSize(files: { size: number | null }[]) {
   return known.length < files.length ? `${total} 이상` : total
 }
 
-export function reuse<T>(previous: T[] | null | undefined, next: T[], keyOf: (group: T) => string | number) {
+export function keepUnchanged<T>(previous: T[] | null | undefined, next: T[], keyOf: (group: T) => string | number) {
   const known = new Map(previous?.map(group => [keyOf(group), group]))
   return next.map(group => {
     const old = known.get(keyOf(group))
