@@ -25,7 +25,7 @@ FOLDERS = BridgeContract(name='folders', interface='FoldersBridge', slots={
                                        'restoreExcluded', 'restoreDismissed', 'manageTags')),
              TypeAlias('ScanNoticeGroup', web_folders_data.SCAN_NOTICE_GROUPS)),
     data_types=(web_folders_data.RestorableVideoData, web_folders_data.ScanIssueData,
-                web_folders_data.ScanReportData, web_folders_data.UnmergedVideoData,
+                web_folders_data.ScanReportData, web_folders_data.CleanupVideoData,
                 web_folders_data.CleanupReportData, web_folders_data.FoldersData,
                 web_duplicates_data.FileLocationData, web_duplicates_data.DuplicateLocationData,
                 web_duplicates_data.ComparedVideoData, web_duplicates_data.DuplicateGroupData,

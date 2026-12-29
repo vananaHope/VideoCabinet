@@ -6,7 +6,7 @@ import { Button } from "@/components/ui/button"
 import { InlineNotice, Notice, NoticeStack, noticeStackVariants, type NoticeItem } from "@/components/ui/notice"
 import { ConfirmDialog, EmptyState, PageHeader, StatusBadge, Tabs } from "@/components/page-parts"
 import { MinimumDuration } from "@/components/minimum-duration"
-import { UnmergedVideos } from "@/components/near-cleanup"
+import { CleanupVideos } from "@/components/near-cleanup"
 import { DuplicateCleanup } from "@/components/duplicate-cleanup"
 import { hasScanGroup, hasScanNotices, IssueList, ScanReport } from "@/components/scan-report"
 import { listFrame, listRow } from "@/components/ui/list"
@@ -144,9 +144,9 @@ export default function FoldersPage() {
       <div ref={band} className={noticeBand({ shown: pageNotices.length > 0 || data.cleanup !== null || hasScanNotices(data.report) })} data-folders-notices>
         <NoticeStack items={pageNotices} />
         {data.cleanup && <NoticeStack clamp={false} items={[{
-          key: "cleanup", role: "note", tone: data.cleanup.error || !data.cleanup.moved ? "error" : data.cleanup.failures.length || data.cleanup.unmerged.length ? "warning" : "success",
+          key: "cleanup", role: "note", tone: data.cleanup.error || !data.cleanup.moved ? "error" : data.cleanup.failures.length || data.cleanup.videos.length ? "warning" : "success",
           title: `${data.cleanup.message}${data.cleanup.movedBytes ? ` · ${fileSize(data.cleanup.movedBytes)}` : ""}`,
-          message: data.cleanup.failures.length ? <IssueList label="정리하지 못한 복사본" issues={data.cleanup.failures} size="tall" /> : data.cleanup.unmerged.length ? <UnmergedVideos videos={data.cleanup.unmerged} /> : undefined,
+          message: data.cleanup.failures.length ? <IssueList label="정리하지 못한 복사본" issues={data.cleanup.failures} size="tall" /> : data.cleanup.videos.length ? <CleanupVideos videos={data.cleanup.videos} /> : undefined,
           onDismiss: () => dismissCleanup(data.cleanup!.revision),
         }]} />}
         <section id="folders-report" tabIndex={-1} className="outline-none" aria-label="검사 안내"><ScanReport layout="auto" report={data.report} onDismiss={(group, index) => dismissReport(data.report.revision, group, index)} /></section>

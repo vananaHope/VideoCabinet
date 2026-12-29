@@ -87,7 +87,7 @@ def test_the_confirmation_shows_what_the_cleanup_then_does(bridge, window, core,
     change, viewings = json.loads(bridge.snapshot())['libraryChange'], len(core.viewings(keep))
     report = clean(bridge, window, group, shown['token'])
     assert report['message'] == '유사 영상 2편을 원본에 합치고 파일 3개를 휴지통으로 옮겼습니다'
-    assert (report['moved'], report['movedBytes'], report['failures'], report['unmerged'], report['error']) == (3, 300, [], [], '')
+    assert (report['moved'], report['movedBytes'], report['failures'], report['videos'], report['error']) == (3, 300, [], [], '')
     state = json.loads(bridge.snapshot())
     assert state['libraryChange'] > change and {row['id'] for row in state['excluded']} == {second, third}
     card, = window.library_page.payload()['videos']
@@ -135,10 +135,44 @@ def test_files_that_could_not_be_moved_leave_their_video_apart(bridge, window, c
     shelf.trash.refused[stuck] = '다른 프로그램이 쓰고 있습니다.'
     report = clean(bridge, window, group, preview(bridge, previews, *group)['preview']['token'])
     assert report['message'] == '유사 영상 1편을 원본에 합치고 파일 2개를 휴지통으로 옮겼습니다 · 1편은 합치지 않았습니다'
-    left, = report['unmerged']
+    left, = report['videos']
     assert left['title'] == '둘째' and left['moved'] == [str(shelf.videos / 'a/둘째.mkv')]
     assert left['failures'] == [dict(path=str(stuck), message='다른 프로그램이 쓰고 있습니다.')]
     assert '다시 정리하면' in left['message'] and report['failures'] == []
+
+
+def test_a_moved_file_that_was_not_recorded_is_not_told_as_left(bridge, window, core, shelf, group, previews):
+    moved, stuck = shelf.videos / 'a/둘째.mkv', shelf.videos / 'b/둘째.mkv'
+    shelf.trash.refused[stuck] = '다른 프로그램이 쓰고 있습니다.'
+    token = preview(bridge, previews, *group)['preview']['token']
+    with sqlite3.connect(core.database) as db:
+        db.execute(f"""CREATE TRIGGER broken BEFORE DELETE ON locations WHEN OLD.path = '{moved}'
+            BEGIN SELECT RAISE(ABORT, '디스크 오류'); END""")
+    db.close()
+    left, = clean(bridge, window, group, token)['videos']
+    assert left['moved'] == [str(moved)] and [failure['path'] for failure in left['failures']] == [str(stuck)]
+    unrecorded, = left['unrecorded']
+    assert unrecorded['path'] == str(moved) and '다시 검사' in unrecorded['message'] and '다시 검사' in left['message']
+
+
+def test_records_that_changed_while_the_files_moved_are_told(bridge, window, core, shelf, group, previews):
+    keep, second, _ = group
+    token = preview(bridge, previews, *group)['preview']['token']
+    shelf.trash.preparing = lambda path: path.name == '둘째.mkv' and core.add_video_tag(second, f'나중 {path.parent.name}')
+    report = clean(bridge, window, group, token)
+    assert report['message'] == ('유사 영상 2편을 원본에 합치고 파일 3개를 휴지통으로 옮겼습니다'
+                                 ' · 1편은 확인한 것과 다르게 합쳤습니다')
+    told, = report['videos']
+    assert (told['title'], told['moved'], told['failures']) == ('둘째', [], [])
+    assert '확인한 것과 다르게' in told['message'] and '태그 1개 → 3개' in told['message']
+
+
+def test_a_video_whose_records_changed_before_its_turn_is_told(bridge, window, core, shelf, group, previews):
+    token = preview(bridge, previews, *group)['preview']['token']
+    shelf.trash.preparing = lambda path: core.add_video_tag(group[2], '나중 태그')
+    stopped, = clean(bridge, window, group, token)['videos']
+    assert stopped['title'] == '셋째' and '태그 0개 → 1개' in stopped['message']
+    assert '다시 확인' in stopped['message'] and (shelf.videos / '셋째.mkv').is_file()
 
 
 def test_a_merge_that_could_not_be_saved_tells_how_to_recover(bridge, window, core, shelf, group, previews):
@@ -148,7 +182,7 @@ def test_a_merge_that_could_not_be_saved_tells_how_to_recover(bridge, window, co
             BEGIN SELECT RAISE(ABORT, '디스크 오류'); END""")
     db.close()
     report = clean(bridge, window, group, token)
-    failed, = report['unmerged']
+    failed, = report['videos']
     assert failed['title'] == '둘째' and len(failed['moved']) == 2 and failed['failures'] == []
     for part in ('디스크 오류', '휴지통에서', '다시 검사'):
         assert part in failed['message']
@@ -160,8 +194,8 @@ def test_a_video_that_was_not_started_is_told_apart(bridge, window, core, shelf,
     shelf.trash.preparing = lambda path: path.name == '둘째.mkv' and core.playback.start(group[0], 0)
     report = clean(bridge, window, group, token)
     assert (report['message'], report['moved']) == ('유사 영상 2편을 합치지 않았습니다', 0)
-    assert [video['title'] for video in report['unmerged']] == ['둘째', '셋째']
-    assert '옮기지 않았습니다' in report['unmerged'][1]['message'] and report['unmerged'][1]['moved'] == []
+    assert [video['title'] for video in report['videos']] == ['둘째', '셋째']
+    assert '옮기지 않았습니다' in report['videos'][1]['message'] and report['videos'][1]['moved'] == []
 
 
 def test_a_refused_cleanup_says_why_and_changes_nothing(bridge, window, core, shelf, group, previews):

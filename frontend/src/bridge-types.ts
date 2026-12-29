@@ -1054,11 +1054,12 @@ export interface ScanReportData {
   notes: Array<ScanIssueData>
 }
 
-export interface UnmergedVideoData {
+export interface CleanupVideoData {
   title: string
   message: string
   moved: Array<string>
   failures: Array<ScanIssueData>
+  unrecorded: Array<ScanIssueData>
 }
 
 export interface CleanupReportData {
@@ -1067,7 +1068,7 @@ export interface CleanupReportData {
   moved: number
   movedBytes: number
   failures: Array<ScanIssueData>
-  unmerged: Array<UnmergedVideoData>
+  videos: Array<CleanupVideoData>
   error: string
 }
 

@@ -56,7 +56,7 @@ class CleanupReport:
         return (*self.result.failures, *self.result.unrecorded) if self.result else ()
 
     @property
-    def unmerged(self) -> tuple[DiscardResult, ...]:
+    def discards(self) -> tuple[DiscardResult, ...]:
         return ()
 
 
@@ -69,10 +69,13 @@ class NearCleanupReport:
     def message(self):
         if self.result is None:
             return f"유사 영상을 정리하지 않았습니다: {self.error}"
-        unmerged = len(self.unmerged)
-        if merged := len(self.result.discards) - unmerged:
+        merged = [discard for discard in self.discards if discard.state == DiscardState.MERGED]
+        unmerged = len(self.discards) - len(merged)
+        if merged:
+            differing = sum(bool(discard.changes) for discard in merged)
+            different = f" · {differing}편은 확인한 것과 다르게 합쳤습니다" if differing else ""
             left = f" · {unmerged}편은 합치지 않았습니다" if unmerged else ""
-            return f"유사 영상 {merged}편을 원본에 합치고 파일 {self.moved}개를 휴지통으로 옮겼습니다{left}"
+            return f"유사 영상 {len(merged)}편을 원본에 합치고 파일 {self.moved}개를 휴지통으로 옮겼습니다{different}{left}"
         moved = f" · 파일 {self.moved}개는 휴지통으로 옮겼습니다" if self.moved else ""
         return f"유사 영상 {unmerged}편을 합치지 않았습니다{moved}"
 
@@ -89,9 +92,8 @@ class NearCleanupReport:
         return ()
 
     @property
-    def unmerged(self) -> tuple[DiscardResult, ...]:
-        return tuple(discard for discard in self.result.discards
-                     if discard.state != DiscardState.MERGED) if self.result else ()
+    def discards(self) -> tuple[DiscardResult, ...]:
+        return self.result.discards if self.result else ()
 
 
 SCAN_RUNNING_MESSAGE = "영상을 검사하고 썸네일을 만드는 중입니다…"

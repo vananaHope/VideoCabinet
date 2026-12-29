@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react"
 import { request } from "@/bridge"
-import type { FoldersBridge, NearCleanupAnswerData, NearCleanupChoiceData, NearCleanupPreviewData, NearCleanupRequestData, NearDuplicateVideoData, UnmergedVideoData } from "@/bridge-types"
+import type { CleanupVideoData, FoldersBridge, NearCleanupAnswerData, NearCleanupChoiceData, NearCleanupPreviewData, NearCleanupRequestData, NearDuplicateVideoData } from "@/bridge-types"
 import { DisconnectNotice, PathList, totalSize } from "@/components/duplicate-parts"
 import { ConfirmDialog } from "@/components/page-parts"
 import { Notice } from "@/components/ui/notice"
@@ -77,11 +77,12 @@ export function NearCleanupDialog({ bridge, target, outdated, libraryChange, onC
   </ConfirmDialog>
 }
 
-export function UnmergedVideos({ videos }: { videos: UnmergedVideoData[] }) {
-  return <ul className="space-y-2" aria-label="합치지 않은 영상">{videos.map((video, index) => <li key={index} className="space-y-1">
+export function CleanupVideos({ videos }: { videos: CleanupVideoData[] }) {
+  return <ul className="space-y-2" aria-label="확인할 영상">{videos.map((video, index) => <li key={index} className="space-y-1">
     <p className="text-body-strong wrap-anywhere">{video.title}</p>
     <p>{video.message}</p>
     {video.failures.length > 0 && <><p className="text-label text-muted-foreground">옮기지 못한 파일 {video.failures.length}개</p><IssueList label={`옮기지 못한 파일: ${video.title}`} issues={video.failures} size="tall" /></>}
+    {video.unrecorded.length > 0 && <><p className="text-label text-muted-foreground">옮겼지만 라이브러리에 기록하지 못한 파일 {video.unrecorded.length}개 · 다시 검사하면 맞춰집니다</p><IssueList label={`기록하지 못한 파일: ${video.title}`} issues={video.unrecorded} /></>}
     {video.moved.length > 0 && <><p className="text-label text-muted-foreground">휴지통으로 옮긴 파일 {video.moved.length}개</p><PathList label={`휴지통으로 옮긴 파일: ${video.title}`} size="short" paths={video.moved} /></>}
   </li>)}</ul>
 }

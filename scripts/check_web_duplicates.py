@@ -119,13 +119,14 @@ class Media:
 
 class FolderTrash:
     def __init__(self, folder):
-        self.folder, self.refused, self.gate = folder, {}, None
+        self.folder, self.refused, self.gate, self.moving = folder, {}, None, lambda path: None
         folder.mkdir()
 
     def prepare(self, path):
         def move():
             if self.gate:
                 self.gate.wait(10)
+            self.moving(path)
             if path in self.refused:
                 raise OSError(self.refused[path])
             path.rename(self.folder / f'{len(list(self.folder.iterdir()))}-{path.name}')
@@ -1054,7 +1055,10 @@ def check_near_clean():
 
         stuck = folder / '2' / LONG_FOLDER.strip() / LONG_FOLDER.strip() / '1 사본.mkv'
         trash.refused = {stuck: '휴지통으로 옮기지 못했습니다. 다른 프로그램이 파일을 쓰고 있거나 휴지통이 없는 드라이브인지 확인하세요.'}
+        unrecorded = stuck.with_name('0 사본.mkv')
+        trash.moving = lambda path: '4' in path.relative_to(folder).parts and core.add_video_tag(others[2], '옮기는 동안')
         with sqlite3.connect(core.database) as db:
+            db.execute(f"CREATE TRIGGER unrecorded BEFORE DELETE ON locations WHEN OLD.path = '{unrecorded}' BEGIN SELECT RAISE(ABORT, '디스크 오류'); END")
             db.execute(f"CREATE TRIGGER broken BEFORE UPDATE OF excluded ON videos WHEN NEW.id = {others[1]} BEGIN SELECT RAISE(ABORT, '디스크 오류'); END")
         db.close()
         open_near_confirmation(ui)
@@ -1065,8 +1069,10 @@ def check_near_clean():
         trash.gate.set()
         ui.wait(lambda: '2편은 합치지 않았습니다' in ui.text(NOTICES), '부분 실패 안내')
         text = ui.text(NOTICES)
-        for part in ('유사 영상 2편을 원본에 합치고 파일 15개를', '남은 파일부터 이어서', str(stuck), '다른 프로그램이 파일을 쓰고', '디스크 오류', '휴지통에서 파일을 되돌리고'):
+        for part in ('유사 영상 2편을 원본에 합치고 파일 15개를', '남은 파일부터 이어서', str(stuck), '다른 프로그램이 파일을 쓰고', '디스크 오류', '휴지통에서 파일을 되돌리고',
+                     '1편은 확인한 것과 다르게 합쳤습니다', '태그 1개 → 2개', '옮기지 못한 파일 1개', '기록하지 못한 파일 1개 · 다시 검사하면'):
             assert part in text, f'{part} 없음: {text}'
+        assert str(unrecorded) not in ui.text(f'{NOTICES} [aria-label^="옮기지 못한 파일"]')
         assert stuck.is_file() and {video.id for video in core.excluded_videos()} == {discarded, *others[2:]}
         ui.wait(lambda: ui.count('[data-near-duplicate-video]') == 2, '남은 그룹')
         ui.capture('near-partial-failure')
@@ -1074,9 +1080,9 @@ def check_near_clean():
         ui.js('[...document.querySelectorAll("[data-folders-notices] *")].forEach(e => e.scrollTop = 1e9)')
         ui.capture('near-partial-failure-end')
         dismiss_cleanup_notice(ui)
-        checks.append('부분 실패: 옮긴 경로·실패한 경로와 까닭·병합 저장 실패·이어 가는 방법이 영상마다 보이고, 끝난 영상은 합쳐진 채 남음')
+        checks.append('부분 실패: 옮긴 경로·실패한 경로와 까닭·병합 저장 실패·기록하지 못한 파일·확인과 달라진 병합·이어 가는 방법이 영상마다 보이고, 끝난 영상은 합쳐진 채 남음')
 
-        trash.refused, trash.gate = {}, None
+        trash.refused, trash.gate, trash.moving = {}, None, lambda path: None
         finish, scan = threading.Event(), core.scan
         ui.window.scan(operation=lambda: finish.wait(20) and scan())
         try:
