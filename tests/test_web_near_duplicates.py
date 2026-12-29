@@ -96,8 +96,8 @@ def dismissal(ids, apart=None):
     return json.dumps(dict(videoIds=ids, apart=apart))
 
 
-def wait_a_check():
-    over = monotonic() + 1.5
+def wait_past_a_check_interval(window):
+    over = monotonic() + window.web_host.controllers['folders'].timer.interval() * 1.5 / 1000
     wait_for(lambda: monotonic() > over)
 
 
@@ -283,7 +283,7 @@ def test_an_index_finished_while_away_is_searched_once_on_return(bridge, window,
     finish_index(core, '색인 안 함')
     if library_changed:
         window.library_page.refresh()
-    wait_a_check()
+    wait_past_a_check_interval(window)
     assert len(calls) == 1
     window.navigate_web_tab('folders') if away == 'tab' else window.tray.open()
     if library_changed:
