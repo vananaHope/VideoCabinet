@@ -345,6 +345,7 @@ class AppCore:
             self._near_duplicate_cleaner = NearDuplicateCleaner(
                 self._connect, self._duplicates, self._highlights, self._near_duplicates.is_group,
                 self._settle_merged_queues)
+            self.playback.subscribe(self._near_duplicate_cleaner)
         except BaseException:
             self._connections.close()
             raise

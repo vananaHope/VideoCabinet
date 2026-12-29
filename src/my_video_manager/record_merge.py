@@ -1,6 +1,8 @@
 from collections.abc import Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
+from enum import Enum
+import hashlib
 import json
 from uuid import uuid4
 
@@ -9,10 +11,30 @@ from .onscreen_checkpoint import delete_region_checkpoint
 from .onscreen_subtitles import RegionRect, insert_region, make_direct
 from .onscreen_translation import onscreen_generation_token
 from .translation_source import ONSCREEN, TRANSCRIPT
+from .viewing import SAME_VIEWING
 
 NOTE_SEPARATOR = " / "
 SAME_REGION_RATIO = 0.5
-_VIEWING_KEY = "started_at, updated_at, duration, intervals, skipped"
+_VIEWING_COLUMNS = ", ".join(SAME_VIEWING)
+
+
+class RecordKind(Enum):
+    TAGS = "tags"
+    NEW_HIGHLIGHTS = "new_highlights"
+    ENRICHED_HIGHLIGHTS = "enriched_highlights"
+    VIEWINGS = "viewings"
+    TRANSCRIPT = "transcript"
+    TRANSCRIPT_TRANSLATION = "transcript_translation"
+    ONSCREEN = "onscreen"
+    ONSCREEN_TRANSLATION = "onscreen_translation"
+    SUBTITLE_SETTINGS = "subtitle_settings"
+
+
+@dataclass(frozen=True)
+class RecordChange:
+    kind: RecordKind
+    expected: int
+    merged: int
 
 
 @dataclass(frozen=True)
@@ -22,14 +44,25 @@ class MergedHighlight:
     end: float | None
     note: str | None
     added_tag_ids: tuple[int, ...]
+    created_at: str | None = None
+    revisited_at: str | None = None
+
+
+@dataclass(frozen=True)
+class MergedViewing:
+    source_id: int
+    watched: tuple
+    ended_at: str | None
+    resume_point: float | None
 
 
 @dataclass(frozen=True)
 class MergedSubtitles:
     source: str
-    source_generations: tuple[str, ...]
     lines: int
     translated: int
+    line_digest: str
+    translation_digest: str
 
 
 @dataclass(frozen=True)
@@ -37,12 +70,34 @@ class MergedRecords:
     tag_ids: tuple[int, ...] = ()
     new_highlights: tuple[MergedHighlight, ...] = ()
     enriched_highlights: tuple[MergedHighlight, ...] = ()
-    source_viewing_ids: tuple[int, ...] = ()
-    resume_point: float | None = None
+    viewings: tuple[MergedViewing, ...] = ()
     subtitles: tuple[MergedSubtitles, ...] = ()
+    subtitle_delay: float | None = None
+    glossary: tuple[tuple[str, str], ...] = ()
 
     def copied(self, source: str) -> MergedSubtitles | None:
         return next((subtitles for subtitles in self.subtitles if subtitles.source == source), None)
+
+    def contents(self) -> dict[RecordKind, tuple[int, object]]:
+        """종류마다 (수, 내용). 같은 기록을 다시 합쳐 보면 같은 값이다."""
+        contents = {
+            RecordKind.TAGS: (len(self.tag_ids), self.tag_ids),
+            RecordKind.NEW_HIGHLIGHTS: (len(self.new_highlights),
+                                        tuple(replace(highlight, id=0) for highlight in self.new_highlights)),
+            RecordKind.ENRICHED_HIGHLIGHTS: (len(self.enriched_highlights), self.enriched_highlights),
+            RecordKind.VIEWINGS: (len(self.viewings), self.viewings),
+            RecordKind.SUBTITLE_SETTINGS: ((self.subtitle_delay is not None) + len(self.glossary),
+                                           (self.subtitle_delay, self.glossary))}
+        for source, lines, translation in ((TRANSCRIPT, RecordKind.TRANSCRIPT, RecordKind.TRANSCRIPT_TRANSLATION),
+                                           (ONSCREEN, RecordKind.ONSCREEN, RecordKind.ONSCREEN_TRANSLATION)):
+            copied = self.copied(source)
+            contents[lines] = (copied.lines, copied.line_digest) if copied else (0, "")
+            contents[translation] = (copied.translated, copied.translation_digest) if copied else (0, "")
+        return contents
+
+    def changes_from(self, expected: "MergedRecords") -> tuple[RecordChange, ...]:
+        before, now = expected.contents(), self.contents()
+        return tuple(RecordChange(kind, before[kind][0], now[kind][0]) for kind in RecordKind if before[kind] != now[kind])
 
 
 def combined(merges: Iterable[MergedRecords]) -> MergedRecords:
@@ -52,23 +107,31 @@ def combined(merges: Iterable[MergedRecords]) -> MergedRecords:
                 if highlight.id not in new}
     return MergedRecords(
         tuple(tag_id for merge in merges for tag_id in merge.tag_ids), tuple(new.values()), tuple(enriched.values()),
-        tuple(viewing_id for merge in merges for viewing_id in merge.source_viewing_ids),
-        next((merge.resume_point for merge in reversed(merges) if merge.resume_point is not None), None),
-        tuple(subtitles for merge in merges for subtitles in merge.subtitles))
+        tuple(viewing for merge in merges for viewing in merge.viewings),
+        tuple(subtitles for merge in merges for subtitles in merge.subtitles),
+        next((merge.subtitle_delay for merge in merges if merge.subtitle_delay is not None), None),
+        next((merge.glossary for merge in merges if merge.glossary), ()))
 
 
 def merge_records(db, source: int, target: int, highlights: Highlights) -> MergedRecords:
     duration = db.execute("SELECT duration FROM videos WHERE id = ?", (target,)).fetchone()[0]
     new, enriched = _merge_highlights(db, source, target, duration, highlights)
-    viewing_ids, resume_point = _merge_viewings(db, source, target, duration)
+    viewings = _merge_viewings(db, source, target, duration)
     subtitles = tuple(copied for copied in (_copy_transcript(db, source, target), _copy_onscreen(db, source, target)) if copied)
-    if subtitles:
-        db.execute("INSERT OR IGNORE INTO subtitle_delays SELECT ?, seconds FROM subtitle_delays WHERE video_id = ?",
-                   (target, source))
-        if not db.execute("SELECT 1 FROM translation_glossary WHERE video_id = ?", (target,)).fetchone():
-            db.execute("""INSERT INTO translation_glossary (video_id, source, target, ordinal)
-                SELECT ?, source, target, ordinal FROM translation_glossary WHERE video_id = ?""", (target, source))
-    return MergedRecords(_merge_tags(db, source, target), new, enriched, viewing_ids, resume_point, subtitles)
+    delay, glossary = _copy_subtitle_settings(db, source, target) if subtitles else (None, ())
+    return MergedRecords(_merge_tags(db, source, target), new, enriched, viewings, subtitles, delay, glossary)
+
+
+def _copy_subtitle_settings(db, source: int, target: int) -> tuple[float | None, tuple[tuple[str, str], ...]]:
+    delay = db.execute("""SELECT seconds FROM subtitle_delays WHERE video_id = ?
+        AND NOT EXISTS (SELECT 1 FROM subtitle_delays WHERE video_id = ?)""", (source, target)).fetchone()
+    if delay:
+        db.execute("INSERT INTO subtitle_delays (video_id, seconds) VALUES (?, ?)", (target, delay[0]))
+    glossary = db.execute("""SELECT source, target, ordinal FROM translation_glossary WHERE video_id = ?
+        AND NOT EXISTS (SELECT 1 FROM translation_glossary WHERE video_id = ?) ORDER BY ordinal""", (source, target)).fetchall()
+    db.executemany("INSERT INTO translation_glossary (video_id, source, target, ordinal) VALUES (?, ?, ?, ?)",
+                   [(target, *entry) for entry in glossary])
+    return delay[0] if delay else None, tuple((entry["source"], entry["target"]) for entry in glossary)
 
 
 def _merge_tags(db, source: int, target: int) -> tuple[int, ...]:
@@ -99,10 +162,13 @@ def _merge_highlights(db, source: int, target: int, duration: float,
             copy_id = highlights.take_id(db)
             db.execute("INSERT INTO highlights (id, video_id, start, end, note) VALUES (?, ?, ?, ?, ?)",
                        (copy_id, target, start, end, note))
-            for table, time in (("highlight_created_at", "created_at"), ("revisits", "last_revisited_at")):
-                db.execute(f"INSERT INTO {table} (highlight_id, {time}) SELECT ?, {time} FROM {table} WHERE highlight_id = ?",
-                           (copy_id, highlight.id))
-            new.append(MergedHighlight(copy_id, start, end, note, _attach(db, copy_id, tag_ids)))
+            times = []
+            for table, column in (("highlight_created_at", "created_at"), ("revisits", "last_revisited_at")):
+                time = db.execute(f"SELECT {column} FROM {table} WHERE highlight_id = ?", (highlight.id,)).fetchone()
+                if time:
+                    db.execute(f"INSERT INTO {table} (highlight_id, {column}) VALUES (?, ?)", (copy_id, time[0]))
+                times.append(time[0] if time else None)
+            new.append(MergedHighlight(copy_id, start, end, note, _attach(db, copy_id, tag_ids), *times))
             continue
         added = _attach(db, same.id, tag_ids)
         known = notes[same.id]
@@ -121,7 +187,7 @@ def _attach(db, highlight_id: int, tag_ids: tuple[int, ...]) -> tuple[int, ...]:
 
 
 def _viewing_key(row) -> tuple:
-    return tuple(row[column] for column in _VIEWING_KEY.split(", "))
+    return tuple(row[column] for column in SAME_VIEWING)
 
 
 def _viewing_to_resume_from(db, source: int, target: int) -> int | None:
@@ -134,17 +200,17 @@ def _viewing_to_resume_from(db, source: int, target: int) -> int | None:
     return other["id"]
 
 
-def _merge_viewings(db, source: int, target: int, duration: float) -> tuple[tuple[int, ...], float | None]:
-    copied = {_viewing_key(row) for row in db.execute(f"SELECT {_VIEWING_KEY} FROM viewings WHERE video_id = ?", (target,))}
-    rows = [row for row in db.execute(f"SELECT id, ended_at, last_position, {_VIEWING_KEY} FROM viewings "
-                                      "WHERE video_id = ? ORDER BY id", (source,)) if _viewing_key(row) not in copied]
-    resume_from, resume_point = _viewing_to_resume_from(db, source, target), None
-    for row in rows:
-        position = min(row["last_position"], duration) if row["id"] == resume_from else None
-        resume_point = position if position is not None else resume_point
-        db.execute(f"INSERT INTO viewings (video_id, ended_at, last_position, {_VIEWING_KEY}) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-                   (target, row["ended_at"], position, *_viewing_key(row)))
-    return tuple(row["id"] for row in rows), resume_point
+def _merge_viewings(db, source: int, target: int, duration: float) -> tuple[MergedViewing, ...]:
+    copied = {_viewing_key(row) for row in db.execute(f"SELECT {_VIEWING_COLUMNS} FROM viewings WHERE video_id = ?", (target,))}
+    resume_from = _viewing_to_resume_from(db, source, target)
+    merged = tuple(
+        MergedViewing(row["id"], _viewing_key(row), row["ended_at"],
+                      min(row["last_position"], duration) if row["id"] == resume_from else None)
+        for row in db.execute(f"SELECT id, ended_at, last_position, {_VIEWING_COLUMNS} FROM viewings "
+                              "WHERE video_id = ? ORDER BY id", (source,)) if _viewing_key(row) not in copied)
+    db.executemany(f"INSERT INTO viewings (video_id, ended_at, last_position, {_VIEWING_COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                   [(target, viewing.ended_at, viewing.resume_point, *viewing.watched) for viewing in merged])
+    return merged
 
 
 def _copy_transcript(db, source: int, target: int) -> MergedSubtitles | None:
@@ -156,15 +222,15 @@ def _copy_transcript(db, source: int, target: int) -> MergedSubtitles | None:
         return None
     old, new = original["id"], uuid4().hex
     db.execute("DELETE FROM transcripts WHERE video_id = ?", (target,))
-    _copy_rows(db, "transcripts", "video_id = ?", (source,), dict(video_id=target, id=new))
+    rows = _copy_rows(db, "transcripts", "video_id = ?", (source,), dict(video_id=target, id=new))
     lines = {row[0]: uuid4().hex for row in db.execute("SELECT id FROM transcript_lines WHERE transcript_id = ?", (old,))}
-    _copy_rows(db, "transcript_lines", "transcript_id = ?", (old,), dict(transcript_id=new), id=lines)
+    rows += _copy_rows(db, "transcript_lines", "transcript_id = ?", (old,), dict(transcript_id=new), id=lines)
     for table in ("transcript_line_models", "subtitle_reviews"):
-        _copy_line_rows(db, table, lines, {})
+        rows += _copy_line_rows(db, table, lines, {})
     removed = {row[0]: uuid4().hex for row in db.execute(
         "SELECT line_id FROM transcript_line_originals WHERE transcript_id = ? AND removed_at IS NOT NULL", (old,))}
-    _copy_line_rows(db, "transcript_line_originals", removed | lines, dict(video_id=target, transcript_id=new))
-    return _copy_translation(db, source, target, TRANSCRIPT, lines, (old,), old, new)
+    rows += _copy_line_rows(db, "transcript_line_originals", removed | lines, dict(video_id=target, transcript_id=new))
+    return _copy_translation(db, source, target, TRANSCRIPT, lines, rows, old, new)
 
 
 def _copy_onscreen(db, source: int, target: int) -> MergedSubtitles | None:
@@ -176,8 +242,9 @@ def _copy_onscreen(db, source: int, target: int) -> MergedSubtitles | None:
         return onscreen_generation_token((region["id"], region["generation"]) for region in regions(video_id))
     if not _has_onscreen_lines(db, source) or _has_onscreen_lines(db, target):
         return None
+    make_direct(db, target)
     empty = regions(target)
-    lines, generations = {}, []
+    lines, rows = {}, []
     for region in regions(source):
         if region["generation"] is None:
             continue
@@ -185,21 +252,21 @@ def _copy_onscreen(db, source: int, target: int) -> MergedSubtitles | None:
         if same is not None and _shared_ratio(region, same) >= SAME_REGION_RATIO:
             empty.remove(same)
             region_id = same["id"]
+            rows.append((region["id"], region_id))
             db.execute("DELETE FROM onscreen_subtitles WHERE region_id = ?", (region_id,))
             delete_region_checkpoint(db, region_id)
         else:
-            make_direct(db, target)
             region_id = insert_region(db, target, RegionRect(region["x"], region["y"], region["width"], region["height"]),
                                       region["language"], region["created_at"])
         old, new = region["generation"], uuid4().hex
-        _copy_rows(db, "onscreen_subtitles", "id = ?", (old,), dict(region_id=region_id, id=new))
+        rows.append(tuple(region))
+        rows += _copy_rows(db, "onscreen_subtitles", "id = ?", (old,), dict(region_id=region_id, id=new))
         copied = {row[0]: uuid4().hex for row in db.execute(
             "SELECT id FROM onscreen_subtitle_lines WHERE generation_id = ?", (old,))}
-        _copy_rows(db, "onscreen_subtitle_lines", "generation_id = ?", (old,), dict(generation_id=new), id=copied)
+        rows += _copy_rows(db, "onscreen_subtitle_lines", "generation_id = ?", (old,), dict(generation_id=new), id=copied)
         lines |= copied
-        generations.append(old)
-    _copy_line_rows(db, "onscreen_translation_reviews", lines, {})
-    return _copy_translation(db, source, target, ONSCREEN, lines, tuple(generations), token(source), token(target))
+    reviews = _copy_line_rows(db, "onscreen_translation_reviews", lines, {})
+    return _copy_translation(db, source, target, ONSCREEN, lines, rows, token(source), token(target), reviews)
 
 
 def _has_onscreen_lines(db, video_id: int) -> bool:
@@ -216,27 +283,34 @@ def _shared_ratio(first, second) -> float:
     return shared / min(region["width"] * region["height"] for region in (first, second))
 
 
-def _copy_translation(db, source: int, target: int, kind: str, lines: dict[str, str], generations: tuple[str, ...],
-                      old_token: str, new_token: str) -> MergedSubtitles:
+def _copy_translation(db, source: int, target: int, kind: str, lines: dict[str, str], line_rows: list[tuple],
+                      old_token: str, new_token: str, reviews: Iterable[tuple] = ()) -> MergedSubtitles:
+    rows = [*reviews]
     for table in ("translation_lines", "translation_line_providers"):
-        _copy_line_rows(db, table, lines, dict(video_id=target), "video_id = ? AND source = ?", (source, kind))
+        rows += _copy_line_rows(db, table, lines, dict(video_id=target), "video_id = ? AND source = ?", (source, kind))
     translated = db.execute("SELECT COUNT(*) FROM translation_lines WHERE video_id = ? AND source = ?",
                             (target, kind)).fetchone()[0]
     db.execute("DELETE FROM translation_omissions WHERE video_id = ? AND source = ?", (target, kind))
-    _copy_rows(db, "translation_omissions", "video_id = ? AND source = ? AND transcript_id = ?", (source, kind, old_token),
-               dict(video_id=target, transcript_id=new_token))
-    return MergedSubtitles(kind, generations, len(lines), translated)
+    rows += _copy_rows(db, "translation_omissions", "video_id = ? AND source = ? AND transcript_id = ?", (source, kind, old_token),
+                       dict(video_id=target, transcript_id=new_token))
+    return MergedSubtitles(kind, len(lines), translated, _digest(line_rows), _digest(rows))
 
 
-def _copy_line_rows(db, table: str, lines: dict[str, str], changes: dict, where: str = "1", values: tuple = ()) -> None:
-    _copy_rows(db, table, f"{where} AND line_id IN (SELECT value FROM json_each(?))", (*values, json.dumps(list(lines))),
-               changes, line_id=lines)
+def _digest(rows: Iterable[tuple]) -> str:
+    return hashlib.sha256("\n".join(sorted(map(repr, rows))).encode()).hexdigest()
 
 
-def _copy_rows(db, table: str, where: str, values: tuple, changes: dict, **renamed: dict[str, str]) -> None:
+def _copy_line_rows(db, table: str, lines: dict[str, str], changes: dict, where: str = "1", values: tuple = ()) -> list[tuple]:
+    return _copy_rows(db, table, f"{where} AND line_id IN (SELECT value FROM json_each(?))", (*values, json.dumps(list(lines))),
+                      changes, line_id=lines)
+
+
+def _copy_rows(db, table: str, where: str, values: tuple, changes: dict, **renamed: dict[str, str]) -> list[tuple]:
     rows = [dict(row) for row in db.execute(f"SELECT * FROM {table} WHERE {where}", values).fetchall()]
+    copied = [(table, *row.values()) for row in rows]
     for row in rows:
         row.update(changes, **{column: ids[row[column]] for column, ids in renamed.items()})
     if rows:
         db.executemany(f"INSERT INTO {table} ({', '.join(rows[0])}) VALUES ({', '.join('?' * len(rows[0]))})",
                        [tuple(row.values()) for row in rows])
+    return copied

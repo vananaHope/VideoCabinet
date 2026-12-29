@@ -105,7 +105,7 @@ def cleanup_preview_data(preview: NearCleanupPreview) -> NearCleanupPreviewData:
     return NearCleanupPreviewData(
         files=[FileLocationData(path=str(location.path), size=location.size) for location in preview.files],
         tags=len(records.tag_ids), newHighlights=len(records.new_highlights),
-        enrichedHighlights=len(records.enriched_highlights), viewings=len(records.source_viewing_ids),
+        enrichedHighlights=len(records.enriched_highlights), viewings=len(records.viewings),
         subtitles=[MergedSubtitlesData(kind=_SUBTITLE_KINDS[copied.source], lines=copied.lines, translated=copied.translated)
                    for copied in records.subtitles],
         disconnects=[str(path) for path in preview.disconnects], lengthsDiffer=preview.lengths_differ, token=preview.token)
