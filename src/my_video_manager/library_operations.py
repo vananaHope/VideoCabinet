@@ -132,13 +132,17 @@ class LibraryOperations:
         self.start_worker(lambda: self.core.clean_duplicates(request),
                           lambda result: self.cleanup_completed(CleanupReport(result)),
                           lambda error: self.cleanup_completed(CleanupReport(error=error)))
-        self.window.show_status("복사본을 휴지통으로 옮기는 중입니다…")
+        self._show_cleanup_status("복사본을 휴지통으로 옮기는 중입니다…")
         self.worker.start()
 
     def cleanup_completed(self, report):
         self.refresh(preserve_selection=True)
         self.cleaned.emit(report)
-        self.window.show_status(report.message)
+        self._show_cleanup_status(report.message)
+
+    def _show_cleanup_status(self, text):
+        shown_on_page = self.window.web_host.active_tab == 'folders'
+        self.window.show_status("" if shown_on_page else text)
 
     def open_folder(self, path):
         """폴더를 Windows 탐색기에서 연다. 열지 못하면 화면의 오류 자리에 보이도록 예외로 올린다."""

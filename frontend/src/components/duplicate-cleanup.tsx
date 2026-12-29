@@ -190,7 +190,7 @@ export function DuplicateCleanup({ bridge, libraryChange, lockReason, onError }:
     request(reply => bridge.cleanDuplicate(JSON.stringify(chosen), reply)).catch(error => onError(String(error)))
   }
 
-  if (failed) return <div className="p-2"><EmptyState title="복사본 목록을 읽지 못했습니다" description="다시 불러오면 지금 라이브러리에서 다시 찾습니다." action={<Button variant="outline" onClick={() => { setFailed(false); setAttempt(value => value + 1) }}>다시 불러오기</Button>} /></div>
+  if (failed) return <div className="p-2"><EmptyState title="복사본 목록을 읽지 못했습니다" description="다시 불러오면 지금 라이브러리에서 다시 찾습니다." action={<Button variant="outline" onClick={() => { onError(""); setFailed(false); setAttempt(value => value + 1) }}>다시 불러오기</Button>} /></div>
   if (!groups) return <div className="p-2"><Placeholder label="복사본을 찾는 중" layout="stack"><Skeleton shape="block" className="h-24" /><Skeleton shape="block" className="h-24" /></Placeholder></div>
   if (!groups.length) return <div className="p-2"><EmptyState title="정리할 복사본이 없습니다" description="같은 영상 파일이 두 곳 이상에 있으면 여기에 표시합니다." /></div>
   return <>

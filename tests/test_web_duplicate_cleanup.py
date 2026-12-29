@@ -194,6 +194,16 @@ def test_partial_failure_is_reported_per_path_and_the_group_stays(bridge, window
     assert [row['path'] for row in left['locations']] == [group['keep'], str(locked)]
 
 
+@pytest.mark.parametrize('tab, message', [('folders', ''), ('library', '복사본 2개를 휴지통으로 옮겼습니다')])
+def test_the_result_is_told_once_wherever_the_user_is(bridge, window, tab, message):
+    group, = groups(bridge)
+    window.navigate_web_tab(tab)
+    bridge.cleanDuplicate(request(group, [group['keep']]))
+    wait_for(lambda: window.worker is None)
+    assert window.statusBar().currentMessage() == message
+    assert snapshot(bridge)['cleanup']['message'] == '복사본 2개를 휴지통으로 옮겼습니다'
+
+
 def test_a_copy_moved_but_not_recorded_is_told_apart(bridge, window, core, trash):
     group, = groups(bridge)
     other = sqlite3.connect(core.database, isolation_level=None, check_same_thread=False)

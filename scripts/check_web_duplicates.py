@@ -375,8 +375,20 @@ def check_screens():
         ui.open_inventory()
         assert ui.count(METRIC) == 0
         ui.capture('statistics-empty')
+        read = core.duplicate_groups
+
+        def broken():
+            raise sqlite3.OperationalError('디스크를 읽지 못했습니다')
+        core.duplicate_groups = broken
         ui.open_duplicates()
-        assert '정리할 복사본이 없습니다' in ui.text(SECTION)
+        ui.wait(lambda: '복사본 목록을 읽지 못했습니다' in ui.text(SECTION), '읽기 실패')
+        assert '디스크를 읽지 못했습니다' in ui.text('[data-folders-notices]')
+        ui.capture('groups-failed')
+        core.duplicate_groups = read
+        ui.click(ui.button('다시 불러오기'))
+        ui.wait(lambda: '정리할 복사본이 없습니다' in ui.text(SECTION), '다시 불러오기')
+        assert '디스크를 읽지 못했습니다' not in ui.text('[data-folders-notices]')
+        checks.append('목록을 읽지 못하면 까닭과 다시 불러오기가 보이고, 성공하면 오류 안내가 사라짐')
         ui.capture('groups-0')
         checks.append('그룹 0개: 지표는 링크가 아니고 구역은 빈 안내')
 
