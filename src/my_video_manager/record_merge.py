@@ -124,18 +124,23 @@ def _viewing_key(row) -> tuple:
     return tuple(row[column] for column in _VIEWING_KEY.split(", "))
 
 
+def _viewing_to_resume_from(db, source: int, target: int) -> int | None:
+    own, other = (db.execute("""SELECT id, updated_at FROM viewings
+        WHERE video_id = ? AND last_position IS NOT NULL ORDER BY id DESC LIMIT 1""", (video_id,)).fetchone()
+        for video_id in (target, source))
+    if other is None or own is not None and (datetime.fromisoformat(other["updated_at"])
+                                             <= datetime.fromisoformat(own["updated_at"])):
+        return None
+    return other["id"]
+
+
 def _merge_viewings(db, source: int, target: int, duration: float) -> tuple[tuple[int, ...], float | None]:
     copied = {_viewing_key(row) for row in db.execute(f"SELECT {_VIEWING_KEY} FROM viewings WHERE video_id = ?", (target,))}
     rows = [row for row in db.execute(f"SELECT id, ended_at, last_position, {_VIEWING_KEY} FROM viewings "
                                       "WHERE video_id = ? ORDER BY id", (source,)) if _viewing_key(row) not in copied]
-    own, other = (db.execute("""SELECT id, updated_at, last_position FROM viewings
-        WHERE video_id = ? AND last_position IS NOT NULL ORDER BY id DESC LIMIT 1""", (video_id,)).fetchone()
-        for video_id in (target, source))
-    newer = other is not None and (own is None or datetime.fromisoformat(other["updated_at"])
-                                   > datetime.fromisoformat(own["updated_at"]))
-    resume_point = None
+    resume_from, resume_point = _viewing_to_resume_from(db, source, target), None
     for row in rows:
-        position = min(row["last_position"], duration) if newer and row["id"] == other["id"] else None
+        position = min(row["last_position"], duration) if row["id"] == resume_from else None
         resume_point = position if position is not None else resume_point
         db.execute(f"INSERT INTO viewings (video_id, ended_at, last_position, {_VIEWING_KEY}) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
                    (target, row["ended_at"], position, *_viewing_key(row)))
