@@ -12,7 +12,8 @@ NEAR_DUPLICATE_MIN_SCORE = 0.94
 NEAR_DUPLICATE_MIN_DURATION = 10.0
 NEAR_DUPLICATE_MAX_SECONDS_APART = 5.0
 NEAR_DUPLICATE_MAX_RATIO_APART = 0.03
-_ROUNDING = 1e-6
+_SCORE_ROUNDING = 1e-6
+_SECONDS_ROUNDING = 1e-6
 _BLOCK = 256
 
 
@@ -164,7 +165,7 @@ def find_near_duplicates(durations: Mapping[str, float], summaries: Mapping[str,
         return ()
     lengths = np.array([durations[fingerprint] for fingerprint in order])
     shortest_match = lengths - np.minimum(NEAR_DUPLICATE_MAX_SECONDS_APART, lengths * NEAR_DUPLICATE_MAX_RATIO_APART)
-    reach = np.searchsorted(shortest_match, lengths + _ROUNDING, side="right")
+    reach = np.searchsorted(shortest_match, lengths + _SECONDS_ROUNDING, side="right")
     place = {fingerprint: index for index, fingerprint in enumerate(order)}
     ignored = np.array([sorted((place[a], place[b])) for a, b in dismissed if a in place and b in place],
                        dtype=np.int32).reshape(-1, 2)
@@ -178,7 +179,7 @@ def find_near_duplicates(durations: Mapping[str, float], summaries: Mapping[str,
                 return ()
             right = min(left + _BLOCK, end)
             longer = np.stack([summaries[fingerprint] for fingerprint in order[left:right]])
-            near = shorter @ longer.T >= NEAR_DUPLICATE_MIN_SCORE - _ROUNDING
+            near = shorter @ longer.T >= NEAR_DUPLICATE_MIN_SCORE - _SCORE_ROUNDING
             columns = np.arange(left, right)
             near &= (columns > np.arange(top, bottom)[:, None]) & (columns < reach[top:bottom, None])
             here = ignored[np.all((ignored >= (top, left)) & (ignored < (bottom, right)), axis=1)]
