@@ -185,10 +185,12 @@ class WebFoldersPage(WebPageController):
         self.codecs = CodecReader(self.core, self.bridge.foldersCodecRead, self)
         self.near_duplicates = NearDuplicateSearch(self, self.bridge)
         self.unwatched = ()
-        # 감시 실패는 신호 없이 바뀌므로 보이는 동안만 가볍게 확인한다.
+        self.told_library_change = None
+        # 감시 실패와 끝난 장면 색인은 신호 없이 바뀌므로 보이는 동안만 가볍게 확인한다.
         self.timer = QTimer(self)
         self.timer.setInterval(1000)
         self.timer.timeout.connect(self.poll_unwatched)
+        self.timer.timeout.connect(self.near_duplicates.catch_up)
         self.focus_requested = self.bridge.foldersFocusRequested
         self.library.scan_state_changed.connect(lambda _: self.refresh())
         self.library.scan_message.connect(self.report_scan)
@@ -260,12 +262,13 @@ class WebFoldersPage(WebPageController):
                          excluded=video.excluded) for video in videos]
         watch = self.window.folder_watch
         self.unwatched = tuple(map(str, watch.unwatched_folders()))
+        self.told_library_change = self.host.change
         return dict(folders=[str(folder.path) for folder in self.core.watched_folders()],
                     excluded=rows(self.core.excluded_videos()), dismissed=rows(self.core.dismissed_videos()),
                     minimum=self.core.minimum_duration, scanning=self.library.worker is not None,
                     report=scan_report_data(self.report, self.report_revision), automaticDetection=watch.enabled,
                     unwatched=list(self.unwatched), watchStartFailed=watch.enabled and watch.start_failed,
-                    duplicateCount=self.core.duplicate_video_count(), libraryChange=self.host.change,
+                    duplicateCount=self.core.duplicate_video_count(), libraryChange=self.told_library_change,
                     cleaning=self.library.cleaning,
                     cleanup=cleanup_report_data(self.cleanup, self.cleanup_revision) if self.cleanup else None)
 

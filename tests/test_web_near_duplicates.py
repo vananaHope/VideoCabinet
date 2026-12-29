@@ -14,6 +14,7 @@ from test_web_library_page import window_factory  # noqa: F401
 from my_video_manager.database import busy_timeout
 from my_video_manager.duplicates import CleanupRequest
 from my_video_manager.media import MediaCodecs, MediaInfo
+from my_video_manager.scene_index import SCENE_SAVE_BATCH
 
 
 @pytest.fixture
@@ -76,8 +77,28 @@ def titles(result):
     return [[video['title'] for video in group['videos']] for group in result['found']['groups']]
 
 
+def index(core, *titles):
+    core.request_scene_index([video.id for video in core.videos() if video.title in titles])
+
+
+def finish_index(core, *titles):
+    index(core, *titles)
+    wait_for(lambda: not core.scene_index_status().running)
+
+
+def let_the_page_check(window, times=2):
+    checks = []
+    window.web_host.controllers['folders'].timer.timeout.connect(lambda: checks.append(1))
+    wait_for(lambda: len(checks) >= times)
+
+
 def dismissal(ids, apart=None):
     return json.dumps(dict(videoIds=ids, apart=apart))
+
+
+def wait_a_check():
+    over = monotonic() + 1.5
+    wait_for(lambda: monotonic() > over)
 
 
 class Gate:
@@ -194,6 +215,116 @@ def test_a_request_that_arrives_after_leaving_waits_for_the_return(bridge, windo
     window.navigate_web_tab('folders')
     QThreadPool.globalInstance().waitForDone()
     assert len(calls) == (1 if closed else 2)
+
+
+def wait_for_startup(window):
+    wait_for(lambda: 'folders' in window.web_host._ready_pages and window._startup_scan_scheduled
+             and not window._startup_scan_timer.isActive())
+    let_the_page_check(window)
+
+
+def test_a_finished_index_is_searched_once_without_being_asked(bridge, window, core, results, calls):
+    wait_for_startup(window)
+    assert find(bridge, results)['found']['unindexed'] == 1
+    changed = []
+    bridge.foldersChanged.connect(changed.append)
+    library = window.web_host.change
+    finish_index(core, '색인 안 함')
+    wait_for(lambda: len(results) == 2)
+    assert titles(results[-1]) == [['고화질', '색인 안 함', '저화질']]
+    assert (results[-1]['found']['compared'], results[-1]['found']['unindexed']) == (3, 0)
+    let_the_page_check(window)
+    assert len(calls) == 2 and changed == [] and window.web_host.change == library
+
+
+def test_scenes_saved_halfway_do_not_start_a_search(bridge, window, shelf, core, results, calls):
+    find(bridge, results)
+    saved, release = threading.Event(), threading.Event()
+
+    def before_frame(number):
+        if number == SCENE_SAVE_BATCH * 2 + 1:
+            saved.set()
+            assert release.wait(30)
+    shelf.media.frames, shelf.media.before_frame = SCENE_SAVE_BATCH * 3, before_frame
+    version = core.scene_index_version
+    index(core, '색인 안 함')
+    try:
+        assert saved.wait(30) and core.scene_index_version == version + 2
+        let_the_page_check(window)
+        assert len(calls) == 1
+    finally:
+        release.set()
+    wait_for(lambda: len(results) == 2)
+    assert results[-1]['found']['unindexed'] == 0
+
+
+def test_indexes_finished_during_a_search_are_searched_once_after_it(bridge, window, shelf, core, results, calls, monkeypatch):
+    shelf.add('색인 안 함 2', None)
+    gate = Gate(core, monkeypatch)
+    ask(bridge)
+    assert gate.entered.wait(30)
+    finish_index(core, '색인 안 함')
+    let_the_page_check(window)
+    finish_index(core, '색인 안 함 2')
+    let_the_page_check(window)
+    assert not gate.cancelled.is_set() and len(calls) == 1
+    gate.release.set()
+    wait_for(lambda: len(results) == 2)
+    assert [result['found']['unindexed'] for result in results] == [2, 0]
+    let_the_page_check(window)
+    assert len(calls) == 2
+
+
+@pytest.mark.parametrize('library_changed', [False, True])
+@pytest.mark.parametrize('away', ['tab', 'tray'])
+def test_an_index_finished_while_away_is_searched_once_on_return(bridge, window, core, results, calls, away, library_changed):
+    find(bridge, results)
+    window.navigate_web_tab('library') if away == 'tab' else window.hide()
+    finish_index(core, '색인 안 함')
+    if library_changed:
+        window.library_page.refresh()
+    wait_a_check()
+    assert len(calls) == 1
+    window.navigate_web_tab('folders') if away == 'tab' else window.tray.open()
+    if library_changed:
+        let_the_page_check(window)
+        assert len(calls) == 1
+        ask(bridge)
+    wait_for(lambda: len(results) == 2)
+    let_the_page_check(window)
+    assert results[-1]['found']['unindexed'] == 0 and len(calls) == 2
+
+
+def test_an_index_finished_while_the_section_is_closed_waits_for_it_to_open(bridge, window, core, results, calls):
+    find(bridge, results)
+    bridge.stopNearDuplicates()
+    finish_index(core, '색인 안 함')
+    let_the_page_check(window)
+    assert len(calls) == 1
+    assert find(bridge, results)['found']['unindexed'] == 0
+    let_the_page_check(window)
+    assert len(calls) == 2
+
+
+def test_an_index_finished_with_a_library_change_is_searched_once(bridge, window, core, results, calls):
+    find(bridge, results)
+    window.library_page.refresh()
+    finish_index(core, '색인 안 함')
+    let_the_page_check(window)
+    assert len(calls) == 1
+    find(bridge, results)
+    let_the_page_check(window)
+    assert len(calls) == 2
+
+
+def test_an_index_is_followed_after_a_change_the_page_was_not_told(bridge, window, core, results, calls):
+    wait_for_startup(window)
+    find(bridge, results)
+    window.web_host.content_changed()
+    finish_index(core, '색인 안 함')
+    wait_for(lambda: len(results) == 2)
+    let_the_page_check(window)
+    assert len(calls) == 2
 
 
 def test_an_old_result_does_not_replace_the_one_after_a_dismissal(bridge, core, results, monkeypatch):

@@ -187,7 +187,7 @@ def test_indexes_picked_videos_in_batches_and_finds_best_scenes(tmp_path):
     index.request([1, 2, 1])
     assert finished(index)
     assert index.status().phase == 'idle'
-    assert len(media.seen) == 44 and encoder.batches == [1] * 44 and index.version == 6
+    assert len(media.seen) == 44 and encoder.batches == [1] * 44 and index.version == 6 and index.finished_count == 2
     assert wait_until(lambda: encoder.released == 1)
     store = index.store()
     assert store.progress('v1:1:a.mp4') == (82.0, True) and store.progress('v1:2:b.mp4') == (6.0, True)
@@ -199,7 +199,7 @@ def test_indexes_picked_videos_in_batches_and_finds_best_scenes(tmp_path):
 
     media.seen.clear()
     index.request([1])  # 끝난 영상은 다시 읽지 않는다.
-    assert finished(index) and media.seen == []
+    assert finished(index) and media.seen == [] and index.finished_count == 2
     index.shutdown()
 
 
@@ -229,7 +229,7 @@ def test_stop_keeps_saved_scenes_and_next_request_continues(tmp_path):
     assert finished(index)
     assert ('b.mp4', 0.0) not in media.seen  # 멈추면 줄에 남은 영상도 색인하지 않는다.
     saved, done = index.store().progress('v1:1:a.mp4')
-    assert not done and saved == 32.0
+    assert not done and saved == 32.0 and index.version > 0 and index.finished_count == 0
     media.seen.clear()
     media.on_frame = None
     index.request([1])

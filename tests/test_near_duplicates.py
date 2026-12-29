@@ -78,13 +78,29 @@ assert np.linalg.norm(EXACTLY_94) == 50 and EXACTLY_94 @ FRONT == 47
 
 class Media:
     def __init__(self):
-        self.info = {}
+        self.info, self.frames, self.before_frame = {}, 1, lambda number: None
 
     def read(self, path):
         return self.info[path]
 
     def capture(self, path, destination, seconds):
         destination.write_bytes(b'thumbnail')
+
+    def scene_frames(self, path, *, start, interval, size, cancellation, hardware=False):
+        for number in range(self.frames):
+            self.before_frame(number)
+            yield number * interval, bytes(size * size * 3)
+
+
+class FrontEncoder:
+    def prepare_images(self, acceleration):
+        return 'cpu'
+
+    def encode_images(self, pixels):
+        return FRONT[None]
+
+    def release_images(self):
+        pass
 
 
 class Shelf:
@@ -95,7 +111,7 @@ class Shelf:
 
     def open(self):
         return AppCore(media=self.media, clock=lambda: NOW, database=self.folder / 'data/library.sqlite3',
-                       transcriber=Transcriber())
+                       transcriber=Transcriber(), scene_encoder=FrontEncoder())
 
     def add(self, name, scenes=FRONT, *, duration=100.0, size=100, pixels=(1920, 1080), copies=1):
         for copy in range(copies):

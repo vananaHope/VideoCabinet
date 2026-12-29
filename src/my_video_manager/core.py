@@ -398,6 +398,11 @@ class AppCore:
         """새 장면이 저장될 때마다 바뀐다. 검색 화면이 장면 결과를 다시 찾을지 정한다."""
         return self._scenes.version
 
+    @property
+    def scene_index_finished_count(self) -> int:
+        """앱을 켠 뒤 장면 색인을 끝낸 영상 수. 저장소를 읽지 않아 화면 스레드에서 자주 불러도 된다."""
+        return self._scenes.finished_count
+
     def scene_indexed_video_count(self) -> int:
         indexed = self._scenes.indexed()
         return sum(video.fingerprint in indexed for video in self.videos())

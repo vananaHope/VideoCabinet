@@ -2,7 +2,7 @@
 
 화면: python scripts/check_web_duplicates.py --offscreen --output .local/screens-609
 실창: python scripts/check_web_duplicates.py --real
-영상·데이터베이스는 OS 임시 폴더에 만든다. 장면 색인은 모델 없이 정해 둔 벡터를 저장한다. 실창은 만든 파일 하나를 실제 휴지통으로 옮겨 확인하고 그 항목만 지운다.
+영상·데이터베이스는 OS 임시 폴더에 만든다. 장면 색인은 모델 없이 정해 둔 벡터를 쓴다. 실창은 만든 파일 하나를 실제 휴지통으로 옮겨 확인하고 그 항목만 지운다.
 실창은 창이 활성인 동안 키보드·마우스에 손대지 않는다.
 """
 import argparse
@@ -82,6 +82,7 @@ VK = {'Tab': 0x09, 'Return': 0x0D, 'Shift': 0x10, 'Control': 0x11, 'Escape': 0x1
 class Media:
     def __init__(self):
         self.gate, self.codecs, self.info = {}, {}, {}
+        self.scene = (0, 0, 1, 0)
 
     def read(self, path):
         return self.info.get(path, MediaInfo(5400, 'matroska', 1920, 1080))
@@ -100,6 +101,18 @@ class Media:
         if isinstance(result, Exception):
             raise result
         return result
+
+    def scene_frames(self, path, *, start, interval, size, cancellation, hardware=False):
+        yield 0.0, bytes(size * size * 3)
+
+    def prepare_images(self, acceleration):
+        return 'cpu'
+
+    def encode_images(self, pixels):
+        return np.array([self.scene], dtype=np.float32)
+
+    def release_images(self):
+        pass
 
 
 class FolderTrash:
@@ -291,7 +304,8 @@ class App:
 def open_core(name, media, trash):
     folder = directory / name
     folder.mkdir(exist_ok=True)
-    core = AppCore(media=media, clock=lambda: datetime.now(timezone.utc), database=folder / 'library.sqlite3', trash=trash)
+    core = AppCore(media=media, clock=lambda: datetime.now(timezone.utc), database=folder / 'library.sqlite3', trash=trash,
+                   scene_encoder=media if isinstance(media, Media) else None)
     core.set_minimum_duration(0)
     return core, folder
 
@@ -839,6 +853,30 @@ def check_near():
         ui.wait(cancelled_search.is_set, '구역을 닫으면 찾기 취소')
         core.near_duplicates = find
         checks.append('유사 영상을 찾는 동안 복사본이 먼저 보이고, 구역을 닫으면 찾기를 취소함')
+
+        ui.click('[data-tab=duplicates]')
+        ui.wait(lambda: ui.count(NEAR_GROUP) == 1 and '장면 색인 완료된 3편 기준 (미색인 1편' in ui.text(NEAR), '색인하기 전')
+        media.codecs.clear()
+        os.utime(path, (2, 2))
+        ui.click(near_video(low) + ' [role=radio]')
+        ui.click(near_button('코덱 비교'))
+        ui.wait(lambda: all('H.264' in ui.text(near_video(video_id)) for video_id in (high, low)), '색인하기 전에 펼치기')
+        ui.tab_to(near_button('다른 영상임'), 2)
+        scroll = f'document.querySelector("{SECTION}").scrollTop'
+        before, library, copies_read = ui.js(scroll), ui.host.change, []
+        copies = core.duplicate_groups
+        core.duplicate_groups = lambda: copies_read.append(1) or copies()
+        core.request_scene_index([video.id for video in core.videos() if video.title == '색인 안 함'])
+        ui.wait(lambda: ui.count(NEAR_GROUP) == 2, '색인이 끝나면 저절로 더해지는 그룹', 5)
+        assert '장면 색인 완료된 4편 기준' in ui.text(NEAR) and '미색인' not in ui.text(NEAR)
+        ui.settle(500)
+        assert ui.js(f'document.querySelector({json.dumps(near_button("코덱 비교"))}).getAttribute("aria-expanded")') == 'true'
+        assert original(ui, low) and all('H.264' in ui.text(near_video(video_id)) for video_id in (high, low))
+        assert ui.focused(near_button('다른 영상임')) and before > 0 and ui.js(scroll) == before
+        assert not copies_read and ui.host.change == library, '복사본이나 다른 화면까지 갱신했습니다'
+        core.duplicate_groups = copies
+        ui.capture('near-indexed')
+        checks.append('구역을 연 채 색인이 끝나면 그룹과 미색인 수가 저절로 바뀌고, 펼친 그룹·고른 원본·초점·스크롤은 그대로이며 복사본은 다시 읽지 않음')
 
 
 def check_near_many():
