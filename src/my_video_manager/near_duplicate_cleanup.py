@@ -5,6 +5,7 @@ import hashlib
 import json
 import logging
 from pathlib import Path
+from typing import Protocol
 
 from .duplicates import (CleanupResult, Duplicates, FileLocation, KeptVideo, UncheckedFolders, forget_locations,
                          subtitles_left_without)
@@ -85,9 +86,13 @@ class _Video:
         return tuple(location.path for location in self.locations)
 
 
+class SettleQueues(Protocol):
+    def __call__(self, db, source: int, target: int, records: MergedRecords) -> None: ...
+
+
 class NearDuplicateCleaner:
     def __init__(self, connect, duplicates: Duplicates, highlights: Highlights,
-                 is_group: Callable[[tuple[int, ...]], bool], settle_queues: Callable):
+                 is_group: Callable[[tuple[int, ...]], bool], settle_queues: SettleQueues):
         self._connect, self._duplicates, self._highlights = connect, duplicates, highlights
         self._is_group, self._settle_queues = is_group, settle_queues
 
