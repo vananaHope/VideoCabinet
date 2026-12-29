@@ -1668,8 +1668,7 @@ class AppCore:
     def exclude_video(self, video_id: int) -> None:
         self._onscreen.cancel_reading(video_id)
         self._library.set_excluded(video_id, True)
-        if self._onscreen.remove(video_id):
-            self._subtitle_queue.forget(video_id, kind=ONSCREEN_SUBTITLE)
+        self._leave_onscreen_queue(video_id)
 
     def restore_video(self, video_id: int) -> None:
         self._library.set_excluded(video_id, False)
@@ -1756,10 +1755,27 @@ class AppCore:
             self._lock.release()
 
     def _settle_merged_queues(self, db, source: int, target: int, records: MergedRecords) -> None:
-        pass
+        self._subtitles.drop_request(db, source)
+        if records.copied(TRANSCRIPT):
+            self._subtitles.drop_request(db, target)
+        if records.copied(ONSCREEN):
+            self._onscreen.settle_copied(db, target, self._clock().isoformat())
+            self._translations.request(target, automatic=True, connection=db, source=ONSCREEN)
 
     def _follow_merge(self, source: int, target: int, records: MergedRecords) -> None:
-        pass
+        for video_id in (source, target) if records.copied(TRANSCRIPT) else (source,):
+            self._subtitles.remove(video_id)
+            self._subtitle_queue.forget(video_id)
+        if records.copied(TRANSCRIPT):
+            self._translations.enqueue_eligible()
+        if records.copied(ONSCREEN):
+            self._onscreen.cancel_reading(target)
+            self._subtitle_queue.forget(target, kind=ONSCREEN_SUBTITLE)
+        self._leave_onscreen_queue(source)
+
+    def _leave_onscreen_queue(self, video_id: int) -> None:
+        if self._onscreen.remove(video_id):
+            self._subtitle_queue.forget(video_id, kind=ONSCREEN_SUBTITLE)
 
     def _follow_moved_files(self, *video_ids: int) -> None:
         try:

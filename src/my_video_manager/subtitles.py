@@ -245,6 +245,11 @@ class Subtitles:
             if kind == TRANSCRIPTION and self._active_video == video_id and self._active_cancellation:
                 self._active_cancellation.set()
 
+    def drop_request(self, db, video_id: int) -> None:
+        """열린 트랜잭션에서 받아쓰기 요청을 뺀다. 진행 중이던 결과는 저장되지 않으며, 멈추는 것은 커밋한 뒤 remove()로 한다."""
+        db.execute("DELETE FROM subtitle_queue WHERE video_id = ? AND kind = ?", (video_id, TRANSCRIPTION))
+        self._order.finish(db, video_id)
+
     def resume_processing(self):
         self._cancellation.clear()
 

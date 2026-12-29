@@ -565,6 +565,14 @@ class OnScreenSubtitles:
             db.execute("DELETE FROM subtitle_queue WHERE video_id = ? AND kind = ?", (video_id, ONSCREEN_SUBTITLE))
         self._order.finish(db, video_id, kind=ONSCREEN_SUBTITLE)
 
+    def settle_copied(self, db, video_id: int, now: str) -> None:
+        """다른 영상의 화면 자막을 옮겨 적은 뒤의 대기열. 읽을 영역이 남지 않았으면 빼고, 남았으면 순번을 지켜 새 항목으로 바꿔
+        그 전에 읽기 시작한 결과를 버린다. 대기열에 없거나 실패한 읽기를 되살리지는 않는다."""
+        entry = db.execute("SELECT state FROM subtitle_queue WHERE video_id = ? AND kind = ?",
+                           (video_id, ONSCREEN_SUBTITLE)).fetchone()
+        if entry is not None and (entry["state"] != "failed" or not _pending_reads(db, video_id)):
+            self.settle_reading(db, video_id, now, automatic=True)
+
     def range_bounds(self, region_id: int, start: float, end: float, *, connection=None) -> tuple[float, float]:
         """영역 하나의 구간을 검사하고 그 영역의 줄 경계까지 넓힌다. 다른 영역의 줄은 보지 않는다."""
         with (nullcontext(connection) if connection is not None else self._connect()) as db:
