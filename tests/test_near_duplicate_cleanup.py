@@ -506,6 +506,21 @@ def test_only_the_first_of_several_transcripts_is_copied(shelf):
     assert shelf.core.subtitle_delay(keep) == -0.2
 
 
+def test_the_glossary_of_the_original_is_never_replaced(shelf):
+    keep, discarded = shelf.add('원본'), shelf.add('다른 화질')
+    for video_id, meaning in ((keep, '번역'), (discarded, 'Hello 번역')):
+        shelf.translator.glossary = (GlossaryEntry('Hello', meaning),)
+        transcribe(shelf, video_id, 'Hello')
+    shelf.translator.glossary = ()
+    read_screen(shelf, discarded, (BAND, 'en', ['Hello']))
+    glossary = 'SELECT source, target FROM translation_glossary WHERE video_id = :video ORDER BY ordinal'
+    before = saved(shelf, glossary, keep)
+    assert (before, saved(shelf, glossary, discarded)) == ([('Hello', '번역')], [('Hello', 'Hello 번역')])
+    result = shelf.merge(keep, discarded)
+    assert [copied.source for copied in result.discards[0].records.subtitles] == ['onscreen_subtitle']
+    assert saved(shelf, glossary, keep) == before
+
+
 def test_an_unfinished_or_declined_translation_stays_so_in_the_original(shelf):
     keep, waiting, other, declined = shelf.add('원본'), shelf.add('번역 전'), shelf.add('원본 2', look=scene(0, 1)), shelf.add('번역 안 함', look=scene(0, 1))
     transcribe(shelf, declined, 'declined', translate=False)
@@ -809,6 +824,13 @@ def test_nothing_is_cleaned_when_no_file_of_the_original_can_be_used(shelf, lose
     assert '남길 위치에 같은 내용의 파일이 없어' in shelf.refused(request)
 
 
+def revisit(shelf, *video_ids):
+    reel = shelf.core.start_reel()
+    shelf.core.playback.report(10 * reel.video_id + 3)
+    shelf.core.playback.end()
+    assert any(map(shelf.core.last_video_revisited_at, video_ids))
+
+
 STALE = {
     '새 태그': lambda shelf, keep, second, third: shelf.core.add_video_tag(second, '나중 태그'),
     '원본에 생긴 태그': lambda shelf, keep, second, third: shelf.core.add_video_tag(keep, f'태그 {second}'),
@@ -826,6 +848,8 @@ STALE = {
     '고친 화면 번역': lambda shelf, keep, second, third: shelf.core.edit_onscreen_translation_line(
         shelf.core.onscreen_review_lines(shelf.core.onscreen_subtitle_regions(second)[0].id)[0].original.id, '고침'),
     '자막 싱크': lambda shelf, keep, second, third: set_delay(shelf, second, 2),
+    '원본에 정한 화면 영역': lambda shelf, keep, second, third: shelf.core.set_onscreen_subtitle_regions(keep, [(TOP, 'en')]),
+    '다시 본 하이라이트': lambda shelf, keep, second, third: revisit(shelf, second, third),
     '새 위치': lambda shelf, keep, second, third: shelf.add('둘째', places=('c/둘째.mkv',)),
     '옮긴 위치': lambda shelf, keep, second, third: ((shelf.videos / '셋째.mkv').rename(shelf.videos / '옮김.mkv'),
                                                 shelf.media.info.update({shelf.videos / '옮김.mkv': MediaInfo(100.0, 'matroska', 1920, 1080)}),
@@ -849,6 +873,14 @@ def test_a_note_added_to_a_copied_highlight_has_to_be_confirmed_again(shelf):
     last = highlight(shelf, third, 10, note='bar')
     request = shelf.request(keep, second, third)
     shelf.core.update_highlight(last, start=10, end=None, note='changed')
+    assert '다시 확인' in shelf.refused(request)
+
+
+def test_a_translation_declined_since_the_preview_has_to_be_confirmed_again(shelf):
+    keep, discarded = shelf.add('원본'), shelf.add('다른 화질')
+    transcribe(shelf, discarded, 'spoken', translate=False)
+    request = shelf.request(keep, discarded)
+    shelf.core.remove_from_subtitle_queue(discarded)
     assert '다시 확인' in shelf.refused(request)
 
 
@@ -1096,14 +1128,15 @@ def test_what_changed_during_the_move_stops_the_videos_not_yet_started(shelf, ch
         shelf.core.add_video_tag(video_id, '같은 태그')
     highlight(shelf, keep, 80)
     highlight(shelf, third, 30, tags=['장면'])
-    request, changed = shelf.request(keep, second, third), []
+    request, changed, prepared = shelf.request(keep, second, third), [], []
+    shelf.trash.preparing = lambda path: prepared.append(path.name)
     shelf.trash.before = lambda path: changed or (changed.append(path), change(shelf, keep, third))
     if stuck:
         shelf.trash.refused[shelf.videos / '둘째.mkv'] = '다른 프로그램이 쓰고 있습니다.'
     first, stopped = shelf.core.clean_near_duplicates(request).discards
     assert first.state == (DiscardState.FILES_LEFT if stuck else DiscardState.MERGED) and first.changes == ()
     assert stopped.state == DiscardState.STOPPED and '다시 확인' in stopped.error
-    assert set(stopped.changes) == kinds
+    assert set(stopped.changes) == kinds and prepared == ['둘째.mkv']
     assert shelf.paths(third) == ['셋째.mkv'] and third not in {video.id for video in shelf.core.excluded_videos()}
 
 
