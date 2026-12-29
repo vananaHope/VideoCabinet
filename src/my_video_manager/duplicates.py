@@ -113,6 +113,7 @@ _DUPLICATED = """SELECT l.video_id FROM locations l JOIN videos v ON v.id = l.vi
     WHERE v.excluded = 0 GROUP BY l.video_id HAVING COUNT(*) > 1"""
 
 
+UncheckedFolders = dict[Path, str]
 _CHANGED = "파일 내용이 바뀌어 옮기지 않았습니다. 다시 검사하세요."
 _NOT_KEPT = "남길 위치에 같은 내용의 파일이 없어 옮기지 않았습니다. 다시 검사한 뒤 정리하세요."
 
@@ -202,7 +203,7 @@ class Duplicates:
                 raise ValueError("끊길 자막이 확인한 것과 달라 옮기지 않았습니다. 새로 고친 목록에서 다시 확인한 뒤 정리하세요.")
             return self._move_all(request, fingerprint, unchecked)
 
-    def refresh_subtitles(self, video_id: int) -> dict[Path, str]:
+    def refresh_subtitles(self, video_id: int) -> UncheckedFolders:
         with self._connect() as db:
             paths = db.execute("""SELECT path FROM locations WHERE video_id=:id
                 UNION SELECT path FROM external_subtitle_files WHERE video_id=:id""", {"id": video_id}).fetchall()
@@ -211,7 +212,7 @@ class Duplicates:
         warnings = self._refresh_subtitles({video_id}, preserved_folders=tuple(unchecked))
         return unchecked | {path: message for path, message in warnings if path in folders}
 
-    def _move_all(self, request: CleanupRequest, fingerprint: str, unchecked: dict[Path, str]) -> CleanupResult:
+    def _move_all(self, request: CleanupRequest, fingerprint: str, unchecked: UncheckedFolders) -> CleanupResult:
         moved, failures, unrecorded, moved_bytes = [], [], [], 0
         for path in request.discard:
             try:
