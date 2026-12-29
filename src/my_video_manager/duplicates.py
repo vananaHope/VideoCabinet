@@ -10,7 +10,7 @@ import sqlite3
 from threading import Lock
 from typing import TYPE_CHECKING, Protocol
 
-from .external_subtitles import matching_key, longest_video_key
+from .external_subtitles import longest_video_key, matching_key
 from .library import _fingerprint, _identity
 from .viewing import ViewingStatus
 
