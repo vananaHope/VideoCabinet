@@ -21,7 +21,7 @@ class MergedHighlight:
     start: float
     end: float | None
     note: str | None
-    tag_ids: tuple[int, ...]
+    added_tag_ids: tuple[int, ...]
 
 
 @dataclass(frozen=True)
@@ -110,7 +110,7 @@ def _merge_highlights(db, source: int, target: int, duration: float,
             notes[same.id] = f"{known}{NOTE_SEPARATOR}{note}" if known else note
             db.execute("UPDATE highlights SET note = ? WHERE id = ?", (notes[same.id], same.id))
         if added or notes[same.id] != known:
-            before = enriched[same.id].tag_ids if same.id in enriched else ()
+            before = enriched[same.id].added_tag_ids if same.id in enriched else ()
             enriched[same.id] = MergedHighlight(same.id, same.start, same.end, notes[same.id], before + added)
     return tuple(new), tuple(enriched.values())
 

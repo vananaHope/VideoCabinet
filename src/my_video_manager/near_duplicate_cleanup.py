@@ -168,7 +168,7 @@ def _videos(db, choice: NearCleanupChoice) -> dict[int, _Video]:
 def _token(choice: NearCleanupChoice, videos: dict[int, _Video], disconnects: Iterable[Path],
            records: MergedRecords) -> str:
     def content(highlights: tuple[MergedHighlight, ...]):
-        return [(highlight.start, highlight.end, highlight.note, highlight.tag_ids) for highlight in highlights]
+        return [(highlight.start, highlight.end, highlight.note, highlight.added_tag_ids) for highlight in highlights]
     shown = (choice.keep, choice.discard, [list(map(str, videos[video_id].paths)) for video_id in choice.video_ids],
              list(map(str, disconnects)), records.tag_ids, content(records.new_highlights),
              content(records.enriched_highlights), records.viewing_ids, records.resume_point,
