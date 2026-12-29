@@ -16,7 +16,7 @@ from my_video_manager.subtitles import TranscriberResult, TranscriptSegment
 from my_video_manager.translation import TranslatedLine, TranslationResponse
 from my_video_manager.translation_glossary import GlossaryEntry
 from my_video_manager.viewing import ViewingSettings
-from test_duplicate_cleanup import SRT, Trash
+from test_duplicate_cleanup import SRT, Trash, change_just_before_access
 from test_near_duplicates import FRONT, FrontEncoder, Media, scene
 from test_onscreen_subtitles import FakeMedia as OnscreenMedia, FakeOcr
 
@@ -47,7 +47,10 @@ class ShelfMedia(Media, OnscreenMedia):
         OnscreenMedia.__init__(self)
         Media.__init__(self)
 
-    read, capture = Media.read, Media.capture
+    capture = Media.capture
+
+    def read(self, path):
+        return self.info.get(path)
 
 
 class Shelf:
@@ -115,6 +118,14 @@ class Shelf:
             rows = {table: sorted(map(repr, db.execute(f'SELECT * FROM "{table}"'))) for table in tables if table != 'sqlite_sequence'}
         files = {path: (path.read_bytes(), path.stat().st_mtime_ns) for path in self.videos.rglob('*') if path.is_file()}
         return rows, files, len(self.trash)
+
+    def refused(self, request):
+        """정리를 거절한 까닭. 파일도 저장된 것도 그대로여야 한다."""
+        before = self.everything()
+        with pytest.raises(ValueError) as refusal:
+            self.core.clean_near_duplicates(request)
+        assert self.everything() == before
+        return str(refusal.value)
 
     def tags(self, video_id):
         return [tag.name for tag in self.core.video_tags(video_id)]
@@ -597,4 +608,242 @@ def test_copied_regions_do_not_follow_the_series_of_the_original(shelf):
     assert [region.origin for region in shelf.core.onscreen_subtitle_regions(keep)] == [RegionOrigin.DIRECT] * 2
     assert [region.origin for region in shelf.core.onscreen_subtitle_regions(sibling)] == [RegionOrigin.SERIES]
     assert [rect for rect, *_ in onscreen(shelf, keep)] == [TOP, BAND]
+    assert shelf.core.subtitle_queue(kind=None) == ()
+
+
+def full_shelf(shelf):
+    """합칠 것이 종류마다 있는 (원본, 위치가 둘인 영상, 셋째)."""
+    keep, second, third = shelf.add('원본'), shelf.add('둘째', places=('a/둘째.mkv', 'b/둘째.mkv')), shelf.add('셋째')
+    for video_id in (second, third):
+        shelf.core.add_video_tag(video_id, f'태그 {video_id}')
+        highlight(shelf, video_id, 10 * video_id, tags=['장면'])
+        watch(shelf, video_id, 30)
+    transcribe(shelf, second, 'spoken')
+    read_screen(shelf, second, (BAND, 'en', ['Hello']))
+    return keep, second, third
+
+
+def records(shelf, video_id):
+    core = shelf.core
+    return (shelf.tags(video_id), highlights(shelf, video_id), [viewing.intervals for viewing in core.viewings(video_id)],
+            transcript(shelf, video_id), onscreen(shelf, video_id))
+
+
+def test_a_video_whose_files_did_not_all_move_is_not_merged(shelf):
+    keep, second, third = full_shelf(shelf)
+    before, stuck = records(shelf, second), shelf.videos / 'b/둘째.mkv'
+    shelf.trash.refused[stuck] = '다른 프로그램이 쓰고 있습니다.'
+
+    left, merged = shelf.clean(keep, second, third).discards
+
+    assert (left.video_id, left.title, left.state) == (second, '둘째', DiscardState.FILES_LEFT)
+    assert left.files.moved == (shelf.videos / 'a/둘째.mkv',)
+    assert [(failure.path, failure.reason) for failure in left.files.failures] == [(stuck, '다른 프로그램이 쓰고 있습니다.')]
+    assert (merged.state, shelf.tags(keep)) == (DiscardState.MERGED, [f'태그 {third}'])
+    assert [video.id for video in shelf.core.excluded_videos()] == [third]
+    assert shelf.paths(second) == ['b/둘째.mkv'] and records(shelf, second) == before
+    assert shelf.core.transcript(keep) is None
+
+    shelf.trash.refused.clear()
+    shelf.merge(keep, second)
+    assert shelf.tags(keep) == [f'태그 {second}', f'태그 {third}']
+
+
+@pytest.mark.parametrize('table, change', [('video_tags', 'INSERT'), ('highlights', 'INSERT'), ('viewings', 'INSERT'),
+                                           ('transcript_lines', 'INSERT'), ('onscreen_subtitle_lines', 'INSERT'),
+                                           ('translation_lines', 'INSERT'), ('videos', 'UPDATE')])
+def test_a_failed_merge_leaves_every_record_with_its_own_video(shelf, table, change):
+    keep, second, third = full_shelf(shelf)
+    own, before = records(shelf, keep), records(shelf, second)
+    request = shelf.request(keep, second, third)
+    subject = 'NEW.id' if table == 'videos' else second
+    guard = f'WHEN {subject} = {second} AND (SELECT COUNT(*) FROM locations WHERE video_id = {second}) = 0'
+    with closing(sqlite3.connect(shelf.core.database)) as db:
+        db.execute(f"CREATE TRIGGER broken BEFORE {change} ON {table} {guard} BEGIN SELECT RAISE(ABORT, '디스크 오류'); END")
+        db.commit()
+    shelf.trash.before = lambda path: path.name == '셋째.mkv' and repair(shelf)
+
+    failed, merged = shelf.core.clean_near_duplicates(request).discards
+
+    assert (failed.state, failed.error) == (DiscardState.NOT_MERGED, '디스크 오류')
+    assert [path.name for path in failed.files.moved] == ['둘째.mkv', '둘째.mkv'] and failed.files.failures == ()
+    assert merged.state == DiscardState.MERGED
+    assert [video.id for video in shelf.core.excluded_videos()] == [third]
+    assert records(shelf, second) == before and shelf.paths(second) == []
+    assert shelf.tags(keep) == [*own[0], f'태그 {third}'] and shelf.core.transcript(keep) is None
+
+    restored = shelf.videos / 'b/둘째.mkv'
+    next(shelf.trash.folder.glob('*둘째.mkv')).rename(restored)
+    shelf.core.add_file(restored)
+    shelf.merge(keep, second)
+    assert shelf.tags(keep) == [f'태그 {second}', f'태그 {third}']
+    assert transcript(shelf, keep) == before[3] and onscreen(shelf, keep) == before[4]
+
+
+def repair(shelf):
+    with closing(sqlite3.connect(shelf.core.database)) as db:
+        db.execute('DROP TRIGGER broken')
+        db.commit()
+
+
+def test_nothing_is_cleaned_during_a_scan(shelf):
+    keep, other = shelf.add('원본'), shelf.add('다른 화질')
+    request, scanning, checked = shelf.request(keep, other), threading.Event(), threading.Event()
+    path, read = shelf.videos / 'new.mkv', shelf.media.read
+    path.write_bytes(b'new')
+    shelf.media.info[path] = MediaInfo(100.0, 'matroska', 1920, 1080)
+
+    def slow_read(path):
+        scanning.set()
+        checked.wait(10)
+        return read(path)
+    shelf.media.read = slow_read
+    scan = threading.Thread(target=shelf.core.scan)
+    scan.start()
+    try:
+        assert scanning.wait(10)
+        assert '검사 중입니다' in shelf.refused(request)
+    finally:
+        checked.set()
+        scan.join()
+    assert shelf.core.clean_near_duplicates(request).discards[0].state == DiscardState.MERGED
+
+
+@pytest.mark.parametrize('playing', [0, 1, 2])
+def test_nothing_is_cleaned_while_a_video_of_the_group_plays(shelf, playing):
+    videos = full_shelf(shelf)
+    request = shelf.request(*videos)
+    shelf.core.playback.start(videos[playing], 0)
+    assert '재생 중' in shelf.refused(request)
+
+
+@pytest.mark.parametrize('lose', [lambda path: path.unlink(), lambda path: path.write_bytes(b'replaced'.ljust(100, b'.'))])
+def test_nothing_is_cleaned_when_no_file_of_the_original_can_be_used(shelf, lose):
+    videos = full_shelf(shelf)
+    request = shelf.request(*videos)
+    lose(shelf.videos / '원본.mkv')
+    assert '남길 위치에 같은 내용의 파일이 없어' in shelf.refused(request)
+
+
+STALE = {
+    '새 태그': lambda shelf, keep, second, third: shelf.core.add_video_tag(second, '나중 태그'),
+    '원본에 생긴 태그': lambda shelf, keep, second, third: shelf.core.add_video_tag(keep, f'태그 {second}'),
+    '새 하이라이트': lambda shelf, keep, second, third: highlight(shelf, third, 70),
+    '원본의 가까운 하이라이트': lambda shelf, keep, second, third: highlight(shelf, keep, 10 * second),
+    '고친 메모': lambda shelf, keep, second, third: shelf.core.update_highlight(
+        shelf.core.highlights(second)[0].id, start=10 * second, end=None, note='고침'),
+    '새 시청': lambda shelf, keep, second, third: watch(shelf, second, 5),
+    '원본에 생긴 자막': lambda shelf, keep, second, third: transcribe(shelf, keep, 'own'),
+    '다시 만든 자막': lambda shelf, keep, second, third: transcribe(shelf, second, 'again'),
+    '새 위치': lambda shelf, keep, second, third: shelf.add('둘째', places=('c/둘째.mkv',)),
+    '옮긴 위치': lambda shelf, keep, second, third: ((shelf.videos / '셋째.mkv').rename(shelf.videos / '옮김.mkv'),
+                                                shelf.media.info.update({shelf.videos / '옮김.mkv': MediaInfo(100.0, 'matroska', 1920, 1080)}),
+                                                shelf.core.scan()),
+    '제외한 영상': lambda shelf, keep, second, third: shelf.core.exclude_video(third),
+    '무시한 쌍': lambda shelf, keep, second, third: shelf.core.dismiss_near_duplicates(DismissalRequest((keep, second, third), third)),
+}
+
+
+@pytest.mark.parametrize('change', STALE.values(), ids=STALE)
+def test_what_changed_since_the_preview_has_to_be_confirmed_again(shelf, change):
+    videos = full_shelf(shelf)
+    request = shelf.request(*videos)
+    change(shelf, *videos)
+    assert '다시 확인' in shelf.refused(request)
+
+
+def test_a_subtitle_that_appeared_since_the_preview_has_to_be_confirmed_again(shelf):
+    keep, other = shelf.add('원본'), shelf.add('다른 화질')
+    request, subtitle = shelf.request(keep, other), shelf.videos / '다른 화질.ko.srt'
+    subtitle.write_text(SRT, encoding='utf-8')
+    with pytest.raises(ValueError, match='다시 확인'):
+        shelf.core.clean_near_duplicates(request)
+    assert len(shelf.trash) == 0 and shelf.paths(other) == ['다른 화질.mkv']
+    assert shelf.preview(keep, other).disconnects == (subtitle,)
+
+
+@pytest.mark.parametrize('video_ids', [lambda keep, other, apart: (keep, other, apart), lambda keep, other, apart: (keep, apart)])
+def test_only_a_near_duplicate_group_is_cleaned(shelf, video_ids):
+    videos = video_ids(shelf.add('원본'), shelf.add('다른 화질'), shelf.add('무관', look=scene(0, 1)))
+    assert '다시 확인' in shelf.refused(shelf.request(*videos))
+
+
+def test_nothing_is_cleaned_without_a_trash(tmp_path):
+    shelf = Shelf(tmp_path)
+    keep, other = shelf.add('원본'), shelf.add('다른 화질')
+    shelf.core.close()
+    shelf.core = AppCore(media=shelf.media, clock=lambda: shelf.now, database=shelf.core.database, scene_encoder=FrontEncoder())
+    try:
+        assert '휴지통을 쓸 수 없어' in shelf.refused(shelf.request(keep, other))
+    finally:
+        shelf.core.close()
+
+
+@pytest.mark.parametrize('interrupt, reason', [
+    (lambda shelf, keep: shelf.core.playback.start(keep, 0), '재생'),
+    (lambda shelf, keep: (shelf.videos / '원본.mkv').rename(shelf.videos / '빼둠'), '남길 위치에 같은 내용의 파일이 없어')])
+def test_losing_the_original_midway_stops_the_rest_but_keeps_what_is_done(shelf, monkeypatch, interrupt, reason):
+    keep, second, third = shelf.add('원본'), shelf.add('둘째'), shelf.add('셋째')
+    last = shelf.add('넷째')
+    request = shelf.request(keep, second, third, last)
+    with monkeypatch.context() as patch:
+        change_just_before_access(patch, shelf.videos / '셋째.mkv', 1, lambda: interrupt(shelf, keep))
+        done, caught, stopped = shelf.core.clean_near_duplicates(request).discards
+    assert (done.state, caught.state, stopped.state) == (DiscardState.MERGED, DiscardState.FILES_LEFT, DiscardState.STOPPED)
+    assert reason in caught.files.failures[0].reason and reason in stopped.error
+    assert len(shelf.trash) == 1 and [video.id for video in shelf.core.excluded_videos()] == [second]
+    assert shelf.paths(third) == ['셋째.mkv'] and shelf.paths(last) == ['넷째.mkv']
+
+
+def test_playing_a_discarded_video_midway_skips_only_that_video(shelf):
+    keep, second, third = shelf.add('원본'), shelf.add('둘째'), shelf.add('셋째')
+    shelf.trash.preparing = lambda path: path.name == '둘째.mkv' and shelf.core.playback.start(second, 0)
+    playing, merged = shelf.clean(keep, second, third).discards
+    assert playing.state == DiscardState.FILES_LEFT and '재생' in playing.files.failures[0].reason
+    assert merged.state == DiscardState.MERGED
+    assert {video.id for video in shelf.core.videos()} == {keep, second}
+
+
+def test_external_subtitle_files_are_left_exactly_as_they_were(shelf):
+    keep, other = shelf.add('원본', places=('원본.mkv', '드라마.1080p.mkv')), shelf.add('다른 화질', places=('드라마.mkv',))
+    lost, taken_over = shelf.videos / '드라마.ko.srt', shelf.videos / '드라마.1080p.en.srt'
+    for subtitle in (lost, taken_over):
+        subtitle.write_text(SRT, encoding='utf-8')
+    shelf.core.scan()
+    before = {path: (path.read_bytes(), path.stat().st_mtime_ns) for path in shelf.videos.glob('*.srt')}
+    assert [file.path for file in shelf.core.external_subtitles(other)] == [lost]
+    assert shelf.preview(keep, other).disconnects == (lost,)
+    shelf.merge(keep, other)
+    assert {path: (path.read_bytes(), path.stat().st_mtime_ns) for path in shelf.videos.glob('*.srt')} == before
+    assert [file.path for file in shelf.core.external_subtitles(keep)] == [taken_over]
+    assert shelf.core.external_subtitles(other) == ()
+
+
+@pytest.mark.parametrize('durations, differ', [((100.0, 102.0), False), ((100.0, 102.01), True), ((100.0, 97.9), True),
+                                               ((100.0, 101.0, 102.5), True), ((101.0, 99.5, 102.5), False)])
+def test_a_length_difference_over_two_seconds_is_told(shelf, durations, differ):
+    videos = [shelf.add(f'영상 {index}', duration=duration) for index, duration in enumerate(durations)]
+    assert shelf.preview(*videos).lengths_differ is differ
+
+
+def test_the_discarded_video_leaves_every_view_while_its_records_stay(shelf):
+    keep, second, third = full_shelf(shelf)
+    highlight(shelf, second, 60, note='둘째의 메모')
+    before = records(shelf, second)
+    shelf.merge(keep, second, third)
+    core = shelf.core
+    assert {result.video_id for query in ('둘째', '메모', 'spoken', 'Hello') for result in core.search(query).results} == {keep}
+    reel = core.start_reel()
+    assert (reel.video_id, reel.total) == (keep, len(core.highlights(keep)))
+    core.playback.end()
+    assert {item.video.id for row in core.recommendations() for item in row.items} <= {keep}
+    assert records(shelf, second) == before
+    assert saved(shelf, 'SELECT excluded FROM videos WHERE id = :video', second) == [(1,)]
+    assert core.subtitle_queue(kind=None) == ()
+
+
+def test_a_waiting_transcription_of_the_discarded_video_is_dropped(shelf):
+    keep, other = shelf.add('원본'), shelf.add('다른 화질')
+    shelf.core.request_subtitles(other)
+    shelf.merge(keep, other)
     assert shelf.core.subtitle_queue(kind=None) == ()

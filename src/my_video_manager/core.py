@@ -1763,15 +1763,18 @@ class AppCore:
             self._translations.request(target, automatic=True, connection=db, source=ONSCREEN)
 
     def _follow_merge(self, source: int, target: int, records: MergedRecords) -> None:
-        for video_id in (source, target) if records.copied(TRANSCRIPT) else (source,):
-            self._subtitles.remove(video_id)
-            self._subtitle_queue.forget(video_id)
-        if records.copied(TRANSCRIPT):
-            self._translations.enqueue_eligible()
-        if records.copied(ONSCREEN):
-            self._onscreen.cancel_reading(target)
-            self._subtitle_queue.forget(target, kind=ONSCREEN_SUBTITLE)
-        self._leave_onscreen_queue(source)
+        try:
+            for video_id in (source, target) if records.copied(TRANSCRIPT) else (source,):
+                self._subtitles.remove(video_id)
+                self._subtitle_queue.forget(video_id)
+            if records.copied(TRANSCRIPT):
+                self._translations.enqueue_eligible()
+            if records.copied(ONSCREEN):
+                self._onscreen.cancel_reading(target)
+                self._subtitle_queue.forget(target, kind=ONSCREEN_SUBTITLE)
+            self._leave_onscreen_queue(source)
+        except sqlite3.Error:
+            logging.getLogger(__name__).exception("합친 영상의 자막 대기열을 맞추지 못했습니다")
 
     def _leave_onscreen_queue(self, video_id: int) -> None:
         if self._onscreen.remove(video_id):
