@@ -133,9 +133,9 @@ def test_scenes_must_be_at_least_94_percent_alike(shelf, scenes, near):
 
 
 @pytest.mark.parametrize('longer, shorter, near', [
-    (100.0, 97.0, True), (100.0, 96.99, False),
+    (100.0, 97.0, True), (100.0, 96.999999, False),
     (14.9, 14.453, True), (14.9, 14.443, False),
-    (1000.0, 995.0, True), (1000.0, 994.99, False)])
+    (1000.0, 995.0, True), (1000.0, 994.999999, False)])
 def test_length_may_differ_by_the_smaller_of_5_seconds_and_3_percent(shelf, longer, shorter, near):
     shelf.add('a', duration=longer)
     shelf.add('b', duration=shorter)
