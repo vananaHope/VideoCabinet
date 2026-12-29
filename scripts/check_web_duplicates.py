@@ -197,6 +197,9 @@ class App:
     def focused(self, selector):
         return self.js(f'!!document.activeElement?.matches({json.dumps(selector)})')
 
+    def show(self, selector):
+        self.js(f'document.querySelector({json.dumps(selector)}).scrollIntoView({{block: "center"}})')
+
     def button(self, text, inside='body'):
         found = self.js(f'''(() => {{ document.querySelectorAll('[data-check]').forEach(e => e.removeAttribute('data-check'))
           const e = [...document.querySelectorAll({json.dumps(inside)} + ' button')].find(e => e.textContent === {json.dumps(text)} && e.getClientRects().length)
@@ -429,6 +432,7 @@ def check_screens():
         ui.wait(lambda: 'HEVC · AC3, DTS' in ui.text(ui.location(long[0])), '읽은 코덱')
         ui.wait(lambda: '코덱을 읽지 못함' in ui.text(ui.location(long[1])), '읽지 못한 코덱')
         ui.wait(lambda: '파일 없음' in ui.text(ui.location(long[2])), '없는 파일')
+        ui.show(ui.location(long[2]))
         ui.capture('codecs-read-failed-missing')
         checks.append('펼친 그룹의 코덱: 읽는 중·읽음·읽지 못함·파일 없음')
 
@@ -450,6 +454,28 @@ def check_screens():
         checks.append('외부 자막이 있는 위치를 남기고, 바꾸면 확인 창이 연결 끊김을 알림')
 
         write(long[2], '긴 경로' * 4000)
+        ui.click(ui.button(CLEAN))
+        ui.wait(lambda: ui.count(DIALOG) == 1, '확인 대화상자')
+        added = write(subtitled[0].with_suffix('.ja.srt'), SRT)
+        core.scan()
+        ui.window.refresh()
+        ui.wait(lambda: '확인하는 동안 이 영상이 바뀌었습니다' in ui.text(DIALOG), '바뀐 그룹 안내')
+        ui.capture('confirm-outdated')
+        ui.click(ui.button('휴지통으로 옮기기', DIALOG))
+        ui.js('document.querySelector("[data-check]").focus()')
+        ui.key('Return')
+        assert ui.count(DIALOG) == 1 and ui.window.worker is None and subtitled[0].is_file()
+        ui.key('Escape')
+        ui.wait(lambda: ui.count(DIALOG) == 0, '대화상자 닫힘')
+        ui.click(ui.button(CLEAN))
+        ui.wait(lambda: added.name in ui.text(DIALOG), '다시 연 확인 창의 끊길 자막')
+        ui.settle(300)
+        ui.click(ui.button('휴지통으로 옮기기', DIALOG))
+        ui.wait(lambda: '휴지통으로 옮겼습니다' in ui.text('[data-folders-notices]'), '다시 확인한 정리')
+        assert not subtitled[0].exists() and subtitled[1].is_file() and added.is_file()
+        ui.click('[data-folders-notices] button[aria-label="안내 닫기"]')
+        checks.append('확인 창이 열린 동안 자막이 늘면 실행할 수 없고, 다시 확인하면 새 자막까지 알린 뒤 정리함')
+
         trash.refused = {long[2]: '휴지통으로 옮기지 못했습니다. 다른 프로그램이 파일을 쓰고 있거나 휴지통이 없는 드라이브인지 확인하세요.'}
         ui.click(header(1))
         ui.wait(lambda: ui.count(ui.location(long[0])) == 1, '첫 그룹 펼치기')
@@ -525,6 +551,7 @@ def check_many():
         ui.wait(lambda: ui.count('[data-duplicate-location]') > 0, '펼치기')
         measured['펼치기 ms'] = round((time.perf_counter() - started) * 1000, 1)
         ui.wait(lambda: '파일 없음' in ui.text('[data-duplicate-location]'), '없는 파일의 코덱')
+        ui.show('[data-duplicate-group]:has([data-duplicate-location])')
         ui.capture('groups-many-open')
         calls.clear()
         ui.window.refresh()
