@@ -1,7 +1,7 @@
 import { memo, startTransition, useEffect, useId, useLayoutEffect, useRef, useState } from "react"
 import { ChevronDown, ChevronUp } from "lucide-react"
 import { request } from "@/bridge"
-import type { DismissalData, FoldersBridge, NearDuplicateDismissalRequest, NearDuplicateGroupData, NearDuplicatesData, NearDuplicateVideoData } from "@/bridge-types"
+import type { DismissalData, FoldersBridge, NearDuplicateDismissalRequest, NearDuplicateGroupData, NearDuplicateSearchData, NearDuplicateVideoData } from "@/bridge-types"
 import { CodecText, factsOf, recordsOf, reuse, sizeOf, totalSize, type Codecs } from "@/components/duplicate-parts"
 import { EmptyState, StatusBadge } from "@/components/page-parts"
 import { Button } from "@/components/ui/button"
@@ -113,7 +113,7 @@ type Props = {
 }
 
 export function NearDuplicates({ bridge, libraryChange, expanded, codecs, onToggle, onError }: Props) {
-  const [found, setFound] = useState<NearDuplicatesData | null>(null)
+  const [search, setSearch] = useState<NearDuplicateSearchData | null>(null)
   const [searching, setSearching] = useState(true)
   const [choices, setChoices] = useState<Record<string, number>>({})
   const fresh = useGenerationGuard()
@@ -122,14 +122,14 @@ export function NearDuplicates({ bridge, libraryChange, expanded, codecs, onTogg
 
   useEffect(() => {
     const receive = (json: string) => {
-      const next: NearDuplicatesData = JSON.parse(json)
+      const next: NearDuplicateSearchData = JSON.parse(json)
       if (!fresh(next)) return
       spot.current = root.current?.contains(document.activeElement) ? spotIn(root.current) : null
-      const keys = new Set(next.groups.map(keyOf))
+      const keys = new Set(next.found?.groups.map(keyOf))
       startTransition(() => {
         setSearching(false)
         setChoices(known => Object.fromEntries(Object.entries(known).filter(([key]) => keys.has(key))))
-        setFound(previous => ({ ...next, groups: reuse(previous?.groups, next.groups, keyOf) }))
+        setSearch(previous => ({ ...next, found: next.found && { ...next.found, groups: reuse(previous?.found?.groups, next.found.groups, keyOf) } }))
       })
     }
     bridge.foldersNearDuplicatesFound.connect(receive)
@@ -150,6 +150,7 @@ export function NearDuplicates({ bridge, libraryChange, expanded, codecs, onTogg
   })
   useEffect(() => { void actions.find() }, [actions, libraryChange])
 
+  const found = search?.found
   const open = found?.groups.find(group => keyOf(group) === expanded)
   const openFiles = open && JSON.stringify(open.videos.map(video => [video.videoId, video.locations]))
   const openIds = open && JSON.stringify(idsOf(open))
@@ -164,11 +165,11 @@ export function NearDuplicates({ bridge, libraryChange, expanded, codecs, onTogg
     spot.current = null
     if (!before || !root.current || document.activeElement !== document.body) return
     ;(nearest(root.current, before) ?? document.getElementById(nearDuplicatesId))?.focus()
-  }, [found])
+  }, [search])
 
-  if (!found) return <Placeholder label="유사 영상을 찾는 중" layout="stack"><PendingStatus pending={searching} label="유사 영상을 찾는 중…" /><Skeleton shape="block" className="h-24" /></Placeholder>
+  if (!search) return <Placeholder label="유사 영상을 찾는 중" layout="stack"><PendingStatus pending={searching} label="유사 영상을 찾는 중…" /><Skeleton shape="block" className="h-24" /></Placeholder>
   return <div ref={root} className="space-y-2">
-    {found.error ? <EmptyState title="유사 영상을 찾지 못했습니다" description={found.error} action={<Button variant="outline" aria-disabled={searching || undefined} onClick={() => { if (!searching) void actions.find() }}>다시 시도</Button>} />
+    {!found ? <EmptyState title="유사 영상을 찾지 못했습니다" description={search.error} action={<Button variant="outline" aria-disabled={searching || undefined} onClick={() => { if (!searching) void actions.find() }}>다시 시도</Button>} />
     : <>
       <p className="text-label text-muted-foreground tabular-nums">장면 색인 완료된 {found.compared}편 기준{found.unindexed > 0 && ` (미색인 ${found.unindexed}편은 색인 후 유사 중복 비교에 포함)`}</p>
       {found.groups.length ? <ul className="flex flex-col gap-2">{found.groups.map(group => { const key = keyOf(group); return <Group key={key} group={group} original={choices[key] ?? group.suggested} open={key === expanded}

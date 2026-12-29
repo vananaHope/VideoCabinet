@@ -28,4 +28,5 @@ FOLDERS = BridgeContract(name='folders', interface='FoldersBridge', slots={
                 web_duplicates_data.DuplicatesData, web_duplicates_data.DuplicateCodecData,
                 web_duplicates_data.DuplicateCleanupRequest, web_near_duplicates_data.NearDuplicateVideoData,
                 web_near_duplicates_data.NearDuplicateGroupData, web_near_duplicates_data.DismissalData,
-                web_near_duplicates_data.NearDuplicatesData, web_near_duplicates_data.NearDuplicateDismissalRequest))
+                web_near_duplicates_data.NearDuplicatesData, web_near_duplicates_data.NearDuplicateSearchData,
+                web_near_duplicates_data.NearDuplicateDismissalRequest))

@@ -65,7 +65,7 @@ def find(bridge, results):
 
 
 def titles(result):
-    return [[video['title'] for video in group['videos']] for group in result['groups']]
+    return [[video['title'] for video in group['videos']] for group in result['found']['groups']]
 
 
 def dismissal(ids, apart=None):
@@ -93,9 +93,10 @@ class Gate:
 def test_the_section_is_searched_in_the_background_only_when_asked(bridge, results, calls):
     json.loads(bridge.snapshot()), json.loads(bridge.duplicates())
     assert calls == []
-    result = find(bridge, results)
+    search = find(bridge, results)
+    result = search['found']
     assert len(calls) == 1 and calls[0] != threading.get_ident()
-    assert (result['compared'], result['unindexed'], result['error'], result['dismissals']) == (2, 1, '', [])
+    assert (result['compared'], result['unindexed'], search['error'], result['dismissals']) == (2, 1, '', [])
     group, = result['groups']
     first, second = group['videos']
     assert group['suggested'] == first['videoId']
@@ -169,14 +170,14 @@ def test_a_library_changed_while_away_is_in_the_resumed_search(bridge, window, s
 
 
 def test_an_old_result_does_not_replace_the_one_after_a_dismissal(bridge, core, results, monkeypatch):
-    group, = find(bridge, results)['groups']
+    group, = find(bridge, results)['found']['groups']
     gate = Gate(core, monkeypatch)
     bridge.findNearDuplicates()
     assert gate.entered.wait(30)
     assert ok(bridge.dismissNearDuplicates(dismissal([video['videoId'] for video in group['videos']])))
     assert gate.cancelled.wait(30)
     wait_for(lambda: len(results) == 2)
-    assert results[1]['groups'] == [] and len(results[1]['dismissals']) == 1
+    assert results[1]['found']['groups'] == [] and len(results[1]['found']['dismissals']) == 1
     assert results[1]['generation'] > results[0]['generation']
 
 
@@ -187,7 +188,7 @@ def test_a_failure_is_told_and_can_be_tried_again(bridge, core, results, monkeyp
         raise sqlite3.OperationalError('장면 색인을 읽지 못했습니다')
     monkeypatch.setattr(core, 'near_duplicates', broken)
     failed = find(bridge, results)
-    assert failed['error'] == '장면 색인을 읽지 못했습니다' and failed['groups'] == []
+    assert failed['error'] == '장면 색인을 읽지 못했습니다' and failed['found'] is None
     assert 'groups' in json.loads(bridge.duplicates())
     monkeypatch.setattr(core, 'near_duplicates', original)
     assert titles(find(bridge, results)) == [['고화질', '저화질']]
@@ -195,17 +196,17 @@ def test_a_failure_is_told_and_can_be_tried_again(bridge, core, results, monkeyp
 
 def test_dismissing_and_restoring_search_again(bridge, shelf, results):
     shelf.add('셋째', FRONT, size=100, pixels=(640, 360))
-    group, = find(bridge, results)['groups']
+    group, = find(bridge, results)['found']['groups']
     first, second, third = (video['videoId'] for video in group['videos'])
     assert ok(bridge.dismissNearDuplicates(dismissal([first, second, third], apart=third)))
     wait_for(lambda: len(results) == 2)
     assert titles(results[-1]) == [['고화질', '저화질']]
-    row, = results[-1]['dismissals']
+    row, = results[-1]['found']['dismissals']
     assert [(video['title'], video['excluded'], video['missing']) for video in row['videos']] == [
         ('고화질', False, False), ('셋째', False, False), ('저화질', False, False)]
     assert ok(bridge.dismissNearDuplicates(dismissal([first, second])))
     wait_for(lambda: len(results) == 3)
-    assert titles(results[-1]) == [] and len(results[-1]['dismissals']) == 2
+    assert titles(results[-1]) == [] and len(results[-1]['found']['dismissals']) == 2
 
     assert ok(bridge.restoreNearDuplicates(row['dismissedAt']))
     wait_for(lambda: len(results) == 4)
@@ -214,7 +215,7 @@ def test_dismissing_and_restoring_search_again(bridge, shelf, results):
 
 
 def test_refused_dismissals_reach_the_screen_and_save_nothing(bridge, core, results):
-    group, = find(bridge, results)['groups']
+    group, = find(bridge, results)['found']['groups']
     first, second = (video['videoId'] for video in group['videos'])
     for broken in ('', 'null', '[]', '{}', dismissal('x'), dismissal(['1', '2']), dismissal([first]), dismissal([first, first]),
                    dismissal([first, 999]), dismissal([first, second], apart='x'), dismissal([first, second], apart=999),
@@ -229,11 +230,11 @@ def test_refused_dismissals_reach_the_screen_and_save_nothing(bridge, core, resu
         other.close()
     assert len(results) == 1
     again = find(bridge, results)
-    assert again['groups'] == results[0]['groups'] and again['dismissals'] == []
+    assert again['found'] == results[0]['found'] and again['found']['dismissals'] == []
 
 
 def test_dismissing_works_during_a_scan(bridge, window, core, results):
-    group, = find(bridge, results)['groups']
+    group, = find(bridge, results)['found']['groups']
     entered, release = threading.Event(), threading.Event()
 
     def blocked():
@@ -245,8 +246,8 @@ def test_dismissing_works_during_a_scan(bridge, window, core, results):
     assert entered.wait(30)
     try:
         assert ok(bridge.dismissNearDuplicates(dismissal([video['videoId'] for video in group['videos']])))
-        wait_for(lambda: results[-1]['dismissals'])
-        assert ok(bridge.restoreNearDuplicates(results[-1]['dismissals'][0]['dismissedAt']))
+        wait_for(lambda: results[-1]['found']['dismissals'])
+        assert ok(bridge.restoreNearDuplicates(results[-1]['found']['dismissals'][0]['dismissedAt']))
         wait_for(lambda: titles(results[-1]) == [['고화질', '저화질']])
         assert window.worker is not None
     finally:
@@ -258,7 +259,7 @@ def test_codecs_are_read_only_for_the_expanded_group(bridge, shelf, results):
     probed, events = [], []
     shelf.media.read_codecs = lambda path, *, cancellation: probed.append(path) or MediaCodecs('hevc', ('aac',))
     bridge.foldersCodecRead.connect(lambda text: events.append(json.loads(text)))
-    group, = find(bridge, results)['groups']
+    group, = find(bridge, results)['found']['groups']
     assert probed == []
     assert ok(bridge.expandNearDuplicate(json.dumps([video['videoId'] for video in group['videos']])))
     wait_for(lambda: len(events) == 3)

@@ -22,11 +22,15 @@ class DismissalData(TypedDict):
     videos: list[RestorableVideoData]
 
 
-class NearDuplicatesData(GenerationData):
+class NearDuplicatesData(TypedDict):
     groups: list[NearDuplicateGroupData]
     compared: int
     unindexed: int
     dismissals: list[DismissalData]
+
+
+class NearDuplicateSearchData(GenerationData):
+    found: NearDuplicatesData | None
     error: str
 
 
@@ -35,8 +39,8 @@ class NearDuplicateDismissalRequest(TypedDict):
     apart: int | None
 
 
-def near_duplicates_data(found) -> dict:
-    return dict(
+def near_duplicates_data(found) -> NearDuplicatesData:
+    return NearDuplicatesData(
         groups=[NearDuplicateGroupData(suggested=group.suggested, videos=[NearDuplicateVideoData(
             **compared_data(video), size=video.size,
             locations=[FileLocationData(path=str(location.path), size=location.size) for location in video.locations])
@@ -44,11 +48,7 @@ def near_duplicates_data(found) -> dict:
         compared=found.compared, unindexed=found.unindexed,
         dismissals=[DismissalData(dismissedAt=dismissal.dismissed_at, videos=[RestorableVideoData(
             id=video.id, title=video.title, missing=video.missing, excluded=video.excluded)
-            for video in dismissal.videos]) for dismissal in found.dismissals], error='')
-
-
-def failure_data(message) -> dict:
-    return dict(groups=[], compared=0, unindexed=0, dismissals=[], error=message)
+            for video in dismissal.videos]) for dismissal in found.dismissals])
 
 
 def video_ids(text) -> tuple[int, ...]:

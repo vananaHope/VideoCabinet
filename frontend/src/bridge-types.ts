@@ -1178,11 +1178,15 @@ export interface DismissalData {
 }
 
 export interface NearDuplicatesData {
-  generation: number
   groups: Array<NearDuplicateGroupData>
   compared: number
   unindexed: number
   dismissals: Array<DismissalData>
+}
+
+export interface NearDuplicateSearchData {
+  generation: number
+  found: NearDuplicatesData | null
   error: string
 }
 

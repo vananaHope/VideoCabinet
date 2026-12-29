@@ -1,7 +1,7 @@
 from PySide6.QtCore import QObject
 
 from .suggestion_search import SuggestionSearch
-from .web_near_duplicates_data import failure_data, near_duplicates_data
+from .web_near_duplicates_data import near_duplicates_data
 
 
 class NearDuplicateSearch(QObject):
@@ -41,4 +41,5 @@ class NearDuplicateSearch(QObject):
 
     def completed(self, result, message):
         self.running = None
-        self.found.emit(self.page.stamp(failure_data(message) if result is None else near_duplicates_data(result)))
+        self.found.emit(self.page.stamp(dict(
+            found=None if result is None else near_duplicates_data(result), error=message)))
