@@ -10,6 +10,8 @@ from .web_duplicates_data import cleanup_request, group_data
 from .web_folders_contract import FOLDERS
 from .web_folders_data import SCAN_NOTICE_GROUPS, cleanup_report_data, scan_report_data
 from .web_json import encode
+from .web_near_duplicates import NearDuplicateSearch
+from .web_near_duplicates_data import dismissal_request, video_ids
 from .web_page import WebPageController
 
 
@@ -18,6 +20,8 @@ class FoldersBridge(QObject):
     foldersFocusRequested = FOLDERS.signal('foldersFocusRequested')
     foldersError = FOLDERS.signal('foldersError')
     foldersCodecRead = FOLDERS.signal('foldersCodecRead')
+    foldersNearDuplicatesFound = FOLDERS.signal('foldersNearDuplicatesFound')
+    foldersNearDuplicatesSearching = FOLDERS.signal('foldersNearDuplicatesSearching')
     scan_locked = {'addFolder', 'removeFolder', 'scan', 'addFile', 'restoreExcluded'}
 
     def __init__(self, page):
@@ -49,10 +53,43 @@ class FoldersBridge(QObject):
         except sqlite3.Error as error:
             return encode({'error': str(error)})
 
+    @FOLDERS.slot('findNearDuplicates')
+    def findNearDuplicates(self, library_change):
+        self.page.near_duplicates.find(library_change)
+        return encode({'ok': True})
+
+    @FOLDERS.slot('stopNearDuplicates')
+    def stopNearDuplicates(self):
+        self.page.near_duplicates.stop()
+        return encode({'ok': True})
+
+    @FOLDERS.slot('dismissNearDuplicates')
+    def dismissNearDuplicates(self, request):
+        return self._change_dismissals(lambda: self.page.core.dismiss_near_duplicates(dismissal_request(request)))
+
+    @FOLDERS.slot('restoreNearDuplicates')
+    def restoreNearDuplicates(self, dismissed_at):
+        return self._change_dismissals(lambda: self.page.core.restore_near_duplicates(dismissed_at))
+
+    def _change_dismissals(self, change):
+        try:
+            change()
+        except (ValueError, sqlite3.Error) as error:
+            return encode({'error': str(error)})
+        self.page.near_duplicates.restart()
+        return encode({'ok': True})
+
     @FOLDERS.slot('expandDuplicate')
     def expandDuplicate(self, video_id):
+        return self._read_codecs(lambda: (video_id,))
+
+    @FOLDERS.slot('expandNearDuplicate')
+    def expandNearDuplicate(self, ids):
+        return self._read_codecs(lambda: video_ids(ids))
+
+    def _read_codecs(self, ids):
         try:
-            self.page.codecs.start(video_id)
+            self.page.codecs.start(*ids())
         except (ValueError, sqlite3.Error) as error:
             return encode({'error': str(error)})
         return encode({'ok': True})
@@ -146,11 +183,14 @@ class WebFoldersPage(WebPageController):
         self.cleanup, self.cleanup_revision = None, 0
         self.bridge = FoldersBridge(self)
         self.codecs = CodecReader(self.core, self.bridge.foldersCodecRead, self)
+        self.near_duplicates = NearDuplicateSearch(self, self.bridge)
         self.unwatched = ()
-        # 감시 실패는 신호 없이 바뀌므로 보이는 동안만 가볍게 확인한다.
+        self.told_library_change = None
+        # 감시 실패와 끝난 장면 색인은 신호 없이 바뀌므로 보이는 동안만 가볍게 확인한다.
         self.timer = QTimer(self)
         self.timer.setInterval(1000)
         self.timer.timeout.connect(self.poll_unwatched)
+        self.timer.timeout.connect(self.near_duplicates.catch_up)
         self.focus_requested = self.bridge.foldersFocusRequested
         self.library.scan_state_changed.connect(lambda _: self.refresh())
         self.library.scan_message.connect(self.report_scan)
@@ -161,6 +201,7 @@ class WebFoldersPage(WebPageController):
     def activated(self):
         self.timer.start()
         self.codecs.resume()
+        self.near_duplicates.resume()
 
     def reshown(self):
         # 감시 실패는 알림 없이 바뀌므로 숨어 있던 동안 바뀌었는지 함께 본다.
@@ -170,9 +211,11 @@ class WebFoldersPage(WebPageController):
     def deactivated(self):
         self.timer.stop()
         self.codecs.pause()
+        self.near_duplicates.pause()
 
-    def stop_codecs(self):
+    def cancel_work(self):
         self.codecs.stop()
+        self.near_duplicates.stop()
 
     def poll_unwatched(self):
         if tuple(map(str, self.window.folder_watch.unwatched_folders())) != self.unwatched:
@@ -219,7 +262,7 @@ class WebFoldersPage(WebPageController):
                          excluded=video.excluded) for video in videos]
         watch = self.window.folder_watch
         self.unwatched = tuple(map(str, watch.unwatched_folders()))
-        return dict(folders=[str(folder.path) for folder in self.core.watched_folders()],
+        data = dict(folders=[str(folder.path) for folder in self.core.watched_folders()],
                     excluded=rows(self.core.excluded_videos()), dismissed=rows(self.core.dismissed_videos()),
                     minimum=self.core.minimum_duration, scanning=self.library.worker is not None,
                     report=scan_report_data(self.report, self.report_revision), automaticDetection=watch.enabled,
@@ -227,6 +270,8 @@ class WebFoldersPage(WebPageController):
                     duplicateCount=self.core.duplicate_video_count(), libraryChange=self.host.change,
                     cleaning=self.library.cleaning,
                     cleanup=cleanup_report_data(self.cleanup, self.cleanup_revision) if self.cleanup else None)
+        self.told_library_change = data['libraryChange']
+        return data
 
     def refresh(self):
         if self.is_active():

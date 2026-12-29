@@ -1080,10 +1080,32 @@ export interface FoldersData {
   cleanup: CleanupReportData | null
 }
 
+export interface FileLocationData {
+  path: string
+  size: number | null
+}
+
 export interface DuplicateLocationData {
   path: string
   size: number | null
   subtitlesIfKept: Array<string>
+}
+
+export interface ComparedVideoData {
+  videoId: number
+  title: string
+  thumbnail: string | null
+  duration: number
+  format: string
+  width: number | null
+  height: number | null
+  bitrate: number | null
+  tagCount: number
+  highlightCount: number
+  hasSubtitles: boolean
+  hasTranslation: boolean
+  finished: boolean
+  abandoned: boolean
 }
 
 export interface DuplicateGroupData {
@@ -1095,14 +1117,14 @@ export interface DuplicateGroupData {
   width: number | null
   height: number | null
   bitrate: number | null
-  locations: Array<DuplicateLocationData>
-  keep: string
   tagCount: number
   highlightCount: number
   hasSubtitles: boolean
   hasTranslation: boolean
   finished: boolean
   abandoned: boolean
+  locations: Array<DuplicateLocationData>
+  keep: string
 }
 
 export interface DuplicatesData {
@@ -1126,6 +1148,53 @@ export interface DuplicateCleanupRequest {
   disconnects: Array<string>
 }
 
+export interface NearDuplicateVideoData {
+  videoId: number
+  title: string
+  thumbnail: string | null
+  duration: number
+  format: string
+  width: number | null
+  height: number | null
+  bitrate: number | null
+  tagCount: number
+  highlightCount: number
+  hasSubtitles: boolean
+  hasTranslation: boolean
+  finished: boolean
+  abandoned: boolean
+  size: number | null
+  locations: Array<FileLocationData>
+}
+
+export interface NearDuplicateGroupData {
+  videos: Array<NearDuplicateVideoData>
+  suggested: number
+}
+
+export interface DismissalData {
+  dismissedAt: string
+  videos: Array<RestorableVideoData>
+}
+
+export interface NearDuplicatesData {
+  groups: Array<NearDuplicateGroupData>
+  compared: number
+  unindexed: number
+  dismissals: Array<DismissalData>
+}
+
+export interface NearDuplicateSearchData {
+  generation: number
+  found: NearDuplicatesData | null
+  error: string
+}
+
+export interface NearDuplicateDismissalRequest {
+  videoIds: Array<number>
+  apart: number | null
+}
+
 export type FolderAction = "addFolder" | "removeFolder" | "scan" | "addFile" | "restoreExcluded" | "restoreDismissed" | "manageTags"
 export type ScanNoticeGroup = "failures" | "subtitleWarnings" | "summary"
 export interface FoldersBridge {
@@ -1139,10 +1208,17 @@ export interface FoldersBridge {
   collapseDuplicate: (reply: Reply) => void
   cleanDuplicate: (request: string, reply: Reply) => void
   dismissCleanup: (revision: number, reply: Reply) => void
+  findNearDuplicates: (libraryChange: number, reply: Reply) => void
+  stopNearDuplicates: (reply: Reply) => void
+  expandNearDuplicate: (videoIds: string, reply: Reply) => void
+  dismissNearDuplicates: (request: string, reply: Reply) => void
+  restoreNearDuplicates: (dismissedAt: string, reply: Reply) => void
   foldersChanged: Signal<string>
   foldersFocusRequested: Signal<string>
   foldersError: Signal<string>
   foldersCodecRead: Signal<string>
+  foldersNearDuplicatesFound: Signal<string>
+  foldersNearDuplicatesSearching: Signal<boolean>
 }
 export function publicFoldersBridge(raw: FoldersBridge): FoldersBridge {
   return Object.freeze({
@@ -1156,10 +1232,17 @@ export function publicFoldersBridge(raw: FoldersBridge): FoldersBridge {
     collapseDuplicate: raw.collapseDuplicate.bind(raw),
     cleanDuplicate: raw.cleanDuplicate.bind(raw),
     dismissCleanup: raw.dismissCleanup.bind(raw),
+    findNearDuplicates: raw.findNearDuplicates.bind(raw),
+    stopNearDuplicates: raw.stopNearDuplicates.bind(raw),
+    expandNearDuplicate: raw.expandNearDuplicate.bind(raw),
+    dismissNearDuplicates: raw.dismissNearDuplicates.bind(raw),
+    restoreNearDuplicates: raw.restoreNearDuplicates.bind(raw),
     foldersChanged: Object.freeze({ connect: raw.foldersChanged.connect.bind(raw.foldersChanged), disconnect: raw.foldersChanged.disconnect.bind(raw.foldersChanged) }),
     foldersFocusRequested: Object.freeze({ connect: raw.foldersFocusRequested.connect.bind(raw.foldersFocusRequested), disconnect: raw.foldersFocusRequested.disconnect.bind(raw.foldersFocusRequested) }),
     foldersError: Object.freeze({ connect: raw.foldersError.connect.bind(raw.foldersError), disconnect: raw.foldersError.disconnect.bind(raw.foldersError) }),
     foldersCodecRead: Object.freeze({ connect: raw.foldersCodecRead.connect.bind(raw.foldersCodecRead), disconnect: raw.foldersCodecRead.disconnect.bind(raw.foldersCodecRead) }),
+    foldersNearDuplicatesFound: Object.freeze({ connect: raw.foldersNearDuplicatesFound.connect.bind(raw.foldersNearDuplicatesFound), disconnect: raw.foldersNearDuplicatesFound.disconnect.bind(raw.foldersNearDuplicatesFound) }),
+    foldersNearDuplicatesSearching: Object.freeze({ connect: raw.foldersNearDuplicatesSearching.connect.bind(raw.foldersNearDuplicatesSearching), disconnect: raw.foldersNearDuplicatesSearching.disconnect.bind(raw.foldersNearDuplicatesSearching) }),
   })
 }
 

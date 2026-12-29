@@ -11,13 +11,16 @@ _CODEC_NAMES = {'h264': 'H.264', 'hevc': 'HEVC', 'mpeg4': 'MPEG-4', 'mpeg2video'
                 'av1': 'AV1', 'wmv3': 'WMV9', 'eac3': 'E-AC3', 'opus': 'Opus', 'vorbis': 'Vorbis', 'truehd': 'TrueHD'}
 
 
-class DuplicateLocationData(TypedDict):
+class FileLocationData(TypedDict):
     path: str
     size: int | None
+
+
+class DuplicateLocationData(FileLocationData):
     subtitlesIfKept: list[str]
 
 
-class DuplicateGroupData(TypedDict):
+class ComparedVideoData(TypedDict):
     videoId: int
     title: str
     thumbnail: str | None
@@ -26,14 +29,17 @@ class DuplicateGroupData(TypedDict):
     width: int | None
     height: int | None
     bitrate: float | None
-    locations: list[DuplicateLocationData]
-    keep: str
     tagCount: int
     highlightCount: int
     hasSubtitles: bool
     hasTranslation: bool
     finished: bool
     abandoned: bool
+
+
+class DuplicateGroupData(ComparedVideoData):
+    locations: list[DuplicateLocationData]
+    keep: str
 
 
 class DuplicatesData(GenerationData):
@@ -56,23 +62,28 @@ class DuplicateCleanupRequest(TypedDict):
     disconnects: list[str]
 
 
+def compared_data(video) -> ComparedVideoData:
+    return ComparedVideoData(
+        videoId=video.video_id, title=video.title, thumbnail=thumbnail_url(video.video_id, video.thumbnail),
+        duration=video.duration, format=format_label(video.format), width=video.width, height=video.height,
+        bitrate=video.bitrate, tagCount=video.tag_count, highlightCount=video.highlight_count,
+        hasSubtitles=video.has_subtitles, hasTranslation=video.has_translation,
+        finished=video.status.finished, abandoned=video.status.abandoned)
+
+
 def group_data(group) -> DuplicateGroupData:
     return DuplicateGroupData(
-        videoId=group.video_id, title=group.title, thumbnail=thumbnail_url(group.video_id, group.thumbnail),
-        duration=group.duration, format=format_label(group.format), width=group.width, height=group.height,
-        bitrate=group.bitrate, keep=str(group.keep), tagCount=group.tag_count, highlightCount=group.highlight_count,
+        **compared_data(group), keep=str(group.keep),
         locations=[DuplicateLocationData(path=str(location.path), size=location.size,
                                          subtitlesIfKept=[str(path) for path in location.subtitles_if_kept])
-                   for location in group.locations],
-        hasSubtitles=group.has_subtitles, hasTranslation=group.has_translation,
-        finished=group.status.finished, abandoned=group.status.abandoned)
+                   for location in group.locations])
 
 
-def codec_data(video_id, reading) -> DuplicateCodecData:
+def codec_data(reading) -> DuplicateCodecData:
     def label(name):
         return _CODEC_NAMES.get(name, name.upper())
     codecs = reading.codecs
-    return DuplicateCodecData(videoId=video_id, path=str(reading.path), state=reading.state.value,
+    return DuplicateCodecData(videoId=reading.video_id, path=str(reading.path), state=reading.state.value,
                               video=label(codecs.video) if codecs else '',
                               audio=', '.join(map(label, codecs.audio)) if codecs else '', message=reading.message)
 

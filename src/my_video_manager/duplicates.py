@@ -1,5 +1,5 @@
 from collections import defaultdict
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Callable, Collection, Iterable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from enum import Enum
@@ -26,14 +26,18 @@ class Trash(Protocol):
 
 
 @dataclass(frozen=True)
-class DuplicateLocation:
+class FileLocation:
     path: Path
     size: int | None
+
+
+@dataclass(frozen=True)
+class DuplicateLocation(FileLocation):
     subtitles_if_kept: tuple[Path, ...] = ()
 
 
 @dataclass(frozen=True)
-class DuplicateGroup:
+class ComparedVideo:
     video_id: int
     title: str
     duration: float
@@ -41,8 +45,7 @@ class DuplicateGroup:
     thumbnail: Path
     width: int | None
     height: int | None
-    locations: tuple[DuplicateLocation, ...]
-    keep: Path
+    locations: tuple[FileLocation, ...]
     tag_count: int
     highlight_count: int
     has_subtitles: bool
@@ -50,9 +53,18 @@ class DuplicateGroup:
     status: ViewingStatus
 
     @property
+    def size(self) -> int | None:
+        return max((location.size for location in self.locations if location.size is not None), default=None)
+
+    @property
     def bitrate(self) -> float | None:
-        size = max((location.size for location in self.locations if location.size is not None), default=None)
-        return size * 8 / self.duration if size is not None and self.duration > 0 else None
+        return self.size * 8 / self.duration if self.size is not None and self.duration > 0 else None
+
+
+@dataclass(frozen=True)
+class DuplicateGroup(ComparedVideo):
+    locations: tuple[DuplicateLocation, ...]
+    keep: Path
 
 
 class CodecState(Enum):
@@ -63,6 +75,7 @@ class CodecState(Enum):
 
 @dataclass(frozen=True)
 class CodecReading:
+    video_id: int
     path: Path
     state: CodecState
     codecs: "MediaCodecs | None" = None
@@ -134,45 +147,36 @@ class Duplicates:
     def groups(self, statuses, translated_video_ids) -> tuple[DuplicateGroup, ...]:
         with self._connect() as db:
             db.execute("BEGIN")
-            ids = json.dumps([row[0] for row in db.execute(_DUPLICATED)])
-            chosen = "IN (SELECT value FROM json_each(?))"
-            videos = db.execute(f"""SELECT id, title, duration, format, thumbnail, width, height
-                FROM videos WHERE id {chosen}""", (ids,)).fetchall()
-            locations = _locations(db, ids)
-            tags, highlights, transcripts = (dict(db.execute(
-                f"SELECT video_id, COUNT(*) FROM {table} WHERE video_id {chosen} GROUP BY video_id", (ids,)))
-                for table in ("video_tags", "highlights", "transcripts"))
-            translated = translated_video_ids(transcripts, connection=db)
+            video_ids = [row[0] for row in db.execute(_DUPLICATED)]
+            videos = read_compared_fields(db, video_ids, self._thumbnails, statuses, translated_video_ids)
+            locations = _locations(db, json.dumps(video_ids))
         groups = []
-        for row in videos:
-            video_id = row["id"]
-            copies = locations[video_id]
-            groups.append(DuplicateGroup(
-                video_id, row["title"], row["duration"], row["format"], self._thumbnails / Path(row["thumbnail"]).name,
-                row["width"], row["height"], copies, suggested_keep(copies), tags.get(video_id, 0),
-                highlights.get(video_id, 0), video_id in transcripts, video_id in translated,
-                statuses.get(video_id, ViewingStatus())))
+        for video in videos:
+            copies = locations[video["video_id"]]
+            groups.append(DuplicateGroup(**video, locations=copies, keep=suggested_keep(copies)))
         return tuple(sorted(groups, key=lambda group: (-_reclaimable(group), group.title, group.video_id)))
 
-    def read_codecs(self, video_id: int, cancellation) -> Iterator[CodecReading]:
+    def read_codecs(self, video_ids: tuple[int, ...], cancellation) -> Iterator[CodecReading]:
         with self._connect() as db:
-            paths = [Path(row[0]) for row in db.execute(
-                f"SELECT path FROM locations WHERE video_id=? AND video_id IN ({_DUPLICATED}) ORDER BY path", (video_id,))]
-        if not paths:
-            raise ValueError("복사본이 있는 영상이 아닙니다.")
-        return self._read_codecs(paths, cancellation)
+            files = [(row[0], Path(row[1])) for row in db.execute(
+                """SELECT l.video_id, l.path FROM locations l JOIN videos v ON v.id = l.video_id
+                    WHERE v.excluded = 0 AND v.id IN (SELECT value FROM json_each(?)) ORDER BY l.video_id, l.path""",
+                (json.dumps(video_ids),))]
+        if len(files) < 2:
+            raise ValueError("비교할 복사본이나 유사 중복이 없는 영상입니다.")
+        return self._read_codecs(files, cancellation)
 
-    def _read_codecs(self, paths, cancellation) -> Iterator[CodecReading]:
-        for path in paths:
+    def _read_codecs(self, files, cancellation) -> Iterator[CodecReading]:
+        for video_id, path in files:
             if cancellation.is_set():
                 return
             try:
                 identity = _identity(path)
             except FileNotFoundError:
-                yield CodecReading(path, CodecState.MISSING)
+                yield CodecReading(video_id, path, CodecState.MISSING)
                 continue
             except OSError as error:
-                yield CodecReading(path, CodecState.FAILED, message=str(error))
+                yield CodecReading(video_id, path, CodecState.FAILED, message=str(error))
                 continue
             known = self._codecs.get(path)
             if known is None or known[0] != identity:
@@ -181,11 +185,11 @@ class Duplicates:
                         codecs = self._media.read_codecs(path, cancellation=cancellation)
                     if codecs is None:
                         return
-                    known = identity, CodecReading(path, CodecState.READ, codecs)
+                    known = identity, CodecReading(video_id, path, CodecState.READ, codecs)
                 except RuntimeError as error:
-                    known = identity, CodecReading(path, CodecState.FAILED, message=str(error))
+                    known = identity, CodecReading(video_id, path, CodecState.FAILED, message=str(error))
                 except OSError as error:
-                    yield CodecReading(path, CodecState.FAILED, message=str(error))
+                    yield CodecReading(video_id, path, CodecState.FAILED, message=str(error))
                     continue
                 self._codecs[path] = known
             yield known[1]
@@ -342,6 +346,22 @@ def _check_in_place(path: Path) -> None:
 def _disconnected_subtitles(locations: tuple[DuplicateLocation, ...], keep: tuple[Path, ...]) -> set[Path]:
     connected = {file for location in locations for file in location.subtitles_if_kept}
     return connected - {file for location in locations if location.path in keep for file in location.subtitles_if_kept}
+
+
+def read_compared_fields(db, video_ids: Collection[int], thumbnails: Path, statuses, translated_video_ids) -> list[dict]:
+    ids = json.dumps(video_ids)
+    chosen = "IN (SELECT value FROM json_each(?))"
+    videos = db.execute(f"""SELECT id, title, duration, format, thumbnail, width, height
+        FROM videos WHERE id {chosen}""", (ids,)).fetchall()
+    tags, highlights, transcripts = (dict(db.execute(
+        f"SELECT video_id, COUNT(*) FROM {table} WHERE video_id {chosen} GROUP BY video_id", (ids,)))
+        for table in ("video_tags", "highlights", "transcripts"))
+    translated = translated_video_ids(transcripts, connection=db)
+    return [dict(video_id=row["id"], title=row["title"], duration=row["duration"], format=row["format"],
+                 thumbnail=thumbnails / Path(row["thumbnail"]).name, width=row["width"], height=row["height"],
+                 tag_count=tags.get(row["id"], 0), highlight_count=highlights.get(row["id"], 0),
+                 has_subtitles=row["id"] in transcripts, has_translation=row["id"] in translated,
+                 status=statuses.get(row["id"], ViewingStatus())) for row in videos]
 
 
 def _locations(db, ids: str) -> dict[int, tuple[DuplicateLocation, ...]]:

@@ -12,14 +12,14 @@ class CodecReader(QObject):
     def __init__(self, core, published, parent):
         super().__init__(parent)
         self.core, self.published = core, published
-        self.video_id = self.cancellation = None
+        self.video_ids = self.cancellation = None
         self._read.connect(self._publish, Qt.ConnectionType.QueuedConnection)
 
-    def start(self, video_id):
+    def start(self, *video_ids):
         self.stop()
         cancellation = Event()
-        readings = self.core.read_duplicate_codecs(video_id, cancellation=cancellation)
-        self.video_id, self.cancellation = video_id, cancellation
+        readings = self.core.read_duplicate_codecs(*video_ids, cancellation=cancellation)
+        self.video_ids, self.cancellation = video_ids, cancellation
         # 끊긴 네트워크 드라이브의 파일 확인은 취소할 수 없다. 앱 종료가 그것을 기다리지 않게 데몬 스레드에서 읽는다.
         Thread(target=self._run, args=(readings, cancellation), name='duplicate-codecs', daemon=True).start()
 
@@ -34,19 +34,19 @@ class CodecReader(QObject):
 
     def _publish(self, cancellation, reading):
         if cancellation is self.cancellation and not cancellation.is_set():
-            self.published.emit(encode(codec_data(self.video_id, reading)))
+            self.published.emit(encode(codec_data(reading)))
 
     def pause(self):
         if self.cancellation is not None:
             self.cancellation.set()
 
     def resume(self):
-        if self.video_id is not None:
+        if self.video_ids is not None:
             try:
-                self.start(self.video_id)
+                self.start(*self.video_ids)
             except ValueError:
                 pass
 
     def stop(self):
         self.pause()
-        self.video_id = self.cancellation = None
+        self.video_ids = self.cancellation = None

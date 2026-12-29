@@ -67,6 +67,7 @@ from .seek_preview import PreviewFrame, SeekPreviews
 from .similar_videos import SIMILAR_MIN_EXAMPLES, SimilarVideo, SimilarVideos, SuggestionOffer, rank_similar
 from .subtitle_delay import STEP as SUBTITLE_DELAY_STEP, SubtitleDelays
 from .duplicates import CleanupRequest, CleanupResult, CodecReading, DuplicateGroup, Duplicates, Trash
+from .near_duplicates import DismissalRequest, NearDuplicateFinder, NearDuplicates
 from .random_continuous_play import RandomContinuousPlay, RandomPlayScope, ScopeLabel
 
 
@@ -336,6 +337,7 @@ class AppCore:
                                       lambda: self.playback.session is not None,
                                       known=self._scene_fingerprints, library=self._scene_library,
                                       acceleration=self.scene_index_acceleration, **injected)
+            self._near_duplicates = NearDuplicateFinder(self._connect, clock, self._thumbnails, self._scenes.summaries)
         except BaseException:
             self._connections.close()
             raise
@@ -395,6 +397,11 @@ class AppCore:
     def scene_index_version(self) -> int:
         """새 장면이 저장될 때마다 바뀐다. 검색 화면이 장면 결과를 다시 찾을지 정한다."""
         return self._scenes.version
+
+    @property
+    def scene_index_finished_count(self) -> int:
+        """앱을 켠 뒤 영상의 장면 색인을 끝낸 횟수. 저장소를 읽지 않아 화면 스레드에서 자주 불러도 된다."""
+        return self._scenes.finished_count
 
     def scene_indexed_video_count(self) -> int:
         indexed = self._scenes.indexed()
@@ -1671,12 +1678,30 @@ class AppCore:
         """복사본이 있는 영상마다 위치와 비교할 정보를 묶는다. 확보할 수 있는 용량이 큰 순서다. 파일은 읽지 않는다."""
         return self._duplicates.groups(self.viewing_status_map(), self._translations.translated_video_ids)
 
-    def read_duplicate_codecs(self, video_id: int, *, cancellation) -> Iterator[CodecReading]:
-        """이 영상의 복사본마다 코덱을 지금 파일에서 읽는다. 돌려준 반복자는 화면 스레드가 아닌 곳에서 돌린다.
+    def near_duplicates(self, *, cancelled: Callable[[], bool] = lambda: False) -> NearDuplicates | None:
+        """유사 중복 후보를 확보할 수 있는 용량이 큰 순서로 찾는다. 오래 걸릴 수 있어 화면 스레드가 아닌 곳에서 부른다.
 
-        취소하면 남은 파일을 읽지 않고 끝난다. 바뀌지 않은 파일은 앞서 읽은 결과를 쓴다. 복사본이 없는 영상이면 ValueError.
+        장면 색인이 끝난 영상만 보며 제외 영상과 파일 없음 영상은 뺀다. cancelled()가 참이 되면 None이다.
         """
-        return self._duplicates.read_codecs(video_id, cancellation)
+        return self._near_duplicates.find(self.viewing_status_map(), self._translations.translated_video_ids, cancelled)
+
+    def dismiss_near_duplicates(self, request: DismissalRequest) -> None:
+        """다른 영상이라고 한 쌍을 저장해 유사 중복 후보로 다시 내지 않는다. 검사를 기다리지 않는다.
+
+        영상의 내용으로 기억해 파일을 옮기거나 이름을 바꿔도 남는다. 없는 영상이 있으면 아무것도 저장하지 않고 ValueError.
+        """
+        self._near_duplicates.dismiss(request)
+
+    def restore_near_duplicates(self, dismissed_at: str) -> None:
+        """한 번의 무시(Dismissal.dismissed_at)를 해제한다. 그런 무시가 없으면 ValueError."""
+        self._near_duplicates.restore(dismissed_at)
+
+    def read_duplicate_codecs(self, *video_ids: int, cancellation) -> Iterator[CodecReading]:
+        """이 영상들의 파일마다 코덱을 지금 파일에서 읽는다. 돌려준 반복자는 화면 스레드가 아닌 곳에서 돌린다.
+
+        취소하면 남은 파일을 읽지 않고 끝난다. 바뀌지 않은 파일은 앞서 읽은 결과를 쓴다. 비교할 파일이 둘이 안 되면 ValueError.
+        """
+        return self._duplicates.read_codecs(video_ids, cancellation)
 
     def _is_playing(self, video_id: int) -> bool:
         session = self.playback.session

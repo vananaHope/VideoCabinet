@@ -875,6 +875,7 @@ class SceneIndex:
         self._status = SceneIndexStatus()
         self._failures: dict[int, SceneFailure] = {}
         self._version = 0  # 새 장면이 저장될 때마다 오른다. 화면이 결과를 다시 찾을지 정한다.
+        self._finished_count = 0
         self._query_ready = False
         self._closed = False
         self._library = library
@@ -899,6 +900,10 @@ class SceneIndex:
     @property
     def version(self) -> int:
         return self._version
+
+    @property
+    def finished_count(self) -> int:
+        return self._finished_count
 
     def status(self) -> SceneIndexStatus:
         with self._lock:
@@ -1166,6 +1171,7 @@ class SceneIndex:
                 if not store.finish(source.fingerprint, max(start, source.duration)):
                     raise SceneSourceError('장면을 한 장도 읽지 못했습니다. 영상을 재생할 수 있는지 확인하세요.')
                 self._version += 1
+                self._finished_count += 1
                 return
             source_needs_recheck = True
 
