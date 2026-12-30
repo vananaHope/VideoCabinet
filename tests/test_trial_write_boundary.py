@@ -23,7 +23,7 @@ class Mark(NamedTuple):
 
 
 def trial_writes(source) -> dict[str, list[Mark]]:
-    found, taken = defaultdict(list), defaultdict(list)
+    trials, own_locks = defaultdict(list), defaultdict(list)
 
     def visit(node, scope, executing):
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
@@ -33,18 +33,21 @@ def trial_writes(source) -> dict[str, list[Mark]]:
             method = node.func.attr if isinstance(node.func, ast.Attribute) else ""
             executing = method in ("execute", "executescript")
             if method == "rollback" and not node.args and not node.keywords:
-                found[function].append(Mark(node.lineno, "rollback()"))
+                trials[function].append(Mark(node.lineno, "rollback()"))
         elif isinstance(node, ast.Constant) and isinstance(node.value, str):
             sql = node.value.upper() if executing else node.value
             if UNDO.search(sql):
-                found[function].append(Mark(node.lineno, "되돌리는 SQL"))
+                trials[function].append(Mark(node.lineno, "되돌리는 SQL"))
             if WRITE_LOCK.search(sql):
-                (taken if executing else found)[function].append(Mark(node.lineno, "쓰기 잠금" if executing else "도우미에 넘긴 쓰기 잠금"))
+                if executing:
+                    own_locks[function].append(Mark(node.lineno, "쓰기 잠금"))
+                else:
+                    trials[function].append(Mark(node.lineno, "도우미에 넘긴 쓰기 잠금"))
         for child in ast.iter_child_nodes(node):
             visit(child, scope, executing)
 
     visit(ast.parse(source), (), False)
-    return {function: sorted(marks + taken[function]) for function, marks in found.items()}
+    return {function: sorted(marks + own_locks[function]) for function, marks in trials.items()}
 
 
 def shapes(source):
