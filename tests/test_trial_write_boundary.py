@@ -17,7 +17,6 @@ BASELINE = {
 
 
 def trial_writes(source):
-    """함수마다 되돌리기, 도우미에 넘긴 쓰기 잠금, 되돌리는 함수가 직접 잡은 쓰기 잠금의 (줄, 모양)."""
     found, taken = defaultdict(list), defaultdict(list)
 
     def visit(node, scope, executing):
