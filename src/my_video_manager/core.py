@@ -1758,10 +1758,12 @@ class AppCore:
 
     def _settle_merged_queues(self, db, source: int, target: int, records: MergedRecords) -> None:
         self._subtitles.drop_request(db, source)
-        if records.copied(TRANSCRIPT):
+        if copied := records.copied(TRANSCRIPT):
             self._subtitles.drop_request(db, target)
-        if records.copied(ONSCREEN):
+            self._translations.continue_copied(db, target, TRANSCRIPT, copied.targets, copied.target_providers)
+        if copied := records.copied(ONSCREEN):
             self._onscreen.settle_copied(db, target, self._clock().isoformat())
+            self._translations.continue_copied(db, target, ONSCREEN, copied.targets, copied.target_providers)
             self._translations.request(target, automatic=True, connection=db, source=ONSCREEN)
 
     def _follow_merge(self, source: int, target: int, records: MergedRecords) -> None:

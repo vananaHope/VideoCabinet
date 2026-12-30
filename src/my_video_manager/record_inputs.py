@@ -90,6 +90,8 @@ class SourceSubtitles:
     translation: TableRows
     providers: TableRows
     omissions: TableRows
+    targets: TableRows
+    target_providers: TableRows
     regions: tuple[Region, ...] = ()
 
     def line_inputs(self) -> tuple:
@@ -97,8 +99,12 @@ class SourceSubtitles:
                 self.omissions, self.regions)
 
     def translation_inputs(self) -> tuple:
-        inputs = self.translation.rows, self.providers.rows, self.reviews.where("translation_reviewed").column("line_id")
+        inputs = (self.translation.rows, self.providers.rows, self.reviews.where("translation_reviewed").column("line_id"),
+                  self.targets.rows, self.target_providers.rows)
         return inputs if any(inputs) else ()
+
+    def translated_lines(self) -> int:
+        return len({*self.translation.column("line_id"), *(line_id for line_id, text in self.targets.rows if text is not None)})
 
 
 @dataclass(frozen=True)
@@ -276,13 +282,17 @@ def _onscreen(db, video_id: int) -> SourceSubtitles | None:
         tuple(region for region in regions if region.generation is not None))
 
 
-def _translation(db, of_lines: str, ids: dict) -> tuple[TableRows, TableRows, TableRows]:
+def _translation(db, of_lines: str, ids: dict) -> tuple[TableRows, TableRows, TableRows, TableRows, TableRows]:
     of_video = "video_id = :video AND source = :source"
+    of_half_done = f"""queue_id IN (SELECT id FROM translation_queue q WHERE {of_video} AND transcript_id = :token
+        AND EXISTS (SELECT 1 FROM translation_targets WHERE queue_id = q.id AND text IS NOT NULL))"""
     return (*(_rows(db, table, f"{of_video} AND {of_lines} ORDER BY line_id", ids)
               for table in ("translation_lines", "translation_line_providers")),
-            _rows(db, "translation_omissions", f"{of_video} AND transcript_id = :token", ids))
+            _rows(db, "translation_omissions", f"{of_video} AND transcript_id = :token", ids),
+            *(_rows(db, table, f"{of_half_done} ORDER BY line_id", ids, columns)
+              for table, columns in (("translation_targets", "line_id, text"), ("translation_target_providers", "line_id, provider"))))
 
 
-def _rows(db, table: str, where: str, values: dict) -> TableRows:
-    found = db.execute(f"SELECT * FROM {table} WHERE {where}", values)
+def _rows(db, table: str, where: str, values: dict, columns: str = "*") -> TableRows:
+    found = db.execute(f"SELECT {columns} FROM {table} WHERE {where}", values)
     return TableRows(table, tuple(column[0] for column in found.description), tuple(map(tuple, found)))

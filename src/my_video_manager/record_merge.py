@@ -19,6 +19,8 @@ class MergedSubtitles:
     source: str
     lines: int
     translated: int
+    targets: tuple[tuple[str, str | None], ...]
+    target_providers: tuple[tuple[str, str], ...]
 
 
 @dataclass(frozen=True)
@@ -141,7 +143,9 @@ def _copy_lines(db, subtitles: SourceSubtitles, target: TargetRecords, token: st
     db.execute("DELETE FROM translation_omissions WHERE video_id = ? AND source = ?", (target.video_id, subtitles.source))
     for rows in (*subtitles.line_details, subtitles.reviews, subtitles.translation, subtitles.providers, subtitles.omissions):
         _insert(db, rows, line_id=ids, video_id=target.video_id, transcript_id=token)
-    return MergedSubtitles(subtitles.source, len(subtitles.lines.rows), len(subtitles.translation.rows))
+    targets, target_providers = (tuple((ids[line_id], value) for line_id, value in rows.rows)
+                                 for rows in (subtitles.targets, subtitles.target_providers))
+    return MergedSubtitles(subtitles.source, len(subtitles.lines.rows), subtitles.translated_lines(), targets, target_providers)
 
 
 def _shared_ratio(first: Region, second: Region) -> float:

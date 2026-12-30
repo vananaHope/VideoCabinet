@@ -17,8 +17,9 @@ from my_video_manager.record_merge import combined
 from my_video_manager.statistics import StatisticsVideo, viewing_statistics
 from my_video_manager.subtitle_queue_kind import ONSCREEN_SUBTITLE
 from my_video_manager.subtitles import TranscriberResult, TranscriptSegment
-from my_video_manager.translation import TranslatedLine, TranslationResponse
+from my_video_manager.translation import TranslatedLine, TranslationError, TranslationResponse
 from my_video_manager.translation_glossary import GlossaryEntry
+from my_video_manager.translation_source import ONSCREEN, TRANSCRIPT
 from my_video_manager.viewing import ViewingSettings
 from test_duplicate_cleanup import SRT, Trash, change_just_before_access
 from test_near_duplicates import FRONT, FrontEncoder, Media, scene
@@ -41,8 +42,15 @@ class Transcriber:
 class Translator:
     glossary = given_glossary = ()
 
+    def __init__(self):
+        self.asked, self.error, self.during = [], None, lambda: None
+
     def translate(self, lines, *args, glossary=(), **kwargs):
         self.given_glossary = glossary
+        self.asked.extend(line.id for line in lines)
+        self.during()
+        if self.error:
+            raise self.error
         return TranslationResponse(tuple(TranslatedLine(line.id, f'{line.text} 번역') for line in lines), self.glossary)
 
 
@@ -58,13 +66,13 @@ class ShelfMedia(Media, OnscreenMedia):
 
 
 class Shelf:
-    def __init__(self, folder):
+    def __init__(self, folder, translation_batch_size=None):
         self.folder, self.media, self.ocr = folder, ShelfMedia(), FakeOcr(('en', 'ja'))
         self.transcriber, self.translator = Transcriber(), Translator()
         self.trash, self.now, self.clock = Trash(folder / 'trash'), START, lambda: self.now
         self.core = AppCore(media=self.media, clock=lambda: self.clock(), database=folder / 'data/library.sqlite3',
                             transcriber=self.transcriber, translator=self.translator, ocr_engine=self.ocr,
-                            scene_encoder=FrontEncoder(), trash=self.trash,
+                            scene_encoder=FrontEncoder(), trash=self.trash, translation_batch_size=translation_batch_size,
                             viewing_settings=ViewingSettings(save_interval=3))
         self.core.set_minimum_duration(0)
         self.core.add_watched_folder(self.videos)
@@ -133,8 +141,8 @@ class Shelf:
 
 
 @pytest.fixture
-def shelf(tmp_path):
-    shelf = Shelf(tmp_path)
+def shelf(tmp_path, request):
+    shelf = Shelf(tmp_path, getattr(request, 'param', None))
     yield shelf
     shelf.core.close()
 
@@ -672,6 +680,242 @@ def test_unfinished_onscreen_translation_goes_on_in_the_original(shelf):
     while shelf.core.process_next_translation():
         pass
     assert onscreen(shelf, keep) == [(BAND, 'en', [('Hello', 'Hello 번역', False, False)])]
+
+
+line_by_line = pytest.mark.parametrize('shelf', [1], indirect=True)
+of_either_source = pytest.mark.parametrize('source', [TRANSCRIPT, ONSCREEN])
+
+
+def subtitle(shelf, video_id, source, *texts):
+    if source == TRANSCRIPT:
+        transcribe(shelf, video_id, *texts, translate=False)
+    else:
+        read_screen(shelf, video_id, (BAND, 'en', texts), translate=False)
+
+
+def partly_translated(shelf, source, *texts):
+    videos = shelf.add('원본'), shelf.add('다른 화질')
+    subtitle(shelf, videos[1], source, *texts)
+    assert shelf.core.process_next_translation().completed_lines == 1
+    return videos
+
+
+def reviewed(shelf, video_id, source):
+    core = shelf.core
+    if source == TRANSCRIPT:
+        return core.review_lines(video_id)
+    return [line for region in core.onscreen_subtitle_regions(video_id) for line in core.onscreen_review_lines(region.id)]
+
+
+def line_ids(shelf, video_id, source):
+    return [line.original.id for line in reviewed(shelf, video_id, source)]
+
+
+def translated(shelf, video_id, source):
+    providers = shelf.core.translation_line_providers(video_id, source=source)
+    return [(line.translation, providers[line.original.id]) for line in reviewed(shelf, video_id, source)]
+
+
+def playable(shelf, video_id, source):
+    translation = shelf.core.translation(video_id, source=source)
+    return translation and [line.text for line in translation.lines]
+
+
+def request_of(shelf, video_id):
+    return next((entry for entry in shelf.core.translation_queue() if entry.video_id == video_id), None)
+
+
+def finish_translation(shelf, video_id):
+    while request_of(shelf, video_id):
+        assert shelf.core.process_next_translation()
+
+
+def translation_rows(shelf, video_id):
+    of_request = 'queue_id IN (SELECT id FROM translation_queue WHERE video_id = :video) ORDER BY 1, 2'
+    return [saved(shelf, f'SELECT * FROM {table} WHERE {where}', video_id) for table, where in (
+        *((table, 'video_id = :video') for table in ('translation_queue', 'translation_lines', 'translation_line_providers')),
+        *((table, of_request) for table in ('translation_targets', 'translation_target_providers', 'translation_limit_attempts', 'translation_job_options')))]
+
+
+@line_by_line
+@of_either_source
+@pytest.mark.parametrize('state', ['queued', 'failed', 'held'])
+def test_a_half_done_translation_goes_on_in_the_original(shelf, source, state):
+    keep, discarded = partly_translated(shelf, source, 'one', 'two')
+    if state != 'queued':
+        shelf.translator.error = TranslationError('usage_limit' if state == 'held' else 'authentication', '')
+        shelf.core.process_next_translation()
+        shelf.translator.error = None
+    assert request_of(shelf, discarded).state == state
+    before = translation_rows(shelf, discarded)
+    preview = shelf.preview(keep, discarded)
+    result = shelf.merge(keep, discarded)
+
+    copied, = result.discards[0].records.subtitles
+    assert (copied.lines, copied.translated) == (2, 1) and counts(preview.records) == counts(result.discards[0].records)
+    assert preview.records.subtitles[0].translated == 1
+    assert translation_rows(shelf, discarded) == before
+    entry = request_of(shelf, keep)
+    assert (entry.state, entry.completed_lines, entry.total_lines, entry.error, entry.retry_at) == ('queued', 1, 2, None, None)
+    assert translated(shelf, keep, source) == [('one 번역', 'codex'), (None, None)]
+    assert playable(shelf, keep, source) is None
+    if state == 'held':
+        assert not shelf.core.translation_ready()
+
+    shelf.core.set_translation_cli('claude')
+    shelf.translator.asked.clear()
+    finish_translation(shelf, keep)
+    first, second = line_ids(shelf, keep, source)
+    assert first not in shelf.translator.asked and shelf.translator.asked.count(second) == 1
+    assert translated(shelf, keep, source) == [('one 번역', 'codex'), ('two 번역', 'claude')]
+    assert playable(shelf, keep, source) == ['one 번역', 'two 번역']
+
+
+@line_by_line
+@of_either_source
+def test_the_translation_shown_stays_until_a_half_done_one_is_finished(shelf, source):
+    keep, discarded = partly_translated(shelf, source, 'one', 'two', 'three')
+    finish_translation(shelf, discarded)
+    first, second, _ = line_ids(shelf, discarded, source)
+    edit = (lambda line, text: shelf.core.edit_transcript_line(discarded, line, text)) if source == TRANSCRIPT else shelf.core.edit_onscreen_subtitle_line
+    edit(first, 'uno')
+    edit(second, 'dos')
+    shelf.core.set_translation_cli('claude')
+    assert shelf.core.process_next_translation().completed_lines == 1
+    result = shelf.merge(keep, discarded)
+
+    old = ['one 번역', 'two 번역', 'three 번역']
+    assert result.discards[0].records.subtitles[0].translated == 3
+    entry = request_of(shelf, keep)
+    assert (entry.completed_lines, entry.total_lines) == (1, 2)
+    assert playable(shelf, keep, source) == old
+    shelf.translator.asked.clear()
+    finish_translation(shelf, keep)
+    assert shelf.translator.asked.count(line_ids(shelf, keep, source)[1]) == 1
+    assert not {*shelf.translator.asked} & {line_ids(shelf, keep, source)[at] for at in (0, 2)}
+    assert translated(shelf, keep, source) == [('uno 번역', 'claude'), ('dos 번역', 'claude'), ('three 번역', 'codex')]
+    assert playable(shelf, keep, source) == ['uno 번역', 'dos 번역', 'three 번역']
+
+
+@line_by_line
+@of_either_source
+@pytest.mark.parametrize('when, state', [('preparing', DiscardState.STOPPED), ('after', DiscardState.MERGED)])
+def test_more_lines_of_a_half_done_translation_are_a_change(shelf, source, when, state):
+    keep, discarded = partly_translated(shelf, source, 'one', 'two', 'three', 'four')
+    stale = shelf.request(keep, discarded)
+    assert shelf.core.process_next_translation().completed_lines == 2
+    assert '다시 확인' in shelf.refused(stale)
+    request = shelf.request(keep, discarded)
+    setattr(shelf.trash, when, lambda path: shelf.core.process_next_translation())
+    result, = shelf.core.clean_near_duplicates(request).discards
+    kind = RecordKind.TRANSCRIPT_TRANSLATION if source == TRANSCRIPT else RecordKind.ONSCREEN_TRANSLATION
+    assert (result.state, result.changes) == (state, (kind,))
+    if state == DiscardState.MERGED:
+        assert result.records.subtitles[0].translated == request_of(shelf, keep).completed_lines == 3
+
+
+@line_by_line
+@of_either_source
+def test_another_line_to_do_in_a_half_done_translation_is_a_change(shelf, source):
+    keep, discarded = partly_translated(shelf, source, 'one', 'two', 'three')
+    finish_translation(shelf, discarded)
+    first, second, third = line_ids(shelf, discarded, source)
+    shelf.core.request_translation(discarded, [first, second], source=source)
+    assert shelf.core.process_next_translation().completed_lines == 1
+    request = shelf.request(keep, discarded)
+    shelf.core.request_translation(discarded, [third], source=source)
+    assert '다시 확인' in shelf.refused(request)
+
+
+@line_by_line
+@of_either_source
+def test_only_the_state_of_a_half_done_translation_is_not_a_change(shelf, source):
+    keep, discarded = partly_translated(shelf, source, 'one', 'two')
+    request, results = shelf.request(keep, discarded), []
+
+    def clean():
+        shelf.translator.during = lambda: None
+        assert request_of(shelf, discarded).state == 'translating'
+        results.extend(shelf.core.clean_near_duplicates(request).discards)
+    shelf.translator.during, shelf.translator.error = clean, TranslationError('usage_limit', '')
+    assert shelf.core.process_next_translation().state == 'held'
+    result, = results
+    assert (result.state, result.changes) == (DiscardState.MERGED, ())
+    assert (request_of(shelf, keep).state, request_of(shelf, keep).completed_lines) == ('queued', 1)
+
+
+@line_by_line
+@of_either_source
+def test_the_glossary_of_a_half_done_translation_goes_with_it(shelf, source):
+    shelf.translator.glossary = entries = (GlossaryEntry('one', 'one 번역'),)
+    keep, _ = videos = partly_translated(shelf, source, 'one', 'two')
+    shelf.translator.glossary = ()
+    shelf.merge(*videos)
+    shelf.core.remove_from_subtitle_queue(videos[1], kind=request_of(shelf, keep).queue_kind)
+    assert request_of(shelf, videos[1]) is None
+    shelf.core.process_next_translation()
+    assert shelf.translator.given_glossary == entries and playable(shelf, keep, source) == ['one 번역', 'two 번역']
+
+
+@line_by_line
+@of_either_source
+def test_a_half_done_translation_stays_with_its_video_when_the_merge_fails(shelf, source):
+    keep, discarded = partly_translated(shelf, source, 'one', 'two')
+    before = translation_rows(shelf, discarded)
+    request = shelf.request(keep, discarded)
+    with closing(sqlite3.connect(shelf.core.database)) as db:
+        db.execute("CREATE TRIGGER broken BEFORE INSERT ON translation_target_providers BEGIN SELECT RAISE(ABORT, '디스크 오류'); END")
+        db.commit()
+    result, = shelf.core.clean_near_duplicates(request).discards
+    assert (result.state, result.error) == (DiscardState.NOT_MERGED, '디스크 오류')
+    assert request_of(shelf, keep) is None and line_ids(shelf, keep, source) == []
+    assert translation_rows(shelf, discarded) == before
+
+
+@line_by_line
+@of_either_source
+def test_a_half_done_translation_waits_in_line_like_one_not_yet_started(shelf, source):
+    keep, discarded = partly_translated(shelf, source, 'one', 'two')
+    other, untouched = shelf.add('원본 2', look=scene(0, 1)), shelf.add('번역 전', look=scene(0, 1))
+    subtitle(shelf, untouched, source, 'later')
+    shelf.merge(other, untouched)
+    shelf.merge(keep, discarded)
+    waiting = [(item.video_id, item.progress) for item in shelf.core.subtitle_queue_items() if item.video_id in (keep, other)]
+    assert waiting == [(other, 0), (keep, 0.5)]
+
+
+@line_by_line
+def test_a_half_done_translation_survives_reading_another_region_of_the_original(shelf):
+    keep, discarded = partly_translated(shelf, ONSCREEN, 'one', 'two')
+    shelf.media.captions_by_region[TOP] = [(1, 3, 'own')]
+    shelf.core.set_onscreen_subtitle_regions(keep, [(TOP, 'en')])
+    shelf.merge(keep, discarded)
+    assert request_of(shelf, keep).completed_lines == 1
+    assert shelf.core.process_next_onscreen_subtitle().state == 'completed'
+    shelf.core.set_translation_cli('claude')
+    shelf.translator.asked.clear()
+    finish_translation(shelf, keep)
+    own, first, second = lines = line_ids(shelf, keep, ONSCREEN)
+    assert Counter(line for line in shelf.translator.asked if line in lines) == {own: 1, second: 1}
+    assert translated(shelf, keep, ONSCREEN) == [('own 번역', 'claude'), ('one 번역', 'codex'), ('two 번역', 'claude')]
+
+
+def test_a_translation_not_yet_started_waits_until_the_original_has_read_its_regions(shelf):
+    keep, discarded = shelf.add('원본'), shelf.add('다른 화질')
+    subtitle(shelf, discarded, ONSCREEN, 'one')
+    shelf.core.set_onscreen_subtitle_regions(keep, [(TOP, 'en')])
+    shelf.merge(keep, discarded)
+    assert request_of(shelf, keep) is None
+
+
+@line_by_line
+def test_a_half_done_translation_from_before_a_region_was_added_starts_over(shelf):
+    keep, discarded = partly_translated(shelf, ONSCREEN, 'one', 'two')
+    shelf.core.add_onscreen_subtitle_region(discarded, TOP, 'en')
+    result = shelf.merge(keep, discarded)
+    assert result.discards[0].records.subtitles[0].translated == 0
+    entry = request_of(shelf, keep)
+    assert (entry.completed_lines, entry.total_lines) == (0, 2)
 
 
 def test_copied_regions_do_not_follow_the_series_of_the_original(shelf):
