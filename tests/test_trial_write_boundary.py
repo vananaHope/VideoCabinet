@@ -51,6 +51,12 @@ def trial_writes(source) -> dict[str, list[Mark]]:
     return {function: sorted(marks + own_locks[function]) for function, marks in trials.items()}
 
 
+def grown(found, allowed):
+    return [f"src/my_video_manager/{module}:{mark.line} {function}: {mark.shape}"
+            for (module, function), marks in found.items() if len(marks) > allowed.get((module, function), 0)
+            for mark in marks]
+
+
 def shapes(source):
     return {function: [mark.shape for mark in marks] for function, marks in trial_writes(dedent(source)).items()}
 
@@ -101,20 +107,23 @@ def test_reads_and_commits_are_not_trial_merges():
         """) == {}
 
 
+def test_only_more_than_the_baseline_is_reported():
+    marks = [Mark(1, "rollback()"), Mark(2, "rollback()")]
+    lines = ["src/my_video_manager/a.py:1 undo: rollback()", "src/my_video_manager/a.py:2 undo: rollback()"]
+    assert [grown({("a.py", "undo"): marks}, allowed) for allowed in ({}, {("a.py", "undo"): 1})] == [lines, lines]
+    assert [grown({("a.py", "undo"): marks}, {("a.py", "undo"): count}) for count in (2, 3)] == [[], []]
+    assert grown({}, {("a.py", "undo"): 1}) == []
+
+
 def test_trial_merges_stay_within_the_baseline():
     found = {(path.relative_to(SOURCE).as_posix(), function): marks for path in sorted(SOURCE.rglob("*.py"))
              for function, marks in trial_writes(path.read_text(encoding="utf-8-sig")).items()}
-    allowed = {place: count for place, (count, _) in BASELINE.items()}
-    grown = [f"src/my_video_manager/{module}:{mark.line} {function}: {mark.shape}"
-             for (module, function), marks in found.items() if len(marks) > allowed.get((module, function), 0)
-             for mark in marks]
-    assert not grown, "\n".join((
-        "쓰기 잠금을 쥐고 해 본 뒤 되돌리는 코드가 기준선보다 늘었다.", *grown,
+    more = grown(found, {place: count for place, (count, _) in BASELINE.items()})
+    assert not more, "\n".join((
+        "쓰기 잠금을 쥐고 해 본 뒤 되돌리는 코드가 기준선보다 늘었다.", *more,
         "합칠 기록이 바뀌었는지는 BEGIN으로 연 읽기에서 record_inputs.py의 source_records()·target_records()로 읽어 "
         "merge_inputs()로 견준다. 쓰기 잠금은 커밋하는 NearDuplicateCleaner._merge에서만 쥔다.",
         "확인과 이동 사이의 틈을 막으려는 것이라면 docs/adr/0014-safe-trash-and-exclude-for-duplicate-cleanup.md의 "
         "'경계'가 받아들인 틈인지 먼저 본다.",
         "합치기와 상관없다면 쓰기 잠금 SQL은 execute에 바로 쓰고, 되돌리기는 tests/test_trial_write_boundary.py의 BASELINE에 "
         "수와 까닭을 더한다."))
-    shrunk = {place: len(found.get(place, ())) for place, count in allowed.items() if len(found.get(place, ())) < count}
-    assert not shrunk, f"되돌리는 코드가 줄었다. tests/test_trial_write_boundary.py의 BASELINE을 지금 수로 낮춘다: {shrunk}"
