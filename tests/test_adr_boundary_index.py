@@ -2,13 +2,15 @@
 from pathlib import Path
 import re
 
+import pytest
+
 ROOT = Path(__file__).resolve().parents[1]
 ADRS = ROOT / "docs" / "adr"
 FINDINGS = ROOT / "docs" / "agents" / "common-findings.md"
 
 
 def linked_files(document):
-    links = re.findall(r"\]\(([^)#\s]+)", document.read_text(encoding="utf-8"))
+    links = re.findall(r"\[[^\[\]\n]+\]\(([^()#\s]+)(?:#[^()\s]*)?\)", document.read_text(encoding="utf-8"))
     return {(document.parent / link).resolve() for link in links if "://" not in link}
 
 
@@ -24,6 +26,15 @@ def test_only_adrs_with_a_boundary_that_are_not_linked_are_found(tmp_path):
     findings.parent.mkdir()
     findings.write_text("[하나](../1-linked.md#경계) [바깥](https://example.com/2-forgotten.md) 2-forgotten.md", encoding="utf-8")
     assert adrs_with_a_boundary(tmp_path) - linked_files(findings) == {(tmp_path / "2-forgotten.md").resolve()}
+
+
+@pytest.mark.parametrize("text, linked", [
+    ("[하나](1.md)", True), ("[하나](1.md#경계)", True),
+    ("하나](1.md)", False), ("[하나(1.md)", False), ("[하나]1.md)", False), ("[하나](1.md", False), ("[하나](1.md#경계", False)])
+def test_only_whole_links_are_counted(tmp_path, text, linked):
+    document = tmp_path / "common.md"
+    document.write_text(f"- {text}\n- 다음 줄\n", encoding="utf-8")
+    assert linked_files(document) == ({(tmp_path / "1.md").resolve()} if linked else set())
 
 
 def test_every_adr_with_a_boundary_is_linked_from_the_common_findings():
