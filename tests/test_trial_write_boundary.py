@@ -6,8 +6,10 @@ import re
 from textwrap import dedent
 from typing import NamedTuple
 
+import pytest
+
 SOURCE = Path(__file__).resolve().parents[1] / "src" / "my_video_manager"
-WRITE_LOCK = re.compile(r"(?:^|;)\s*BEGIN\s+(?:IMMEDIATE|EXCLUSIVE)\b")
+WRITE_LOCK = re.compile(r"(?:^|;)\s*BEGIN\s+(?:IMMEDIATE|EXCLUSIVE)\b", re.IGNORECASE)
 UNDO = re.compile(r"(?:^|;)\s*(?:ROLLBACK|SAVEPOINT)\b")
 
 BASELINE = {
@@ -35,14 +37,13 @@ def trial_writes(source) -> dict[str, list[Mark]]:
             if method == "rollback" and not node.args and not node.keywords:
                 trials[function].append(Mark(node.lineno, "rollback()"))
         elif isinstance(node, ast.Constant) and isinstance(node.value, str):
-            sql = node.value.upper() if executing else node.value
-            if UNDO.search(sql):
+            if UNDO.search(node.value.upper() if executing else node.value):
                 trials[function].append(Mark(node.lineno, "되돌리는 SQL"))
-            if WRITE_LOCK.search(sql):
+            if WRITE_LOCK.search(node.value):
                 if executing:
                     own_locks[function].append(Mark(node.lineno, "쓰기 잠금"))
                 else:
-                    trials[function].append(Mark(node.lineno, "도우미에 넘긴 쓰기 잠금"))
+                    trials[function].append(Mark(node.lineno, "execute 밖에 쓴 쓰기 잠금 SQL"))
         for child in ast.iter_child_nodes(node):
             visit(child, scope, executing)
 
@@ -73,8 +74,18 @@ def test_trial_merges_that_were_removed_before_are_found():
             finally:
                 db.rollback()
         """) == {"Cleaner._trial_merges": ["되돌리는 SQL", "되돌리는 SQL"],
-                 "Cleaner._confirmed": ["도우미에 넘긴 쓰기 잠금"],
+                 "Cleaner._confirmed": ["execute 밖에 쓴 쓰기 잠금 SQL"],
                  "_undone": ["쓰기 잠금", "rollback()"]}
+
+
+@pytest.mark.parametrize("sql", ["begin immediate", "BeGiN EXCLUSIVE"])
+def test_a_write_lock_outside_execute_is_found_in_any_letter_case(sql):
+    assert shapes(f"""
+        LOCK = "{sql}"
+        def read(db):
+            with _undone(db, "{sql}"):
+                return _group(db)
+        """) == {"<module>": ["execute 밖에 쓴 쓰기 잠금 SQL"], "read": ["execute 밖에 쓴 쓰기 잠금 SQL"]}
 
 
 def test_reads_and_commits_are_not_trial_merges():
@@ -103,6 +114,7 @@ def test_trial_merges_stay_within_the_baseline():
         "merge_inputs()로 견준다. 쓰기 잠금은 커밋하는 NearDuplicateCleaner._merge에서만 쥔다.",
         "확인과 이동 사이의 틈을 막으려는 것이라면 docs/adr/0014-safe-trash-and-exclude-for-duplicate-cleanup.md의 "
         "'경계'가 받아들인 틈인지 먼저 본다.",
-        "합치기와 상관없는 되돌리기라면 tests/test_trial_write_boundary.py의 BASELINE에 수와 까닭을 더한다."))
+        "합치기와 상관없다면 쓰기 잠금 SQL은 execute에 바로 쓰고, 되돌리기는 tests/test_trial_write_boundary.py의 BASELINE에 "
+        "수와 까닭을 더한다."))
     shrunk = {place: len(found.get(place, ())) for place, count in allowed.items() if len(found.get(place, ())) < count}
     assert not shrunk, f"되돌리는 코드가 줄었다. tests/test_trial_write_boundary.py의 BASELINE을 지금 수로 낮춘다: {shrunk}"
