@@ -356,11 +356,7 @@ class Translations:
                         retained[line_id] = None
                 attempts = list(db.execute("SELECT cli, attempts FROM translation_limit_attempts WHERE queue_id = ?",
                                            (old["id"],))) if old and preserve_state else []
-                db.execute("DELETE FROM translation_queue WHERE video_id = ? AND source = ?", (video_id, source))
-                queue_id = uuid4().hex
-                db.execute("INSERT INTO translation_queue(id, video_id, transcript_id, requested_at, source, spoken_language) "
-                           "VALUES (?, ?, ?, ?, ?, ?)",
-                           (queue_id, video_id, transcript.id, self._clock().isoformat(), source, transcript.spoken_language))
+                queue_id = self._new_request(db, video_id, source, transcript, retained.items(), provenance)
                 if old and preserve_state:
                     # 새 ID를 실행하는 작업자는 아직 없다. 옛 실행 결과는 ID 검사로 버린다.
                     state = "queued" if old["state"] == "translating" else old["state"]
@@ -369,10 +365,6 @@ class Translations:
                                (old["requested_at"], state, old["retry_at"], old["error_kind"], old["error_detail"], queue_id))
                     db.executemany("INSERT INTO translation_limit_attempts VALUES (?, ?, ?)",
                                    [(queue_id, r["cli"], r["attempts"]) for r in attempts])
-                db.executemany("INSERT INTO translation_targets VALUES (?, ?, ?)",
-                               [(queue_id, line_id, text) for line_id, text in retained.items()])
-                db.executemany("INSERT INTO translation_target_providers VALUES (?, ?, ?)",
-                               [(queue_id, line_id, name) for line_id, name in provenance])
             if not db.execute('SELECT 1 FROM translation_targets WHERE queue_id=? AND text IS NULL', (queue_id,)).fetchone():
                 # 영역 삭제로 남은 대상이 이미 저장한 묶음뿐이면 외부 호출 없이 확정한다.
                 db.execute("UPDATE translation_queue SET state='completed' WHERE id=?", (queue_id,))
@@ -380,6 +372,25 @@ class Translations:
                 self.finish_ready(db, video_id, source=source)
                 return entry
             return self._entry(db, db.execute("SELECT * FROM translation_queue WHERE id = ?", (queue_id,)).fetchone())
+
+    def continue_copied(self, db, video_id: int, source: str, targets: tuple[tuple[str, str | None], ...],
+                        providers: tuple[tuple[str, str], ...]) -> None:
+        if not targets:
+            return
+        self._order.request(db, video_id, kind=self.sources.queue_kind(source), automatic=True)
+        self._new_request(db, video_id, source, self.sources.lines(source, video_id, connection=db), targets, providers)
+
+    def _new_request(self, db, video_id, source, original, targets, providers):
+        db.execute("DELETE FROM translation_queue WHERE video_id = ? AND source = ?", (video_id, source))
+        queue_id = uuid4().hex
+        db.execute("INSERT INTO translation_queue(id, video_id, transcript_id, requested_at, source, spoken_language) "
+                   "VALUES (?, ?, ?, ?, ?, ?)",
+                   (queue_id, video_id, original.id, self._clock().isoformat(), source, original.spoken_language))
+        db.executemany("INSERT INTO translation_targets VALUES (?, ?, ?)",
+                       [(queue_id, line_id, text) for line_id, text in targets])
+        db.executemany("INSERT INTO translation_target_providers VALUES (?, ?, ?)",
+                       [(queue_id, line_id, name) for line_id, name in providers])
+        return queue_id
 
     def task(self, video_id, *, connection=None, source=TRANSCRIPT) -> TranslationTask:
         if source == ONSCREEN:

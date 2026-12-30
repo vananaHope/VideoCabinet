@@ -6,8 +6,9 @@ from PySide6.QtCore import QThread, QUrl, Signal
 from PySide6.QtGui import QDesktopServices, QGuiApplication
 from PySide6.QtWidgets import QFileDialog, QMessageBox
 
-from .duplicates import CleanupResult
+from .duplicates import CleanupFailure, CleanupResult
 from .library import ScanIssue
+from .near_duplicate_cleanup import DiscardResult, DiscardState, NearCleanupResult
 from .web_dialogs_entries import TagEditor, TagManager, TagSuggestions
 
 
@@ -41,6 +42,58 @@ class CleanupReport:
         unrecorded = (f" · {len(self.result.unrecorded)}개는 라이브러리에 기록하지 못했습니다"
                       if self.result.unrecorded else "")
         return f"복사본 {len(self.result.moved)}개를 휴지통으로 옮겼습니다{failed}{unrecorded}"
+
+    @property
+    def moved(self):
+        return len(self.result.moved) if self.result else 0
+
+    @property
+    def moved_bytes(self):
+        return self.result.moved_bytes if self.result else 0
+
+    @property
+    def failures(self) -> tuple[CleanupFailure, ...]:
+        return (*self.result.failures, *self.result.unrecorded) if self.result else ()
+
+    @property
+    def discards(self) -> tuple[DiscardResult, ...]:
+        return ()
+
+
+@dataclass(frozen=True)
+class NearCleanupReport:
+    result: NearCleanupResult | None = None
+    error: str = ""
+
+    @property
+    def message(self):
+        if self.result is None:
+            return f"유사 영상을 정리하지 않았습니다: {self.error}"
+        merged = [discard for discard in self.discards if discard.state == DiscardState.MERGED]
+        unmerged = len(self.discards) - len(merged)
+        if merged:
+            differing = sum(bool(discard.changes) for discard in merged)
+            different = f" · {differing}편은 확인한 것과 다르게 합쳤습니다" if differing else ""
+            left = f" · {unmerged}편은 합치지 않았습니다" if unmerged else ""
+            return f"유사 영상 {len(merged)}편을 원본에 합치고 파일 {self.moved}개를 휴지통으로 옮겼습니다{different}{left}"
+        moved = f" · 파일 {self.moved}개는 휴지통으로 옮겼습니다" if self.moved else ""
+        return f"유사 영상 {unmerged}편을 합치지 않았습니다{moved}"
+
+    @property
+    def moved(self):
+        return sum(len(discard.files.moved) for discard in self.result.discards) if self.result else 0
+
+    @property
+    def moved_bytes(self):
+        return sum(discard.files.moved_bytes for discard in self.result.discards) if self.result else 0
+
+    @property
+    def failures(self) -> tuple[CleanupFailure, ...]:
+        return ()
+
+    @property
+    def discards(self) -> tuple[DiscardResult, ...]:
+        return self.result.discards if self.result else ()
 
 
 SCAN_RUNNING_MESSAGE = "영상을 검사하고 썸네일을 만드는 중입니다…"
@@ -126,13 +179,18 @@ class LibraryOperations:
         self.publish_library(preserve_selection=True)
 
     def clean_duplicates(self, request):
+        self._clean(lambda: self.core.clean_duplicates(request), CleanupReport, "복사본을 휴지통으로 옮기는 중입니다…")
+
+    def clean_near_duplicates(self, request):
+        self._clean(lambda: self.core.clean_near_duplicates(request), NearCleanupReport, "유사 영상을 정리하는 중입니다…")
+
+    def _clean(self, operation, report, running_message):
         if self.worker is not None:
             raise ValueError("진행 중인 검사가 끝난 뒤 다시 시도하세요.")
         self.cleaning = True
-        self.start_worker(lambda: self.core.clean_duplicates(request),
-                          lambda result: self.cleanup_completed(CleanupReport(result)),
-                          lambda error: self.cleanup_completed(CleanupReport(error=error)))
-        self._show_cleanup_status("복사본을 휴지통으로 옮기는 중입니다…")
+        self.start_worker(operation, lambda result: self.cleanup_completed(report(result)),
+                          lambda error: self.cleanup_completed(report(error=error)))
+        self._show_cleanup_status(running_message)
         self.worker.start()
 
     def cleanup_completed(self, report):

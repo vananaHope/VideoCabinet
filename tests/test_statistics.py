@@ -111,7 +111,7 @@ def test_top_five_sort_time_then_count_then_title_and_keep_excluded_missing():
     videos = [video(i, title, excluded=i == 2, missing=i == 3)
               for i, title in enumerate(["최다", "횟수", "가", "나", "다", "라"], 1)]
     rows = [viewing(1, seconds=80), viewing(2, seconds=25), viewing(2, seconds=25)]
-    rows += [viewing(i, seconds=50) for i in range(3, 7)]
+    rows += [viewing(i, when=NOW + timedelta(minutes=i), seconds=50) for i in range(3, 7)]
     rows += [viewing(6, when=NOW - timedelta(days=8), seconds=100)]
     result = calculate(rows, videos)
     assert [v.video_id for v in result.top_videos] == [1, 2, 3, 4, 5]

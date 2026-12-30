@@ -5,6 +5,7 @@ from .translation_source import ONSCREEN, TRANSCRIPT
 from dataclasses import dataclass
 from bisect import bisect_left, bisect_right
 from datetime import date, datetime, timedelta, tzinfo
+import json
 from typing import Iterable
 
 from .viewing import (VideoViewingStatistics, Viewing, ViewingRecord, ViewingSettings,
@@ -112,7 +113,7 @@ def _records(viewings: Iterable[Viewing]) -> Iterable[ViewingRecord]:
         yield ViewingRecord(viewing.id, viewing.video_id, viewing.duration, seconds,
                             viewing.started_at, viewing.updated_at, viewing.last_position,
                             counted_seconds(merge_intervals(viewing.intervals, viewing.duration), viewing.skipped,
-                                            viewing.duration))
+                                            viewing.duration), json.dumps(viewing.intervals), json.dumps(viewing.skipped))
 
 
 class _LocalDates:
@@ -299,19 +300,22 @@ def _period_statistics(viewings: ViewingSnapshot, videos, days, today, local_dat
     video_counts: dict[int, int] = {}
     previous_seconds, previous_count = 0.0, 0
     summaries = video_summaries(viewings, settings)
+    once = viewings.without_repeats({video.id for video in videos.values() if not video.excluded})
     # 요일·시간대 활동을 볼 때만 시(時)를 구한다. 시를 구한 값은 기간 통계에도 그대로 쓴다.
     hours = activity is not None
     starts = _LocalStarts(local_date.tz, system_local=local_date.system_local, hours=hours)
-    counted = counted_viewings(viewings, settings)
+    counted = counted_viewings(once, settings)
     # 시스템 시간대로 셀 때는 그 시간대의 표식을 키에 넣는다. 실행 중에 시스템 시간대가 바뀌면 다시 계산한다.
     zone = local_date.tz if local_date.tz is not None else _system_zone(today)
-    video_days = viewings.per_video(("days", settings, zone, local_date.system_local, hours),
+    video_days = once.per_video(("days", settings, zone, local_date.system_local, hours),
                                     lambda records: _video_days(counted[records[0].video_id], starts))
     if activity is not None:
         activity.all_time(video_id for video_id in summaries if video_id in videos)
-        for video_id, (_, statistics) in summaries.items():
+        for video_id, viewed in counted.items():
             if video_id in videos:
-                activity.watched_seconds += statistics.watched_seconds
+                activity.watched_seconds += (summaries[video_id][1].watched_seconds
+                                             if once.by_video[video_id] is viewings.by_video[video_id]
+                                             else sum(played for _, played in viewed))
     first, begin, end = previous_start.toordinal(), start.toordinal(), today.toordinal()
     for vid, viewed in video_days.items():
         if viewed is None or vid not in videos:

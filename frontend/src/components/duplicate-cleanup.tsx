@@ -3,7 +3,7 @@ import { cva } from "class-variance-authority"
 import { ChevronDown, ChevronUp } from "lucide-react"
 import { request } from "@/bridge"
 import type { DuplicateCleanupRequest, DuplicateCodecData, DuplicateGroupData, DuplicateLocationData, DuplicatesData, FoldersBridge } from "@/bridge-types"
-import { CodecText, factsOf, keepUnchanged, recordsOf, sizeOf, totalSize, type Codecs } from "@/components/duplicate-parts"
+import { CodecText, DisconnectNotice, PathList, factsOf, keepUnchanged, recordsOf, sizeOf, totalSize, type Codecs } from "@/components/duplicate-parts"
 import { NearDuplicates, nearDuplicatesId } from "@/components/near-duplicates"
 import { ConfirmDialog, EmptyState, PageHeader, StatusBadge } from "@/components/page-parts"
 import { Button } from "@/components/ui/button"
@@ -17,11 +17,9 @@ import { useGenerationGuard } from "@/lib/generation"
 type Choice = { places: string; keep: string[] }
 
 const header = cva(["flex w-full min-w-0 items-center gap-3 rounded-md p-2 text-left", selectableItem({ selected: false, inner: "muted" })])
-const pathList = cva("overflow-y-auto rounded-md border p-2 text-label wrap-anywhere", { variants: { size: { default: "max-h-32", short: "max-h-20" } }, defaultVariants: { size: "default" } })
 
 const placesOf = (group: DuplicateGroupData) => JSON.stringify(group.locations.map(location => location.path))
 const keyOf = (group: DuplicateGroupData) => `copies-${group.videoId}`
-const name = (path: string) => path.split(/[\\/]/).pop() ?? path
 
 function keepOf(group: DuplicateGroupData, choice: Choice | undefined) {
   return choice?.places === placesOf(group) ? choice.keep : [group.keep]
@@ -97,10 +95,10 @@ function Confirmation({ group, keep }: { group: DuplicateGroupData; keep: string
   const { kept, discard, disconnects } = cleanupOf(group, keep)
   return <>
     <section className="space-y-1"><h3 className="text-body-strong">휴지통으로 옮길 파일 {discard.length}개 · 예상 확보 용량 {totalSize(discard)}</h3>
-      <ul tabIndex={0} aria-label="휴지통으로 옮길 파일" className={pathList()}>{discard.map(location => <li key={location.path}>{location.path}</li>)}</ul></section>
+      <PathList label="휴지통으로 옮길 파일" paths={discard.map(location => location.path)} /></section>
     <section className="space-y-1"><h3 className="text-body-strong">남길 파일 {kept.length}개</h3>
-      <ul tabIndex={0} aria-label="남길 파일" className={pathList({ size: "short" })}>{kept.map(location => <li key={location.path}>{location.path}</li>)}</ul></section>
-    {disconnects.length > 0 && <Notice tone="warning" clamp={false} title="외부 자막 연결이 끊깁니다">자막 파일은 그대로 두지만 이 영상과의 연결이 끊깁니다: {disconnects.map(name).join(", ")}</Notice>}
+      <PathList label="남길 파일" size="short" paths={kept.map(location => location.path)} /></section>
+    <DisconnectNotice paths={disconnects} />
   </>
 }
 
@@ -185,15 +183,15 @@ export function DuplicateCleanup({ bridge, libraryChange, lockReason, onError }:
     bridge.foldersCodecRead.connect(read)
     return () => bridge.foldersCodecRead.disconnect(read)
   }, [bridge])
-  const shared = { bridge, libraryChange, expanded, codecs, onToggle: toggle, onError }
+  const shared = { bridge, libraryChange, lockReason, expanded, codecs, onToggle: toggle, onError }
   return <div className="space-y-6 p-2">
     <section aria-label="완전 동일 복사본" className="space-y-3">
       <PageHeader variant="section" title="완전 동일 복사본" description="같은 영상 파일이 두 곳 이상에 있는 영상입니다. 남길 위치를 고르고 나머지를 휴지통으로 옮깁니다. 태그와 시청 기록은 그대로입니다."
         actions={<Button variant="outline" size="sm" onClick={() => document.getElementById(nearDuplicatesId)?.focus()}>다른 화질·유사 영상으로 가기</Button>} />
-      <Copies {...shared} lockReason={lockReason} />
+      <Copies {...shared} />
     </section>
     <section id={nearDuplicatesId} tabIndex={-1} aria-label="다른 화질·유사 영상" className="space-y-3">
-      <PageHeader variant="section" title="다른 화질·유사 영상" description="화질이나 포맷은 다르지만 같은 내용으로 보이는 영상입니다. 지금은 비교와 무시만 할 수 있고, 파일은 옮기지 않습니다." />
+      <PageHeader variant="section" title="다른 화질·유사 영상" description="화질이나 포맷은 다르지만 같은 내용으로 보이는 영상입니다. 그룹마다 남길 원본을 고르면 나머지 파일은 휴지통으로 옮기고 태그·하이라이트·시청 기록·자막은 원본에 합칩니다." />
       <NearDuplicates {...shared} />
     </section>
   </div>

@@ -1,8 +1,8 @@
 """통계의 복사본 지표에서 중복 정리(복사본·유사 영상)까지, 실제 웹 화면과 키보드로 검사한다.
 
-화면: python scripts/check_web_duplicates.py --offscreen --output .local/screens-609
+화면: python scripts/check_web_duplicates.py --offscreen --output .local/screens-611
 실창: python scripts/check_web_duplicates.py --real
-영상·데이터베이스는 OS 임시 폴더에 만든다. 장면 색인은 모델 없이 정해 둔 벡터를 쓴다. 실창은 만든 파일 하나를 실제 휴지통으로 옮겨 확인하고 그 항목만 지운다.
+영상·데이터베이스는 OS 임시 폴더에 만든다. 장면 색인은 모델 없이 정해 둔 벡터를 쓴다. 실창은 만든 파일 둘(복사본 하나, 유사 영상 하나)을 실제 휴지통으로 옮겨 확인하고 그 항목만 지운다.
 실창은 창이 활성인 동안 키보드·마우스에 손대지 않는다.
 """
 import argparse
@@ -26,8 +26,8 @@ parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.R
 mode = parser.add_mutually_exclusive_group(required=True)
 mode.add_argument('--real', action='store_true')
 mode.add_argument('--offscreen', action='store_true')
-parser.add_argument('--output', type=Path, default=ROOT / '.local/screens-609')
-PARTS = 'keyboard', 'screens', 'many', 'near', 'near-many'
+parser.add_argument('--output', type=Path, default=ROOT / '.local/screens-611')
+PARTS = 'keyboard', 'screens', 'many', 'near', 'near-clean', 'near-many'
 parser.add_argument('--part', choices=PARTS, help='offscreen 검사 가운데 하나만. 없으면 모두 동시에 돌린다')
 args = parser.parse_args()
 if args.offscreen and not args.part:
@@ -73,6 +73,8 @@ NEAR_GROUP = '[data-near-duplicate-group]'
 DISMISSAL = '[data-dismissal]'
 NOTICES = '[data-folders-notices]'
 CLEAN = '휴지통으로 옮기기…'
+NEAR_CONFIRM = '휴지통으로 옮기고 합치기'
+LENGTH_WARNING = '재생 길이 차이로 병합된 하이라이트 시각이 미세하게 어긋날 수 있습니다'
 # 라디오는 화살표 키를 누르고 있는 동안 옮겨 간 항목을 고른다. 사람이 누르는 만큼 눌렀다 뗀다.
 HOLD = 40
 METRIC = 'main[aria-label=통계] dd button'
@@ -117,13 +119,14 @@ class Media:
 
 class FolderTrash:
     def __init__(self, folder):
-        self.folder, self.refused, self.gate = folder, {}, None
+        self.folder, self.refused, self.gate, self.moving = folder, {}, None, lambda path: None
         folder.mkdir()
 
     def prepare(self, path):
         def move():
             if self.gate:
                 self.gate.wait(10)
+            self.moving(path)
             if path in self.refused:
                 raise OSError(self.refused[path])
             path.rename(self.folder / f'{len(list(self.folder.iterdir()))}-{path.name}')
@@ -656,12 +659,14 @@ def near_dismiss(ui, probed, high, low, shown_codec):
     ui.tab_to(near_button('코덱 비교'), 2)
     ui.key('Return')
     ui.wait(lambda: all(shown_codec in ui.text(near_video(video_id)) for video_id in (high, low)), '펼친 유사 그룹의 코덱')
-    ui.tab_to(near_video(high) + ' [role=radio]', 2)
+    ui.tab_to(near_video(high) + ' [role=radio]', 3)
     ui.key('Down')
     assert original(ui, low) and '고른 원본' in ui.text(near_video(low)) and '추천' in ui.text(near_video(high))
     ui.capture('near-original-changed')
     ui.key('Up')
     assert original(ui, high) and '고른 원본' not in ui.text(NEAR)
+    ui.key('Tab', 'Shift')
+    assert ui.focused(near_button('원본만 남기기'))
     ui.key('Tab', 'Shift')
     assert ui.focused(near_button('다른 영상임'))
     ui.key('Return')
@@ -716,10 +721,10 @@ def check_near():
         for part in ('여름밤 원본', '3840×2160', '8.8 KiB', '평균', '1:30:00', '태그 없음', '하이라이트 없음', '자막 없음', '번역 없음', '아직 안 봄', str(folder / '보관/여름밤 원본.mkv')):
             assert part in text, f'{part} 없음: {text}'
         assert '중복 정리 1' in ui.text('[data-tab=duplicates]')
-        assert not ui.js(f'[...document.querySelectorAll("{NEAR} button")].some(e => /휴지통|합치|옮기/.test(e.textContent))')
+        assert ui.js(f'[...document.querySelectorAll("{NEAR} button")].filter(e => /남기|정리|휴지통|합치|옮기/.test(e.textContent)).map(e => e.closest("{NEAR_GROUP}") !== null).join()') == 'true'
         ui.js(f'document.querySelector("{SECTION}").scrollTop = 0')
         ui.capture('near-few')
-        checks.append('두 섹션과 미색인 안내, 영상마다 비교할 정보가 보이고 파일을 옮기는 단추가 없음')
+        checks.append('두 섹션과 미색인 안내, 영상마다 비교할 정보가 보이고 정리 단추는 그룹마다 하나뿐임')
         ui.click('nav[aria-label="폴더 관리 구역"] [data-tab=folders]')
         near_dismiss(ui, probed, high, low, 'H.264 · AAC')
         near_restore(ui)
@@ -879,6 +884,231 @@ def check_near():
         checks.append('구역을 연 채 색인이 끝나면 그룹과 미색인 수가 저절로 바뀌고, 펼친 그룹·고른 원본·초점·스크롤은 그대로이며 복사본은 다시 읽지 않음')
 
 
+def records_of(core, video_id):
+    transcript = core.transcript(video_id)
+    return ([tag.name for tag in core.video_tags(video_id)], [highlight.start for highlight in core.highlights(video_id)],
+            len(core.viewings(video_id)), len(transcript.lines) if transcript else 0)
+
+
+def add_highlight(core, video_id, start):
+    known = {highlight.id for highlight in core.highlights(video_id)}
+    core.switch_to(video_id)
+    core.execute_highlight_command(core.command_for_key('Insert'))
+    core.playback.end()
+    added, = (highlight for highlight in core.highlights(video_id) if highlight.id not in known)
+    core.update_highlight(added.id, start=start, end=None, note='')
+
+
+def press_near_clean(ui):
+    ui.show(near_button('원본만 남기기'))
+    ui.click(near_button('원본만 남기기'))
+    assert ui.focused(near_button('원본만 남기기')) or ui.count(DIALOG), '떠 있는 안내에 가려 단추를 누르지 못했습니다'
+
+
+def open_near_confirmation(ui):
+    press_near_clean(ui)
+    ui.wait(lambda: ui.count(DIALOG) == 1 and '휴지통으로 옮길 파일' in ui.text(DIALOG), '유사 정리 확인 창')
+    ui.settle(300)
+
+
+def close_dialog(ui):
+    ui.key('Escape')
+    ui.wait(lambda: ui.count(DIALOG) == 0, '대화상자 닫힘')
+
+
+def dismiss_cleanup_notice(ui):
+    ui.click(f'{NOTICES} button[aria-label="안내 닫기"]')
+    ui.wait(lambda: '유사 영상' not in ui.text(NOTICES), '정리 안내 닫기')
+
+
+def near_clean(ui, kept, discarded, path):
+    core = ui.core
+    before = records_of(core, discarded)
+    ui.tab_to(near_button('원본만 남기기'), 4)
+    ui.key('Return')
+    ui.wait(lambda: '휴지통으로 옮길 파일 1개' in ui.text(DIALOG), '유사 정리 확인 창')
+    ui.settle(300)
+    shown = ui.text(DIALOG)
+    assert str(path) in ui.text(f'{DIALOG} [aria-label="휴지통으로 옮길 파일"]')
+    for part in ('태그\n1개', '하이라이트\n새로 1개 · 기존에 보강 1개', '시청 기록\n1개', '자막\n없음', '번역\n없음'):
+        assert part in shown, f'{part} 없음: {shown}'
+    assert LENGTH_WARNING not in shown
+    assert ui.js(f'document.querySelector("{DIALOG}").contains(document.activeElement)'), '초점이 확인 창 밖에 있습니다'
+    ui.key('Escape')
+    ui.wait(lambda: ui.count(DIALOG) == 0 and ui.focused(near_button('원본만 남기기')), 'Esc 뒤 연 단추로 초점 복귀')
+    assert path.is_file() and records_of(core, discarded) == before and not core.excluded_videos()
+    ui.key('Return')
+    ui.wait(lambda: '휴지통으로 옮길 파일 1개' in ui.text(DIALOG), '유사 정리 확인 창 다시 열기')
+    ui.settle(300)
+    ui.tab_to(ui.button(NEAR_CONFIRM, DIALOG))
+    ui.capture('near-confirm-focus')
+    ui.key('Return')
+    ui.wait(lambda: '유사 영상 1편을 원본에 합치고 파일 1개를 휴지통으로 옮겼습니다' in ui.text(NOTICES), '유사 정리 결과 안내')
+    ui.wait(lambda: ui.count(NEAR_GROUP) == 0 and '유사 중복 후보가 없습니다' in ui.text(NEAR), '정리한 그룹이 사라짐')
+    ui.wait(lambda: ui.focused(NEAR), '사라진 그룹의 초점이 섹션으로 옮겨짐')
+    assert not path.exists() and path not in locations(core)
+    assert records_of(core, kept) == (['강의', '여행'], [2.0, 8.0], 2, 0) and records_of(core, discarded) == before
+    assert [video.id for video in core.excluded_videos()] == [discarded] and [video.id for video in core.videos()] == [kept]
+    ui.capture('near-cleaned')
+    checks.append('유사 정리: Tab·Enter로 확인 창 → Esc(아무것도 바뀌지 않음·초점 복귀) → 실행 → 파일 이동·기록 병합·제외·초점')
+
+
+def give_records(core, kept, discarded):
+    for video_id, tags in ((kept, ['강의']), (discarded, ['강의', '여행'])):
+        for tag in tags:
+            core.add_video_tag(video_id, tag)
+    add_highlight(core, kept, 2.0)
+    core.add_highlight_tag(core.highlights(kept)[0].id, '원본')
+    add_highlight(core, discarded, 3.0)
+    core.add_highlight_tag(core.highlights(discarded)[0].id, '명장면')
+    time.sleep(0.01)
+    add_highlight(core, discarded, 8.0)
+    with sqlite3.connect(core.database) as db:
+        db.execute('DELETE FROM viewings WHERE id NOT IN (SELECT MIN(id) FROM viewings GROUP BY video_id)')
+    db.close()
+
+
+def check_near_clean():
+    media, trash = Media(), FolderTrash(directory / 'near-clean-trash')
+    core, folder = open_core('near-clean', media, trash)
+    axes = iter(range(100))
+
+    def group(name, *videos):
+        axis, ids = next(axes), []
+        for index, (title, duration, *paths) in enumerate(videos):
+            vector = np.zeros(32)
+            vector[axis], vector[31] = 1, index * 0.05
+            for path in paths or (folder / name / f'{title}.mkv',):
+                media.info[path] = MediaInfo(duration, 'matroska', 1920 - index * 320, 1080 - index * 180)
+                core.add_file(write(path, title.ljust(9000 - index * 1000, '.')))
+            video = next(video for video in core.videos() if any(location.path == path for location in video.locations))
+            core.rename_video(video.id, title)
+            ids.append(index_scenes(core, title, vector))
+        return ids
+
+    kept, discarded = group('짝', ('여름밤 원본', 5400), ('여름밤 저화질', 5402))
+    give_records(core, kept, discarded)
+    with App(core) as ui:
+        keyboard_to_near(ui)
+        near_clean(ui, kept, discarded, folder / '짝/여름밤 저화질.mkv')
+        ui.window.navigate_web_tab('library')
+        ui.wait(lambda: '여름밤 저화질' not in ui.text('main') and '여름밤 원본' in ui.text('main'), '라이브러리에서 사라짐')
+        ui.open_duplicates()
+        dismiss_cleanup_notice(ui)
+        checks.append('정리한 영상은 라이브러리에서 바로 사라지고 원본은 남음')
+
+        long = ('아주 긴 제목이 이어지는 영상 ' * 6).strip()
+        first, *others = group('셋 이상', (f'첫째 {long}', 5400), *(
+            (f'{index}번째 {long}', 5403, *(folder / f'{index}' / LONG_FOLDER.strip() / LONG_FOLDER.strip() / f'{copy} 사본.mkv' for copy in range(4)))
+            for index in range(2, 6)))
+        for index, video_id in enumerate(others):
+            core.add_video_tag(video_id, f'태그 {index}')
+            add_highlight(core, video_id, 100 * index)
+        subtitles = [write(folder / f'{index}' / LONG_FOLDER.strip() / LONG_FOLDER.strip() / f'{copy} 사본.ko.srt', SRT) for index in (2, 3) for copy in range(3)]
+        core.scan()
+        ui.window.refresh()
+        ui.wait(lambda: ui.count(NEAR_GROUP) == 1 and ui.count('[data-near-duplicate-video]') == 5, '다섯인 그룹')
+        ui.show(NEAR_GROUP)
+        ui.capture('near-clean-group')
+        open_near_confirmation(ui)
+        text = ui.text(DIALOG)
+        for part in ('휴지통으로 옮길 파일 16개', '태그\n4개', '새로 4개', LENGTH_WARNING, '외부 자막 연결이 끊깁니다', subtitles[0].name):
+            assert part in text, f'{part} 없음: {text}'
+        ui.capture('near-confirm-long')
+        ui.js(f'[...document.querySelectorAll("{DIALOG} *")].filter(e => e.scrollHeight > e.clientHeight + 1 && !e.matches("ul")).forEach(e => e.scrollTop = 1e9)')
+        ui.capture('near-confirm-long-end')
+        assert ui.js(f'(r => r.top >= 0 && r.bottom <= innerHeight)(document.querySelector("{DIALOG}").getBoundingClientRect())')
+        checks.append('영상 다섯·긴 제목과 경로·길이 차이 2초 초과·끊길 자막 여섯이 확인 창 안에서 스크롤로 모두 보임')
+
+        core.add_video_tag(others[0], '확인하는 동안')
+        ui.window.refresh()
+        ui.wait(lambda: '확인하는 동안 이 그룹이 바뀌었습니다' in ui.text(DIALOG), '바뀐 그룹 안내')
+        ui.js(f'document.querySelector({json.dumps(ui.button(NEAR_CONFIRM, DIALOG))}).focus()')
+        ui.key('Return')
+        assert ui.count(DIALOG) == 1 and ui.window.worker is None and not core.excluded_videos()[1:]
+        ui.capture('near-confirm-outdated')
+        close_dialog(ui)
+        checks.append('확인 창이 열린 동안 그룹이 바뀌면 실행할 수 없음')
+
+        preview = core.preview_near_duplicate_cleanup
+        ready = threading.Event()
+        core.preview_near_duplicate_cleanup = lambda choice: ready.wait(20) and preview(choice)
+        press_near_clean(ui)
+        ui.wait(lambda: '정리할 내용을 확인하는 중' in ui.text(DIALOG), '미리보기를 기다림')
+        ui.js(f'document.querySelector({json.dumps(ui.button(NEAR_CONFIRM, DIALOG))}).focus()')
+        ui.key('Return')
+        assert ui.count(DIALOG) == 1 and ui.window.worker is None
+        ui.capture('near-confirm-loading')
+        ready.set()
+        ui.wait(lambda: '휴지통으로 옮길 파일 16개' in ui.text(DIALOG), '늦게 온 미리보기')
+        close_dialog(ui)
+
+        def locked(choice):
+            raise sqlite3.OperationalError('database is locked')
+        core.preview_near_duplicate_cleanup = locked
+        press_near_clean(ui)
+        ui.wait(lambda: 'database is locked' in ui.text(DIALOG), '미리보기 실패')
+        ui.capture('near-confirm-failed')
+        close_dialog(ui)
+        core.preview_near_duplicate_cleanup = preview
+        checks.append('미리보기가 늦거나 실패하면 까닭이 보이고 확인 단추는 실행되지 않음')
+
+        stuck = folder / '2' / LONG_FOLDER.strip() / LONG_FOLDER.strip() / '1 사본.mkv'
+        trash.refused = {stuck: '휴지통으로 옮기지 못했습니다. 다른 프로그램이 파일을 쓰고 있거나 휴지통이 없는 드라이브인지 확인하세요.'}
+        unrecorded = stuck.with_name('0 사본.mkv')
+        trash.moving = lambda path: '4' in path.relative_to(folder).parts and core.add_video_tag(others[2], '옮기는 동안')
+        with sqlite3.connect(core.database) as db:
+            db.execute(f"CREATE TRIGGER unrecorded BEFORE DELETE ON locations WHEN OLD.path = '{unrecorded}' BEGIN SELECT RAISE(ABORT, '디스크 오류'); END")
+            db.execute(f"CREATE TRIGGER broken BEFORE UPDATE OF excluded ON videos WHEN NEW.id = {others[1]} BEGIN SELECT RAISE(ABORT, '디스크 오류'); END")
+        db.close()
+        open_near_confirmation(ui)
+        trash.gate = threading.Event()
+        ui.click(ui.button(NEAR_CONFIRM, DIALOG))
+        ui.wait(lambda: '중복 정리 중입니다' in ui.text(NEAR_GROUP), '정리 중 잠금')
+        ui.capture('near-cleaning')
+        trash.gate.set()
+        ui.wait(lambda: '2편은 합치지 않았습니다' in ui.text(NOTICES), '부분 실패 안내')
+        text = ui.text(NOTICES)
+        for part in ('유사 영상 2편을 원본에 합치고 파일 15개를', '남은 파일부터 이어서', str(stuck), '다른 프로그램이 파일을 쓰고', '디스크 오류', '휴지통에서 파일을 되돌리고',
+                     '1편은 확인한 것과 다르게 합쳤습니다', '바뀐 것: 태그', '옮기지 못한 파일 1개', '기록하지 못한 파일 1개 · 다시 검사하면'):
+            assert part in text, f'{part} 없음: {text}'
+        assert str(unrecorded) not in ui.text(f'{NOTICES} [aria-label^="옮기지 못한 파일"]')
+        assert stuck.is_file() and {video.id for video in core.excluded_videos()} == {discarded, *others[2:]}
+        ui.wait(lambda: ui.count('[data-near-duplicate-video]') == 2, '남은 그룹')
+        ui.capture('near-partial-failure')
+        ui.js('document.querySelector("[data-folders-notices]").scrollTop = 1e9')
+        ui.js('[...document.querySelectorAll("[data-folders-notices] *")].forEach(e => e.scrollTop = 1e9)')
+        ui.capture('near-partial-failure-end')
+        dismiss_cleanup_notice(ui)
+        checks.append('부분 실패: 옮긴 경로·실패한 경로와 까닭·병합 저장 실패·기록하지 못한 파일·확인과 달라진 병합·이어 가는 방법이 영상마다 보이고, 끝난 영상은 합쳐진 채 남음')
+
+        trash.refused, trash.gate, trash.moving = {}, None, lambda path: None
+        finish, scan = threading.Event(), core.scan
+        ui.window.scan(operation=lambda: finish.wait(20) and scan())
+        try:
+            ui.wait(lambda: '검사 중에는 정리할 수 없습니다' in ui.text(NEAR_GROUP), '검사 중 잠금')
+            press_near_clean(ui)
+            assert ui.count(DIALOG) == 0
+            ui.capture('near-scanning')
+        finally:
+            finish.set()
+            ui.wait(lambda: ui.window.worker is None, '검사 끝')
+        checks.append('검사 중에는 유사 정리 단추가 잠기고 까닭이 보임')
+
+        ui.wait(lambda: '검사 중에는' not in ui.text(NEAR_GROUP), '잠금 풀림')
+        core.playback.start(first, 0)
+        open_near_confirmation(ui)
+        ui.click(ui.button(NEAR_CONFIRM, DIALOG))
+        ui.wait(lambda: '유사 영상을 정리하지 않았습니다: 재생 중인 영상입니다' in ui.text(NOTICES), '재생 중 거절')
+        core.playback.end()
+        assert stuck.is_file()
+        ui.capture('near-refused')
+        dismiss_cleanup_notice(ui)
+        checks.append('재생 중이면 아무것도 옮기지 않고 까닭이 안내로 보임')
+        ui.click('nav[aria-label="폴더 관리 구역"] [data-tab=excluded]')
+        ui.capture('excluded')
+
+
 def check_near_many():
     core, folder = open_core('near-many', Media(), FolderTrash(directory / 'near-many-trash'))
     add_copies(core, '대표', folder / '대표.mkv')
@@ -933,6 +1163,17 @@ def check_near_many():
         ui.js(f'document.querySelector({json.dumps(biggest + " button")}).click()')
         ui.js(f'document.querySelectorAll({json.dumps(biggest + " [role=radio]")})[2].click()')
         ui.wait(lambda: '파일 없음' in ui.text(biggest) and '고른 원본' in ui.text(biggest), '큰 그룹 펼치고 원본 바꾸기')
+        ui.js('window.longTasks = []')
+        finish = threading.Event()
+        ui.window.scan(operation=lambda: finish.wait(20) and core.scan(folders=(folder / '없음',)))
+        locked = f'document.querySelectorAll("{NEAR_GROUP} button[aria-disabled=true]").length === {groups}'
+        ui.wait(lambda: ui.js(locked), '검사 중 잠금')
+        ui.settle(300)
+        measured['검사 중 잠금의 긴 작업 ms'] = json.loads(ui.js('JSON.stringify(window.longTasks)'))
+        finish.set()
+        ui.wait(lambda: ui.window.worker is None, '검사 끝')
+        ui.wait(lambda: not ui.js(locked) and len(calls) == 2, '검사 뒤 찾기')
+        calls.pop()
         ui.window.navigate_web_tab('library')
         ui.window.navigate_web_tab('folders')
         ui.settle(500)
@@ -1004,27 +1245,42 @@ def check_real_near():
     media = FFmpegMediaReader()
     probed = count_codec_reads(media)
     core, folder = open_core('real-near', media, RealTrash())
-    ids = []
+    ids, paths = [], []
     for name, pixels, vector in (('원본 화질', '640x360', (1, 0)), ('낮은 화질', '320x180', (0.99, 0.1))):
         path = folder / f'{name}.mp4'
         subprocess.run([media.ffmpeg, '-v', 'error', '-f', 'lavfi', '-i', f'testsrc2=s={pixels}:r=24:d=12', '-f', 'lavfi', '-i', 'sine=d=12',
                         '-c:v', 'libx264', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-y', str(path)], check=True)
         core.add_file(path)
         ids.append(index_scenes(core, name, vector))
+        paths.append(path)
+    give_records(core, *ids)
 
     def front(ui):
         ui.real_input.bring_to_front(int(ui.window.winId()), lambda reached: ui.wait(reached, '앱 창을 앞으로 가져옴', timeout=5))
     with App(core) as ui:
         front(ui)
         near_dismiss(ui, probed, *ids, 'H.264 · AAC')
-    core, _ = open_core('real-near', media, RealTrash())
-    with App(core) as ui:
-        front(ui)
-        keyboard_to_near(ui)
-        assert ui.count(NEAR_GROUP) == 0 and ui.count(DISMISSAL) == 1
-        near_restore(ui)
-        assert original(ui, ids[0])
-    checks.append('실제 창: 무시한 그룹은 앱을 다시 켜도 빠져 있고, 해제하면 돌아옴')
+    trash, content = RealTrash(), paths[1].read_bytes()
+    core, _ = open_core('real-near', media, trash)
+    try:
+        with App(core) as ui:
+            front(ui)
+            keyboard_to_near(ui)
+            assert ui.count(NEAR_GROUP) == 0 and ui.count(DISMISSAL) == 1
+            near_restore(ui)
+            assert original(ui, ids[0])
+            checks.append('실제 창: 무시한 그룹은 앱을 다시 켜도 빠져 있고, 해제하면 돌아옴')
+            near_clean(ui, *ids, paths[1])
+            (moved, recycled), = trash.moved
+            assert moved == paths[1] and recycled and recycled.read_bytes() == content and paths[0].is_file()
+            print(f'휴지통 안 경로(유사 영상): {recycled}', flush=True)
+        checks.append('실제 휴지통: 유사 정리한 파일이 원래 자리에서 사라지고 같은 내용이 휴지통 안 경로에 있음')
+    finally:
+        for moved, recycled in trash.moved:
+            if recycled and recycled.exists():
+                forget_recycled(moved, recycled)
+    assert not any(recycled.exists() for _, recycled in trash.moved)
+    checks.append('휴지통에서 유사 정리 검사가 넣은 항목만 정리')
 
 
 try:
@@ -1032,7 +1288,7 @@ try:
         check_real()
         check_real_near()
     else:
-        {'keyboard': check_keyboard_offscreen, 'screens': check_screens, 'many': check_many, 'near': check_near, 'near-many': check_near_many}[args.part]()
+        {'keyboard': check_keyboard_offscreen, 'screens': check_screens, 'many': check_many, 'near': check_near, 'near-clean': check_near_clean, 'near-many': check_near_many}[args.part]()
     print(json.dumps({'mode': 'windows' if args.real else f'offscreen {args.part}', 'checks': checks, 'measured': measured}, ensure_ascii=False, indent=2), flush=True)
 finally:
     shutil.rmtree(directory, ignore_errors=True)

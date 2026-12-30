@@ -245,6 +245,10 @@ class Subtitles:
             if kind == TRANSCRIPTION and self._active_video == video_id and self._active_cancellation:
                 self._active_cancellation.set()
 
+    def drop_request(self, db, video_id: int) -> None:
+        db.execute("DELETE FROM subtitle_queue WHERE video_id = ? AND kind = ?", (video_id, TRANSCRIPTION))
+        self._order.finish(db, video_id)
+
     def resume_processing(self):
         self._cancellation.clear()
 

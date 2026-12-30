@@ -1,5 +1,5 @@
 from collections import defaultdict
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from itertools import combinations
@@ -105,6 +105,29 @@ class NearDuplicateFinder:
                 raise ValueError("이미 무시를 해제했습니다.")
 
     def find(self, statuses, translated_video_ids, cancelled: Callable[[], bool]) -> NearDuplicates | None:
+        members, compared_count, unindexed, dismissals = self._search(cancelled)
+        if cancelled():
+            return None
+        with self._connect() as db:
+            db.execute("BEGIN")
+            video_ids = [video_id for group in members for video_id in group]
+            locations = defaultdict(list)
+            for video_id, path, size in db.execute("""SELECT video_id, path, size FROM locations
+                    WHERE video_id IN (SELECT value FROM json_each(?)) ORDER BY path""", (json.dumps(video_ids),)):
+                locations[video_id].append(FileLocation(Path(path), size))
+            compared = {video["video_id"]: ComparedVideo(**video, locations=tuple(locations[video["video_id"]]))
+                        for video in read_compared_fields(db, video_ids, self._thumbnails, statuses, translated_video_ids)}
+            shown = _shown_dismissals(db, dismissals)
+        groups = (NearDuplicateGroup(tuple(sorted((compared[video_id] for video_id in group), key=_original_order)))
+                  for group in members)
+        return NearDuplicates(tuple(sorted(groups, key=lambda group: (-group.reclaimable, group.suggested))),
+                              compared_count, unindexed, shown)
+
+    def is_group(self, video_ids: Collection[int]) -> bool:
+        members, *_ = self._search(lambda: False)
+        return set(video_ids) in map(set, members)
+
+    def _search(self, cancelled: Callable[[], bool]) -> tuple[list[list[int]], int, int, dict[str, set[str]]]:
         with self._connect() as db:
             videos = {fingerprint: (video_id, duration) for fingerprint, video_id, duration in db.execute(
                 """SELECT fingerprint, id, duration FROM videos v WHERE excluded = 0 AND duration >= ?
@@ -119,23 +142,8 @@ class NearDuplicateFinder:
                 dismissals[dismissed_at] |= {a, b}
         found = find_near_duplicates({fingerprint: duration for fingerprint, (_, duration) in videos.items()},
                                      summaries, dismissed, cancelled=cancelled)
-        if cancelled():
-            return None
-        members = [[videos[fingerprint][0] for fingerprint in group] for group in found]
-        with self._connect() as db:
-            db.execute("BEGIN")
-            video_ids = [video_id for group in members for video_id in group]
-            locations = defaultdict(list)
-            for video_id, path, size in db.execute("""SELECT video_id, path, size FROM locations
-                    WHERE video_id IN (SELECT value FROM json_each(?)) ORDER BY path""", (json.dumps(video_ids),)):
-                locations[video_id].append(FileLocation(Path(path), size))
-            compared = {video["video_id"]: ComparedVideo(**video, locations=tuple(locations[video["video_id"]]))
-                        for video in read_compared_fields(db, video_ids, self._thumbnails, statuses, translated_video_ids)}
-            shown = _shown_dismissals(db, dismissals)
-        groups = (NearDuplicateGroup(tuple(sorted((compared[video_id] for video_id in group), key=_original_order)))
-                  for group in members)
-        return NearDuplicates(tuple(sorted(groups, key=lambda group: (-group.reclaimable, group.suggested))),
-                              len(summaries), len(videos) - len(summaries), shown)
+        return ([[videos[fingerprint][0] for fingerprint in group] for group in found],
+                len(summaries), len(videos) - len(summaries), dismissals)
 
 
 def _shown_dismissals(db, dismissals: Mapping[str, set[str]]) -> tuple[Dismissal, ...]:

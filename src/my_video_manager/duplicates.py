@@ -126,6 +126,13 @@ _DUPLICATED = """SELECT l.video_id FROM locations l JOIN videos v ON v.id = l.vi
     WHERE v.excluded = 0 GROUP BY l.video_id HAVING COUNT(*) > 1"""
 
 
+@dataclass(frozen=True)
+class KeptVideo:
+    video_id: int
+    paths: tuple[Path, ...]
+    fingerprint: str
+
+
 UncheckedFolders = dict[Path, str]
 _CHANGED = "파일 내용이 바뀌어 옮기지 않았습니다. 다시 검사하세요."
 _NOT_KEPT = "남길 위치에 같은 내용의 파일이 없어 옮기지 않았습니다. 다시 검사한 뒤 정리하세요."
@@ -194,18 +201,32 @@ class Duplicates:
                 self._codecs[path] = known
             yield known[1]
 
-    def clean(self, request: CleanupRequest) -> CleanupResult:
+    @property
+    def file_use(self) -> Lock:
+        return self._file_use
+
+    def refuse_without_trash(self) -> None:
         if self._trash is None:
             raise ValueError("휴지통을 쓸 수 없어 복사본을 정리하지 않았습니다.")
-        self._current_group(request)
-        if self._is_playing(request.video_id):
+
+    def any_playing(self, video_ids: Iterable[int]) -> bool:
+        return any(map(self._is_playing, video_ids))
+
+    def refuse_playing(self, video_ids: Iterable[int]) -> None:
+        if self.any_playing(video_ids):
             raise ValueError("재생 중인 영상입니다. 재생을 끝낸 뒤 정리하세요.")
+
+    def clean(self, request: CleanupRequest) -> CleanupResult:
+        self.refuse_without_trash()
+        self._current_group(request)
+        self.refuse_playing((request.video_id,))
         with self._file_use:
             unchecked = self.refresh_subtitles(request.video_id)
             fingerprint, locations = self._current_group(request)
             if _disconnected_subtitles(locations, request.keep) != set(request.disconnects):
                 raise ValueError("끊길 자막이 확인한 것과 달라 옮기지 않았습니다. 새로 고친 목록에서 다시 확인한 뒤 정리하세요.")
-            return self._move_all(request, fingerprint, unchecked)
+            return self.move_all(request.video_id, request.discard, fingerprint,
+                                 KeptVideo(request.video_id, request.keep, fingerprint), unchecked, (request.video_id,))
 
     def refresh_subtitles(self, video_id: int) -> UncheckedFolders:
         with self._connect() as db:
@@ -216,14 +237,26 @@ class Duplicates:
         warnings = self._refresh_subtitles({video_id}, preserved_folders=tuple(unchecked))
         return unchecked | {path: message for path, message in warnings if path in folders}
 
-    def _move_all(self, request: CleanupRequest, fingerprint: str, unchecked: UncheckedFolders) -> CleanupResult:
+    def kept_problem(self, kept: KeptVideo) -> str | None:
+        if self._is_playing(kept.video_id):
+            return "남길 영상이 재생 중이라 옮기지 않았습니다. 재생을 끝낸 뒤 다시 정리하세요."
+        try:
+            _present_identities(kept.paths)
+            with _open_same_content(kept.paths, kept.fingerprint):
+                return None
+        except _Refused as error:
+            return str(error)
+
+    def move_all(self, video_id: int, paths: tuple[Path, ...], fingerprint: str, kept: KeptVideo,
+                 unchecked: UncheckedFolders, not_playing: tuple[int, ...],
+                 before_first_move: Callable[[], None] = lambda: None) -> CleanupResult:
         moved, failures, unrecorded, moved_bytes = [], [], [], 0
-        for path in request.discard:
+        for path in paths:
             try:
                 for folder, reason in unchecked.items():
                     if path.is_relative_to(folder):
                         raise _Refused(f"외부 자막을 확인하지 못해 옮기지 않았습니다({folder}). {reason}")
-                size = self._move(path, request, fingerprint)
+                size = self._move(path, fingerprint, kept, not_playing, (lambda: None) if moved else before_first_move)
             except FileNotFoundError:
                 failures.append(CleanupFailure(path, "파일을 찾을 수 없습니다. 드라이브가 연결됐는지 확인하거나 다시 검사하세요."))
                 continue
@@ -234,12 +267,11 @@ class Duplicates:
             moved_bytes += size
             try:
                 with self._connect() as db:
-                    db.execute("DELETE FROM locations WHERE path=?", (str(path),))
-                    db.execute("DELETE FROM library_file_checks WHERE path=?", (str(path),))
+                    forget_locations(db, (path,))
             except sqlite3.Error as error:
                 unrecorded.append(CleanupFailure(path, "휴지통으로 옮겼지만 라이브러리에 기록하지 못했습니다. "
                                                        f"다시 검사하면 맞춰집니다. ({error})"))
-        return CleanupResult(request.video_id, tuple(moved), tuple(failures), tuple(unrecorded), moved_bytes)
+        return CleanupResult(video_id, tuple(moved), tuple(failures), tuple(unrecorded), moved_bytes)
 
     def _current_group(self, request: CleanupRequest) -> tuple[str, tuple[DuplicateLocation, ...]]:
         with self._connect() as db:
@@ -251,20 +283,22 @@ class Duplicates:
             raise ValueError("복사본 목록이 바뀌었습니다. 새로 고친 목록에서 다시 확인한 뒤 정리하세요.")
         return video["fingerprint"], current
 
-    def _move(self, path: Path, request: CleanupRequest, fingerprint: str) -> int:
+    def _move(self, path: Path, fingerprint: str, kept: KeptVideo, not_playing: tuple[int, ...],
+              before_move: Callable[[], None]) -> int:
         copy = _identity_in_place(path)
         if _fingerprint(path) != fingerprint:
             raise _Refused(_CHANGED)
-        with _open_same_content(request.keep, fingerprint) as (keep, identity):
+        with _open_same_content(kept.paths, kept.fingerprint) as (keep, identity):
             move = self._trash.prepare(path)
-            kept = _present_identities(request.keep)
+            present = _present_identities(kept.paths)
             if _present_identities((keep,)).get(keep) != identity:
                 raise _Refused(_NOT_KEPT)
             if _identity_in_place(path) != copy:
                 raise _Refused(_CHANGED)
-            if copy[2:] in {present[2:] for present in kept.values()}:
+            if copy[2:] in {other[2:] for other in present.values()}:
                 raise _Refused("남길 위치와 같은 실제 파일이라 옮기지 않았습니다(하드 링크이거나 표기만 다른 같은 경로).")
-            if self._is_playing(request.video_id):
+            before_move()
+            if self.any_playing(not_playing):
                 raise _Refused("재생을 시작한 영상이라 옮기지 않았습니다. 재생을 끝낸 뒤 다시 정리하세요.")
             move()
         return copy[0]
@@ -276,6 +310,12 @@ class _Refused(Exception):
 
 class _Relinked(_Refused):
     pass
+
+
+def forget_locations(db, paths: Iterable[Path]) -> None:
+    for path in paths:
+        db.execute("DELETE FROM locations WHERE path=?", (str(path),))
+        db.execute("DELETE FROM library_file_checks WHERE path=?", (str(path),))
 
 
 def _present_identities(keep: tuple[Path, ...]) -> dict[Path, tuple[int, int, int, int]]:
@@ -385,6 +425,19 @@ def _locations(db, ids: str) -> dict[int, tuple[DuplicateLocation, ...]]:
     return {video_id: tuple(DuplicateLocation(path, size, subtitles_if_only_kept(video_id, path))
                             for path, size in ((Path(path), size) for path, size in rows))
             for video_id, rows in locations.items()}
+
+
+def subtitles_left_without(db, kept: int, discarded: Collection[int]) -> tuple[Path, ...]:
+    files = [Path(path) for path, in db.execute("""SELECT DISTINCT path FROM external_subtitle_files
+        WHERE video_id IN (SELECT value FROM json_each(?)) ORDER BY path""", (json.dumps(list(discarded)),))]
+    video_keys = _video_keys(db, {file.parent for file in files})
+    gone = set(discarded)
+
+    def taken_over(file):
+        videos = video_keys[file.parent]
+        key = longest_video_key(matching_key(file), lambda key: not videos.get(key, set()) <= gone)
+        return key is not None and kept in videos[key]
+    return tuple(file for file in files if not taken_over(file))
 
 
 def _video_keys(db, folders: set[Path]) -> dict[Path, dict[str, set[int]]]:

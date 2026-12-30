@@ -1,5 +1,6 @@
 """UI/재생 엔진과 독립된 앱 코어의 공개 경계."""
 
+from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from datetime import datetime, tzinfo
 from enum import Enum
@@ -67,7 +68,10 @@ from .seek_preview import PreviewFrame, SeekPreviews
 from .similar_videos import SIMILAR_MIN_EXAMPLES, SimilarVideo, SimilarVideos, SuggestionOffer, rank_similar
 from .subtitle_delay import STEP as SUBTITLE_DELAY_STEP, SubtitleDelays
 from .duplicates import CleanupRequest, CleanupResult, CodecReading, DuplicateGroup, Duplicates, Trash
+from .near_duplicate_cleanup import (NearCleanupChoice, NearCleanupPreview, NearCleanupRequest, NearCleanupResult,
+                                     NearDuplicateCleaner)
 from .near_duplicates import DismissalRequest, NearDuplicateFinder, NearDuplicates
+from .record_merge import MergedRecords
 from .random_continuous_play import RandomContinuousPlay, RandomPlayScope, ScopeLabel
 
 
@@ -338,6 +342,10 @@ class AppCore:
                                       known=self._scene_fingerprints, library=self._scene_library,
                                       acceleration=self.scene_index_acceleration, **injected)
             self._near_duplicates = NearDuplicateFinder(self._connect, clock, self._thumbnails, self._scenes.summaries)
+            self._near_duplicate_cleaner = NearDuplicateCleaner(
+                self._connect, self._duplicates, self._highlights, self._near_duplicates.is_group,
+                self._settle_merged_queues)
+            self.playback.subscribe(self._near_duplicate_cleaner)
         except BaseException:
             self._connections.close()
             raise
@@ -1661,8 +1669,7 @@ class AppCore:
     def exclude_video(self, video_id: int) -> None:
         self._onscreen.cancel_reading(video_id)
         self._library.set_excluded(video_id, True)
-        if self._onscreen.remove(video_id):
-            self._subtitle_queue.forget(video_id, kind=ONSCREEN_SUBTITLE)
+        self._leave_onscreen_queue(video_id)
 
     def restore_video(self, video_id: int) -> None:
         self._library.set_excluded(video_id, False)
@@ -1712,20 +1719,75 @@ class AppCore:
 
         검사 중이거나 재생 중이거나 그룹·끊길 자막이 확인한 것과 다르면 아무것도 옮기지 않고 ValueError를 낸다. 파일마다의 실패는 결과에 담는다.
         """
+        with self._between_scans():
+            result = self._duplicates.clean(request)
+            if result.moved:
+                self._follow_moved_files(request.video_id)
+            return result
+
+    def preview_near_duplicate_cleanup(self, choice: NearCleanupChoice) -> NearCleanupPreview:
+        """원본만 남기면 옮길 파일과 원본에 합칠 기록. 실제 정리와 같은 합치기를 해 보고 되돌리므로 바뀌는 것은 없다.
+
+        제외했거나 파일 없음인 영상이 있으면 ValueError. DB 쓰기를 기다릴 수 있어 화면 스레드가 아닌 곳에서 부른다.
+        """
+        return self._near_duplicate_cleaner.preview(choice)
+
+    def clean_near_duplicates(self, request: NearCleanupRequest) -> NearCleanupResult:
+        """유사 중복 그룹에서 원본만 남긴다. 파일을 읽고 옮기므로 화면 스레드가 아닌 곳에서 부른다.
+
+        버릴 영상마다 파일을 모두 휴지통으로 옮겼을 때만 그 기록을 원본에 합치고 제외한다. 검사 중이거나, 그룹의 영상이
+        재생 중이거나, 원본의 파일을 쓸 수 없거나, 미리 본 것(NearCleanupPreview.token)과 다르면 파일을 옮기거나 기록을 합치지 않고 ValueError를 낸다.
+        확인한 뒤 디스크의 외부 자막이 달라져 거절할 때만 그 자막 연결을 새로 읽은 대로 남긴다.
+        """
+        with self._between_scans():
+            result = self._near_duplicate_cleaner.clean(
+                request, lambda video_id, records: self._follow_merge(video_id, request.choice.keep, records))
+            if any(discard.files.moved for discard in result.discards):
+                self._follow_moved_files(*request.choice.video_ids)
+            return result
+
+    @contextmanager
+    def _between_scans(self) -> Iterator[None]:
         if not self._lock.acquire(blocking=False):
             raise ValueError("검사 중입니다. 검사가 끝난 뒤 정리하세요.")
         try:
             with self._library.location_lock():
-                result = self._duplicates.clean(request)
-                if result.moved:
-                    self._follow_moved_copies(request.video_id)
-            return result
+                yield
         finally:
             self._lock.release()
 
-    def _follow_moved_copies(self, video_id: int) -> None:
+    def _settle_merged_queues(self, db, source: int, target: int, records: MergedRecords) -> None:
+        self._subtitles.drop_request(db, source)
+        if copied := records.copied(TRANSCRIPT):
+            self._subtitles.drop_request(db, target)
+            self._translations.continue_copied(db, target, TRANSCRIPT, copied.targets, copied.target_providers)
+        if copied := records.copied(ONSCREEN):
+            self._onscreen.settle_copied(db, target, self._clock().isoformat())
+            self._translations.continue_copied(db, target, ONSCREEN, copied.targets, copied.target_providers)
+            self._translations.request(target, automatic=True, connection=db, source=ONSCREEN)
+
+    def _follow_merge(self, source: int, target: int, records: MergedRecords) -> None:
         try:
-            self._duplicates.refresh_subtitles(video_id)
+            for video_id in (source, target) if records.copied(TRANSCRIPT) else (source,):
+                self._subtitles.remove(video_id)
+                self._subtitle_queue.forget(video_id)
+            if records.copied(TRANSCRIPT):
+                self._translations.enqueue_eligible()
+            if records.copied(ONSCREEN):
+                self._onscreen.cancel_reading(target)
+                self._subtitle_queue.forget(target, kind=ONSCREEN_SUBTITLE)
+            self._leave_onscreen_queue(source)
+        except sqlite3.Error:
+            logging.getLogger(__name__).exception("합친 영상의 자막 대기열을 맞추지 못했습니다")
+
+    def _leave_onscreen_queue(self, video_id: int) -> None:
+        if self._onscreen.remove(video_id):
+            self._subtitle_queue.forget(video_id, kind=ONSCREEN_SUBTITLE)
+
+    def _follow_moved_files(self, *video_ids: int) -> None:
+        try:
+            for video_id in video_ids:
+                self._duplicates.refresh_subtitles(video_id)
             self._regroup()
         except (OSError, ValueError, sqlite3.Error):
             logging.getLogger(__name__).exception("정리한 영상의 자막 연결과 시리즈를 맞추지 못했습니다")
