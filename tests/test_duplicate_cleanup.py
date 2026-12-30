@@ -402,6 +402,22 @@ def test_a_copy_with_changed_content_is_not_moved(core, videos, trash):
     assert '내용이 바뀌어' in result.failures[0].reason
 
 
+def test_an_overwrite_that_keeps_size_and_time_after_the_check_is_accepted_and_stays_in_the_trash(core, videos, trash):
+    video_id, keep, copy, third = three_copies(core, videos)
+    before, changed = copy.stat(), '영싱'.encode()
+
+    def overwrite(path):
+        write(path, changed)
+        os.utime(path, ns=(before.st_atime_ns, before.st_mtime_ns))
+    trash.preparing = overwrite
+    result = core.clean_duplicates(CleanupRequest(video_id, (keep, third), (copy,)))
+    in_trash = [path.read_bytes() for path in trash.folder.iterdir()]
+    assert (result.moved, result.failures, in_trash) == ((copy,), (), [changed]), (
+        '지문을 읽은 뒤 크기·수정 시각·파일을 그대로 둔 덮어쓰기는 막지 않고 휴지통에서 되찾게 하기로 한 경계다. '
+        '이 틈을 막으려고 지문을 다시 읽거나 파일을 잠그지 않는다. 막아야 한다면 코드보다 '
+        "docs/adr/0014-safe-trash-and-exclude-for-duplicate-cleanup.md의 '경계'를 먼저 바꿔라.")
+
+
 def test_a_missing_copy_is_reported_and_its_location_stays(core, videos, trash):
     video_id, keep, second, third = three_copies(core, videos)
     second.unlink()

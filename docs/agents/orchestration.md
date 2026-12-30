@@ -28,6 +28,7 @@ vstack 플러그인의 관리자와 맡기기(`v-mode`), 지휘(`orchestrate-iss
 - 맡은 이슈 본문과, 거기 적힌 상위 스펙 이슈(Parent). #1은 2026-10-14에 닫힌 첫 버전 스펙이라 지금 기준으로 쓰지 않는다.
 - 늘 읽음: `AGENTS.md`, `GLOSSARY.md`(용어집)
 - 해당할 때만: `docs/adr/`(건드리는 영역의 결정), `docs/development.md`(환경 준비·테스트·CI 상세), `docs/release.md`(빌드·Release), `docs/verification.md`(화면 검사), `docs/internals/`(건드리는 영역의 구조·내부 API), `PRODUCT.md`·`DESIGN.md`(화면을 바꾸는 작업)
+- 건드리는 영역의 ADR에 "경계"가 있으면 관리자가 그 내용을 구현 명세의 "범위 밖"과 검토 명세에 옮긴다.
 
 ## 구현 제약
 
