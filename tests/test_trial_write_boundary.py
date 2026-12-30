@@ -4,6 +4,7 @@ from collections import defaultdict
 from pathlib import Path
 import re
 from textwrap import dedent
+from typing import NamedTuple
 
 SOURCE = Path(__file__).resolve().parents[1] / "src" / "my_video_manager"
 WRITE_LOCK = re.compile(r"(?:^|;)\s*BEGIN\s+(?:IMMEDIATE|EXCLUSIVE)\b")
@@ -16,7 +17,12 @@ BASELINE = {
 }
 
 
-def trial_writes(source):
+class Mark(NamedTuple):
+    line: int
+    shape: str
+
+
+def trial_writes(source) -> dict[str, list[Mark]]:
     found, taken = defaultdict(list), defaultdict(list)
 
     def visit(node, scope, executing):
@@ -27,13 +33,13 @@ def trial_writes(source):
             method = node.func.attr if isinstance(node.func, ast.Attribute) else ""
             executing = method in ("execute", "executescript")
             if method == "rollback" and not node.args and not node.keywords:
-                found[function].append((node.lineno, "rollback()"))
+                found[function].append(Mark(node.lineno, "rollback()"))
         elif isinstance(node, ast.Constant) and isinstance(node.value, str):
             sql = node.value.upper() if executing else node.value
             if UNDO.search(sql):
-                found[function].append((node.lineno, "되돌리는 SQL"))
+                found[function].append(Mark(node.lineno, "되돌리는 SQL"))
             if WRITE_LOCK.search(sql):
-                (taken if executing else found)[function].append((node.lineno, "쓰기 잠금" if executing else "도우미에 넘긴 쓰기 잠금"))
+                (taken if executing else found)[function].append(Mark(node.lineno, "쓰기 잠금" if executing else "도우미에 넘긴 쓰기 잠금"))
         for child in ast.iter_child_nodes(node):
             visit(child, scope, executing)
 
@@ -42,7 +48,7 @@ def trial_writes(source):
 
 
 def shapes(source):
-    return {function: [shape for _, shape in marks] for function, marks in trial_writes(dedent(source)).items()}
+    return {function: [mark.shape for mark in marks] for function, marks in trial_writes(dedent(source)).items()}
 
 
 def test_trial_merges_that_were_removed_before_are_found():
@@ -85,9 +91,9 @@ def test_trial_merges_stay_within_the_baseline():
     found = {(path.relative_to(SOURCE).as_posix(), function): marks for path in sorted(SOURCE.rglob("*.py"))
              for function, marks in trial_writes(path.read_text(encoding="utf-8-sig")).items()}
     allowed = {place: count for place, (count, _) in BASELINE.items()}
-    grown = [f"src/my_video_manager/{module}:{line} {function}: {shape}"
+    grown = [f"src/my_video_manager/{module}:{mark.line} {function}: {mark.shape}"
              for (module, function), marks in found.items() if len(marks) > allowed.get((module, function), 0)
-             for line, shape in marks]
+             for mark in marks]
     assert not grown, "\n".join((
         "쓰기 잠금을 쥐고 해 본 뒤 되돌리는 코드가 기준선보다 늘었다.", *grown,
         "합칠 기록이 바뀌었는지는 BEGIN으로 연 읽기에서 record_inputs.py의 source_records()·target_records()로 읽어 "
