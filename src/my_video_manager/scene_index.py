@@ -357,7 +357,7 @@ class OnnxSceneEncoder:
                 else:
                     try:
                         return self._open(onnxruntime, name, [(SCENE_GPU_PROVIDER, SCENE_GPU_OPTIONS), 'CPUExecutionProvider'])
-                    except Exception as error:  # noqa: BLE001 - GPU가 없거나 드라이버가 거절하면 CPU로 연다.
+                    except Exception as error:  # GPU가 없거나 드라이버가 거절하면 CPU로 연다.
                         logger.warning('장면 검색 모델(%s)을 GPU에서 열지 못해 CPU로 엽니다: %s', name, error)
             return self._open(onnxruntime, name, ['CPUExecutionProvider'])
         except Exception as error:
@@ -1038,7 +1038,7 @@ class SceneIndex:
                 try:
                     if self._ensure_model(run):
                         self._index(run)
-                except Exception as error:  # noqa: BLE001 - 한 영상의 실패로 줄 전체를 멈추지 않는다.
+                except Exception as error:  # 한 영상의 실패로 줄 전체를 멈추지 않는다.
                     if self._closed:
                         continue
                     message = ' '.join(str(error).split())[:SCENE_FAILURE_MESSAGE_LENGTH] or type(error).__name__
@@ -1070,7 +1070,7 @@ class SceneIndex:
         if release:
             try:
                 release()
-            except Exception as error:  # noqa: BLE001 - 내리지 못해도 다음 요청은 받아야 한다.
+            except Exception as error:  # 내리지 못해도 다음 요청은 받아야 한다.
                 logger.warning('장면 검색 이미지 모델을 내리지 못했습니다: %s', error)
 
     def _discard_damaged_model(self) -> bool:
