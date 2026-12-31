@@ -412,6 +412,6 @@ P도 대사도 없는 빈 싱크는 모든 클래스를 닫으며, 빈 P는 해�
   빈 문자열은 `library.thumbnail_path()`가 `None`으로 해석해 라이브러리·중복 정리·비슷한 영상 제안·백업·`web_library_data.thumbnail_url()`·`web_thumbnail.ThumbnailHandler`·`ThumbnailBackfill._step` 전반에서 빈 썸네일로 안전하게 처리합니다.
   `AppCore.restore_video()`(제외 해제), 파일 다시 연결, 다시 검사 경로가 `ThumbnailBackfill.retry_unavailable()`로 `thumbnail.cursor`를 초기화해 빈 썸네일을 백그라운드에서 다시 만듭니다.
   정리 완료 뒤 `StorageControls`는 `library.refresh(preserve_selection=True)`를 호출해 카드와 다른 탭에 즉시 반영합니다.
-- **`SeekPreviews.clean_previews()` (`seek_preview.py`)**: `PreviewCache.scan_entries()`로 64자리 16진수 `.mvmpreview` 파일과 링크 여부를 확인하며, 폴더가 링크이면 전체를 건너뜁니다.
+- **`SeekPreviews.clean_previews()` (`seek_preview.py`)**: `PreviewCache.scan_entries()`로 64자리 16진수 `.preview.zip` 파일과 링크 여부를 확인하며, 폴더가 링크이면 전체를 건너뜁니다.
   파일마다 `_replace` → `_latest`와 같은 잠금 순서(`self._cache._lock(target)` → `self._lock`)를 써 교착을 막고, 잠금 안에서 `plain_directory()`·`lstat()`과 현재 재생 여부(`self._current`의 지문이 계산 중(`None`)이거나 해시가 일치하면 건너뜀)를 다시 확인합니다.
   삭제 직전 `self._lock` 안에서 `self._generations[preview_hash]` 세대 번호를 올려, 종료 직전인 작업자가 `finally: self._save(...)`에서 `_latest()` 거짓을 보고 지운 캐시 파일을 되살리지 못하게 막습니다.

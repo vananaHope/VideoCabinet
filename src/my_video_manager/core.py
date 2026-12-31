@@ -635,11 +635,8 @@ class AppCore:
             with self._ops_lock:
                 self._backup_active -= 1
 
-    def storage_cleanup_blocker(self) -> str:
-        """저장 공간 정리를 막는 진행 중 작업 안내. 없으면 빈 문자열."""
-        with self._ops_lock:
-            operation = self._active_operation
-            backup_active = self._backup_active
+    @staticmethod
+    def _operation_blocker(operation: str | None, backup_active: int) -> str:
         if operation == "storage_cleanup":
             return "저장 공간 정리가 진행 중입니다."
         if operation == "scan":
@@ -648,6 +645,14 @@ class AppCore:
             return "중복 정리가 진행 중입니다. 정리가 끝난 뒤 다시 시도하세요."
         if backup_active > 0:
             return "백업 작업이 진행 중입니다. 백업이 끝난 뒤 정리하세요."
+        return ""
+
+    def storage_cleanup_blocker(self) -> str:
+        """저장 공간 정리를 막는 진행 중 작업 안내. 없으면 빈 문자열."""
+        with self._ops_lock:
+            blocker = self._operation_blocker(self._active_operation, self._backup_active)
+        if blocker:
+            return blocker
         if self._scenes.is_busy():
             return "장면 색인이 진행 중입니다. 색인이 끝난 뒤 정리하세요."
         return ""
@@ -659,10 +664,9 @@ class AppCore:
         try:
             with self._library.location_lock():
                 with self._ops_lock:
-                    if self._backup_active > 0:
-                        raise ValueError("백업 작업이 진행 중입니다. 백업이 끝난 뒤 정리하세요.")
-                    if self._active_operation is not None:
-                        raise ValueError(self.storage_cleanup_blocker() or "다른 작업이 진행 중입니다. 작업이 끝난 뒤 정리하세요.")
+                    blocker = self._operation_blocker(self._active_operation, self._backup_active)
+                    if blocker:
+                        raise ValueError(blocker)
                     self._active_operation = "storage_cleanup"
                 try:
                     with self._scenes.exclusive_cleanup():

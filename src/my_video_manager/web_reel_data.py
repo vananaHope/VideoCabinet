@@ -50,9 +50,10 @@ def entries_data(core, tag_id):
         h = entry.highlight
         if h.video_id not in tags:
             tags[h.video_id] = core.highlight_tags_map(h.video_id)
+        thumb = videos[h.video_id].thumbnail
         result.append(ReelEntryData(
             id=h.id, videoId=h.video_id, title=entry.video_title,
-            thumbnail=f'mvm-thumb://video/{h.video_id}' if videos[h.video_id].thumbnail else None,
+            thumbnail=f'mvm-thumb://video/{h.video_id}' if thumb and thumb.name else None,
             start=h.start, end=h.end,
             lastRevisitedAt=entry.last_revisited_at.astimezone().isoformat() if entry.last_revisited_at else None,
             note=h.note.text if h.note else '',

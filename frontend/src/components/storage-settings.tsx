@@ -54,11 +54,7 @@ function kindResultText(result: StorageKindResultData): string {
 
 export function StorageSettings({ bridge, active }: { bridge: SettingsBridge; active: boolean }) {
   const [data, setData] = useState<StorageData | null>(null)
-  const [selected, setSelected] = useState<Record<StorageCategory, boolean>>({
-    excluded: true,
-    orphan: true,
-    missing: false,
-  })
+  const [selected, setSelected] = useState<Record<StorageCategory, boolean> | null>(null)
   const [confirm, setConfirm] = useState(false)
   const [error, setError] = useState("")
   const [dismissed, setDismissed] = useState<string[]>([])
@@ -81,6 +77,14 @@ export function StorageSettings({ bridge, active }: { bridge: SettingsBridge; ac
     } else if (lastOperation.current === "clean") {
       cleanRequested.current = false
     }
+    setSelected(previous => {
+      if (previous !== null) return previous
+      const initial: Record<StorageCategory, boolean> = { excluded: false, orphan: false, missing: false }
+      for (const item of next.categories) {
+        if (isStorageCategory(item.category)) initial[item.category] = item.defaultSelected
+      }
+      return initial
+    })
     setData(next)
   }, [fresh])
 
@@ -135,7 +139,12 @@ export function StorageSettings({ bridge, active }: { bridge: SettingsBridge; ac
   }, [data, active])
 
   function toggleCategory(category: StorageCategory, checked: boolean) {
-    setSelected(previous => ({ ...previous, [category]: checked }))
+    setSelected(previous => ({
+      excluded: previous?.excluded ?? false,
+      orphan: previous?.orphan ?? false,
+      missing: previous?.missing ?? false,
+      [category]: checked,
+    }))
   }
 
   async function refresh() {
@@ -173,13 +182,14 @@ export function StorageSettings({ bridge, active }: { bridge: SettingsBridge; ac
     }
   }
 
-  if (!data) {
+  if (!data || !selected) {
     return error
       ? <Notice hidden={!active} tone="error">{error}</Notice>
       : <p hidden={!active} role="status" className="text-body text-muted-foreground">저장 공간 정보를 불러오는 중…</p>
   }
 
   const busy = data.busy || sending
+  const cleaning = (data.busy && data.operation === "clean") || sending
   const totalCategoryCount = data.categories.reduce((sum, item) => sum + item.totalCount, 0)
   const selectedItems = data.categories.filter(item => isStorageCategory(item.category) && selected[item.category])
   const selectedCategories = selectedItems.map(item => item.category).filter(isStorageCategory)
@@ -256,7 +266,7 @@ export function StorageSettings({ bridge, active }: { bridge: SettingsBridge; ac
                 id={checkboxId}
                 className="mt-1 self-start"
                 checked={selected[category]}
-                disabled={busy}
+                disabled={cleaning}
                 aria-describedby={descriptionId}
                 onCheckedChange={checked => toggleCategory(category, checked === true)}
               />
