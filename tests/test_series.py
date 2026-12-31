@@ -477,7 +477,6 @@ def test_protected_member_in_automatic_series_keeps_its_slot_without_marking_ser
         assert extended.id == auto.id and not extended.edited
         assert extended.video_ids == (ep1, keep, ep3, ep4)
 
-        # 다른 자동 시리즈는 구성원이 무효화되면 기존처럼 빈 시리즈로 남지 않고 지워진다.
         shelf.add("B1", places=("other_auto/Beta E01.mkv",), look=scene(0, 4))
         shelf.add("B2", places=("other_auto/Beta E02.mkv",), look=scene(0, 5))
         assert len(shelf.core.series()) == 2
