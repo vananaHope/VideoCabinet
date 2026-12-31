@@ -848,6 +848,49 @@ class SceneStore:
             self._invalidate(fingerprint)
         return len(forgotten)
 
+    @contextmanager
+    def defer_autocheckpoint(self):
+        self._refuse_closed()
+        if not self._path.exists():
+            yield
+            return
+        previous: int | None = None
+        with entry_guard(self._deadline.refuse_after):
+            try:
+                with ExitStack() as stack:
+                    db = self._deadline.retry_while_locked_until_it_passes(
+                        lambda: stack.enter_context(self._connections())
+                    )
+                    row = self._deadline.retry_while_locked_until_it_passes(
+                        lambda: db.execute('PRAGMA wal_autocheckpoint').fetchone()
+                    )
+                    if row is not None:
+                        previous = int(row[0])
+                    self._deadline.retry_while_locked_until_it_passes(
+                        lambda: db.execute('PRAGMA wal_autocheckpoint = 0')
+                    )
+            except sqlite3.OperationalError as error:
+                self._deadline.closed_if_it_cut_the_statement(error)
+                raise
+        try:
+            yield
+        finally:
+            if previous is not None:
+                with self._state:
+                    closed = self._closed
+                if not closed:
+                    try:
+                        with entry_guard(self._deadline.refuse_after):
+                            with ExitStack() as stack:
+                                db = self._deadline.retry_while_locked_until_it_passes(
+                                    lambda: stack.enter_context(self._connections())
+                                )
+                                self._deadline.retry_while_locked_until_it_passes(
+                                    lambda: db.execute(f'PRAGMA wal_autocheckpoint = {previous}')
+                                )
+                    except (SceneStoreClosed, sqlite3.Error, OSError):
+                        pass
+
     def compact(self, *, before_bytes: int | None = None) -> SceneCompactionOutcome:
         self._refuse_closed()
         if not self._path.exists():
@@ -1140,6 +1183,14 @@ class SceneIndex:
                 for fingerprint in targets:
                     self._scored.pop(fingerprint, None)
         return cleaned
+
+    @contextmanager
+    def defer_storage_autocheckpoint(self):
+        if not self._store_path.exists():
+            yield
+            return
+        with self.store().defer_autocheckpoint():
+            yield
 
     def compact_storage(self, *, before_bytes: int | None = None) -> SceneCompactionOutcome:
         if not self._store_path.exists():

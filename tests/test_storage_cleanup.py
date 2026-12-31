@@ -1261,3 +1261,161 @@ def test_fix2_scene_cleanup_partial_error_keeps_cleaned_and_library_error_is_not
         assert classify_calls == 1
     finally:
         core.close()
+
+
+def _interleave_action(action, wait_seconds: float = 0.25) -> threading.Thread:
+    done = threading.Event()
+    thread = threading.Thread(target=lambda: (action(), done.set()))
+    thread.start()
+    done.wait(wait_seconds)
+    return thread
+
+
+def test_scene_index_delete_holds_location_lock_against_concurrent_restore(tmp_path):
+    core = _make_core(tmp_path, media=FakeMedia(frame_count=10))
+    try:
+        folder = tmp_path / 'videos'
+        folder.mkdir()
+        core.add_watched_folder(folder)
+        _make_video(folder, 'a.mp4', b'race-scene-' * 128)
+        core.scan()
+        video = core.videos()[0]
+        _index_videos(core, [video.id])
+        core.exclude_video(video.id)
+
+        real_forget = core._scenes.forget_fingerprints
+        threads: list[threading.Thread] = []
+        excluded_at_delete: list[bool] = []
+
+        def forget_with_restore(fps):
+            threads.append(_interleave_action(lambda: core.restore_video(video.id)))
+            excluded_at_delete.append(core.video(video.id).excluded)
+            return real_forget(fps)
+
+        with patch.object(core._scenes, 'forget_fingerprints', side_effect=forget_with_restore):
+            core.clean_storage([StorageCleanupCategory.EXCLUDED])
+
+        for thread in threads:
+            thread.join(timeout=5)
+        assert excluded_at_delete == [True]
+        assert not core.video(video.id).excluded
+    finally:
+        core.close()
+
+
+def test_orphan_thumbnail_delete_holds_location_lock_against_concurrent_add_file(tmp_path):
+    from my_video_manager.library import _fingerprint
+
+    core = _make_core(tmp_path)
+    try:
+        folder = tmp_path / 'videos'
+        folder.mkdir()
+        path = _make_video(folder, 'n.mp4', b'race-thumb-' * 128)
+        name = _fingerprint(path).split(':')[-1] + '.640.jpg'
+        thumbs = core.database.parent / 'thumbnails'
+        thumbs.mkdir(exist_ok=True)
+        (thumbs / name).write_bytes(b'\xff\xd8\xff\xe0old')
+
+        real_unlink = Path.unlink
+        threads: list[threading.Thread] = []
+
+        def unlink_with_add_file(self, *args, **kwargs):
+            if self.name == name and not threads:
+                threads.append(_interleave_action(lambda: core.add_file(path)))
+            return real_unlink(self, *args, **kwargs)
+
+        with patch.object(Path, 'unlink', unlink_with_add_file):
+            core.clean_storage([StorageCleanupCategory.ORPHAN])
+
+        for thread in threads:
+            thread.join(timeout=5)
+        video = core.videos()[0]
+        while core.fill_next_thumbnail(cancellation=threading.Event()).state not in ('exhausted', 'unknown'):
+            pass
+        reloaded = core.video(video.id)
+        assert reloaded.thumbnail is not None and reloaded.thumbnail.is_file()
+    finally:
+        core.close()
+
+
+def test_preview_delete_holds_location_lock_against_concurrent_restore(tmp_path):
+    core = _make_core(tmp_path)
+    try:
+        folder = tmp_path / 'videos'
+        folder.mkdir()
+        core.add_watched_folder(folder)
+        _make_video(folder, 'p.mp4', b'race-preview-' * 128)
+        core.scan()
+        video = core.videos()[0]
+        _write_preview(core, video.fingerprint)
+        core.exclude_video(video.id)
+
+        real_clean = core._seek_previews.clean_preview_hashes
+        threads: list[threading.Thread] = []
+        excluded_at_delete: list[bool] = []
+
+        def clean_with_restore(hashes):
+            threads.append(_interleave_action(lambda: core.restore_video(video.id)))
+            excluded_at_delete.append(core.video(video.id).excluded)
+            return real_clean(hashes)
+
+        with patch.object(core._seek_previews, 'clean_preview_hashes', side_effect=clean_with_restore):
+            core.clean_storage([StorageCleanupCategory.EXCLUDED])
+
+        for thread in threads:
+            thread.join(timeout=5)
+        assert excluded_at_delete == [True]
+        assert not core.video(video.id).excluded
+    finally:
+        core.close()
+
+
+def test_scene_cleanup_restores_wal_autocheckpoint_after_success_and_error(tmp_path):
+    core = _make_core(tmp_path, media=FakeMedia(frame_count=10))
+    try:
+        folder = tmp_path / 'videos'
+        folder.mkdir()
+        core.add_watched_folder(folder)
+        for idx in range(2):
+            _make_video(folder, f'w{idx}.mp4', f'wal-auto-{idx}-'.encode() * 128)
+        core.scan()
+        videos = sorted(core.videos(), key=lambda v: v.fingerprint)
+        _index_videos(core, [v.id for v in videos])
+        for v in videos:
+            core.exclude_video(v.id)
+
+        store = core._scenes.store()
+        with store._connections() as db:
+            initial_cp = int(db.execute('PRAGMA wal_autocheckpoint').fetchone()[0])
+        assert initial_cp > 0
+
+        during_forget: list[int] = []
+        real_forget = core._scenes.forget_fingerprints
+
+        def capture_cp(fps):
+            with store._connections() as db:
+                during_forget.append(int(db.execute('PRAGMA wal_autocheckpoint').fetchone()[0]))
+            return real_forget(fps)
+
+        with patch.object(core._scenes, 'forget_fingerprints', side_effect=capture_cp):
+            res = core.clean_storage([StorageCleanupCategory.EXCLUDED])
+        assert res.scene_index.cleaned == 2
+        assert during_forget and all(val == 0 for val in during_forget)
+        with store._connections() as db:
+            assert int(db.execute('PRAGMA wal_autocheckpoint').fetchone()[0]) == initial_cp
+
+        core.restore_video(videos[0].id)
+        _index_videos(core, [videos[0].id])
+        core.exclude_video(videos[0].id)
+
+        with patch.object(
+            core._scenes,
+            'forget_fingerprints',
+            side_effect=sqlite3.DatabaseError('database disk image is malformed'),
+        ):
+            err_res = core.clean_storage([StorageCleanupCategory.EXCLUDED])
+        assert err_res.scene_index.failed == 1
+        with store._connections() as db:
+            assert int(db.execute('PRAGMA wal_autocheckpoint').fetchone()[0]) == initial_cp
+    finally:
+        core.close()
