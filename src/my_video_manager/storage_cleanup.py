@@ -382,12 +382,12 @@ class StorageCleaner:
             return StorageKindResult(), ''
 
         try:
-            reclaimed_bytes, compaction_warning = self._scenes.compact_storage(before_bytes=before_bytes)
+            compaction = self._scenes.compact_storage(before_bytes=before_bytes)
         except SceneStoreClosed:
             raise
         except (sqlite3.Error, OSError):
             return StorageKindResult(cleaned=cleaned), _SCENE_CLEAN_CORRUPT_WARNING
-        return StorageKindResult(cleaned=cleaned, reclaimed_bytes=reclaimed_bytes), compaction_warning
+        return StorageKindResult(cleaned=cleaned, reclaimed_bytes=compaction.reclaimed_bytes), compaction.warning
 
     def _clean_thumbnails(
         self,

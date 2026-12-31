@@ -172,6 +172,12 @@ class SceneIndexStatus:
 
 
 @dataclass(frozen=True)
+class SceneCompactionOutcome:
+    reclaimed_bytes: int = 0
+    warning: str = ''
+
+
+@dataclass(frozen=True)
 class SceneCleanupOutcome:
     cleaned: int = 0
     reclaimed_bytes: int = 0
@@ -849,10 +855,10 @@ class SceneStore:
             self._invalidate(fingerprint)
         return len(forgotten)
 
-    def compact(self, *, before_bytes: int | None = None) -> tuple[int, str]:
+    def compact(self, *, before_bytes: int | None = None) -> SceneCompactionOutcome:
         self._refuse_closed()
         if not self._path.exists():
-            return 0, ''
+            return SceneCompactionOutcome()
         with self._state:
             while (self._compacting or self._active_writes > 0) and not self._closed:
                 self._deadline.refuse_after()
@@ -916,7 +922,7 @@ class SceneStore:
                             self._checkpointing = False
                             self._state.notify_all()
             after_bytes = _scene_disk_bytes(self._path)
-            return max(0, start_bytes - after_bytes), compaction_warning
+            return SceneCompactionOutcome(max(0, start_bytes - after_bytes), compaction_warning)
         finally:
             with self._state:
                 self._checkpointing = False
@@ -936,8 +942,8 @@ class SceneStore:
         cleaned = self.forget(targets)
         if not cleaned:
             return SceneCleanupOutcome()
-        reclaimed_bytes, compaction_warning = self.compact(before_bytes=before_bytes)
-        return SceneCleanupOutcome(cleaned, reclaimed_bytes, compaction_warning)
+        compaction = self.compact(before_bytes=before_bytes)
+        return SceneCleanupOutcome(cleaned, compaction.reclaimed_bytes, compaction.warning)
 
     def prune(self, known: Iterable[str]) -> int:
         """known(라이브러리의 모든 영상 지문)에 없는 지문의 장면을 지운다. 지운 영상 수를 돌려준다."""
@@ -1152,9 +1158,9 @@ class SceneIndex:
                     self._scored.pop(fingerprint, None)
         return cleaned
 
-    def compact_storage(self, *, before_bytes: int | None = None) -> tuple[int, str]:
+    def compact_storage(self, *, before_bytes: int | None = None) -> SceneCompactionOutcome:
         if not self._store_path.exists():
-            return 0, ''
+            return SceneCompactionOutcome()
         return self.store().compact(before_bytes=before_bytes)
 
     def clean_fingerprints(self, fingerprints: Iterable[str]) -> SceneCleanupOutcome:
@@ -1165,8 +1171,8 @@ class SceneIndex:
         cleaned = self.forget_fingerprints(fingerprints)
         if not cleaned:
             return SceneCleanupOutcome()
-        reclaimed_bytes, compaction_warning = self.compact_storage(before_bytes=before_bytes)
-        return SceneCleanupOutcome(cleaned, reclaimed_bytes, compaction_warning)
+        compaction = self.compact_storage(before_bytes=before_bytes)
+        return SceneCleanupOutcome(cleaned, compaction.reclaimed_bytes, compaction.warning)
 
     @contextmanager
     def exclusive_cleanup(self):
