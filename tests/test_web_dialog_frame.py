@@ -68,6 +68,17 @@ def closed(window):
     wait_for(lambda: js(window, f"!{OPEN}") and not window.web_host.dialogs.blocks_shell_actions)
 
 
+def wait_container_viewport(window, *, open_dialog=False):
+    web_view = window.web_host.view
+    container = window.web_host.dialogs.container
+    target = container if container is not None else web_view
+    wait_for(lambda: web_view.size() == target.size()
+             and js(window, 'innerWidth') == target.width()
+             and js(window, 'innerHeight') == target.height()
+             and (not open_dialog or js(window, f"!!{OPEN}")))
+    settle(window)
+
+
 def test_every_dialog_shares_frame_and_bottom_right_buttons(window):
     window.resize(1100, 720)
     host, dialogs = window.web_host, window.web_host.dialogs
@@ -166,6 +177,8 @@ def test_playback_container_stays_in_window_and_long_body_keeps_buttons_reachabl
         wait_for(lambda: dialogs.container is not None and dialogs.container.isVisible())
         container = dialogs.container
         shots['frame'] = measure(window)
+        wait_for(lambda: [container.width(), container.height()] == json.loads(js(window, CONTAINED))['frame'][2:])
+        wait_container_viewport(window)
         wait_for(lambda: [container.width(), container.height()] == json.loads(js(window, CONTAINED))['frame'][2:])
         shots['contained'] = layout = json.loads(js(window, CONTAINED))
         shots['container'] = [container.width(), container.height()]
@@ -384,9 +397,7 @@ def confirm_over_playback(window, monkeypatch):
 
 def confirm_button(window, label):
     """확인 창의 단추 가운데 좌표. 웹 화면이 옮긴 창 크기로 배치된 뒤에 잰다."""
-    view = window.web_host.view
-    wait_for(lambda: js(window, 'innerWidth') == view.width() and js(window, f"!!{OPEN}"))
-    settle(window)
+    wait_container_viewport(window, open_dialog=True)
     return QPoint(*json.loads(js(window, f"""(() => {{
       const box = Array.from({OPEN}.querySelectorAll('button')).find(b => b.textContent === '{label}').getBoundingClientRect()
       return JSON.stringify([Math.round(box.left + box.width / 2), Math.round(box.top + box.height / 2)])
@@ -481,7 +492,9 @@ def test_highlights_close_button_follows_window_resized_during_playback(window):
         wait_for(lambda: js(window, "!!document.querySelector('[data-dialog-frame] footer button')"))
         # 이동 전 뷰에서 온 응답이 현재 창의 모양을 대신하지 않게 한다.
         width = min(window.width(), 896)
-        wait_for(lambda: host.view.width() == width and js(window, 'innerWidth') == width)
+        wait_for(lambda: host.dialogs.container.width() == width
+                 and [host.dialogs.container.width(), host.dialogs.container.height()] == json.loads(js(window, CONTAINED))['frame'][2:])
+        wait_container_viewport(window)
         layout = json.loads(js(window, CONTAINED))
         assert layout['frame'][2:] == [width, host.view.height()]
         point = QPoint(*layout['confirm'])
