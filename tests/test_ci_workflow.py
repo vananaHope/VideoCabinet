@@ -665,7 +665,7 @@ def _run_web_fallback_step(
         context[f'steps.{download_id}.conclusion'] = 'skipped' if download_outcome == 'skipped' else 'success'
 
     script_file = tmp_path / 'fallback.ps1'
-    script_file.write_text(fallback_step['run'], encoding='utf-8')
+    script_file.write_text(fallback_step['run'], encoding='utf-8-sig')
 
     env = os.environ.copy()
     env['PATH'] = str(bin_dir) + os.pathsep + env.get('PATH', '')
