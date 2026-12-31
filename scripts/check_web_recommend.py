@@ -26,7 +26,7 @@ if args.offscreen:
 from PySide6.QtCore import QEvent, QEventLoop, Qt, QTimer
 from PySide6.QtGui import QColor, QFontDatabase, QImage, QPainter
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication, QSystemTrayIcon
+from PySide6.QtWidgets import QApplication
 from my_video_manager.web_thumbnail import register_thumbnail_scheme
 register_thumbnail_scheme()
 from my_video_manager.adapters import executable
@@ -292,7 +292,8 @@ def screenshots():
     review = [add(core, folder, next(names)) for _ in range(22)]
     favorite = add(core, folder, next(names))
     tagged = [add(core, folder, next(names)) for _ in range(24)]
-    plain = [add(core, folder, next(names)) for _ in range(22)]
+    for _ in range(22):
+        add(core, folder, next(names))
     episodes = []
     for index in range(22):
         first, second = (add(core, folder, next(names)) for _ in range(2))
@@ -475,7 +476,7 @@ def screenshots():
         name = f'긴태그이름{index}' + '자연다큐멘터리' * 4
         core.add_video_tag(favorite.id, name)
         core.add_video_tag(target.id, name)
-    core.add_video_tag(other.id, f'긴태그이름0' + '자연다큐멘터리' * 4)
+    core.add_video_tag(other.id, '긴태그이름0' + '자연다큐멘터리' * 4)
     window = make_window(core)
     placeholder = show_placeholder(window)
     capture(window, 'recommend-long-placeholder')
@@ -561,7 +562,7 @@ def verify():
     for index, title in enumerate(('바다 산책', '숲 노트', '음악 강의')):
         path = folder / f'{title}.mp4'
         subprocess.run([executable('ffmpeg'), '-hide_banner', '-loglevel', 'error', '-f', 'lavfi',
-                        '-i', f'testsrc2=size=160x90:rate=8', '-t', '60', '-c:v', 'libx264',
+                        '-i', 'testsrc2=size=160x90:rate=8', '-t', '60', '-c:v', 'libx264',
                         '-pix_fmt', 'yuv420p', '-metadata', f'title={index}', '-y', str(path)], check=True, timeout=60)
         core.add_file(path)
         videos.append(next(v for v in core.videos() if v.title == title))

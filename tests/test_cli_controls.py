@@ -22,7 +22,7 @@ def channel():
 
 
 @pytest.fixture
-def controls(setup, path_dir, channel):  # noqa: F811
+def controls(setup, path_dir, channel):
     QApplication.instance() or QApplication([])
     core, *_ = setup
     core.subscription_clis = SubscriptionClis(core.database.parent, core.settings, clock=core._clock,
@@ -63,7 +63,7 @@ def test_one_task_per_cli_runs_behind_and_refreshes_the_status(controls):
 
 @pytest.mark.parametrize('answer, outcome, state', [('approve', 'finished', 'logged_in'),
                                                    (None, 'cancelled', 'logged_out')])
-def test_login_shows_the_url_and_ends_with_a_fresh_state(controls, fake_login, monkeypatch,  # noqa: F811
+def test_login_shows_the_url_and_ends_with_a_fresh_state(controls, fake_login, monkeypatch,
                                                          answer, outcome, state):
     fake = fake_login()
     monkeypatch.setenv('PATH', str(fake.home))
@@ -77,7 +77,7 @@ def test_login_shows_the_url_and_ends_with_a_fresh_state(controls, fake_login, m
     assert (controls.outcome('codex').result.outcome, controls.status('codex').login) == (outcome, state)
 
 
-def test_automatic_update_applies_after_the_queue_goes_idle(controls, setup, channel):  # noqa: F811
+def test_automatic_update_applies_after_the_queue_goes_idle(controls, setup, channel):
     core, *_ = setup
     core.subscription_clis.install('codex')
     core.subscription_clis.set_auto_update('codex', True)
@@ -94,7 +94,7 @@ def test_automatic_update_applies_after_the_queue_goes_idle(controls, setup, cha
     assert controls.status('codex').previous_version == '3.0.0'
 
 
-def test_failed_automatic_update_is_not_downloaded_again_right_away(controls, setup, channel):  # noqa: F811
+def test_failed_automatic_update_is_not_downloaded_again_right_away(controls, setup, channel):
     core, *_ = setup
     core.subscription_clis.install('codex')
     core.subscription_clis.set_auto_update('codex', True)
@@ -113,7 +113,7 @@ def test_failed_automatic_update_is_not_downloaded_again_right_away(controls, se
     assert controls.status('codex').managed_version == '4.0.0'
 
 
-def test_shutdown_stops_the_login_cli_and_never_reopens_the_database(controls, setup, fake_login,  # noqa: F811
+def test_shutdown_stops_the_login_cli_and_never_reopens_the_database(controls, setup, fake_login,
                                                                     monkeypatch):
     core, *_ = setup
     fake = fake_login()
@@ -133,7 +133,7 @@ def test_shutdown_stops_the_login_cli_and_never_reopens_the_database(controls, s
     other.close()
 
 
-def test_shutdown_while_waiting_for_the_queue_keeps_the_active_copy(controls, setup, channel):  # noqa: F811
+def test_shutdown_while_waiting_for_the_queue_keeps_the_active_copy(controls, setup, channel):
     core, *_ = setup
     core.subscription_clis.install('codex')
     channel.publish('codex', '4.0.0', b'four')

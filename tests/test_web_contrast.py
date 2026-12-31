@@ -15,7 +15,7 @@ from my_video_manager.ui import MainWindow
 from my_video_manager.web_dialogs_entries import HighlightEditor
 from qt_wait import wait_for
 from test_emergency_hide_dialogs_ui import js, settle, shown, view
-from test_emergency_hide_ui import Media, Player, app
+from test_emergency_hide_ui import Media, Player, app  # noqa: F401
 
 TEXT, UI = 4.5, 3.0
 
@@ -358,7 +358,7 @@ def test_search_result_badge_stays_distinct_on_rest_hover_and_selected_row(windo
     QTest.mouseClick(view(window), Qt.MouseButton.LeftButton, pos=point(window, field))
     QTest.keyClicks(view(window), 'mkv')
     rows = "document.querySelectorAll('#search-results [role=option]')"
-    wait_for(lambda: js(window, f"{rows}.length") == 3 and not js(window, f"!!document.querySelector('#search-results [aria-disabled]')"))
+    wait_for(lambda: js(window, f"{rows}.length") == 3 and not js(window, "!!document.querySelector('#search-results [aria-disabled]')"))
     selected_row = "document.querySelector('#search-results [aria-selected=true]')"
     rest_row = f"[...{rows}].filter(e => e.getAttribute('aria-selected') !== 'true').at(-1)"
     other_row = f"[...{rows}].find(e => e.getAttribute('aria-selected') !== 'true')"

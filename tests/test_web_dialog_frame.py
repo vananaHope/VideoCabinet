@@ -10,7 +10,7 @@ from PySide6.QtWidgets import QApplication
 
 from my_video_manager.random_continuous_play import RandomPlayScope
 from my_video_manager.web_dialogs_entries import TagManager
-from test_emergency_hide_ui import app, window
+from test_emergency_hide_ui import app, window  # noqa: F401
 from test_emergency_hide_dialogs_ui import js, rename_dialog, settle, view
 from test_web_dialogs import within
 from qt_wait import wait_for

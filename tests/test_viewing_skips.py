@@ -34,7 +34,7 @@ def play(core, video_id, *, skip):
 
 
 @pytest.fixture
-def marked(series):  # noqa: F811
+def marked(series):
     core, open_core, _, episodes, _ = series
     core.apply_series_segments(episodes[0], {OPENING: (0, 90), ENDING: (1310, 1400)})
     return core, open_core, episodes

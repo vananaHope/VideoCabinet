@@ -10,7 +10,7 @@ import my_video_manager
 from my_video_manager.app_version import DISPLAY_NAME, current_version
 from my_video_manager.single_instance import SingleInstance
 from qt_wait import wait_for
-from test_emergency_hide_ui import app, window
+from test_emergency_hide_ui import app, window  # noqa: F401
 from test_emergency_hide_dialogs_ui import js
 
 

@@ -8,7 +8,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from test_web_library_data import core
+from test_web_library_data import core  # noqa: F401
 from wait_helpers import CHILD_READY_TIMEOUT
 
 # 실제 진입점을 그대로 돌린다. 화면·엔진 대신 경계(미디어, 업데이트 서버, 알림 창)만 바꾸고,

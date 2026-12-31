@@ -11,7 +11,7 @@ from PySide6.QtWidgets import QApplication
 from my_video_manager.core import Command, CommandType
 from my_video_manager.key_guide import app_key_guide
 from my_video_manager.web_contract import TABS
-from test_emergency_hide_ui import app, window, key, emergency_key
+from test_emergency_hide_ui import app, window, emergency_key  # noqa: F401
 from test_emergency_hide_dialogs_ui import (active_label, js, view, focus_field, field_value, rename_dialog, settle,
                                             type_text)
 from test_web_dialogs import within

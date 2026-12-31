@@ -445,7 +445,7 @@ try:
             assert tag_id in {t.id for t in core.video_tags(video_id)}
             host.return_from_playback()
             settle(400)
-            metrics['checks'].append(f'상세 패널 태그 우클릭 → 이 태그에서 무작위 재생: 그 태그 영상 재생 요청(필터 밖 영상이면 기존 선택 정책)')
+            metrics['checks'].append('상세 패널 태그 우클릭 → 이 태그에서 무작위 재생: 그 태그 영상 재생 요청(필터 밖 영상이면 기존 선택 정책)')
             view(query='영상 0002')
             settle(300)
             js(chip + '.focus()')

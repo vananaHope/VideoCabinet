@@ -87,7 +87,7 @@ def titles(core):
 
 
 def main():
-    app = QApplication([])
+    _app = QApplication([])
     QSystemTrayIcon.isSystemTrayAvailable = staticmethod(lambda: True)
     args.output.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix='mvm-watch-132-') as directory:

@@ -23,7 +23,7 @@ from my_video_manager.backup import (
     AUTO_BACKUP_KEEP, BackupError, BackupBusyError, BackupStorageError, MAX_BACKUP_RESTARTS,
     apply_pending_backup_restore, backup_before_migration,
     backup_error_message,
-    create_automatic_backup, create_backup, inspect_backup, request_backup_restore,
+    create_automatic_backup, create_backup, inspect_backup,
 )
 from my_video_manager.api_key_store import ApiKeyStore
 from my_video_manager.core import AppCore, Command, CommandType, MediaInfo

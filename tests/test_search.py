@@ -14,7 +14,7 @@ from my_video_manager.translation import TranslatedLine
 from my_video_manager.search import SEARCH_LIMIT
 from my_video_manager.web_search_data import result_data
 from test_onscreen_subtitles import BAND
-from test_onscreen_translation import read_screen, screen
+from test_onscreen_translation import read_screen, screen  # noqa: F401
 from test_translation import finish
 
 

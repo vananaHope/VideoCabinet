@@ -487,7 +487,6 @@ def verify():
         # 예약 탭 키는 Qt가, 입력·목록 키는 Chromium이 처리한다.
         key(window, tab_key('search'), Qt.KeyboardModifier.ControlModifier)
         wait_until(lambda: read(window, "document.activeElement.id === 'search-query'"))
-        page = window.web_host.controllers['search']
         calls = []
         search = core.search
         core.search = lambda text: (calls.append(text), search(text))[1]

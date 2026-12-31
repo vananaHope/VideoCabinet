@@ -18,7 +18,7 @@ from watching import watch, watch_a_minute_later
 from test_web_library_data import Media
 from test_web_library_loading import click, js
 from test_web_library_place import box, near, place, view
-from test_web_library_folders import GRID, click_folder, crumbs, folder_id, library, open_window, root_name, wait_folder
+from test_web_library_folders import GRID, click_folder, crumbs, folder_id, library, open_window, root_name, wait_folder  # noqa: F401
 from test_web_library_quick_search import VIEW_REPLY, focus_search
 from test_web_tab_reshow import RECORDER, held, hold, release
 
@@ -97,7 +97,7 @@ def focus_is(window, selector):
 
 
 def test_folder_shows_subfolder_cards_before_its_own_videos(open_window, library):
-    anime, two, ten = folder_id(library, '애니'), folder_id(library, '애니', '2화'), folder_id(library, '애니', '10화')
+    anime, two, _ = folder_id(library, '애니'), folder_id(library, '애니', '2화'), folder_id(library, '애니', '10화')
     window = open_window(folder=anime)
     page = window.library_page
     wait_cards(window, 2, 2)

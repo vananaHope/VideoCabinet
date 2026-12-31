@@ -3,7 +3,7 @@
 계약 본문은 `web_<name>_contract.py`, 공통 선언은 `web_contract_types.py`, 탭은 `web_tabs.py`가 소유한다.
 """
 
-from .web_tabs import TABS
+from .web_tabs import TABS as TABS
 from .web_shell_contract import SHELL
 from .web_library_contract import LIBRARY
 from .web_recommend_contract import RECOMMEND

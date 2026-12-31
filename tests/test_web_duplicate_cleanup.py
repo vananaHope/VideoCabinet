@@ -10,7 +10,7 @@ import pytest
 
 from qt_wait import wait_for
 from test_duplicate_cleanup import SRT, Media, Trash, scan, write
-from test_web_library_page import window_factory
+from test_web_library_page import window_factory  # noqa: F401
 from my_video_manager.core import AppCore
 from my_video_manager.database import busy_timeout
 from my_video_manager.media import MediaCodecs

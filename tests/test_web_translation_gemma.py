@@ -38,7 +38,7 @@ class IdleClis:
     task = outcome = status
 
 
-def use_fakes(core, channel, detected='cuda'):  # noqa: F811
+def use_fakes(core, channel, detected='cuda'):
     assets = GemmaAssets(core.database.parent, presets=tuple(preset(channel, id=item.id) for item in GEMMA_PRESETS),
                          runtimes=tuple(runtime(channel, version=name, backend=name) for name in ('cuda', 'vulkan', 'cpu')))
     core.gemma._assets = assets
@@ -64,10 +64,10 @@ def pause(monkeypatch):
 
 
 @pytest.fixture
-def dialog(setup, channel):  # noqa: F811
+def dialog(setup, channel):
     """웹 화면 없이 번역 대화상자 모델만 연다."""
     QApplication.instance() or QApplication([])
-    core, *_ = setup  # noqa: F811
+    core, *_ = setup
     use_fakes(core, channel)
     host = QMainWindow()
     host.core = core
@@ -135,7 +135,7 @@ def test_cancelled_download_leaves_nothing(dialog, pause):
     assert installed(dialog) == [] and not list(dialog.core.database.parent.rglob('*.partial'))
 
 
-def test_failed_download_says_why_and_can_be_tried_again(dialog, channel):  # noqa: F811
+def test_failed_download_says_why_and_can_be_tried_again(dialog, channel):
     path = next(path for path in channel.bodies if 'light' in path)
     body, channel.bodies[path] = channel.bodies[path], b'broken'
     press(dialog, 'install')
@@ -206,7 +206,7 @@ def test_review_row_names_the_provider():
     assert review_row(line, task, {1: GEMMA_PROVIDER}, '원어 검수됨')['status'] == 'Gemma 로컬'
 
 
-def test_real_screen_downloads_picks_a_file_and_saves(window_factory, core, channel, pause, tmp_path, monkeypatch):  # noqa: F811
+def test_real_screen_downloads_picks_a_file_and_saves(window_factory, core, channel, pause, tmp_path, monkeypatch):
     use_fakes(core, channel)
     model = tmp_path / '내 모델.gguf'
     model.write_bytes(b'GGUF')

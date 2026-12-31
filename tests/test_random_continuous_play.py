@@ -255,7 +255,7 @@ def test_history_move_does_not_replace_last_random_pick(core):
 
 
 def test_reel_clears_continuous_and_rejects_enabling(core):
-    a = start(core)
+    start(core)
     core.playback.report(10)
     core.execute_highlight_command(core.command_for_key('Insert'))
     assert core.start_reel() is not None

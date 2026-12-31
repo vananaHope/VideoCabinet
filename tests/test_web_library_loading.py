@@ -16,7 +16,7 @@ from PySide6.QtWebEngineCore import QWebEngineScript
 
 from qt_wait import wait_for
 from test_library_return_ui import Player
-from test_web_library_data import Media, core
+from test_web_library_data import Media, core  # noqa: F401
 from web_frames import stop_recording as stop_frames
 from wait_helpers import UI_READY_TIMEOUT
 from my_video_manager.core import AppCore

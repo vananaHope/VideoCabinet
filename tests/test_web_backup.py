@@ -14,8 +14,8 @@ from PySide6.QtCore import QEventLoop, QStandardPaths, Qt, QTimer
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QFileDialog, QMessageBox
 
-from test_web_library_data import core
-from test_web_library_page import window_factory
+from test_web_library_data import core  # noqa: F401
+from test_web_library_page import window_factory  # noqa: F401
 from my_video_manager.backup import BackupBusyError, BackupRestoreResult, create_automatic_backup, inspect_backup
 from my_video_manager.library import LIBRARY_DB_VERSION
 
@@ -371,7 +371,7 @@ def test_recovery_cancel_failure_preserves_reservation_and_retry_uses_same_lock(
     from my_video_manager.backup_recovery import BackupRecoveryDialog, open_with_backup_recovery
     from test_backup import ownership
     core.request_backup_restore(core.create_backup(tmp_path / 'source.zip').path)
-    app = QApplication.instance() or QApplication([])
+    QApplication.instance() or QApplication([])
     failure = BackupRestoreResult(None, False, status='deferred', error_message='공간 부족', guidance='공간을 확보하세요')
     dialog = BackupRecoveryDialog(core.database, failure, '손상 DB')
     messages = []

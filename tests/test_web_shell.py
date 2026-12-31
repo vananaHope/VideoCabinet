@@ -6,8 +6,8 @@ from PySide6.QtCore import QMetaMethod
 from PySide6.QtTest import QTest
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QApplication
-from test_web_library_page import window_factory
-from test_web_library_data import core
+from test_web_library_page import window_factory  # noqa: F401
+from test_web_library_data import core  # noqa: F401
 from my_video_manager.web_contract import CONTRACTS, TABS
 from qt_wait import wait_for
 from wait_helpers import UI_READY_TIMEOUT
@@ -252,7 +252,7 @@ def test_tab_routes_keep_one_web_view_and_native_numbering(window_factory):
     page = window.web_host
     for index, (tab, _) in enumerate(TABS):
         window.navigate_web_tab(tab)
-        route = page.routes[tab]
+        _ = page.routes[tab]
         target = page
         assert window.pages.currentWidget() is target
         assert json.loads(page.bridge.shellSnapshot()) == {'tab': tab, 'status': '', 'highlightUndo': None}

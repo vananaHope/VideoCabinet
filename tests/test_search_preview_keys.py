@@ -8,9 +8,9 @@ from PySide6.QtWidgets import QApplication, QWidget
 from qt_wait import wait_for
 from test_reel import mark
 from test_search_preview_popup import Engine
-from test_web_library_data import core
+from test_web_library_data import core  # noqa: F401
 from my_video_manager.search import SearchResponse, SearchResult
-from test_web_search_pending import ACTIVE, OPTIONS, PAGE_TEXT, click, js, open_window, page_of, press, type_query, view
+from test_web_search_pending import ACTIVE, OPTIONS, PAGE_TEXT, click, js, open_window, page_of, press, type_query, view  # noqa: F401
 
 FOCUSED = 'document.activeElement.id'
 PLACEHOLDER = 'document.querySelectorAll("[data-slot=search-preview]").length'

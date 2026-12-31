@@ -504,10 +504,10 @@ def _compare_gpu_with_scores(tmp_path, check_script, specs):
     class ScoredMedia:
         def scene_frames(self, path, *, start, interval, size, cancellation, hardware=False):
             video_index, scenes = by_name[path.name]
-            for scene_index, (seconds, _, _) in enumerate(scenes):
+            for scene_idx, (seconds, _, _) in enumerate(scenes):
                 if seconds < start:
                     continue
-                header = bytes([video_index >> 8, video_index & 0xFF, scene_index >> 8, scene_index & 0xFF])
+                header = bytes([video_index >> 8, video_index & 0xFF, scene_idx >> 8, scene_idx & 0xFF])
                 yield seconds, header + b'\x00' * (frame_size - 4)
 
     class ScoredEncoder:

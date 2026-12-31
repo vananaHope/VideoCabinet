@@ -26,7 +26,7 @@ from PySide6.QtTest import QTest
 
 import windows_key_probe
 from my_video_manager.native_dialogs import NativeDialogEscape, windows_key_name
-from test_emergency_hide_ui import app, open_window, play_to_twenty_seconds
+from test_emergency_hide_ui import app, open_window, play_to_twenty_seconds  # noqa: F401
 from qt_wait import wait_for
 
 RECORDED = Path(__file__).with_name("fixtures") / "windows_key_names.json"

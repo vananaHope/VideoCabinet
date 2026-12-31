@@ -7,9 +7,9 @@ import pytest
 
 from my_video_manager.translation import TranslationCancelled, TranslationError
 from my_video_manager.transcription import FasterWhisperTranscriber
-from test_subtitles import setup, reopen
+from test_subtitles import setup, reopen  # noqa: F401
 from test_subtitle_queue import translation_core
-from test_translation import Translator, setup as translation_setup
+from test_translation import Translator, setup as translation_setup  # noqa: F401
 
 
 def test_unrelated_tag_does_not_apply_declined_folder_rule(setup):

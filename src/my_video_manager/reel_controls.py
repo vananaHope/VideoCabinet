@@ -2,7 +2,6 @@
 import time
 
 from . import playback_timing
-from .core import CommandType
 from .key_display import display_keys
 
 

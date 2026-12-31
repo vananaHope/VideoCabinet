@@ -14,19 +14,19 @@ from test_web_library_page import window_factory as base_window_factory  # noqa:
 from test_web_translation import capture, choice_options, choose, click, input_text, js, loaded, window_factory  # noqa: F401
 
 
-def unqueried_clis(core):  # noqa: F811
+def unqueried_clis(core):
     """상태를 조회한 적이 없는 구독 CLI. CLI 화면은 test_web_translation_cli.py가 본다."""
     return SimpleNamespace(clis=core.subscription_clis, start=lambda *args: True, status=lambda cli: None,
                            task=lambda cli: None, outcome=lambda cli: None, forget_outcome=lambda cli: None)
 
 
-def idle_gemma(core):  # noqa: F811
+def idle_gemma(core):
     """아무 작업도 하지 않는 Gemma 로컬. 그 화면은 test_web_translation_gemma.py가 본다."""
     return SimpleNamespace(gemma=core.gemma, detect=lambda: None, task=None, outcome=None)
 
 
 @pytest.fixture
-def dialog(core, controls):  # noqa: F811
+def dialog(core, controls):
     """웹 화면 없이 번역 대화상자 모델만 연다."""
     messages, closed = [], []
     window = SimpleNamespace(translations=controls, clis=unqueried_clis(core), gemma=idle_gemma(core),
@@ -37,7 +37,7 @@ def dialog(core, controls):  # noqa: F811
     return model
 
 
-def draft(dialog, server, **changes):  # noqa: F811
+def draft(dialog, server, **changes):
     return {**dialog.values['api'], 'preset': 'custom', 'base_url': server.url, 'model': 'm', **changes}
 
 
@@ -47,7 +47,7 @@ def checked(dialog, api):
     return dialog.snapshot()['translation_api_check']
 
 
-def test_dialog_starts_from_the_first_preset_then_from_saved_values(core, server, dialog):  # noqa: F811
+def test_dialog_starts_from_the_first_preset_then_from_saved_values(core, server, dialog):
     first = API_PRESETS[0]
     assert dialog.snapshot()['values']['api'] == dict(preset=first.id, base_url=first.base_url, model='',
                                                       request_interval='0', batch_size='80', api_key='')
@@ -68,7 +68,7 @@ def test_dialog_starts_from_the_first_preset_then_from_saved_values(core, server
     ((500, {}, {'error': {'message': 'overloaded'}}), 'error', 'overloaded', []),
     ((200, {}, {'data': 'x'}), 'error', '모델 목록 형식이 아닙니다', []),
 ])
-def test_check_shows_each_result(server, dialog, response, tone, message, names):  # noqa: F811
+def test_check_shows_each_result(server, dialog, response, tone, message, names):
     server.default = response
     result = checked(dialog, draft(dialog, server, api_key=KEY))
     assert (result['tone'], result['models']) == (tone, names) and message in result['message']
@@ -80,12 +80,12 @@ def test_check_shows_each_result(server, dialog, response, tone, message, names)
     ('http://192.168.0.2:11434', 'https://여야'), ('', 'Base URL 형식'), (None, 'Base URL 형식'),
     ('https://example.com', '이 서버에는 API 키가 필요합니다'), ('http://127.0.0.1:1/v1', '서버가 켜져 있는지'),
 ])
-def test_check_explains_addresses_it_cannot_use(server, dialog, address, message):  # noqa: F811
+def test_check_explains_addresses_it_cannot_use(server, dialog, address, message):
     result = checked(dialog, draft(dialog, server, base_url=address))
     assert result['tone'] == 'error' and message in result['message']
 
 
-def test_new_check_replaces_the_running_one_and_closing_drops_it(server, second_server, dialog):  # noqa: F811
+def test_new_check_replaces_the_running_one_and_closing_drops_it(server, second_server, dialog):
     server.default = 'hang'
     dialog.act('check-api', {'api': draft(dialog, server)})
     wait_for(lambda: server.requests)
@@ -102,19 +102,19 @@ def test_new_check_replaces_the_running_one_and_closing_drops_it(server, second_
     (dict(model=' '), '모델 ID를 입력'), (dict(request_interval=''), '요청 최소 간격'), (dict(request_interval='nan'), '요청 최소 간격'),
     (dict(batch_size='0'), '묶음 크기'), (dict(batch_size='1.5'), '묶음 크기'),
 ])
-def test_invalid_input_saves_nothing(server, dialog, changes, message):  # noqa: F811
+def test_invalid_input_saves_nothing(server, dialog, changes, message):
     with pytest.raises(ValueError, match=message):
         dialog.act('save', {'choice': API_PROVIDER, 'api': draft(dialog, server, **changes)})
     assert dialog.core.translation_cli == 'codex' and not dialog.core.translation_api_settings()['saved']
     assert dialog.closed == []
 
 
-def test_unused_api_input_does_not_block_another_provider(server, dialog):  # noqa: F811
+def test_unused_api_input_does_not_block_another_provider(server, dialog):
     dialog.act('save', {'choice': 'claude', 'api': draft(dialog, server, base_url='', model='')})
     assert dialog.core.translation_cli == 'claude' and not dialog.core.translation_api_settings()['saved']
 
 
-def test_save_then_translate_and_label_each_line_in_review(core, video, server, dialog):  # noqa: F811
+def test_save_then_translate_and_label_each_line_in_review(core, video, server, dialog):
     dialog.act('save', {'choice': API_PROVIDER, 'api': draft(dialog, server, request_interval='0.1', batch_size='7')})
     assert dialog.closed == [True] and '범용 API (OpenAI 호환)' in dialog.messages[0]
     settings = core.translation_api_settings()
@@ -125,7 +125,7 @@ def test_save_then_translate_and_label_each_line_in_review(core, video, server, 
     assert rows and {row['status'] for row in rows} == {'범용 API (OpenAI 호환)'}
 
 
-def test_key_is_deleted_only_after_confirmation(core, server, dialog):  # noqa: F811
+def test_key_is_deleted_only_after_confirmation(core, server, dialog):
     configure(core, server, api_key=KEY)
     server.default = models('alpha')
     closed, dialog = dialog.closed, DialogModel(dialog.owner, 'translation')
@@ -146,7 +146,7 @@ FIELDS = """JSON.stringify(Object.fromEntries([...document.querySelectorAll('[da
     .map(e => [e.getAttribute('aria-label'), e.value])))"""
 
 
-def test_real_form_fills_presets_checks_and_saves(window_factory, core, server):  # noqa: F811
+def test_real_form_fills_presets_checks_and_saves(window_factory, core, server):
     server.default = models('alpha', 'beta')
     window = window_factory()
     window.resize(1100, 720)
@@ -194,7 +194,7 @@ def test_real_form_fills_presets_checks_and_saves(window_factory, core, server):
     wait_for(lambda: js(window, summary) == f'범용 API (OpenAI 호환)|직접 입력 · {server.url}/v1|beta|없음 · 로컬 서버')
 
 
-def test_real_form_confirms_key_deletion_and_keeps_input(window_factory, core, server):  # noqa: F811
+def test_real_form_confirms_key_deletion_and_keeps_input(window_factory, core, server):
     configure(core, server, api_key=KEY)
     window = window_factory()
     dialogs = window.web_host.dialogs

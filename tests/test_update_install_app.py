@@ -247,7 +247,7 @@ def test_dismissed_failure_brings_the_notice_back(app):
 def test_running_work_is_confirmed_before_install(app, monkeypatch, busy, expected):
     window = app.create()
     offer(app.core)
-    entry = lambda state, kind='translation': SimpleNamespace(state=state, kind=kind)  # noqa: E731
+    entry = lambda state, kind='translation': SimpleNamespace(state=state, kind=kind)
     translating = busy.get('translating')
     # 재생·대기열 읽기는 test_update_install에서 확인한다. 여기서는 앱이 그 결과로 묻는지만 본다.
     monkeypatch.setattr(app.core, 'busy_reasons_for_update', lambda: update_busy_state(
@@ -320,7 +320,7 @@ def test_retry_after_install_failure_asks_again_when_work_started_meanwhile(app,
     choose(window, 'update')
     wait_for(lambda: phase(window) == 'failed')
     # 실패 안내를 보는 사이 재생과 받아쓰기가 시작됐다.
-    entry = lambda state: SimpleNamespace(state=state, kind='translation')  # noqa: E731
+    entry = lambda state: SimpleNamespace(state=state, kind='translation')
     monkeypatch.setattr(app.core, 'busy_reasons_for_update', lambda: update_busy_state(
         playing=True, transcriptions=(entry('transcribing'),), translations=()))
     window.web_host.controllers['settings'].backups.busy = False
@@ -343,7 +343,7 @@ def test_work_started_while_handing_off_is_asked_again_at_quit(app, monkeypatch)
         return original(command, cwd=cwd)
 
     app.launcher.start = start
-    entry = lambda state: SimpleNamespace(state=state, kind='translation')  # noqa: E731
+    entry = lambda state: SimpleNamespace(state=state, kind='translation')
     monkeypatch.setattr(app.core, 'busy_reasons_for_update', lambda: update_busy_state(
         playing=False, transcriptions=(entry('transcribing' if started else 'queued'),), translations=()))
     choose(window, 'update')
@@ -410,7 +410,6 @@ def test_settings_hides_update_for_any_version_while_in_progress(app):
 def test_ready_notice_can_be_dismissed_from_shell_and_newer_version_is_announced(app, monkeypatch, key):
     window = app.create()
     offer(app.core)
-    entry = lambda state: SimpleNamespace(state=state, kind='translation')  # noqa: E731
     monkeypatch.setattr(app.core, 'busy_reasons_for_update', lambda: update_busy_state(
         playing=True, transcriptions=(), translations=()))
     choose(window, 'update')

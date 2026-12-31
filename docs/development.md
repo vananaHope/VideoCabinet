@@ -49,7 +49,7 @@ powershell -ExecutionPolicy Bypass -File scripts/setup.ps1 -Worktree
 빠른 모드는 전체 pytest, 프런트 lint·타입 검사, FFmpeg·7-Zip의 winget 설치를 건너뜁니다.
 `npm ci`, `npm run build`, 브리지 타입 생성 검사(`--check`), WebEngine·FFmpeg·CUDA 확인은 유지합니다.
 FFmpeg/ffprobe나 7-Zip이 없으면 전체 모드를 먼저 실행하라는 안내와 함께 실패합니다.
-제출 전에는 별도로 관련 테스트와 프런트 lint·타입 검사를 실행하세요. 전체 pytest는 PR의 Windows tests가 돌리며 필수 체크가 아니므로 병합 전에 결과를 직접 확인하세요.
+제출 전에는 별도로 관련 테스트와 프런트 lint·타입 검사를 실행하세요. PR에서는 **Windows tests**가 변경 범위에 따라 ruff 정적 검사·전체 pytest·Frontend checks를 돌리고 집계 체크 `PR checks`를 완료합니다(GitHub Ruleset `30279501` 필수 체크 등록 대상이며, 실제 Ruleset 적용 전에는 병합 전에 결과를 직접 확인하세요).
 `-Worktree` 없이 실행하면 이 검사들을 모두 포함한 전체 준비 절차를 실행합니다.
 
 libmpv는 [mpv 공식 설치 안내](https://mpv.io/installation/)에 연결된
@@ -115,9 +115,10 @@ Qt는 주 창이 숨거나 최소화된 동안에도 모달 열림·닫힘을 �
 
 ## CI
 
-PR마다 **Windows tests**(`.github/workflows/windows-tests.yml`, 전체 pytest)와 **Frontend checks**(`.github/workflows/frontend.yml`)가 돕니다. 필수 체크는 아닙니다.
-`main` push에서는 **Main tests**(`.github/workflows/main-tests.yml`)가 먼저 PR의 Windows tests 기록을 찾습니다. 파일이 하나도 다르지 않은 코드(같은 git 트리)가 PR에서 이미 통과했으면 거기서 끝나고, 아니면 Windows tests 전체를 돌립니다. PR 검사 뒤에 `main`이 앞서 나간 채 병합하면 트리가 달라지므로 전체가 돕니다. 릴리스도 같은 방법으로 찾아, 이미 통과한 코드면 다시 돌리지 않습니다.
-Windows tests와 Main tests는 `docs/**`, `**/*.md`, `LICENSE*`, `.github/ISSUE_TEMPLATE/**`만 바뀐 변경에서는 돌지 않고, Frontend checks는 `frontend/`나 그 워크플로가 바뀐 변경에서만 돕니다. 그래서 문서만 고친 PR에는 테스트 결과가 없습니다.
+모든 PR에서 **Windows tests**(`.github/workflows/windows-tests.yml`)가 실행되어 집계 체크 `PR checks`(`ci-gate`)를 항상 완료합니다. `PR checks`는 GitHub Ruleset `30279501` 필수 체크 등록 대상이며 실제 Ruleset 적용은 병합 후 진행합니다.
+PR에서는 먼저 `changes` 작업(`scripts/ci_changes.py`)이 변경 경로를 판별합니다. `docs/**`, `**/*.md`, `LICENSE*`, `.github/ISSUE_TEMPLATE/**`만 바뀐 문서 PR은 무거운 `web`·`pytest`·`frontend` 작업을 건너뛰면서도 `PR checks` 체크를 완료합니다.
+코드·테스트가 바뀌면 `web` 작업이 최소 `ruff` 정적 검사(`.venv/bin/ruff check`, `scripts/check_ruff_baseline.py`)와 웹 셸 빌드·Node·Linux offscreen 테스트를 돌리고, `pytest` 작업이 Windows 전체 pytest를 16조각으로 나눠 돌립니다. `frontend/**`, `.github/workflows/frontend.yml`, `.github/workflows/windows-tests.yml`, `scripts/ci_changes.py`가 바뀌면 `frontend` 작업이 **Frontend checks**(`.github/workflows/frontend.yml`)를 `workflow_call`로 호출해 `frontend/` lint·typecheck를 돌립니다(**Frontend checks**는 `main` push와 수동 실행 `workflow_dispatch`에서도 직접 돌며, PR 중복 실행을 막기 위해 `pull_request` 트리거는 두지 않습니다).
+`main` push에서는 **Main tests**(`.github/workflows/main-tests.yml`)가 문서 전용 변경(`docs/**`, `**/*.md`, `LICENSE*`, `.github/ISSUE_TEMPLATE/**`)을 건너뛰고, 그 외 변경에서는 먼저 PR의 Windows tests 기록을 찾습니다. 파일이 하나도 다르지 않은 코드(같은 git 트리)가 PR에서 이미 통과했으면 거기서 끝나고, 아니면 Windows tests 전체를 돌립니다. PR 검사 뒤에 `main`이 앞서 나간 채 병합하면 트리가 달라지므로 전체가 돕니다. 릴리스도 같은 방법으로 찾아, 이미 통과한 코드면 다시 돌리지 않습니다.
 실창 검사(`MVM_REAL_WINDOW_TESTS`)와 CUDA는 이 테스트에 넣지 않습니다.
 
 오래 걸리는 검사는 PR을 기다리게 하지 않도록 따로 돕니다.

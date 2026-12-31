@@ -14,7 +14,7 @@ from my_video_manager.folder_watch import RECONNECT_SECONDS
 from my_video_manager.folder_watch_adapter import WatchdogFolderWatcher
 from test_external_subtitles import srt
 from test_folder_watch import FakeTime, FakeWatcher, wait_until_watching
-from test_library import core, video_file
+from test_library import core, video_file  # noqa: F401
 
 
 class ReconnectingWatcher(FakeWatcher):

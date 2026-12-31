@@ -1,5 +1,5 @@
 """앱 수명과 설정 화면에 연결한 업데이트 확인의 공개 동작."""
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 import json
 import os
 from pathlib import Path
