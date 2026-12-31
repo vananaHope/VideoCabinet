@@ -288,7 +288,7 @@ class SeekPreviews:
         self._lock = Lock()
         self._workers: list[Thread] = []
         self._current: _Preparation | None = None
-        self._generations: dict[str, int] = {}
+        self._generation_by_preview_hash: dict[str, int] = {}
         self._listeners: list[Callable[[int], None]] = []
 
     def subscribe(self, listener: Callable[[int], None]) -> None:
@@ -412,7 +412,7 @@ class SeekPreviews:
                         if _preview_hash(self._current.fingerprint) == preview_hash:
                             skipped += 1
                             continue
-                    self._generations[preview_hash] = self._generations.get(preview_hash, 0) + 1
+                    self._generation_by_preview_hash[preview_hash] = self._generation_by_preview_hash.get(preview_hash, 0) + 1
                 try:
                     target.unlink()
                 except FileNotFoundError:
@@ -428,7 +428,7 @@ class SeekPreviews:
         with self._lock:
             if preparation.fingerprint is None:
                 return False
-            return self._generations.get(_preview_hash(preparation.fingerprint)) == preparation.generation
+            return self._generation_by_preview_hash.get(_preview_hash(preparation.fingerprint)) == preparation.generation
 
     def _save(self, preparation: _Preparation, times: tuple[float, ...], images: dict[float, bytes]) -> bool:
         """저장 실패(디스크 부족·권한)는 캐시만 포기하고 메모리의 장면 준비는 계속한다. 저장했으면 True.
@@ -460,8 +460,8 @@ class SeekPreviews:
                 # 다시 시작한 새 준비의 저장이 모두 낡은 것으로 건너뛰어진다.
                 if cancellation.is_set() or self._current is not preparation:
                     return
-                preparation.generation = self._generations.get(preview_hash, 0) + 1
-                self._generations[preview_hash] = preparation.generation
+                preparation.generation = self._generation_by_preview_hash.get(preview_hash, 0) + 1
+                self._generation_by_preview_hash[preview_hash] = preparation.generation
                 preparation.fingerprint = fingerprint
             times = preview_times(duration)
             images = self._cache.load(fingerprint, times)
