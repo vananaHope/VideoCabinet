@@ -1167,3 +1167,97 @@ def test_r6_corrupted_scene_index_still_summarizes_and_cleans_thumbnails_and_pre
         assert scene_db.read_bytes() == corrupt_payload
     finally:
         core.close()
+
+
+def test_r2_restored_video_between_scene_batches_is_protected(tmp_path):
+    import my_video_manager.storage_cleanup as storage_cleanup_mod
+
+    core = _make_core(tmp_path, media=FakeMedia(frame_count=10))
+    try:
+        folder = tmp_path / 'videos'
+        folder.mkdir()
+        core.add_watched_folder(folder)
+        for idx in range(4):
+            _make_video(folder, f's{idx:02d}.mp4', f'scene-batch-{idx:02d}-'.encode() * 128)
+        core.scan()
+        videos = sorted(core.videos(), key=lambda v: v.fingerprint)
+        _index_videos(core, [v.id for v in videos])
+        for v in videos:
+            core.exclude_video(v.id)
+        victim = videos[-1]
+
+        restored = threading.Event()
+        real_sleep = storage_cleanup_mod.time.sleep
+
+        def restore_between_batches(seconds):
+            if not restored.is_set():
+                def do_restore():
+                    core.restore_video(victim.id)
+                    restored.set()
+
+                t = threading.Thread(target=do_restore)
+                t.start()
+                assert restored.wait(5), '장면 색인 묶음 사이에서 restore_video가 잠금을 기다리지 않고 끝나야 한다'
+                t.join(timeout=5)
+            real_sleep(seconds)
+
+        with patch.object(storage_cleanup_mod.time, 'sleep', restore_between_batches):
+            res = core.clean_storage([StorageCleanupCategory.EXCLUDED])
+
+        assert restored.is_set(), '장면 색인 정리가 묶음 사이에서 잠금을 풀고 양보해야 한다'
+        assert not core.video(victim.id).excluded
+        assert victim.fingerprint in core._scenes.indexed()
+        assert res.scene_index.cleaned == 3
+    finally:
+        core.close()
+
+
+def test_fix2_scene_cleanup_partial_error_keeps_cleaned_and_library_error_is_not_masked(tmp_path):
+    core = _make_core(tmp_path, media=FakeMedia(frame_count=20))
+    try:
+        folder = tmp_path / 'videos'
+        folder.mkdir()
+        core.add_watched_folder(folder)
+        for idx in range(3):
+            _make_video(folder, f'p{idx:02d}.mp4', f'partial-scene-{idx:02d}-'.encode() * 128)
+        core.scan()
+        videos = sorted(core.videos(), key=lambda v: v.fingerprint)
+        _index_videos(core, [v.id for v in videos])
+        for v in videos:
+            core.exclude_video(v.id)
+
+        real_forget = core._scenes.forget_fingerprints
+        calls = 0
+
+        def fail_on_second_batch(fps):
+            nonlocal calls
+            calls += 1
+            if calls == 2:
+                raise sqlite3.DatabaseError('database disk image is malformed')
+            return real_forget(fps)
+
+        with patch.object(core._scenes, 'forget_fingerprints', side_effect=fail_on_second_batch):
+            res = core.clean_storage([StorageCleanupCategory.EXCLUDED])
+
+        assert calls >= 2
+        assert res.scene_index.cleaned >= 1
+        assert res.scene_index.failed == 1
+        assert res.compaction_warning != ''
+        assert 'malformed' not in res.compaction_warning
+
+        real_classify = core._storage_cleanup._classify_videos
+        classify_calls = 0
+
+        def fail_first_classify():
+            nonlocal classify_calls
+            classify_calls += 1
+            if classify_calls == 1:
+                raise sqlite3.OperationalError('library database is locked')
+            return real_classify()
+
+        with patch.object(core._storage_cleanup, '_classify_videos', side_effect=fail_first_classify):
+            with pytest.raises(sqlite3.OperationalError, match='library database is locked'):
+                core.clean_storage([StorageCleanupCategory.EXCLUDED])
+        assert classify_calls == 1
+    finally:
+        core.close()

@@ -421,20 +421,6 @@ class SeekPreviews:
                     reclaimed_bytes += info.st_size
         return PreviewCleanupOutcome(cleaned, skipped, failed, reclaimed_bytes)
 
-    def clean_previews(self, target_hashes: Iterable[str], *,
-                       known_hashes: set[str] | None = None) -> PreviewCleanupOutcome:
-        targets = {h.lower() for h in target_hashes}
-        known = None if known_hashes is None else {h.lower() for h in known_hashes}
-        cleanable, linked_hashes, directory_linked = self._cache.scan_entries()
-        if directory_linked:
-            skipped = max(len(targets), 1 if known is not None else 0)
-            return PreviewCleanupOutcome(skipped=skipped)
-        candidates = [
-            h for h in (set(cleanable) | linked_hashes)
-            if h in targets or (known is not None and h not in known)
-        ]
-        return self.clean_preview_hashes(candidates)
-
     def _latest(self, preparation: _Preparation) -> bool:
         with self._lock:
             if preparation.fingerprint is None:

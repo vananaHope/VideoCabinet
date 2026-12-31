@@ -177,13 +177,6 @@ class SceneCompactionOutcome:
     warning: str = ''
 
 
-@dataclass(frozen=True)
-class SceneCleanupOutcome:
-    cleaned: int = 0
-    reclaimed_bytes: int = 0
-    compaction_warning: str = ''
-
-
 def _format_compaction_error(error: Exception) -> str:
     text = str(error).lower()
     if 'full' in text or getattr(error, 'errno', None) == 28 or getattr(error, 'winerror', None) == 112:
@@ -930,21 +923,6 @@ class SceneStore:
                 self._active_writes -= 1
                 self._state.notify_all()
 
-    def forget_and_compact(self, fingerprints: Iterable[str]) -> SceneCleanupOutcome:
-        """이 지문들의 장면을 지우고 저장소 파일을 압축한다. 저장소 파일이 없으면 만들지 않는다."""
-        self._refuse_closed()
-        if not self._path.exists():
-            return SceneCleanupOutcome()
-        targets = set(fingerprints)
-        if not targets:
-            return SceneCleanupOutcome()
-        before_bytes = _scene_disk_bytes(self._path)
-        cleaned = self.forget(targets)
-        if not cleaned:
-            return SceneCleanupOutcome()
-        compaction = self.compact(before_bytes=before_bytes)
-        return SceneCleanupOutcome(cleaned, compaction.reclaimed_bytes, compaction.warning)
-
     def prune(self, known: Iterable[str]) -> int:
         """known(라이브러리의 모든 영상 지문)에 없는 지문의 장면을 지운다. 지운 영상 수를 돌려준다."""
         return self.forget(self.fingerprints() - set(known))
@@ -1138,6 +1116,11 @@ class SceneIndex:
     def storage_disk_bytes(self) -> int:
         return _scene_disk_bytes(self._store_path) if self._store_path.exists() else 0
 
+    def storage_fingerprints(self) -> set[str]:
+        if not self._store_path.exists():
+            return set()
+        return self.store().fingerprints()
+
     def storage_fingerprint_sizes(self) -> dict[str, int]:
         """저장된 지문별 추정 바이트 크기. 저장소를 아직 만든 적이 없으면 만들지 않고 빈 사전이다."""
         if not self._store_path.exists():
@@ -1162,17 +1145,6 @@ class SceneIndex:
         if not self._store_path.exists():
             return SceneCompactionOutcome()
         return self.store().compact(before_bytes=before_bytes)
-
-    def clean_fingerprints(self, fingerprints: Iterable[str]) -> SceneCleanupOutcome:
-        """지정한 지문의 장면 색인을 지우고 저장소를 압축한다. 저장소를 아직 만든 적이 없으면 만들지 않는다."""
-        if not self._store_path.exists():
-            return SceneCleanupOutcome()
-        before_bytes = self.storage_disk_bytes()
-        cleaned = self.forget_fingerprints(fingerprints)
-        if not cleaned:
-            return SceneCleanupOutcome()
-        compaction = self.compact_storage(before_bytes=before_bytes)
-        return SceneCleanupOutcome(cleaned, compaction.reclaimed_bytes, compaction.warning)
 
     @contextmanager
     def exclusive_cleanup(self):

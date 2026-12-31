@@ -11,6 +11,7 @@ import time
 from .managed_paths import plain_directory
 from .scene_index import SceneStoreClosed
 
+SCENE_BATCH_SIZE = 1
 THUMBNAIL_BATCH_SIZE = 32
 PREVIEW_BATCH_SIZE = 32
 
@@ -362,40 +363,87 @@ class StorageCleaner:
         self,
         categories: frozenset[StorageCleanupCategory],
     ) -> tuple[StorageKindResult, str]:
-        before_bytes = self._scenes.storage_disk_bytes()
         try:
-            with self._location_lock:
-                groups = self._classify_videos()
-                selected_records, _ = groups.partition(categories)
-                target_fps = {r.fingerprint for r in selected_records}
-                if StorageCleanupCategory.ORPHAN in categories:
-                    all_fps = {r.fingerprint for r in groups.all_records}
-                    stored_fps = set(self._scenes.storage_fingerprint_sizes())
-                    target_fps |= stored_fps - all_fps
-                cleaned = self._scenes.forget_fingerprints(target_fps)
+            before_bytes = self._scenes.storage_disk_bytes()
+            stored_fps = self._scenes.storage_fingerprints()
         except SceneStoreClosed:
             raise
         except (sqlite3.Error, OSError):
             return StorageKindResult(failed=1), _SCENE_CLEAN_CORRUPT_WARNING
 
-        if not cleaned:
+        if not stored_fps:
             return StorageKindResult(), ''
+
+        initial_groups = self._classify_videos()
+        initial_selected, initial_preserved = initial_groups.partition(categories)
+        initial_protected = {r.fingerprint for r in initial_preserved}
+        initial_targets = {
+            r.fingerprint
+            for r in initial_selected
+            if r.fingerprint not in initial_protected
+        }
+        initial_all = {r.fingerprint for r in initial_groups.all_records}
+        candidate_fps = sorted(
+            fp for fp in stored_fps
+            if fp in initial_targets or (StorageCleanupCategory.ORPHAN in categories and fp not in initial_all)
+        )
+        if not candidate_fps:
+            return StorageKindResult(), ''
+
+        cleaned = failed = 0
+        scene_warning = ''
+        for offset in range(0, len(candidate_fps), SCENE_BATCH_SIZE):
+            if offset > 0:
+                time.sleep(0)
+            batch = candidate_fps[offset:offset + SCENE_BATCH_SIZE]
+            with self._location_lock:
+                groups = self._classify_videos()
+                selected_records, preserved_records = groups.partition(categories)
+                protected_fps = {r.fingerprint for r in preserved_records}
+                target_fps = {
+                    r.fingerprint
+                    for r in selected_records
+                    if r.fingerprint not in protected_fps
+                }
+                all_fps = {r.fingerprint for r in groups.all_records}
+                eligible = [
+                    fp for fp in batch
+                    if fp in target_fps or (StorageCleanupCategory.ORPHAN in categories and fp not in all_fps)
+                ]
+            if not eligible:
+                continue
+            try:
+                cleaned += self._scenes.forget_fingerprints(eligible)
+            except SceneStoreClosed:
+                raise
+            except (sqlite3.Error, OSError):
+                failed += 1
+                scene_warning = _SCENE_CLEAN_CORRUPT_WARNING
+                break
+
+        if not cleaned:
+            return StorageKindResult(failed=failed), scene_warning
 
         try:
             compaction = self._scenes.compact_storage(before_bytes=before_bytes)
         except SceneStoreClosed:
             raise
         except (sqlite3.Error, OSError):
-            return StorageKindResult(cleaned=cleaned), _SCENE_CLEAN_CORRUPT_WARNING
-        return StorageKindResult(cleaned=cleaned, reclaimed_bytes=compaction.reclaimed_bytes), compaction.warning
+            return StorageKindResult(cleaned=cleaned, failed=failed), scene_warning or _SCENE_CLEAN_CORRUPT_WARNING
+
+        if scene_warning and compaction.warning:
+            warning = f'{scene_warning} {compaction.warning}'
+        else:
+            warning = scene_warning or compaction.warning
+        return StorageKindResult(cleaned=cleaned, failed=failed, reclaimed_bytes=compaction.reclaimed_bytes), warning
 
     def _clean_thumbnails(
         self,
         categories: frozenset[StorageCleanupCategory],
     ) -> StorageKindResult:
         with self._thumbnail_lock:
+            disk_entries, directory_linked = _scan_thumbnail_directory(self._thumbnails)
             with self._location_lock:
-                disk_entries, directory_linked = _scan_thumbnail_directory(self._thumbnails)
                 initial_groups = self._classify_videos()
                 initial_selected, initial_preserved = initial_groups.partition(categories)
                 initial_protected = {r.thumbnail_key for r in initial_preserved if r.thumbnail_key}
