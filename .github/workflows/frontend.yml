@@ -1,18 +1,16 @@
 # 웹 셸(frontend/)의 lint와 typecheck를 돌린다. 빌드는 Windows tests가 테스트 준비로 이미 하므로 여기서는 하지 않는다.
-# Windows 러너를 기다리지 않도록 Linux 러너에서 따로 돈다. 브리지 타입 생성 결과도 frontend/src에 있어 이 경로로 잡힌다.
+# PR에서는 Windows tests(PR checks)가 변경 경로에 따라 workflow_call로 이 워크플로를 부른다.
+# main push와 수동 실행(workflow_dispatch)에서는 이 워크플로가 직접 돈다. 브리지 타입 생성 결과도 frontend/src에 있어 이 경로로 잡힌다.
 name: Frontend checks
 
 on:
-  pull_request:
-    paths:
-      - 'frontend/**'
-      - '.github/workflows/frontend.yml'
   push:
     branches: [main]
     paths:
       - 'frontend/**'
       - '.github/workflows/frontend.yml'
   workflow_dispatch:
+  workflow_call:
 
 concurrency:
   group: frontend-${{ github.event.pull_request.number || github.ref }}

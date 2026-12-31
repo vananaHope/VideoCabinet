@@ -45,7 +45,7 @@ vstack 플러그인의 관리자와 맡기기(`v-mode`), 지휘(`orchestrate-iss
 
 - 관련 테스트만 `pytest -n auto`로 돌린다. 예: `pytest -n auto tests/test_<영역>*.py -q`
 - 전체 테스트(관리자가 Release 직전 `main`에서 한 번): `pytest -n auto`
-- PR CI(**Windows tests**, **Frontend checks**)는 필수 체크가 아니며 실창 검사와 CUDA를 확인하지 않는다. 설치된 앱의 실제 창 조작은 매일과 릴리스 때 도는 **Windows app check**가 확인한다.
+- 모든 PR에서 **Windows tests**(`.github/workflows/windows-tests.yml`)가 돌아 집계 체크 `PR checks`(`ci-gate`, GitHub Ruleset `30279501` 필수 체크 등록 대상 — 실제 Ruleset 적용은 병합 후 진행)를 항상 완료한다. 문서만 바뀐 PR은 `changes` 작업이 무거운 검사(`web`, `pytest`, `frontend`)를 건너뛰고 `PR checks`만 완료한다. 코드 변경 시 `web` 작업이 최소 `ruff` 정적 검사(`ruff check`, `scripts/check_ruff_baseline.py`)와 웹·offscreen 테스트를, `pytest` 작업이 Windows 전체 pytest를 돌리고, 프런트·CI 경로 변경 시 `frontend` 작업이 **Frontend checks**(`.github/workflows/frontend.yml`)를 호출한다. 실창 검사와 CUDA는 PR CI에서 확인하지 않으며, 설치된 앱의 실제 창 조작은 매일과 릴리스 때 도는 **Windows app check**가 확인한다.
 
 ## UI 작업
 
