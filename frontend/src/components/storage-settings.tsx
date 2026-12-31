@@ -52,7 +52,7 @@ function kindResultText(result: StorageKindResultData): string {
   return parts.join(" · ")
 }
 
-export function StorageSettings({ bridge, active }: { bridge: SettingsBridge; active: boolean }) {
+export function StorageSettings({ bridge, active, pageVisible }: { bridge: SettingsBridge; active: boolean; pageVisible: boolean }) {
   const [data, setData] = useState<StorageData | null>(null)
   const [selected, setSelected] = useState<Record<StorageCategory, boolean> | null>(null)
   const [confirm, setConfirm] = useState(false)
@@ -64,6 +64,7 @@ export function StorageSettings({ bridge, active }: { bridge: SettingsBridge; ac
   const lastOperation = useRef("")
   const cleanRequested = useRef(false)
   const returnFocus = useRef<HTMLElement | null>(null)
+  const visible = active && pageVisible
 
   useLayoutChange(active, data, error, dismissed)
 
@@ -107,7 +108,7 @@ export function StorageSettings({ bridge, active }: { bridge: SettingsBridge; ac
   }, [bridge, received])
 
   useEffect(() => {
-    if (!active) return
+    if (!visible) return
     let disposed = false
     request<unknown>(reply => bridge.storageRefresh(reply))
       .then(result => {
@@ -116,13 +117,13 @@ export function StorageSettings({ bridge, active }: { bridge: SettingsBridge; ac
       })
       .catch(err => { if (!disposed) setError(messageOf(err)) })
     return () => { disposed = true }
-  }, [bridge, active, received])
+  }, [bridge, visible, received])
 
   useEffect(() => {
     if (data?.busy) return
     const operation = lastOperation.current
     lastOperation.current = ""
-    if (!active || operation !== "clean") return
+    if (!visible || operation !== "clean") return
     const resultHeading = !data?.error && data?.lastResult
       ? section.current?.querySelector<HTMLElement>("[data-storage-result]")
       : null
@@ -228,6 +229,7 @@ export function StorageSettings({ bridge, active }: { bridge: SettingsBridge; ac
           message: data.error,
           onDismiss: () => setDismissed(list => [...list, data.error]),
         },
+        data.warning && { tone: "warning", message: data.warning },
         data.lockReason && { tone: "warning", message: data.lockReason },
       ]} />
 

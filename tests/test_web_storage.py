@@ -420,3 +420,44 @@ def test_refresh_does_not_block_quit_and_wait_for_database_workers_joins_worker(
     finally:
         release.set()
         wait_idle(bridge)
+
+
+def test_r6_corrupted_scene_db_surfaces_korean_warning_and_clean_exception_refreshes_summary_and_library(
+    window_factory, core, monkeypatch
+):
+    from my_video_manager.scene_index import SCENE_INDEX_FILE
+
+    _, missing_video, _, _ = _seed_storage_items(core)
+    scene_db = core.database.parent / SCENE_INDEX_FILE
+    corrupt_bytes = b'corrupted-scene-sqlite-file'
+    scene_db.write_bytes(corrupt_bytes)
+
+    window = window_factory()
+    bridge = bridge_for(window)
+
+    loaded = refresh_storage(bridge)
+    assert loaded['error'] == ''
+    assert '장면 색인' in loaded['warning']
+    assert _category(loaded, 'excluded')['thumbnails']['count'] == 1
+    assert _category(loaded, 'missing')['thumbnails']['count'] == 1
+    assert scene_db.read_bytes() == corrupt_bytes
+
+    assert window.library_page.card_index[missing_video.id]['thumbnail'] is not None
+    before_change = window.web_host.change
+    before_total = loaded['totalBytes']
+    real_clean = core.clean_storage
+
+    def clean_then_fail(categories):
+        real_clean(categories)
+        raise RuntimeError('부분 정리 뒤 예외')
+
+    monkeypatch.setattr(core, 'clean_storage', clean_then_fail)
+    failed = clean_storage(bridge, ['missing'])
+    assert '부분 정리 뒤 예외' in failed['error']
+    assert failed['lastResult'] is None
+    assert failed['totalBytes'] < before_total
+    assert _category(failed, 'missing')['thumbnails']['count'] == 0
+    assert '장면 색인' in failed['warning']
+    assert window.web_host.change > before_change
+    assert window.library_page.card_index[missing_video.id]['thumbnail'] is None
+    assert scene_db.read_bytes() == corrupt_bytes

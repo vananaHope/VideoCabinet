@@ -44,6 +44,7 @@ class StorageControls(QObject):
             totalBytes=0,
             categories=empty_categories_data(),
             lastResult=None,
+            warning='',
             error='',
         )
 
@@ -119,14 +120,19 @@ class StorageControls(QObject):
         self.emit()
 
         def run():
-            result = self.core.clean_storage(categories)
+            result = None
+            clean_error = ''
+            try:
+                result = self.core.clean_storage(categories)
+            except Exception as error:
+                clean_error = str(error)
             summary = None
             refresh_error = ''
             try:
                 summary = self.core.storage_cleanup_summary()
             except Exception as error:
                 refresh_error = str(error)
-            return result, summary, refresh_error
+            return result, clean_error, summary, refresh_error
 
         self._start_worker(run)
         return encode({'ok': True})
@@ -150,25 +156,32 @@ class StorageControls(QObject):
                             loaded=True,
                             totalBytes=summary.total_bytes,
                             categories=storage_summary_categories_data(summary),
+                            warning=summary.scene_index_warning,
                             error='',
                         )
                 elif operation == 'clean':
                     if worker.error:
                         self.state['error'] = worker.error
+                        self.page.library.refresh(preserve_selection=True)
                     else:
-                        result, summary, refresh_error = worker.result
-                        self.state['lastResult'] = storage_result_data(result)
+                        result, clean_error, summary, refresh_error = worker.result
+                        if result is not None:
+                            self.state['lastResult'] = storage_result_data(result)
                         if summary is not None:
                             self.state.update(
                                 loaded=True,
                                 totalBytes=summary.total_bytes,
                                 categories=storage_summary_categories_data(summary),
+                                warning=summary.scene_index_warning,
                             )
-                        self.state['error'] = (
-                            f'정리는 완료했지만 용량을 다시 계산하지 못했습니다: {refresh_error}'
-                            if refresh_error
-                            else ''
-                        )
+                        if clean_error and refresh_error:
+                            self.state['error'] = f'{clean_error} (용량을 다시 계산하지 못했습니다: {refresh_error})'
+                        elif clean_error:
+                            self.state['error'] = clean_error
+                        elif refresh_error:
+                            self.state['error'] = f'정리는 완료했지만 용량을 다시 계산하지 못했습니다: {refresh_error}'
+                        else:
+                            self.state['error'] = ''
                         self.page.library.refresh(preserve_selection=True)
             except Exception as error:
                 self.state['error'] = str(error)

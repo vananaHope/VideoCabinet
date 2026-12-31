@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react"
 import { connectBridge, request } from "@/bridge"
-import { appName, type SettingsBridge, type SettingsData, type ShellBridge, type TranslationApiSettingsData, type TranslationCliData, type TranslationGemmaSummaryData } from "@/bridge-types"
+import { appName, type SettingsBridge, type SettingsData, type ShellBridge, type ShellData, type TranslationApiSettingsData, type TranslationCliData, type TranslationGemmaSummaryData } from "@/bridge-types"
 import { Button } from "@/components/ui/button"
 import { Notice, NoticeStack } from "@/components/ui/notice"
 import { ConfirmDialog, PageHeader, StatusBadge } from "@/components/page-parts"
@@ -58,6 +58,7 @@ export default function SettingsPage() {
   const [data, setData] = useState<SettingsData | null>(null)
   const fresh = useGenerationGuard()
   const [category, setCategory] = useState('general')
+  const [tabVisible, setTabVisible] = useState(false)
   const [error, setError] = useState('')
   const [quit, setQuit] = useState(false)
   // 분류를 바꾸면 이미 붙은 구역의 hidden만 바뀌므로 셸 안내 묶음에 배치가 바뀌었다고 알린다.
@@ -67,19 +68,34 @@ export default function SettingsPage() {
     let disconnect = () => {}
     connectBridge().then(async ({ settings: api, shell }) => {
       if (disposed) return
+      let seenShellChange = false
       const changed = (json: string) => { const next: SettingsData = JSON.parse(json); if (fresh(next)) setData(next) }
       const focus = (target: string) => {
         if (target === 'settings-keys') setCategory('keys')
         // 분류를 바꾼 렌더가 끝난 뒤 공용 규칙이 지금 분류 단추에 초점을 둔다.
         focusPage('settings', target)
       }
+      const shellChanged = (json: string) => {
+        seenShellChange = true
+        setTabVisible((JSON.parse(json) as { tab?: string }).tab === 'settings')
+      }
       api.settingsChanged.connect(changed)
       api.settingsError.connect(setError)
       api.settingsFocusRequested.connect(focus)
-      disconnect = () => { api.settingsChanged.disconnect(changed); api.settingsError.disconnect(setError); api.settingsFocusRequested.disconnect(focus) }
-      const initial = await firstData("settings", () => request<SettingsData>(reply => api.snapshot(reply)))
+      shell.shellChanged.connect(shellChanged)
+      disconnect = () => {
+        api.settingsChanged.disconnect(changed)
+        api.settingsError.disconnect(setError)
+        api.settingsFocusRequested.disconnect(focus)
+        shell.shellChanged.disconnect(shellChanged)
+      }
+      const [initial, shellInitial] = await Promise.all([
+        firstData("settings", () => request<SettingsData>(reply => api.snapshot(reply))),
+        request<ShellData>(reply => shell.shellSnapshot(reply)),
+      ])
       if (disposed) return
       if (fresh(initial)) setData(initial)
+      if (!seenShellChange) setTabVisible(shellInitial.tab === 'settings')
       setBridge(api); setShell(shell)
     }).catch(error => setError(String(error)))
     return () => { disposed = true; disconnect() }
@@ -104,7 +120,7 @@ export default function SettingsPage() {
       <nav id="settings-category" aria-label="설정 분류" className="flex min-h-0 w-40 shrink-0 flex-col gap-1 overflow-y-auto">{categories.map(([id, label]) => <Button key={id} size="sm" variant={category === id ? 'item-selected' : 'item'} aria-current={category === id ? 'true' : undefined} data-category={id} onClick={() => setCategory(id)}>{label}</Button>)}</nav>
       <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto">
         <BackupSettings bridge={bridge} active={category === 'backup'} />
-        <StorageSettings bridge={bridge} active={category === 'storage'} />
+        <StorageSettings bridge={bridge} active={category === 'storage'} pageVisible={tabVisible} />
         <SettingsSection hidden={category !== 'general'} aria-label="일반 설정" title="일반">
           <SettingsCard icon={<img src={appIcon} alt="" className="size-10 shrink-0" />} title={`${appName} · ${data.version}`}
             control={<Button variant="link" title={data.releasesUrl} onClick={() => action('releases')}>GitHub Release에서 버전 보기 ↗</Button>} />

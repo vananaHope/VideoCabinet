@@ -414,6 +414,8 @@ def assert_layout(window: MainWindow, label: str) -> dict:
                     .filter(Boolean);
                 return {{
                     label: card.getAttribute('aria-label') || card.getAttribute('data-storage-category') || 'card',
+                    top: Math.round(rect.top),
+                    bottom: Math.round(rect.bottom),
                     overflow: card.scrollWidth > card.clientWidth + 1,
                     scrollWidth: card.scrollWidth,
                     clientWidth: card.clientWidth,
@@ -422,6 +424,14 @@ def assert_layout(window: MainWindow, label: str) -> dict:
                     badControls,
                 }};
             }});
+            const cardGaps = [];
+            for (let i = 1; i < cardReports.length; i++) {{
+                cardGaps.push({{
+                    from: cardReports[i - 1].label,
+                    to: cardReports[i].label,
+                    gap: Math.round(cards[i].getBoundingClientRect().top - cards[i - 1].getBoundingClientRect().bottom),
+                }});
+            }}
             return {{
                 found: true,
                 docOverflow: document.documentElement.scrollWidth > innerWidth,
@@ -433,6 +443,7 @@ def assert_layout(window: MainWindow, label: str) -> dict:
                 scrollHeight: box ? box.scrollHeight : 0,
                 clientHeight: box ? box.clientHeight : 0,
                 cards: cardReports,
+                cardGaps,
             }};
         }})()""",
     )
@@ -445,6 +456,8 @@ def assert_layout(window: MainWindow, label: str) -> dict:
         assert not card['overflow'], f'[{label}] 카드 가로 넘침 ({card["label"]}): {card}'
         assert card['insideViewport'], f'[{label}] 카드가 뷰포트 폭을 벗어남 ({card["label"]}): {card}'
         assert not card['badControls'], f'[{label}] 카드 밖/잘린 조작 요소 ({card["label"]}): {card}'
+    for gap_info in state['cardGaps']:
+        assert 11 <= gap_info['gap'] <= 13, f'[{label}] 카드 간격 이상 ({gap_info["from"]} -> {gap_info["to"]}): {gap_info}'
     return state
 
 
@@ -859,8 +872,56 @@ def check_part_flow() -> None:
                 wait_storage_idle(window, require_loaded=True)
 
         _check_selection_survives_delayed_refresh(window, core)
+        _check_tab_return_refreshes_preserving_selection_and_result(window, core)
     finally:
         close_session(window, core)
+
+
+def _check_tab_return_refreshes_preserving_selection_and_result(window: MainWindow, core: AppCore) -> None:
+    before_state = storage_state(window)
+    assert before_state['lastResult'] is not None
+    before_orphan = next(c for c in before_state['categories'] if c['category'] == 'orphan')['thumbnails']['count']
+
+    window.navigate_web_tab('library')
+    wait_until(lambda: window.web_host.active_tab == 'library', '라이브러리 탭 이동')
+    settle(120)
+
+    thumbs_dir = core.database.parent / 'thumbnails'
+    new_orphan = thumbs_dir / ('c' * 64 + '.640.jpg')
+    new_orphan.write_bytes(b'\xff\xd8\xff\xe0' + b'R' * 2048)
+
+    summary_calls = 0
+    real_summary = core.storage_cleanup_summary
+
+    def counted_summary():
+        nonlocal summary_calls
+        summary_calls += 1
+        return real_summary()
+
+    with patch.object(core, 'storage_cleanup_summary', side_effect=counted_summary):
+        window.navigate_web_tab('settings')
+        wait_until(
+            lambda: window.web_host.active_tab == 'settings'
+            and summary_calls >= 1
+            and not storage_state(window)['busy'],
+            '설정 탭 복귀 자동 재집계',
+        )
+        settle(150)
+        assert summary_calls == 1, summary_calls
+        for _ in range(5):
+            window.web_host.controllers['settings'].refresh()
+        assert summary_calls == 1, f'1초 타이머가 디스크를 훑어서는 안 됨: {summary_calls}'
+
+    after_state = storage_state(window)
+    after_orphan = next(c for c in after_state['categories'] if c['category'] == 'orphan')['thumbnails']['count']
+    assert after_orphan == before_orphan + 1, (before_orphan, after_orphan)
+    assert after_state['lastResult'] == before_state['lastResult']
+    assert js(window, f"!!document.querySelector({json.dumps(RESULT_CARD)})")
+    assert js(window, "document.getElementById('storage-category-missing')?.getAttribute('aria-checked')") == 'true'
+    assert js(window, "document.getElementById('storage-category-orphan')?.getAttribute('aria-checked')") == 'false'
+    assert js(window, "document.getElementById('storage-category-excluded')?.getAttribute('aria-checked')") == 'true'
+    assert_layout(window, 'storage-tab-return')
+    checks.append('설정 탭 복귀 자동 재집계: 새 항목 반영, 체크박스 선택·마지막 정리 결과 유지, 1초 타이머 미호출, 카드 간격 정상')
 
 
 def _check_selection_survives_delayed_refresh(window: MainWindow, core: AppCore) -> None:

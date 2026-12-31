@@ -1466,6 +1466,7 @@ export interface StorageData {
   totalBytes: number
   categories: Array<StorageCategorySummaryData>
   lastResult: StorageCleanupResultData | null
+  warning: string
   error: string
 }
 

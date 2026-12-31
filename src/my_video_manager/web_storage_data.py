@@ -80,6 +80,7 @@ class StorageData(GenerationData):
     totalBytes: int
     categories: list[StorageCategorySummaryData]
     lastResult: StorageCleanupResultData | None
+    warning: str
     error: str
 
 
