@@ -666,6 +666,17 @@ def _run_web_fallback_step(
 
     script_file = tmp_path / 'fallback.ps1'
     script_file.write_text(fallback_step['run'], encoding='utf-8-sig')
+    wrapper_file = tmp_path / 'run-fallback.ps1'
+    wrapper_file.write_text(
+        'param([Parameter(Mandatory)][string]$ScriptPath)\n'
+        "$ErrorActionPreference = 'Stop'\n"
+        '$utf8 = [System.Text.UTF8Encoding]::new($false)\n'
+        '[Console]::OutputEncoding = $utf8\n'
+        '$OutputEncoding = $utf8\n'
+        '& $ScriptPath\n'
+        'if ($null -ne $LASTEXITCODE -and $LASTEXITCODE -ne 0) { exit $LASTEXITCODE }\n',
+        encoding='utf-8-sig',
+    )
 
     env = os.environ.copy()
     env['PATH'] = str(bin_dir) + os.pathsep + env.get('PATH', '')
@@ -673,12 +684,13 @@ def _run_web_fallback_step(
     env.update(_resolve_gha_env(fallback_step.get('env') or {}, context))
 
     result = subprocess.run(
-        [shell, '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', str(script_file)],
+        [shell, '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', str(wrapper_file), str(script_file)],
         cwd=frontend_dir,
         env=env,
         capture_output=True,
         text=True,
         encoding='utf-8',
+        creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0),
     )
     calls = [line.strip() for line in log_file.read_text(encoding='utf-8').splitlines() if line.strip()] if log_file.exists() else []
     return result, calls, web_dir
@@ -720,7 +732,10 @@ def test_windows_tests_web_fallback_rebuilds_cleanly_on_download_failure(tmp_pat
     )
     assert not (web_partial / 'stale.tmp').exists(), '부분 다운로드로 남은 기존 파일이 정리되어야 함'
     assert 'fresh-build' in (web_partial / 'index.html').read_text(encoding='utf-8')
-    assert (res_partial.stdout + res_partial.stderr).strip(), '다운로드 실패 후 폴백 전환 로그가 남아야 함'
+    partial_log = res_partial.stdout + res_partial.stderr
+    assert '::warning::' in partial_log and '웹 셸' in partial_log, (
+        f'다운로드 실패 후 폴백 전환 로그가 남아야 함: {partial_log!r}'
+    )
 
     res_empty_fail, calls_empty_fail, web_empty_fail = _run_web_fallback_step(
         tmp_path / 'empty_failure',
@@ -735,7 +750,10 @@ def test_windows_tests_web_fallback_rebuilds_cleanly_on_download_failure(tmp_pat
     assert any(c.startswith('ci') for c in calls_empty_fail)
     assert 'run build' in calls_empty_fail
     assert 'fresh-build' in (web_empty_fail / 'index.html').read_text(encoding='utf-8')
-    assert (res_empty_fail.stdout + res_empty_fail.stderr).strip(), '다운로드 실패 후 폴백 전환 로그가 남아야 함'
+    empty_fail_log = res_empty_fail.stdout + res_empty_fail.stderr
+    assert '::warning::' in empty_fail_log and '웹 셸' in empty_fail_log, (
+        f'다운로드 실패 후 폴백 전환 로그가 남아야 함: {empty_fail_log!r}'
+    )
 
     res_cache, calls_cache, web_cache = _run_web_fallback_step(
         tmp_path / 'cache_hit',
