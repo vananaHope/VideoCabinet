@@ -83,6 +83,8 @@ class WebShellHost(QWidget):
         self._playback_return_tab = initial_tab
         self._active_controller = None
         self._frontend_ready = False
+        self._document_loaded = False
+        self._load_failed = False
         self._loaded_notified = False
         self._ready_pages = set()
         # 이번 웹 로드에서 한 번 이상 보인 탭. 다시 보일 때는 기본 위치 대신 그 탭에 남은 초점을 되살린다.
@@ -463,6 +465,8 @@ class WebShellHost(QWidget):
             self._return_generation += 1
             self._return_token = self._return_generation
         self._frontend_ready = False
+        self._document_loaded = False
+        self._load_failed = False
         self._loaded_notified = False
         self._ready_pages.clear()
         # 새로 읽은 웹은 이전 상태를 모르므로 모든 페이지를 다시 보낼 대상으로 둔다.
@@ -475,14 +479,22 @@ class WebShellHost(QWidget):
         self.update_entry()
 
     def load_finished(self, ok):
+        self._document_loaded = bool(ok)
+        self._load_failed = not ok
         self.load_error.setVisible(not ok)
-        if not ok and self.return_pending:
-            self.fail_return(self._return_token)
+        if not ok:
+            self._frontend_ready = False
+            if self.return_pending:
+                self.fail_return(self._return_token)
+            self.dialogs.abort_on_load_failure()
+        else:
+            self.dialogs.sync_container()
 
     def frontend_ready(self):
         self._frontend_ready = True
         self.apply_pending_focus()
         self.notify_loaded()
+        self.dialogs.sync_container()
 
     def page_ready(self, tab):
         self._ready_pages.add(tab)

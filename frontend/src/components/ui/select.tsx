@@ -160,6 +160,10 @@ function SelectField({
 }) {
   const [open, setOpen] = React.useState(false)
   const known = options.some(([option]) => option === value)
+  function handleOpenChange(next: boolean) {
+    if (!next && document.documentElement.dataset.dialogContainer === "true" && window.event?.type === "resize") return
+    setOpen(next)
+  }
   // 열린 목록의 Tab·Shift+Tab은 native select처럼 커서 항목을 확정하고 목록만 닫는다.
   // 포커스는 트리거로 돌아오고, 다음 Tab·Shift+Tab이 다음·이전 요소로 이동한다.
   function tabOut(event: React.KeyboardEvent<HTMLDivElement>) {
@@ -171,7 +175,7 @@ function SelectField({
     setOpen(false)
   }
   return (
-    <Select open={open} onOpenChange={setOpen} value={known ? itemValue(value) : ""} onValueChange={next => onValueChange(outerValue(next))} disabled={disabled}>
+    <Select open={open} onOpenChange={handleOpenChange} value={known ? itemValue(value) : ""} onValueChange={next => onValueChange(outerValue(next))} disabled={disabled}>
       <SelectTrigger id={id} aria-label={label} data-value={value} className={className}>
         <SelectValue placeholder={options[0]?.[1]} />
       </SelectTrigger>

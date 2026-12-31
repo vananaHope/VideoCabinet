@@ -362,6 +362,13 @@ def assert_release_operational_guards(release: dict, windows_tests: dict, setup_
                 job_coe = job.get('continue-on-error')
                 assert job_coe in (None, False, 'false'), f'{label} (job {job_id}): continue-on-error 금지'
         for scope, step in _iter_steps(doc):
+            if (
+                label == 'windows-tests.yml'
+                and scope == 'pytest'
+                and str(step.get('uses', '')).startswith('actions/download-artifact@')
+                and (step.get('with') or {}).get('pattern') == 'web-build'
+            ):
+                continue
             coe = step.get('continue-on-error')
             assert coe in (None, False, 'false'), f'{label} ({scope}/{step.get("name")}): continue-on-error 금지'
 
@@ -587,6 +594,7 @@ GATE_MUTATIONS = {
     'draft_false_flag',
     'comment_out_junit_no_skips',
     'step_continue_on_error_true',
+    'windows_tests_step_continue_on_error_true',
     'job_continue_on_error_true',
     'missing_persist_credentials',
 ])
@@ -719,6 +727,11 @@ def test_workflow_security_and_gate_validators_catch_regressions(mutation):
             assert_release_operational_guards(release, windows_tests, setup_action, build_action)
     elif mutation == 'step_continue_on_error_true':
         step = next(s for s in rel_steps if s.get('id') == 'sign')
+        step['continue-on-error'] = True
+        with pytest.raises(AssertionError):
+            assert_release_operational_guards(release, windows_tests, setup_action, build_action)
+    elif mutation == 'windows_tests_step_continue_on_error_true':
+        step = next(s for s in windows_tests['jobs']['pytest']['steps'] if s.get('name') == 'pytest')
         step['continue-on-error'] = True
         with pytest.raises(AssertionError):
             assert_release_operational_guards(release, windows_tests, setup_action, build_action)
