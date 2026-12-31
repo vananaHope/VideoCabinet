@@ -1645,8 +1645,8 @@ def test_case_insensitive_shared_thumbnail_protected_across_different_ids_during
         kept_later.thumbnail.unlink(missing_ok=True)
         excl_stays.thumbnail.unlink(missing_ok=True)
         with core._connect() as db:
-            db.execute('UPDATE videos SET thumbnail = ? WHERE id = ?', (f'thumbnails/{shared_name.lower()}', kept_later.id))
-            db.execute('UPDATE videos SET thumbnail = ? WHERE id = ?', (f'thumbnails/{shared_name.upper()}', excl_stays.id))
+            db.execute('UPDATE videos SET thumbnail = ? WHERE id = ?', (f'thumbnails/{shared_name.upper()}', kept_later.id))
+            db.execute('UPDATE videos SET thumbnail = ? WHERE id = ?', (f'thumbnails/{shared_name.lower()}', excl_stays.id))
 
         for v in videos:
             core.exclude_video(v.id)
