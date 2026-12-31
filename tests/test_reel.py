@@ -306,7 +306,8 @@ def test_seek_to_end_does_not_record_and_short_partial_does_not_count(library):
 def test_viewing_classification_and_resume_are_unchanged_and_records_survive_restart(library, watched_end):
     core, clock = library
     a, b, _ = core.videos()
-    first, second = mark(core, a, 10), mark(core, b, 20)
+    first = mark(core, a, 10)
+    mark(core, b, 20)
     core.playback.start(a.id, 0)
     core.playback.report(watched_end)
     core.advance_reel_if_due()
@@ -479,8 +480,8 @@ def test_invalid_settings(value, field):
 def test_pgup_pgdn_stay_in_reel_and_use_video_groups(library):
     core, _ = library
     a, b, c = core.videos()
-    a1, a2, b1, b2, c1 = (mark(core, a, 10), mark(core, a, 20), mark(core, b, 10),
-                           mark(core, b, 20), mark(core, c, 10))
+    a1, _, b1, _, c1 = (mark(core, a, 10), mark(core, a, 20), mark(core, b, 10),
+                        mark(core, b, 20), mark(core, c, 10))
     def video_key(key):
         return core.execute_video_command(core.command_for_key(key), ())
     core.start_reel()
@@ -726,7 +727,7 @@ def test_subtitle_language_survives_same_video_reel_moves_but_resets_on_new_vide
 def test_playback_exposes_filtered_snapshot_position_and_total(library):
     core, _ = library
     a, b, _ = core.videos()
-    first, ignored, last = mark(core, a, 10), mark(core, a, 20), mark(core, b, 30)
+    first, _, last = mark(core, a, 10), mark(core, a, 20), mark(core, b, 30)
     tag = core.add_highlight_tag(first.id, "복습")
     core.add_highlight_tag(last.id, "복습")
     core.start_reel(tag.id, first.id)

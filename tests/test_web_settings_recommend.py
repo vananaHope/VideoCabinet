@@ -7,7 +7,7 @@ os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 
 import pytest
 
-from test_web_library_page import window_factory
+from test_web_library_page import window_factory  # noqa: F401
 from test_web_library_data import Media
 from my_video_manager.core import AppCore
 from my_video_manager.recommendation import RECOMMENDATION_PERIODS

@@ -7,7 +7,7 @@ from pathlib import Path
 import re
 import shutil
 import sys
-from threading import Event, Thread
+from threading import Thread
 import zipfile
 
 import pytest

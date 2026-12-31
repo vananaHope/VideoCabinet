@@ -24,7 +24,7 @@ class EndingPlayer(Player):
 
 
 @pytest.fixture
-def window(tmp_path, app):  # noqa: F811
+def window(tmp_path, app):
     core = AppCore(media=Media(), clock=lambda: datetime.now(timezone.utc), transcriber=Transcriber(),
                    database=tmp_path / "data/library.sqlite3")
     for index in (1, 2):

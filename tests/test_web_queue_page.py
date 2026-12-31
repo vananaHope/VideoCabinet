@@ -5,10 +5,10 @@ from dataclasses import replace
 import pytest
 from PySide6.QtWidgets import QApplication, QWidget
 
-from test_subtitles import setup
-from test_onscreen_translation import screen
-from test_web_library_page import window_factory
-from test_web_library_data import core
+from test_subtitles import setup  # noqa: F401
+from test_onscreen_translation import screen  # noqa: F401
+from test_web_library_page import window_factory  # noqa: F401
+from test_web_library_data import core  # noqa: F401
 from my_video_manager.app_version import DISPLAY_NAME
 from my_video_manager.web_queue_page import WebQueuePage
 

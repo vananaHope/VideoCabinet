@@ -4,7 +4,7 @@ from types import SimpleNamespace
 from PySide6.QtWidgets import QApplication
 
 from my_video_manager.tray import queue_status
-from test_emergency_hide_ui import app, window
+from test_emergency_hide_ui import app, window  # noqa: F401
 
 
 def items(*states):

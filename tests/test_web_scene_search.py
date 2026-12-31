@@ -18,9 +18,9 @@ from test_library_return_ui import Player
 from test_scene_index import DIMENSION, wait_until
 from test_scene_search import RecordingEncoder, SceneMedia
 from test_scene_shutdown import SLOW_MACHINE_SLACK_SECONDS
-from test_web_library_page import window_factory
-from test_web_search_pending import (BUSY, OPTIONS, PAGE_TEXT, PENDING, click, frames_since, hold, js, open_window,
-                                     page_of, press, read, release, type_query)
+from test_web_library_page import window_factory  # noqa: F401
+from test_web_search_pending import (BUSY, OPTIONS, PAGE_TEXT, PENDING, click, frames_since, hold, js, open_window,  # noqa: F401
+                                     page_of, press, read, type_query)
 from my_video_manager.core import AppCore
 from my_video_manager.scene_index import (SCENE_INDEX_FILE, SCENE_RESULT_LIMIT, SCENE_SHUTDOWN_WAIT_SECONDS,
                                           SceneIndexStatus)

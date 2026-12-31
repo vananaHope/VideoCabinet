@@ -12,7 +12,7 @@ import pytest
 
 from my_video_manager.folder_watch import AUTOMATIC_DETECTION_KEY, MAX_BATCH_WAIT_SECONDS, folder_snapshot
 from my_video_manager.folder_watch_adapter import WatchdogFolderWatcher
-from test_library import core, open_core, record, records, video_file
+from test_library import core, open_core, record, records, video_file  # noqa: F401
 
 
 class FakeWatcher:

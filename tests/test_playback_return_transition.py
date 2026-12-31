@@ -11,8 +11,8 @@ from PySide6.QtTest import QTest
 from PySide6.QtCore import Qt
 from PySide6.QtQuickWidgets import QQuickWidget
 
-from test_playback_page_ui import app, window, Player, mouse, PRESS, RELEASE, wait_past_click_interval
-from test_random_continuous_play_ui import review_window
+from test_playback_page_ui import app, window, Player, mouse, PRESS, RELEASE, wait_past_click_interval  # noqa: F401
+from test_random_continuous_play_ui import review_window  # noqa: F401
 from qt_wait import wait_for
 from my_video_manager.core import Command, CommandType
 from my_video_manager.random_continuous_play import RandomPlayScope

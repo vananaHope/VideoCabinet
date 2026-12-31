@@ -6,8 +6,8 @@ import sqlite3
 from PySide6.QtCore import Qt
 from PySide6.QtTest import QTest
 
-from test_web_library_data import core
-from test_web_library_page import window_factory
+from test_web_library_data import core  # noqa: F401
+from test_web_library_page import window_factory  # noqa: F401
 from test_web_statistics import wait_for
 from my_video_manager.library_views import default_options
 

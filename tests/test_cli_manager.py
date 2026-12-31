@@ -26,7 +26,7 @@ def channel():
 
 
 @pytest.fixture
-def managed(setup, path_dir, channel):  # noqa: F811
+def managed(setup, path_dir, channel):
     """번역할 것이 없는 코어와, 같은 데이터 폴더·설정·대기열을 쓰고 가짜 채널에서 받는 관리자."""
     core, *_ = setup
     return core, SubscriptionClis(core.database.parent, core.settings, clock=core._clock,
@@ -37,7 +37,7 @@ def wait_event(event):
     assert event.wait(CHILD_READY_TIMEOUT)
 
 
-def test_settings_are_per_cli_and_survive_reopening(setup, path_dir):  # noqa: F811
+def test_settings_are_per_cli_and_survive_reopening(setup, path_dir):
     core, *_, reopen = setup
     clis = core.subscription_clis
     assert [(clis.mode(cli), clis.auto_update(cli)) for cli in CLIS] == [('auto', False)] * 3
@@ -56,7 +56,7 @@ def test_settings_are_per_cli_and_survive_reopening(setup, path_dir):  # noqa: F
 
 
 @pytest.mark.parametrize('cli', CLIS)
-def test_mode_picks_the_executable_and_status_describes_it(cli, managed, path_dir):  # noqa: F811
+def test_mode_picks_the_executable_and_status_describes_it(cli, managed, path_dir):
     _, clis = managed
     assert (clis.status(cli).source, clis.status(cli).managed_version) == ('missing', None)
     clis.install(cli)
@@ -71,7 +71,7 @@ def test_mode_picks_the_executable_and_status_describes_it(cli, managed, path_di
     assert clis.resolve(cli).source == 'managed'
 
 
-def test_translator_runs_the_managed_copy_without_self_update(setup, tmp_path, path_dir):  # noqa: F811
+def test_translator_runs_the_managed_copy_without_self_update(setup, tmp_path, path_dir):
     core, *_ = setup
     stub = tmp_path / 'managed' / 'claude-stub.py'
     stub.parent.mkdir()
@@ -88,7 +88,7 @@ print(json.dumps({'structured_output': {'glossary': [], 'lines': [{'id': t['id']
 
 
 @pytest.mark.parametrize('status, kind', [(1, 'authentication'), (0, 'other'), (2, 'other')])
-def test_antigravity_checks_login_before_a_call_that_would_wait_for_it(tmp_path, path_dir, status, kind):  # noqa: F811
+def test_antigravity_checks_login_before_a_call_that_would_wait_for_it(tmp_path, path_dir, status, kind):
     from my_video_manager.translation import TranslationError
     calls = tmp_path / 'calls'
     stub = tmp_path / 'agy-stub.py'
@@ -111,7 +111,7 @@ sys.exit('boom')
     assert calls.read_text().splitlines() == expected * 2
 
 
-def test_replacement_waits_for_the_running_batch_and_the_rest_of_the_queue(managed, setup, channel):  # noqa: F811
+def test_replacement_waits_for_the_running_batch_and_the_rest_of_the_queue(managed, setup, channel):
     core, clis = managed
     _, _, translator, *_ = setup
     clis.install('codex')
@@ -166,7 +166,7 @@ def test_first_install_does_not_wait_and_translation_does_not_start_during_a_swa
     assert core.process_next_translation() is not None
 
 
-def test_maintenance_checks_present_clis_and_updates_only_opted_in_managed_copies(managed, channel, path_dir):  # noqa: F811
+def test_maintenance_checks_present_clis_and_updates_only_opted_in_managed_copies(managed, channel, path_dir):
     core, clis = managed
     assert clis.maintenance(check=True) == ()  # 설치되지 않은 CLI의 채널에는 묻지 않는다.
     system = make_fake(path_dir, 'claude', stdout='1.0.0')
@@ -208,7 +208,7 @@ def test_rolled_back_version_is_not_installed_again_until_a_newer_one(managed, c
 
 @pytest.mark.parametrize('answer, expected', [
     ('approve', ('finished', 'logged_in')), ('deny', ('failed', 'logged_out')), (None, ('cancelled', 'logged_out'))])
-def test_login_returns_the_state_read_afterwards(setup, path_dir, fake_login, monkeypatch, answer, expected):  # noqa: F811
+def test_login_returns_the_state_read_afterwards(setup, path_dir, fake_login, monkeypatch, answer, expected):
     core, *_ = setup
     assert core.subscription_clis.login('codex').outcome == 'missing_cli'
     fake, cancellation, urls = fake_login(), Event(), []
@@ -223,7 +223,7 @@ def test_login_returns_the_state_read_afterwards(setup, path_dir, fake_login, mo
     assert (done.outcome, done.state) == expected and urls == [URL]
 
 
-def test_login_never_restarts_a_signed_in_cli(setup, path_dir, fake_login, monkeypatch):  # noqa: F811
+def test_login_never_restarts_a_signed_in_cli(setup, path_dir, fake_login, monkeypatch):
     core, *_ = setup
     fake = fake_login()
     monkeypatch.setenv('PATH', str(fake.home))
@@ -233,7 +233,7 @@ def test_login_never_restarts_a_signed_in_cli(setup, path_dir, fake_login, monke
     assert not fake.started() and (fake.home / 'signed-in').exists()
 
 
-def test_login_asks_again_when_the_state_is_unknown(setup, path_dir, fake_login, monkeypatch):  # noqa: F811
+def test_login_asks_again_when_the_state_is_unknown(setup, path_dir, fake_login, monkeypatch):
     from my_video_manager import cli_manager
     core, *_ = setup
     fake = fake_login()
@@ -243,7 +243,7 @@ def test_login_asks_again_when_the_state_is_unknown(setup, path_dir, fake_login,
     assert core.subscription_clis.login('codex').outcome == 'already' and not fake.started()
 
 
-def test_login_never_starts_while_the_state_stays_unknown(setup, path_dir, fake_login, monkeypatch):  # noqa: F811
+def test_login_never_starts_while_the_state_stays_unknown(setup, path_dir, fake_login, monkeypatch):
     from my_video_manager import cli_manager
     core, *_ = setup
     fake = fake_login()
@@ -254,7 +254,7 @@ def test_login_never_starts_while_the_state_stays_unknown(setup, path_dir, fake_
     assert (done.outcome, done.state) == ('unverified', 'unknown')
 
 
-def test_status_uses_no_network(setup, path_dir):  # noqa: F811
+def test_status_uses_no_network(setup, path_dir):
     core, *_ = setup
     make_fake(path_dir, 'codex', stdout='codex-cli 0.128.0')
     clis = SubscriptionClis(core.database.parent, core.settings, clock=core._clock,

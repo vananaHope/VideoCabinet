@@ -16,7 +16,6 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
-import sys
 from statistics import median
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -43,7 +42,7 @@ if args.offscreen:
     # 표시 표면 없는 Windows offscreen 캡처는 GPU 컨텍스트 대신 소프트웨어로 그린다.
     os.environ['QTWEBENGINE_CHROMIUM_FLAGS'] = os.environ.get('QTWEBENGINE_CHROMIUM_FLAGS', '') + ' --disable-gpu'
 
-from PySide6.QtCore import Qt, QEventLoop, QTimer, QPoint, QPointF, QObject, QEvent
+from PySide6.QtCore import Qt, QEventLoop, QTimer, QPoint, QEvent
 from PySide6.QtGui import QColor, QImage, QPainter
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication

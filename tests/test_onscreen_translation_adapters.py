@@ -3,7 +3,7 @@ import json
 
 import pytest
 
-from my_video_manager.translation import ContextLine, TranslationError
+from my_video_manager.translation import ContextLine
 from my_video_manager.translation_cli import parse_translation_response
 from my_video_manager.translation_glossary import GlossaryEntry
 from my_video_manager.translation_source import ONSCREEN, OnScreenTranslationSourceLine

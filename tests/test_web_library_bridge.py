@@ -11,7 +11,7 @@ from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import QApplication, QWidget
 import pytest
 
-from test_web_library_data import Media, core
+from test_web_library_data import Media, core  # noqa: F401
 from my_video_manager.core import AppCore
 from my_video_manager.library_operations import LibraryOperations
 from my_video_manager.web_library_bridge import LibraryBridge

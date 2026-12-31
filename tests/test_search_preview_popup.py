@@ -9,8 +9,8 @@ from PySide6.QtWidgets import QApplication, QWidget
 
 from qt_wait import wait_for
 from test_reel import mark
-from test_web_library_data import core
-from test_web_library_page import window_factory
+from test_web_library_data import core  # noqa: F401
+from test_web_library_page import window_factory  # noqa: F401
 
 BOX = (24, 200, 480, 270)
 CLOSE_SECONDS = 0.2

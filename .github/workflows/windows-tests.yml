@@ -4,14 +4,9 @@
 # 실창 검사(MVM_REAL_WINDOW_TESTS)와 CUDA는 러너에서 확인할 수 없어 지금처럼 로컬에 남긴다.
 name: Windows tests
 
-# 문서만 바뀐 PR은 건너뛴다. 새 커밋이 오면 concurrency가 같은 PR의 이전 실행을 취소한다.
+# 모든 PR에서 실행해 집계 체크(PR checks)를 항상 완료한다. 문서만 바뀐 PR은 changes가 무거운 작업을 건너뛰게 한다.
 on:
   pull_request:
-    paths-ignore:
-      - 'docs/**'
-      - '**/*.md'
-      - 'LICENSE*'
-      - '.github/ISSUE_TEMPLATE/**'
   workflow_dispatch:
   workflow_call:
 
@@ -23,9 +18,32 @@ permissions:
   contents: read
 
 jobs:
+  changes:
+    name: 변경 범위 확인
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      tests: ${{ steps.detect.outputs.tests }}
+      frontend: ${{ steps.detect.outputs.frontend }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: 변경 경로 판별
+        id: detect
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          WORKFLOW_REF: ${{ github.workflow_ref }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: python3 scripts/ci_changes.py detect >> "$GITHUB_OUTPUT"
+
   # 웹 셸은 한 번만 만들어 캐시와 아티팩트로 조각들에 넘긴다. npm ci는 Windows에서 20~50초, Linux에서 몇 초 걸린다.
   web:
     name: 웹 셸 빌드 · Node 테스트
+    needs: [changes]
+    if: needs.changes.outputs.tests == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -80,6 +98,11 @@ jobs:
           command -v ffprobe
           uv sync -q --frozen --extra dev
 
+      - name: ruff 정적 검사
+        run: |
+          .venv/bin/ruff check
+          .venv/bin/python scripts/check_ruff_baseline.py
+
       - name: Node 테스트
         run: .venv/bin/python -m pytest -q -rs -m frontend_tools
 
@@ -98,6 +121,8 @@ jobs:
 
   pytest:
     name: pytest (${{ matrix.shard }}/16)
+    needs: [changes]
+    if: needs.changes.outputs.tests == 'true'
     runs-on: windows-latest
     timeout-minutes: 30
     strategy:
@@ -221,3 +246,32 @@ jobs:
           name: pytest-results-${{ env.tree }}-${{ matrix.shard }}
           path: pytest-results.xml
           retention-days: 7
+
+  frontend:
+    name: Frontend checks
+    needs: [changes]
+    if: needs.changes.outputs.frontend == 'true'
+    permissions:
+      contents: read
+    uses: ./.github/workflows/frontend.yml
+
+  ci-gate:
+    name: PR checks
+    needs: [changes, web, pytest, frontend]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: PR 필수 검사 집계
+        env:
+          CHANGES_RESULT: ${{ needs.changes.result }}
+          TESTS_REQUIRED: ${{ needs.changes.outputs.tests }}
+          FRONTEND_REQUIRED: ${{ needs.changes.outputs.frontend }}
+          WEB_RESULT: ${{ needs.web.result }}
+          PYTEST_RESULT: ${{ needs.pytest.result }}
+          FRONTEND_RESULT: ${{ needs.frontend.result }}
+        run: python3 scripts/ci_changes.py gate

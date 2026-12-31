@@ -6,7 +6,7 @@ from PySide6.QtWidgets import QSystemTrayIcon
 
 from my_video_manager.web_dialogs_bridge import DialogsBridge
 from qt_wait import wait_for
-from test_emergency_hide_ui import app, window
+from test_emergency_hide_ui import app, window  # noqa: F401
 from test_emergency_hide_dialogs_ui import activated, js, settle, view
 
 

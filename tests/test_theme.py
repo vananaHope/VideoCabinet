@@ -6,7 +6,7 @@ from PySide6.QtWidgets import QApplication, QMessageBox, QToolButton
 
 from my_video_manager.theme import PLAYBACK_COLORS
 from qt_wait import wait_for
-from test_emergency_hide_ui import app, play_to_twenty_seconds, window
+from test_emergency_hide_ui import app, play_to_twenty_seconds, window  # noqa: F401
 
 C = PLAYBACK_COLORS
 

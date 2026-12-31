@@ -11,8 +11,8 @@ from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 
 from my_video_manager.single_instance import SingleInstance
-from test_web_library_data import core
-from test_web_library_page import window_factory
+from test_web_library_data import core  # noqa: F401
+from test_web_library_page import window_factory  # noqa: F401
 
 
 def test_second_default_process_activates_existing_web_window(window_factory, core):

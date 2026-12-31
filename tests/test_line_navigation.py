@@ -3,7 +3,7 @@ from datetime import datetime, timezone
 
 import pytest
 
-from my_video_manager.core import AppCore, Command, CommandType, MediaInfo
+from my_video_manager.core import AppCore, Command, CommandType
 from my_video_manager.onscreen_subtitles import RegionRect
 from my_video_manager.subtitles import TranscriberResult, TranscriptSegment
 from test_onscreen_subtitles import FakeMedia, FakeOcr

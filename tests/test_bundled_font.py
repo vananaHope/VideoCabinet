@@ -13,7 +13,7 @@ import pytest
 from PySide6.QtCore import Qt, QUrl
 from PySide6.QtGui import QFontDatabase, QFontInfo
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QAbstractButton, QApplication, QLabel, QMessageBox, QToolButton
+from PySide6.QtWidgets import QAbstractButton, QApplication, QLabel, QMessageBox
 
 from my_video_manager import theme
 from my_video_manager.library_views import default_options
@@ -22,12 +22,12 @@ from my_video_manager.web_contract import TABS
 from my_video_manager.web_tokens import type_roles, web_tokens
 from qt_wait import wait_for
 from test_emergency_hide_dialogs_ui import js, rename_dialog, settle, view
-from test_emergency_hide_ui import app, open_window as open_native_window, window
+from test_emergency_hide_ui import app, open_window as open_native_window, window  # noqa: F401
 from test_web_dialogs import within
 from test_web_key_guide import press_f1, wait_closed, wait_guide
-from test_web_library_data import core
-from test_web_library_loading import FIRST_ROW, open_window, stop_recording
-from test_web_library_page import window_factory
+from test_web_library_data import core  # noqa: F401
+from test_web_library_loading import FIRST_ROW, open_window, stop_recording  # noqa: F401
+from test_web_library_page import window_factory  # noqa: F401
 
 BUNDLED = 'Pretendard'
 WEIGHTS = {int(weight): stem for weight, stem in web_tokens()['bundled-font']['weights'].items()}
@@ -314,11 +314,11 @@ def test_failed_bundled_font_registration_falls_back_to_malgun_gothic_and_is_log
     monkeypatch.setattr(theme, 'QT_FONT_DIRECTORY', fonts)
     caplog.set_level(logging.WARNING, logger='my_video_manager.theme')
 
-    for window in open_native_window(tmp_path, app, monkeypatch):
+    for native_window in open_native_window(tmp_path, app, monkeypatch):
         # 앱 창이 정상으로 뜨고 웹 셸도 읽힌다.
-        wait_for(lambda: window.loaded)
-        assert window.isVisible()
+        wait_for(lambda: native_window.loaded)
+        assert native_window.isVisible()
         records = [r for r in caplog.records if r.name == 'my_video_manager.theme']
         assert len(records) == 1 and records[0].levelno == logging.WARNING and str(broken) in records[0].getMessage()
-        fonts_used = native_fonts(window)
+        fonts_used = native_fonts(native_window)
         assert all(fonts_used.values()) and fonts_used == dict.fromkeys(fonts_used, {FALLBACK_FONT}), fonts_used

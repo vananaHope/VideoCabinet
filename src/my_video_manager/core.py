@@ -12,8 +12,8 @@ import sqlite3
 from threading import Lock, RLock
 from typing import Callable, Iterable, Iterator, Mapping
 
-from .library import (Library, Location, MediaInfo, MediaReader, ScanIssue, ScanIssueKind, ScanResult, Video,
-                      WatchedFolder)
+from .library import (Library, Location, MediaInfo as MediaInfo, MediaReader, ScanIssue as ScanIssue,
+                      ScanIssueKind as ScanIssueKind, ScanResult, Video, WatchedFolder)
 from .database import ThreadConnections
 from .managed_paths import plain_directory, write_text_atomically
 from .settings import Settings

@@ -40,9 +40,7 @@ from my_video_manager.segments import SegmentKind
 from my_video_manager.subtitles import TranscriberResult, TranscriptSegment
 from my_video_manager.translation import TranslatedLine
 from my_video_manager.ui import MainWindow
-from my_video_manager.web_dialogs_entries import TagEditor, TagManager
-from my_video_manager.web_dialogs_entries import SeriesEditor
-from my_video_manager.web_dialogs_entries import HighlightList, HighlightEditor
+from my_video_manager.web_dialogs_entries import TagEditor
 from my_video_manager.web_dialogs_entries import ReviewDialog
 from my_video_manager.onscreen_subtitles import RegionEdit, RegionImage, RegionRect
 from my_video_manager.windows_ocr import WindowsOcrEngine
@@ -645,7 +643,7 @@ def onscreen_review():
     def max_check():
         data = current()
         assert [c['title'] for c in data['choices']] == [
-            f'받아쓰기 자막 · 원어 · 다듬은 자막', '화면 자막 영역 1 · 영어(en) · 30줄', '화면 자막 영역 2 · 영어(en) · 30줄']
+            '받아쓰기 자막 · 원어 · 다듬은 자막', '화면 자막 영역 1 · 영어(en) · 30줄', '화면 자막 영역 2 · 영어(en) · 30줄']
         choose(2, 'max')
         data = current()
         assert data['values']['choice'] == data['choices'][2]['id'] and len(data['rows']) == 30

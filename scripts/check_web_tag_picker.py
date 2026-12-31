@@ -657,8 +657,8 @@ def windows_ime():
         search('')
         metrics['ime_focus'] = {'foreground': user32.GetForegroundWindow() == int(window.winId()),
                                 'active': js("document.activeElement?.getAttribute('aria-label')")}
-        js(f"""window.imeEvents = []; for (const n of ['compositionstart','compositionupdate','compositionend','keydown','keyup','beforeinput','input']) document
-          .addEventListener(n, e => window.imeEvents.push(`${{n}}:${{e.key ?? e.data ?? ''}}:${{e.keyCode ?? ''}}:${{e.isComposing}}:${{e.target?.getAttribute?.('aria-label')}}`), true)""")
+        js("""window.imeEvents = []; for (const n of ['compositionstart','compositionupdate','compositionend','keydown','keyup','beforeinput','input']) document
+          .addEventListener(n, e => window.imeEvents.push(`${n}:${e.key ?? e.data ?? ''}:${e.keyCode ?? ''}:${e.isComposing}:${e.target?.getAttribute?.('aria-label')}`), true)""")
         imm32 = ctypes.windll.imm32
         imm32.ImmGetContext.restype = ctypes.c_void_p
         imm32.ImmGetContext.argtypes = [ctypes.c_void_p]

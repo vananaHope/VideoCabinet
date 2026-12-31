@@ -15,8 +15,8 @@ if sys.argv[1:] == ['--check-bundle-imports']:
     try:
         from pathlib import Path
         from PySide6.QtGui import QImage
-        from PySide6.QtSvg import QSvgRenderer
-        from my_video_manager import playback_icons, ui
+        from PySide6.QtSvg import QSvgRenderer  # noqa: F401
+        from my_video_manager import playback_icons, ui  # noqa: F401
         if QImage.fromData(playback_icons.svg('play', '#ffffff').encode(), 'SVG').isNull():
             raise RuntimeError('SVG image plugin failed')
         import numpy

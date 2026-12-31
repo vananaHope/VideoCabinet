@@ -9,8 +9,8 @@ import pytest
 
 from PySide6.QtCore import QEventLoop, QTimer
 
-from test_web_library_data import core
-from test_web_library_page import window_factory
+from test_web_library_data import core  # noqa: F401
+from test_web_library_page import window_factory  # noqa: F401
 from my_video_manager.cuda_runtime import PreparationError, PreparationProgress
 from my_video_manager.cuda_runtime import SubtitlePreparation
 from my_video_manager.subtitle_controls import SubtitleControls

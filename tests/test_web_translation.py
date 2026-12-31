@@ -13,8 +13,8 @@ from PySide6.QtCore import Qt
 from PySide6.QtGui import QFontDatabase
 from PySide6.QtTest import QTest
 
-from test_translation_connection import connected, save
-from test_web_library_page import window_factory as base_window_factory
+from test_translation_connection import connected, save  # noqa: F401
+from test_web_library_page import window_factory as base_window_factory  # noqa: F401
 from test_web_dialogs import within, wait_for, state
 
 

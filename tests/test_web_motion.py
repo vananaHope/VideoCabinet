@@ -20,7 +20,7 @@ from PySide6.QtTest import QTest
 from my_video_manager.web_tokens import web_tokens
 from qt_wait import wait_for
 from test_emergency_hide_dialogs_ui import activated, js, press_emergency, restore, settle, view
-from test_emergency_hide_ui import app, window
+from test_emergency_hide_ui import app, window  # noqa: F401
 from wait_helpers import CHILD_READY_TIMEOUT
 
 # 자식 프로세스의 움직임 줄이기 상태: 'reduce'(켬) 또는 'no-preference'(끔). 부모 프로세스에서는 None이다.

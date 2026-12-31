@@ -1,7 +1,6 @@
 """Gemma 로컬 번역의 설정·대기열·받아쓰기와의 GPU 교대·종료를 공개 코어 API와 가짜 llama-server로 검증한다."""
 from datetime import datetime, timezone
 import json
-from pathlib import Path
 from threading import Event, Thread
 
 import pytest
@@ -40,7 +39,7 @@ class WaitingTranscriber(Transcriber):
 class Setup:
     """가짜 파일을 받아 둔 코어. mode를 바꾸면 다음에 켜는 서버부터 그렇게 동작한다."""
 
-    def __init__(self, tmp_path, channel):  # noqa: F811
+    def __init__(self, tmp_path, channel):
         self.data, self.record, self.mode = tmp_path / 'data', tmp_path / 'requests.jsonl', 'ready'
         self.media, self.detected = FakeMedia(), []
         self.assets = GemmaAssets(self.data, presets=tuple(preset(channel, id=item.id) for item in GEMMA_PRESETS),
@@ -84,7 +83,7 @@ class Setup:
 
 
 @pytest.fixture
-def app(tmp_path, channel):  # noqa: F811
+def app(tmp_path, channel):
     setup = Setup(tmp_path, channel)
     yield setup
     setup.transcriber.release.set()

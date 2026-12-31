@@ -15,7 +15,7 @@ from my_video_manager.subtitles import TranscriptLine
 from my_video_manager.translation import TranslationError, TranslatedLine
 from my_video_manager.translation_source import TRANSCRIPT, TranslationSourceLines
 from test_backup import apply
-from test_translation import setup, source, finish, Media
+from test_translation import setup, source, finish, Media  # noqa: F401
 from test_translation_quality import RecordingTranslator
 
 

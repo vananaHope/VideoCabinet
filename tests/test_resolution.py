@@ -10,7 +10,7 @@ import zipfile
 
 import pytest
 
-from my_video_manager.core import AppCore, MediaInfo
+from my_video_manager.core import AppCore
 from my_video_manager.media import parse_ffprobe_result
 from test_library import NOW, Media, records, record, Transcriber, video_file
 from legacy_schema import REMOVED_TABLES, replace_with_frozen, snapshot_rows

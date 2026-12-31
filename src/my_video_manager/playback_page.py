@@ -17,7 +17,7 @@ from .audio_controls import AudioPanel, audio_menu, volume_icon, volume_labels
 from .core import Command, CommandType
 from .highlight_ui import HighlightProgress, PlaybackHighlights
 from .onscreen_playback import OnScreenTranslationDisplay
-from .playback_icons import ICON_SIZE, icon, icon_size
+from .playback_icons import icon, icon_size
 from .time_display import clock, timestamp
 from .key_display import display_keys
 from .qt_keys import key_name
