@@ -4,6 +4,7 @@ import importlib.util
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import sys
 
@@ -519,3 +520,227 @@ def test_ci_workflows_have_no_run_interpolation_secrets_or_continue_on_error(pat
         run_script = step.get('run')
         if isinstance(run_script, str):
             assert '${{' not in run_script, f'{path.name} ({scope}/{step.get("name")}): run 본문 보간 금지'
+
+
+def _find_pytest_web_steps(doc: dict) -> tuple[dict, dict, dict]:
+    steps = doc['jobs']['pytest']['steps']
+    cache_idx, cache_step = next(
+        (i, s)
+        for i, s in enumerate(steps)
+        if str(s.get('uses', '')).startswith('actions/cache/restore@')
+        and (s.get('with') or {}).get('path') == 'src/my_video_manager/web'
+    )
+    download_idx, download_step = next(
+        (i, s)
+        for i, s in enumerate(steps)
+        if str(s.get('uses', '')).startswith('actions/download-artifact@')
+        and (s.get('with') or {}).get('pattern') == 'web-build'
+    )
+    fallback_idx, fallback_step = next(
+        (i, s)
+        for i, s in enumerate(steps)
+        if i > download_idx
+        and s.get('working-directory') == 'frontend'
+        and 'npm' in (s.get('run') or '')
+    )
+    assert cache_idx < download_idx < fallback_idx
+    return cache_step, download_step, fallback_step
+
+
+def _resolve_gha_env(env_map: dict, context: dict[str, str]) -> dict[str, str]:
+    resolved: dict[str, str] = {}
+    for key, value in env_map.items():
+        def replace(match: re.Match[str]) -> str:
+            expr = match.group(1).strip()
+            assert expr in context, f'지원하지 않는 워크플로 env 표현식: {expr}'
+            return context[expr]
+
+        resolved[key] = re.sub(r'\$\{\{\s*(.+?)\s*\}\}', replace, str(value))
+    return resolved
+
+
+def _run_web_fallback_step(
+    tmp_path: Path,
+    cache_step: dict,
+    download_step: dict,
+    fallback_step: dict,
+    *,
+    cache_hit: str,
+    download_outcome: str,
+    preseed_files: dict[str, str] | None = None,
+) -> tuple[subprocess.CompletedProcess[str], list[str], Path]:
+    shell = shutil.which('pwsh') or shutil.which('powershell')
+    if shell is None:
+        if sys.platform == 'win32':
+            pytest.fail('Windows에서 PowerShell(pwsh/powershell)을 찾을 수 없습니다')
+        pytest.skip('PowerShell 필요')
+
+    workspace = tmp_path / 'repo'
+    frontend_dir = workspace / 'frontend'
+    web_dir = workspace / 'src' / 'my_video_manager' / 'web'
+    bin_dir = tmp_path / 'fake-bin'
+    log_file = tmp_path / 'npm-calls.log'
+    frontend_dir.mkdir(parents=True, exist_ok=True)
+    bin_dir.mkdir(parents=True, exist_ok=True)
+
+    if preseed_files is not None:
+        web_dir.mkdir(parents=True, exist_ok=True)
+        for rel_path, content in preseed_files.items():
+            target = web_dir / rel_path
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(content, encoding='utf-8')
+
+    if os.name == 'nt':
+        fake_npm = bin_dir / 'npm.cmd'
+        fake_npm.write_text(
+            '@echo off\r\n'
+            'echo %*>>"%FAKE_NPM_LOG%"\r\n'
+            'if "%1"=="run" if "%2"=="build" (\r\n'
+            '  if not exist "..\\src\\my_video_manager\\web" mkdir "..\\src\\my_video_manager\\web"\r\n'
+            '  echo fresh-build>"..\\src\\my_video_manager\\web\\index.html"\r\n'
+            ')\r\n'
+            'exit /b 0\r\n',
+            encoding='ascii',
+        )
+    else:
+        fake_npm = bin_dir / 'npm'
+        fake_npm.write_text(
+            '#!/bin/sh\n'
+            'echo "$@" >> "$FAKE_NPM_LOG"\n'
+            'if [ "$1" = "run" ] && [ "$2" = "build" ]; then\n'
+            '  mkdir -p ../src/my_video_manager/web\n'
+            '  echo "fresh-build" > ../src/my_video_manager/web/index.html\n'
+            'fi\n',
+            encoding='utf-8',
+        )
+        fake_npm.chmod(0o755)
+
+    context: dict[str, str] = {}
+    cache_id = cache_step.get('id')
+    if cache_id:
+        context[f'steps.{cache_id}.outputs.cache-hit'] = cache_hit
+    download_id = download_step.get('id')
+    if download_id:
+        context[f'steps.{download_id}.outcome'] = download_outcome
+        # continue-on-error: true에서는 outcome이 failure여도 conclusion은 success가 된다.
+        context[f'steps.{download_id}.conclusion'] = 'skipped' if download_outcome == 'skipped' else 'success'
+
+    script_file = tmp_path / 'fallback.ps1'
+    script_file.write_text(fallback_step['run'], encoding='utf-8')
+
+    env = os.environ.copy()
+    env['PATH'] = str(bin_dir) + os.pathsep + env.get('PATH', '')
+    env['FAKE_NPM_LOG'] = str(log_file)
+    env.update(_resolve_gha_env(fallback_step.get('env') or {}, context))
+
+    result = subprocess.run(
+        [shell, '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', str(script_file)],
+        cwd=frontend_dir,
+        env=env,
+        capture_output=True,
+        text=True,
+        encoding='utf-8',
+    )
+    calls = [line.strip() for line in log_file.read_text(encoding='utf-8').splitlines() if line.strip()] if log_file.exists() else []
+    return result, calls, web_dir
+
+
+def test_windows_tests_web_artifact_download_is_non_fatal_for_pytest_shard():
+    doc = _load_yaml(WINDOWS_TESTS_YML)
+    _, download_step, fallback_step = _find_pytest_web_steps(doc)
+
+    assert download_step.get('continue-on-error') is True, (
+        'web-build 아티팩트 다운로드 실패(동시 업로드 경합 등)로 pytest 조각 job이 중단되면 안 됨'
+    )
+    assert isinstance(download_step.get('id'), str) and download_step['id'].strip(), (
+        '후속 폴백 스텝이 다운로드 outcome을 판별할 수 있도록 id가 필요함'
+    )
+    assert not fallback_step.get('if'), (
+        '다운로드 실패 후에도 직접 빌드 폴백 스텝이 항상 실행되어야 함'
+    )
+
+
+def test_windows_tests_web_fallback_rebuilds_cleanly_on_download_failure(tmp_path):
+    doc = _load_yaml(WINDOWS_TESTS_YML)
+    cache_step, download_step, fallback_step = _find_pytest_web_steps(doc)
+
+    # 1) 다운로드 실패 중 부분 index.html과 잔여 파일이 남았더라도 지우고 새로 빌드해야 한다.
+    res_partial, calls_partial, web_partial = _run_web_fallback_step(
+        tmp_path / 'partial_failure',
+        cache_step,
+        download_step,
+        fallback_step,
+        cache_hit='',
+        download_outcome='failure',
+        preseed_files={'index.html': 'partial', 'stale.tmp': 'corrupt'},
+    )
+    assert res_partial.returncode == 0, res_partial.stderr
+    ci_idx = next((i for i, c in enumerate(calls_partial) if c.startswith('ci')), None)
+    build_idx = next((i for i, c in enumerate(calls_partial) if c == 'run build'), None)
+    assert ci_idx is not None and build_idx is not None and ci_idx < build_idx, (
+        f'다운로드 실패 시 부분 index.html을 재사용하지 않고 npm ci + npm run build를 실행해야 함: {calls_partial}'
+    )
+    assert not (web_partial / 'stale.tmp').exists(), '부분 다운로드로 남은 기존 파일이 정리되어야 함'
+    assert 'fresh-build' in (web_partial / 'index.html').read_text(encoding='utf-8')
+    assert (res_partial.stdout + res_partial.stderr).strip(), '다운로드 실패 후 폴백 전환 로그가 남아야 함'
+
+    # 2) 404 등으로 웹 폴더가 아예 없는 상태에서 다운로드 실패 시 직접 빌드한다.
+    res_empty_fail, calls_empty_fail, web_empty_fail = _run_web_fallback_step(
+        tmp_path / 'empty_failure',
+        cache_step,
+        download_step,
+        fallback_step,
+        cache_hit='',
+        download_outcome='failure',
+        preseed_files=None,
+    )
+    assert res_empty_fail.returncode == 0, res_empty_fail.stderr
+    assert any(c.startswith('ci') for c in calls_empty_fail)
+    assert 'run build' in calls_empty_fail
+    assert 'fresh-build' in (web_empty_fail / 'index.html').read_text(encoding='utf-8')
+    assert (res_empty_fail.stdout + res_empty_fail.stderr).strip(), '다운로드 실패 후 폴백 전환 로그가 남아야 함'
+
+    # 3) 캐시 히트(다운로드 skipped)일 때는 기존 캐시 결과물을 그대로 쓰고 npm을 돌리지 않는다.
+    res_cache, calls_cache, web_cache = _run_web_fallback_step(
+        tmp_path / 'cache_hit',
+        cache_step,
+        download_step,
+        fallback_step,
+        cache_hit='true',
+        download_outcome='skipped',
+        preseed_files={'index.html': 'cached', 'asset.js': 'ok'},
+    )
+    assert res_cache.returncode == 0, res_cache.stderr
+    assert calls_cache == []
+    assert (web_cache / 'index.html').read_text(encoding='utf-8') == 'cached'
+    assert (web_cache / 'asset.js').read_text(encoding='utf-8') == 'ok'
+
+    # 4) 캐시 미스 후 아티팩트 다운로드 성공 시 기존 다운로드 결과물을 그대로 쓴다.
+    res_ok, calls_ok, web_ok = _run_web_fallback_step(
+        tmp_path / 'download_ok',
+        cache_step,
+        download_step,
+        fallback_step,
+        cache_hit='',
+        download_outcome='success',
+        preseed_files={'index.html': 'artifact', 'asset.js': 'ok'},
+    )
+    assert res_ok.returncode == 0, res_ok.stderr
+    assert calls_ok == []
+    assert (web_ok / 'index.html').read_text(encoding='utf-8') == 'artifact'
+    assert (web_ok / 'asset.js').read_text(encoding='utf-8') == 'ok'
+
+    # 5) 아티팩트가 아직 없어 0건으로 성공한 경우 직접 빌드한다.
+    res_none, calls_none, web_none = _run_web_fallback_step(
+        tmp_path / 'download_empty',
+        cache_step,
+        download_step,
+        fallback_step,
+        cache_hit='',
+        download_outcome='success',
+        preseed_files=None,
+    )
+    assert res_none.returncode == 0, res_none.stderr
+    assert any(c.startswith('ci') for c in calls_none)
+    assert 'run build' in calls_none
+    assert 'fresh-build' in (web_none / 'index.html').read_text(encoding='utf-8')
