@@ -1832,6 +1832,17 @@ def test_file_move_or_merge_failure_leaves_series_unchanged(shelf):
     assert shelf.core.series_for_video(discarded).video_ids == (ep1, discarded)
 
 
+def restore_to(shelf, video_id, place):
+    name = Path(place).name
+    trashed = next(file for file in shelf.trash.folder.iterdir() if file.name.endswith(f'-{name}'))
+    destination = shelf.videos / place
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    trashed.rename(destination)
+    shelf.core.scan()
+    shelf.core.restore_video(video_id)
+    shelf.core.scan()
+
+
 @pytest.mark.parametrize('edited', [False, True])
 def test_inherited_series_survives_rescan_for_automatic_and_edited_series(shelf, edited):
     keep = shelf.add('원본', places=('elsewhere/unrelated.mkv',))
@@ -1850,15 +1861,31 @@ def test_inherited_series_survives_rescan_for_automatic_and_edited_series(shelf,
     after = shelf.core.series_for_video(keep)
     assert after is not None and after.id == series.id and after.edited is edited
     assert after.video_ids == (ep1, keep, ep3)
-    shelf.core.restore_video(ep2)
+
+    restore_to(shelf, ep2, 'shows/Show E02.mkv')
     assert shelf.core.series_for_video(ep2) is None
-    shelf.core.exclude_video(ep2)
+    assert shelf.core.series_for_video(keep).video_ids == (ep1, keep, ep3)
 
     ep4 = shelf.add('4화', places=('shows/Show E04.mkv',), look=scene(0, 3))
     shelf.core.scan()
     extended = shelf.core.series_for_video(keep)
     assert extended is not None and extended.id == series.id and extended.edited is edited
     assert extended.video_ids == (ep1, keep, ep3, ep4)
+
+
+def test_restoring_auto_added_episode_in_edited_series_does_not_duplicate_episode(shelf):
+    keep = shelf.add('원본', places=('elsewhere/unrelated.mkv',))
+    ep1 = shelf.add('1화', places=('shows/Show E01.mkv',), look=scene(0, 1))
+    ep2 = shelf.add('2화', places=('shows/Show E02.mkv',), look=scene(0, 2))
+    series = shelf.core.series_for_video(ep1)
+    shelf.core.update_series(series.id, name='편집 시리즈', video_ids=(ep1, ep2))
+    ep3 = shelf.add('3화', places=('shows/Show E03.mkv',))
+    assert shelf.core.series_for_video(ep3).id == series.id
+
+    shelf.merge(keep, ep3)
+    restore_to(shelf, ep3, 'shows/Show E03.mkv')
+    assert shelf.core.series_for_video(ep3) is None
+    assert shelf.core.series_for_video(keep).video_ids == (ep1, ep2, keep)
 
 
 def test_automatic_series_tie_picks_first_and_failed_edited_falls_back_to_automatic(shelf):

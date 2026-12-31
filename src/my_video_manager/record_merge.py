@@ -74,7 +74,8 @@ def _merge_series(db, source: SourceRecords, target: TargetRecords, *,
         return None
     db.execute("UPDATE series_videos SET video_id = ? WHERE series_id = ? AND position = ? AND video_id = ?",
                (target.video_id, chosen.series_id, chosen.position, source.video_id))
-    db.execute("INSERT OR IGNORE INTO series_overrides (video_id) VALUES (?)", (target.video_id,))
+    db.executemany("INSERT OR IGNORE INTO series_overrides (video_id) VALUES (?)",
+                   ((target.video_id,), (source.video_id,)))
     return MergedSeries(chosen.series_id, chosen.name, chosen.position, chosen.episode)
 
 
