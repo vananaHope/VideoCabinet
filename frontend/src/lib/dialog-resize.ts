@@ -75,7 +75,6 @@ export function isContainerAutoResizing() {
 }
 
 if (typeof window !== 'undefined') {
-  // 재생 중 DialogContainer 자동 크기 조정이 일으키는 window.resize만 식별해 열린 Select가 닫히지 않게 한다.
   window.addEventListener('resize', () => {
     if (document.documentElement.dataset.dialogContainer !== 'true') {
       resetExpectedContainerResizes()

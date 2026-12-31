@@ -703,7 +703,6 @@ def test_windows_tests_web_fallback_rebuilds_cleanly_on_download_failure(tmp_pat
     doc = _load_yaml(WINDOWS_TESTS_YML)
     cache_step, download_step, fallback_step = _find_pytest_web_steps(doc)
 
-    # 1) 다운로드 실패 중 부분 index.html과 잔여 파일이 남았더라도 지우고 새로 빌드해야 한다.
     res_partial, calls_partial, web_partial = _run_web_fallback_step(
         tmp_path / 'partial_failure',
         cache_step,
@@ -723,7 +722,6 @@ def test_windows_tests_web_fallback_rebuilds_cleanly_on_download_failure(tmp_pat
     assert 'fresh-build' in (web_partial / 'index.html').read_text(encoding='utf-8')
     assert (res_partial.stdout + res_partial.stderr).strip(), '다운로드 실패 후 폴백 전환 로그가 남아야 함'
 
-    # 2) 404 등으로 웹 폴더가 아예 없는 상태에서 다운로드 실패 시 직접 빌드한다.
     res_empty_fail, calls_empty_fail, web_empty_fail = _run_web_fallback_step(
         tmp_path / 'empty_failure',
         cache_step,
@@ -739,7 +737,6 @@ def test_windows_tests_web_fallback_rebuilds_cleanly_on_download_failure(tmp_pat
     assert 'fresh-build' in (web_empty_fail / 'index.html').read_text(encoding='utf-8')
     assert (res_empty_fail.stdout + res_empty_fail.stderr).strip(), '다운로드 실패 후 폴백 전환 로그가 남아야 함'
 
-    # 3) 캐시 히트(다운로드 skipped)일 때는 기존 캐시 결과물을 그대로 쓰고 npm을 돌리지 않는다.
     res_cache, calls_cache, web_cache = _run_web_fallback_step(
         tmp_path / 'cache_hit',
         cache_step,
@@ -754,7 +751,6 @@ def test_windows_tests_web_fallback_rebuilds_cleanly_on_download_failure(tmp_pat
     assert (web_cache / 'index.html').read_text(encoding='utf-8') == 'cached'
     assert (web_cache / 'asset.js').read_text(encoding='utf-8') == 'ok'
 
-    # 4) 캐시 미스 후 아티팩트 다운로드 성공 시 기존 다운로드 결과물을 그대로 쓴다.
     res_ok, calls_ok, web_ok = _run_web_fallback_step(
         tmp_path / 'download_ok',
         cache_step,
@@ -769,7 +765,6 @@ def test_windows_tests_web_fallback_rebuilds_cleanly_on_download_failure(tmp_pat
     assert (web_ok / 'index.html').read_text(encoding='utf-8') == 'artifact'
     assert (web_ok / 'asset.js').read_text(encoding='utf-8') == 'ok'
 
-    # 5) 아티팩트가 아직 없어 0건으로 성공한 경우 직접 빌드한다.
     res_none, calls_none, web_none = _run_web_fallback_step(
         tmp_path / 'download_empty',
         cache_step,

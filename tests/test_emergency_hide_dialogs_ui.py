@@ -751,7 +751,6 @@ def test_dropdown_in_playback_dialog_closes_and_the_dialog_returns(window):
 
 
 def test_dropdown_in_playback_dialog_stays_open_when_content_resizes_the_container(window, monkeypatch):
-    """재생 중 번역 설정에서 뒤에서 온 상태 갱신으로 컨테이너 크기가 바뀌어도 열린 선택 목록이 닫히지 않는다."""
     from my_video_manager import cli_manager, subscription_cli
 
     monkeypatch.setattr(
