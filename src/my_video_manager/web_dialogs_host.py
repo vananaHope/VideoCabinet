@@ -248,13 +248,16 @@ class WebDialogs(QObject):
     def run(self, kind, **context):
         if self.active:
             raise RuntimeError('대화상자 작업이 이미 진행 중입니다.')
+        if self.host._load_failed:
+            return 0
         self.result = 0
         self.loop = QEventLoop(self)
         try:
             self.push(kind, **context)
             self.timer.start()
             self.sync_container()
-            self.loop.exec()
+            if self.active:
+                self.loop.exec()
             return self.result
         finally:
             self.timer.stop()
@@ -269,6 +272,11 @@ class WebDialogs(QObject):
                 self.loop = None
                 QTimer.singleShot(0, self.restore_focus)
 
+    def abort_on_load_failure(self):
+        self.moving = False
+        while self.stack:
+            self.pop()
+
     def sync_container(self, *_):
         if self.window.logical_page() is self.host:
             self.attach()
@@ -276,26 +284,40 @@ class WebDialogs(QObject):
             return
         if not self.active or self.container or self.moving:
             return
+        if self.host._load_failed:
+            self.abort_on_load_failure()
+            return
+        if not self.host._document_loaded or not self.window.isVisible():
+            return
         self.moving = True
         started = perf_counter()
-        self.host.engine_page.runJavaScript("""window.mvmDialogScroll = Array.from(document.querySelectorAll('#root *'))
-            .filter(e => e.scrollTop || e.scrollLeft).map(e => [e, e.scrollTop, e.scrollLeft]);
-            {
-                const root = document.getElementById('root');
-                if (!window.mvmDialogRootStyle) {
-                    window.mvmDialogRootStyle = [root, root.getAttribute('style')];
-                    const rect = root.getBoundingClientRect();
-                    Object.assign(root.style, {width: `${rect.width}px`, height: `${rect.height}px`, position: 'absolute'});
-                }
-                // 재생 중 주 창을 줄여도 숨은 뷰의 크기는 그대로다. 대화상자는 열 때마다
-                // 현재 주 창 안에 맞춰야 오른쪽 아래의 닫기·저장 단추까지 보인다.
-                document.documentElement.style.setProperty('--dialog-max-width', '%dpx');
-                document.documentElement.style.setProperty('--dialog-max-height', '%dpx');
-                // 창으로 옮긴 첫 화면에도 뒤의 목록이 노출되지 않게 분리 응답 전에 가린다.
-                root.style.visibility = 'hidden';
-                document.documentElement.dataset.dialogContainer = 'true';
-            } true""" % (self.window.width(), self.window.height()),
-            lambda _: self.detach(started))
+
+        def finish_sync(applied):
+            if not applied or not self.host._document_loaded:
+                self.moving = False
+                return
+            self.detach(started)
+
+        self.host.engine_page.runJavaScript("""(() => {
+            const root = document.getElementById('root');
+            if (!root) return false;
+            window.mvmDialogScroll = Array.from(document.querySelectorAll('#root *'))
+                .filter(e => e.scrollTop || e.scrollLeft).map(e => [e, e.scrollTop, e.scrollLeft]);
+            if (!window.mvmDialogRootStyle) {
+                window.mvmDialogRootStyle = [root, root.getAttribute('style')];
+                const rect = root.getBoundingClientRect();
+                Object.assign(root.style, {width: `${rect.width}px`, height: `${rect.height}px`, position: 'absolute'});
+            }
+            // 재생 중 주 창을 줄여도 숨은 뷰의 크기는 그대로다. 대화상자는 열 때마다
+            // 현재 주 창 안에 맞춰야 오른쪽 아래의 닫기·저장 단추까지 보인다.
+            document.documentElement.style.setProperty('--dialog-max-width', '%dpx');
+            document.documentElement.style.setProperty('--dialog-max-height', '%dpx');
+            // 창으로 옮긴 첫 화면에도 뒤의 목록이 노출되지 않게 분리 응답 전에 가린다.
+            root.style.visibility = 'hidden';
+            document.documentElement.dataset.dialogContainer = 'true';
+            return true;
+        })()""" % (self.window.width(), self.window.height()),
+            finish_sync)
 
     def detach(self, started):
         detached = perf_counter()
@@ -327,7 +349,9 @@ class WebDialogs(QObject):
 
     def show_container(self):
         """옮겨 띄운 대화상자를 창 위에 보인다. 창이 숨어 있으면 감춘 채 둔다."""
-        if self.container and self.window.isVisible():
+        if not self.window.isVisible():
+            return
+        if self.container:
             # QDialog는 보일 때 자기 초점 위젯에 Tab으로 들어온 초점 이벤트를 보낸다. 웹 뷰가 받으면 Tab 이동으로 여겨
             # 입력하던 칸의 초점을 문서의 첫 칸으로 옮긴다. 보이는 동안만 대화상자가 초점 위젯이 되어 대신 받는다.
             self.container.setFocus()
@@ -335,6 +359,8 @@ class WebDialogs(QObject):
             self.host.view.setFocus()
             self.container.raise_()
             self.container.activateWindow()
+        elif self.active:
+            self.sync_container()
 
     def hide_for_emergency(self):
         """긴급 탈출: 옮겨 띄운 대화상자를 창과 함께 감춘다. 대화상자 작업과 입력 내용은 그대로 둔다."""
