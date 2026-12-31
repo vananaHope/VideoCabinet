@@ -858,43 +858,46 @@ def check_part_flow() -> None:
                 release.set()
                 wait_storage_idle(window, require_loaded=True)
 
-        click_selector(window, '#storage-category-missing')
-        click_selector(window, '#storage-category-orphan')
-        wait_until(
-            lambda: js(window, "document.getElementById('storage-category-missing')?.getAttribute('aria-checked')") == 'true'
-            and js(window, "document.getElementById('storage-category-orphan')?.getAttribute('aria-checked')") == 'false',
-            '사용자 체크박스 변경 반영',
-        )
-        before_gen = storage_state(window)['generation']
-        refresh_entered, refresh_release = threading.Event(), threading.Event()
-        real_summary = core.storage_cleanup_summary
-
-        def slow_summary():
-            refresh_entered.set()
-            if not refresh_release.wait(15):
-                raise TimeoutError('새로고침 지연 barrier 시간 초과')
-            return real_summary()
-
-        with patch.object(core, 'storage_cleanup_summary', side_effect=slow_summary):
-            try:
-                click_selector(window, REFRESH_BUTTON)
-                wait_until(refresh_entered.is_set, '새로고침 작업 진입')
-                assert js(window, "document.getElementById('storage-category-missing')?.getAttribute('aria-checked')") == 'true'
-                assert js(window, "document.getElementById('storage-category-orphan')?.getAttribute('aria-checked')") == 'false'
-            finally:
-                refresh_release.set()
-                wait_until(
-                    lambda: (not storage_state(window)['busy'])
-                    and storage_state(window)['generation'] > before_gen,
-                    '지연된 새로고침 완료',
-                )
-        settle(150)
-        assert js(window, "document.getElementById('storage-category-missing')?.getAttribute('aria-checked')") == 'true'
-        assert js(window, "document.getElementById('storage-category-orphan')?.getAttribute('aria-checked')") == 'false'
-        assert js(window, "document.getElementById('storage-category-excluded')?.getAttribute('aria-checked')") == 'true'
-        checks.append('늦은 새로고침 응답: 사용자 체크박스 선택(missing 켜짐·orphan 꺼짐) 유지')
+        _check_selection_survives_delayed_refresh(window, core)
     finally:
         close_session(window, core)
+
+
+def _check_selection_survives_delayed_refresh(window: MainWindow, core: AppCore) -> None:
+    before_gen = storage_state(window)['generation']
+    refresh_entered, refresh_release = threading.Event(), threading.Event()
+    real_summary = core.storage_cleanup_summary
+
+    def slow_summary():
+        refresh_entered.set()
+        if not refresh_release.wait(15):
+            raise TimeoutError('새로고침 지연 barrier 시간 초과')
+        return real_summary()
+
+    with patch.object(core, 'storage_cleanup_summary', side_effect=slow_summary):
+        try:
+            scroll_storage(window, 0)
+            click_selector(window, REFRESH_BUTTON)
+            wait_until(refresh_entered.is_set, '새로고침 작업 진입')
+            click_selector(window, '#storage-category-missing')
+            click_selector(window, '#storage-category-orphan')
+            wait_until(
+                lambda: js(window, "document.getElementById('storage-category-missing')?.getAttribute('aria-checked')") == 'true'
+                and js(window, "document.getElementById('storage-category-orphan')?.getAttribute('aria-checked')") == 'false',
+                '지연 새로고침 중 사용자 체크박스 변경 반영',
+            )
+        finally:
+            refresh_release.set()
+            wait_until(
+                lambda: (not storage_state(window)['busy'])
+                and storage_state(window)['generation'] > before_gen,
+                '지연된 새로고침 완료',
+            )
+    settle(150)
+    assert js(window, "document.getElementById('storage-category-missing')?.getAttribute('aria-checked')") == 'true'
+    assert js(window, "document.getElementById('storage-category-orphan')?.getAttribute('aria-checked')") == 'false'
+    assert js(window, "document.getElementById('storage-category-excluded')?.getAttribute('aria-checked')") == 'true'
+    checks.append('늦은 새로고침 응답: 진행 중 바꾼 사용자 체크박스 선택(missing 켜짐·orphan 꺼짐) 유지')
 
 
 def check_part_locks_errors() -> None:
