@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import copy
 import importlib.util
 import os
 from pathlib import Path
@@ -505,21 +506,59 @@ def test_frontend_workflow_contract():
     assert 'workflow_call' in triggers
 
 
+def _is_allowed_continue_on_error_step(path_name: str, scope: str, step: dict) -> bool:
+    return (
+        path_name == 'windows-tests.yml'
+        and scope == 'pytest'
+        and str(step.get('uses', '')).startswith('actions/download-artifact@')
+        and (step.get('with') or {}).get('pattern') == 'web-build'
+    )
+
+
+def _assert_ci_workflow_safety_guards(path_name: str, doc: dict) -> None:
+    for job_id, job in (doc.get('jobs') or {}).items():
+        if isinstance(job, dict):
+            assert job.get('continue-on-error') in (None, False, 'false'), f'{path_name}/{job_id}'
+    for scope, step in _iter_steps(doc):
+        if not _is_allowed_continue_on_error_step(path_name, scope, step):
+            assert step.get('continue-on-error') in (None, False, 'false'), (
+                f'{path_name}/{scope}/{step.get("name")}'
+            )
+        run_script = step.get('run')
+        if isinstance(run_script, str):
+            assert '${{' not in run_script, f'{path_name} ({scope}/{step.get("name")}): run 본문 보간 금지'
+
+
 @pytest.mark.parametrize('path', [WINDOWS_TESTS_YML, FRONTEND_YML])
 def test_ci_workflows_have_no_run_interpolation_secrets_or_continue_on_error(path: Path):
     doc = _load_yaml(path)
     raw = path.read_text(encoding='utf-8')
     assert not re.search(r'\bsecrets\s*(\.|\[)', raw, re.IGNORECASE)
     assert not re.search(r'\bgithub\s*\.\s*token\b', raw, re.IGNORECASE)
+    _assert_ci_workflow_safety_guards(path.name, doc)
 
-    for job_id, job in (doc.get('jobs') or {}).items():
-        if isinstance(job, dict):
-            assert job.get('continue-on-error') in (None, False, 'false'), f'{path.name}/{job_id}'
-    for scope, step in _iter_steps(doc):
-        assert step.get('continue-on-error') in (None, False, 'false'), f'{path.name}/{scope}'
-        run_script = step.get('run')
-        if isinstance(run_script, str):
-            assert '${{' not in run_script, f'{path.name} ({scope}/{step.get("name")}): run 본문 보간 금지'
+
+@pytest.mark.parametrize('mutation', ['pytest_run_step', 'fallback_step', 'pytest_job', 'frontend_step'])
+def test_ci_workflow_continue_on_error_guard_rejects_other_steps_and_jobs(mutation: str):
+    if mutation == 'frontend_step':
+        doc = copy.deepcopy(_load_yaml(FRONTEND_YML))
+        next(iter(doc['jobs'].values()))['steps'][0]['continue-on-error'] = True
+        with pytest.raises(AssertionError):
+            _assert_ci_workflow_safety_guards(FRONTEND_YML.name, doc)
+        return
+
+    doc = copy.deepcopy(_load_yaml(WINDOWS_TESTS_YML))
+    if mutation == 'pytest_job':
+        doc['jobs']['pytest']['continue-on-error'] = True
+    elif mutation == 'pytest_run_step':
+        step = next(s for s in doc['jobs']['pytest']['steps'] if s.get('name') == 'pytest')
+        step['continue-on-error'] = True
+    elif mutation == 'fallback_step':
+        _, _, fallback_step = _find_pytest_web_steps(doc)
+        fallback_step['continue-on-error'] = True
+
+    with pytest.raises(AssertionError):
+        _assert_ci_workflow_safety_guards(WINDOWS_TESTS_YML.name, doc)
 
 
 def _find_pytest_web_steps(doc: dict) -> tuple[dict, dict, dict]:
