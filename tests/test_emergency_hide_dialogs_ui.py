@@ -2,6 +2,7 @@
 
 import json
 import os
+import threading
 import time
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
@@ -747,6 +748,74 @@ def test_dropdown_in_playback_dialog_closes_and_the_dialog_returns(window):
         assert js(window, f"{labeled('번역 방식')}.textContent") == value
 
     open_playback_dialog(window, check, entry=window.translations.settings)
+
+
+def test_dropdown_in_playback_dialog_stays_open_when_content_resizes_the_container(window, monkeypatch):
+    """재생 중 번역 설정에서 뒤에서 온 상태 갱신으로 컨테이너 크기가 바뀌어도 열린 선택 목록이 닫히지 않는다."""
+    from my_video_manager import cli_manager, subscription_cli
+
+    monkeypatch.setattr(
+        cli_manager,
+        "resolve_cli",
+        lambda cli, mode, managed: subscription_cli.ResolvedCli(cli, "missing", None),
+    )
+    started = threading.Event()
+    release = threading.Event()
+    original_status = window.core.subscription_clis.status
+
+    def gated_status(cli):
+        if cli == "codex":
+            started.set()
+            release.wait(10)
+        return original_status(cli)
+
+    monkeypatch.setattr(window.core.subscription_clis, "status", gated_status)
+    play_to_twenty_seconds(window)
+    dialogs = window.web_host.dialogs
+
+    def check():
+        wait_for(lambda: dialogs.container is not None and dialogs.container.isVisible())
+        container = dialogs.container
+        wait_for(lambda: started.is_set() and container.height() > 320
+                 and js(window, "innerWidth") == container.width()
+                 and js(window, "innerHeight") == container.height())
+        settle(window)
+        before_height = container.height()
+        focus_field(window, "번역 방식")
+        value = js(window, f"{labeled('번역 방식')}.textContent")
+        QTest.keyClick(view(window), Qt.Key.Key_Down)
+        wait_shown(window, "[role=option]")
+        assert js(window, f"{labeled('번역 방식')}.getAttribute('aria-expanded')") == "true"
+
+        release.set()
+        wait_for(lambda: container.height() > before_height
+                 and js(window, "innerHeight") == container.height())
+        settle(window)
+        assert js(window, f"!!{shown('[role=option]')}")
+        assert js(window, f"{labeled('번역 방식')}.getAttribute('aria-expanded')") == "true"
+
+        QTest.keyClick(view(window), Qt.Key.Key_Down)
+        settle(window)
+        assert js(window, "document.activeElement?.getAttribute('role')") == "option"
+        assert js(window, "document.activeElement?.textContent") != value
+        QTest.keyClick(view(window), Qt.Key.Key_Escape)
+        wait_for(lambda: no_popup(window, "[role=option]"))
+        assert dialogs.active
+        assert js(window, f"{labeled('번역 방식')}.textContent") == value
+
+        focus_field(window, "번역 방식")
+        QTest.keyClick(view(window), Qt.Key.Key_Down)
+        wait_shown(window, "[role=option]")
+        container.resize(container.width() + 60, container.height())
+        wait_for(lambda: js(window, "innerWidth") == container.width())
+        settle(window)
+        wait_for(lambda: no_popup(window, "[role=option]"))
+        assert js(window, f"{labeled('번역 방식')}.getAttribute('aria-expanded')") == "false"
+
+    try:
+        open_playback_dialog(window, check, entry=window.translations.settings)
+    finally:
+        release.set()
 
 
 def test_tag_picker_drops_active_candidate_on_hiding_and_the_typed_text_returns(window):
