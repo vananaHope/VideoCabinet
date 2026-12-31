@@ -89,7 +89,7 @@ if (typeof window !== 'undefined') {
       markIgnoring()
       lastAutoSize = [width, height]
       if (matched === expectedSizes.length - 1) expectedSizes.length = 0
-      else expectedSizes.splice(0, matched)
+      else expectedSizes.splice(0, matched + 1)
       return
     }
     if (lastAutoSize && lastAutoSize[0] === width && lastAutoSize[1] === height) {
