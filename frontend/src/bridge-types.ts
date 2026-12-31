@@ -1221,6 +1221,11 @@ export interface MergedSubtitlesData {
   translated: number
 }
 
+export interface MergedSeriesData {
+  name: string
+  episode: number
+}
+
 export interface NearCleanupPreviewData {
   files: Array<FileLocationData>
   tags: number
@@ -1228,6 +1233,7 @@ export interface NearCleanupPreviewData {
   enrichedHighlights: number
   viewings: number
   subtitles: Array<MergedSubtitlesData>
+  series: MergedSeriesData | null
   disconnects: Array<string>
   lengthsDiffer: boolean
   token: string

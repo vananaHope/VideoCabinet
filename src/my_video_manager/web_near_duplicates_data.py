@@ -59,6 +59,11 @@ class MergedSubtitlesData(TypedDict):
     translated: int
 
 
+class MergedSeriesData(TypedDict):
+    name: str
+    episode: int
+
+
 class NearCleanupPreviewData(TypedDict):
     files: list[FileLocationData]
     tags: int
@@ -66,6 +71,7 @@ class NearCleanupPreviewData(TypedDict):
     enrichedHighlights: int
     viewings: int
     subtitles: list[MergedSubtitlesData]
+    series: MergedSeriesData | None
     disconnects: list[str]
     lengthsDiffer: bool
     token: str
@@ -108,6 +114,7 @@ def cleanup_preview_data(preview: NearCleanupPreview) -> NearCleanupPreviewData:
         enrichedHighlights=len(records.enriched_highlights), viewings=len(records.viewings),
         subtitles=[MergedSubtitlesData(kind=_SUBTITLE_KINDS[copied.source], lines=copied.lines, translated=copied.translated)
                    for copied in records.subtitles],
+        series=MergedSeriesData(name=records.series.name, episode=records.series.episode) if records.series else None,
         disconnects=[str(path) for path in preview.disconnects], lengthsDiffer=preview.lengths_differ, token=preview.token)
 
 

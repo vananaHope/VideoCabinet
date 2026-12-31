@@ -19,6 +19,7 @@ class RecordKind(Enum):
     ONSCREEN = "onscreen"
     ONSCREEN_TRANSLATION = "onscreen_translation"
     SUBTITLE_SETTINGS = "subtitle_settings"
+    SERIES = "series"
 
 
 _SUBTITLE_KINDS = {TRANSCRIPT: (RecordKind.TRANSCRIPT, RecordKind.TRANSCRIPT_TRANSLATION),
@@ -28,6 +29,14 @@ _SUBTITLE_KINDS = {TRANSCRIPT: (RecordKind.TRANSCRIPT, RecordKind.TRANSCRIPT_TRA
 class Tag(NamedTuple):
     id: int
     name: str
+
+
+class SeriesMembership(NamedTuple):
+    series_id: int
+    name: str
+    edited: bool
+    position: int
+    episode: int
 
 
 class HighlightRecord(NamedTuple):
@@ -116,6 +125,7 @@ class SourceRecords:
     subtitles: tuple[SourceSubtitles, ...]
     delay: float | None
     glossary: tuple[tuple[str, str, int], ...]
+    series: SeriesMembership | None = None
 
 
 @dataclass(frozen=True)
@@ -129,6 +139,7 @@ class TargetRecords:
     regions: tuple[Region, ...]
     has_delay: bool
     has_glossary: bool
+    series: SeriesMembership | None = None
 
 
 class CopiedViewing(NamedTuple):
@@ -168,13 +179,23 @@ def settings_to_copy(source: SourceRecords, target: TargetRecords) -> SubtitleSe
     return SubtitleSettings(None if target.has_delay else source.delay, () if target.has_glossary else source.glossary)
 
 
+def series_to_inherit(source: SourceRecords, target: TargetRecords, *,
+                      defer_auto: bool = False) -> SeriesMembership | None:
+    if target.series is not None or source.series is None:
+        return None
+    if defer_auto and not source.series.edited:
+        return None
+    return source.series
+
+
 def merge_inputs(source: SourceRecords, target: TargetRecords) -> dict[RecordKind, tuple]:
     settings = settings_to_copy(source, target)
     inputs = {kind: () for kind in RecordKind} | {
         RecordKind.TAGS: tags_to_add(source, target),
         RecordKind.HIGHLIGHTS: _highlight_inputs(source, target),
         RecordKind.VIEWINGS: viewings_to_copy(source, target),
-        RecordKind.SUBTITLE_SETTINGS: settings if settings != (None, ()) else ()}
+        RecordKind.SUBTITLE_SETTINGS: settings if settings != (None, ()) else (),
+        RecordKind.SERIES: (source.series,) if target.series is None and source.series is not None else ()}
     for subtitles in subtitles_to_copy(source, target):
         lines, translation = _SUBTITLE_KINDS[subtitles.source]
         places = tuple((region.x, region.y, region.width, region.height, region.language) for region in target.regions) if subtitles.source == ONSCREEN else ()
@@ -199,7 +220,7 @@ def source_records(db, video_id: int, kept_subtitles: frozenset[str]) -> SourceR
     delay = db.execute("SELECT seconds FROM subtitle_delays WHERE video_id = ?", (video_id,)).fetchone()
     glossary = db.execute("SELECT source, target, ordinal FROM translation_glossary WHERE video_id = ? ORDER BY ordinal", (video_id,))
     return SourceRecords(video_id, tuple(Tag(*tag) for tag in tags), _highlights(db, video_id), _viewings(db, video_id),
-                         subtitles, delay[0] if delay else None, tuple(map(tuple, glossary)))
+                         subtitles, delay[0] if delay else None, tuple(map(tuple, glossary)), series_membership(db, video_id))
 
 
 def target_records(db, video_id: int) -> TargetRecords:
@@ -211,7 +232,16 @@ def target_records(db, video_id: int) -> TargetRecords:
         _highlights(db, video_id), _viewings(db, video_id),
         frozenset(source for source, has_lines in ((TRANSCRIPT, _transcript_id(db, video_id)), (ONSCREEN, _has_onscreen_lines(db, video_id)))
                   if has_lines),
-        onscreen_regions(db, video_id), has("subtitle_delays"), has("translation_glossary"))
+        onscreen_regions(db, video_id), has("subtitle_delays"), has("translation_glossary"), series_membership(db, video_id))
+
+
+def series_membership(db, video_id: int) -> SeriesMembership | None:
+    row = db.execute("""SELECT s.id, s.name, s.edited, sv.position,
+            (SELECT COUNT(*) FROM series_videos o JOIN videos v ON v.id = o.video_id
+             WHERE o.series_id = sv.series_id AND v.excluded = 0 AND o.position < sv.position) + 1
+        FROM series_videos sv JOIN series s ON s.id = sv.series_id
+        WHERE sv.video_id = ?""", (video_id,)).fetchone()
+    return SeriesMembership(row[0], row[1], bool(row[2]), row[3], row[4]) if row else None
 
 
 def onscreen_regions(db, video_id: int) -> tuple[Region, ...]:

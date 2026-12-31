@@ -105,6 +105,55 @@ def next_episode(video_ids: tuple[int, ...],
     return video_ids[0] if video_ids else None
 
 
+def _insert_at_indices(ids: list[int], items: list[tuple[int, int]]) -> None:
+    if not items:
+        return
+    result: list[int] = []
+    cursor = 0
+    for position, vid in items:
+        while len(result) < position and cursor < len(ids):
+            result.append(ids[cursor])
+            cursor += 1
+        result.append(vid)
+    if cursor < len(ids):
+        result.extend(ids[cursor:])
+    ids[:] = result
+
+
+def _insert_kept_members(ids: list[int], old_order: list[int], kept: set[int]) -> None:
+    if not kept:
+        return
+    present = set(ids)
+    before: dict[int, list[int]] = defaultdict(list)
+    pending: list[int] = []
+    first_kept_index: int | None = None
+    last_anchor: int | None = None
+    for index, vid in enumerate(old_order):
+        if vid in kept:
+            if first_kept_index is None:
+                first_kept_index = index
+            pending.append(vid)
+        elif vid in present:
+            if pending:
+                before[vid].extend(pending)
+                pending.clear()
+            last_anchor = vid
+    if first_kept_index is None:
+        return
+    if last_anchor is None:
+        position = min(first_kept_index, len(ids))
+        ids[position:position] = pending
+        return
+    result: list[int] = []
+    for vid in ids:
+        if vid in before:
+            result.extend(before[vid])
+        result.append(vid)
+        if vid == last_anchor and pending:
+            result.extend(pending)
+    ids[:] = result
+
+
 class SeriesStore:
     def __init__(self, connect):
         self._connect = connect
@@ -214,14 +263,14 @@ class SeriesStore:
             existing = {(row["folder"], row["title_template"]): row for row in rows}
             protected = {row[0] for row in db.execute("SELECT video_id FROM series_overrides")}
             reordered = {row[0] for row in db.execute("SELECT series_id FROM series_order_changes")}
-            # 파일 없음/제외는 영상 기록을 지우는 명령이 아니다. 기존 위치의 순서도 기억한다.
-            missing_members = {row["id"]: [(index, vid) for index, vid in enumerate(
-                r[0] for r in db.execute("SELECT video_id FROM series_videos WHERE series_id=? ORDER BY position", (row["id"],)))
-                if vid in missing] for row in rows}
+            old_orders = {row["id"]: [r[0] for r in db.execute(
+                "SELECT video_id FROM series_videos WHERE series_id=? ORDER BY position", (row["id"],))] for row in rows}
+            kept_members = {sid: [vid for vid in order if vid in missing or vid in protected]
+                            for sid, order in old_orders.items()}
             db.execute("DELETE FROM series_videos WHERE series_id IN (SELECT id FROM series WHERE edited=0)")
             for row in rows:
                 if not row["edited"]:
-                    self._write_members(db, row["id"], [vid for _, vid in missing_members[row["id"]]])
+                    self._write_members(db, row["id"], kept_members[row["id"]])
             for row in rows:
                 if row["edited"]:
                     valid_ids = {vid for _, vid in valid_groups.get((row["folder"], row["title_template"]), ())}
@@ -230,7 +279,7 @@ class SeriesStore:
                     # 뒤늦게 중복 번호/다른 기준 위치가 생기면 이 화만 재계산한다.
                     self._write_members(db, row["id"], [vid for vid in ids if vid in protected or vid in valid_ids or vid in missing])
             assigned = {row[0] for row in db.execute("SELECT video_id FROM series_videos")}
-            retained = {sid for sid, members in missing_members.items() if members}
+            retained = {sid for sid, members in kept_members.items() if members}
             for key, candidates in sorted(groups.items()):
                 valid = valid_groups[key]
                 row = existing.get(key)
@@ -252,8 +301,18 @@ class SeriesStore:
                     continue
                 ids = [vid for _, vid in valid if vid not in protected and vid not in assigned]
                 if row:
-                    for index, vid in missing_members[row["id"]]:
-                        ids.insert(min(index, len(ids)), vid)
+                    old_order = old_orders[row["id"]]
+                    missing_only: list[tuple[int, int]] = []
+                    protected_in_series: set[int] = set()
+                    protected_before = 0
+                    for index, vid in enumerate(old_order):
+                        if vid in protected:
+                            protected_in_series.add(vid)
+                            protected_before += 1
+                        elif vid in missing:
+                            missing_only.append((index - protected_before, vid))
+                    _insert_at_indices(ids, missing_only)
+                    _insert_kept_members(ids, old_order, protected_in_series)
                 if len(ids) < 2:
                     continue
                 named = [c for c in candidates if c[1] in ids]

@@ -6,7 +6,8 @@ from .highlights import Highlights, same_highlight
 from .onscreen_checkpoint import delete_region_checkpoint
 from .onscreen_subtitles import RegionRect, insert_region, make_direct
 from .record_inputs import (Region, SourceRecords, SourceSubtitles, TableRows, Tag, TargetRecords, onscreen_regions,
-                            onscreen_token, settings_to_copy, subtitles_to_copy, tags_to_add, viewings_to_copy)
+                            onscreen_token, series_to_inherit, settings_to_copy, subtitles_to_copy, tags_to_add,
+                            viewings_to_copy)
 from .translation_source import TRANSCRIPT
 from .viewing import SAME_VIEWING
 
@@ -24,12 +25,21 @@ class MergedSubtitles:
 
 
 @dataclass(frozen=True)
+class MergedSeries:
+    series_id: int
+    name: str
+    position: int
+    episode: int
+
+
+@dataclass(frozen=True)
 class MergedRecords:
     tag_ids: tuple[int, ...] = ()
     new_highlights: tuple[int, ...] = ()
     enriched_highlights: tuple[int, ...] = ()
     viewings: tuple[int, ...] = ()
     subtitles: tuple[MergedSubtitles, ...] = ()
+    series: MergedSeries | None = None
 
     def copied(self, source: str) -> MergedSubtitles | None:
         return next((subtitles for subtitles in self.subtitles if subtitles.source == source), None)
@@ -43,15 +53,30 @@ def combined(merges: Iterable[MergedRecords]) -> MergedRecords:
         tuple(tag_id for merge in merges for tag_id in merge.tag_ids), new,
         tuple(highlight_id for highlight_id in enriched if highlight_id not in new),
         tuple(viewing_id for merge in merges for viewing_id in merge.viewings),
-        tuple(subtitles for merge in merges for subtitles in merge.subtitles))
+        tuple(subtitles for merge in merges for subtitles in merge.subtitles),
+        next((merge.series for merge in merges if merge.series is not None), None))
 
 
-def merge_records(db, source: SourceRecords, target: TargetRecords, highlights: Highlights) -> MergedRecords:
+def merge_records(db, source: SourceRecords, target: TargetRecords, highlights: Highlights, *,
+                  defer_auto: bool = False) -> MergedRecords:
     new, enriched = _merge_highlights(db, source, target, highlights)
     _copy_subtitle_settings(db, source, target)
     return MergedRecords(_merge_tags(db, source, target), new, enriched, _merge_viewings(db, source, target),
                          tuple(_copy_transcript(db, subtitles, target) if subtitles.source == TRANSCRIPT
-                               else _copy_onscreen(db, subtitles, target) for subtitles in subtitles_to_copy(source, target)))
+                               else _copy_onscreen(db, subtitles, target) for subtitles in subtitles_to_copy(source, target)),
+                         _merge_series(db, source, target, defer_auto=defer_auto))
+
+
+def _merge_series(db, source: SourceRecords, target: TargetRecords, *,
+                  defer_auto: bool = False) -> MergedSeries | None:
+    chosen = series_to_inherit(source, target, defer_auto=defer_auto)
+    if chosen is None:
+        return None
+    db.execute("UPDATE series_videos SET video_id = ? WHERE series_id = ? AND position = ? AND video_id = ?",
+               (target.video_id, chosen.series_id, chosen.position, source.video_id))
+    db.executemany("INSERT OR IGNORE INTO series_overrides (video_id) VALUES (?)",
+                   ((target.video_id,), (source.video_id,)))
+    return MergedSeries(chosen.series_id, chosen.name, chosen.position, chosen.episode)
 
 
 def _copy_subtitle_settings(db, source: SourceRecords, target: TargetRecords) -> None:

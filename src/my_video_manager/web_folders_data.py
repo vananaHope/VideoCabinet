@@ -108,7 +108,7 @@ _RECORD_KINDS = {
     RecordKind.TAGS: "태그", RecordKind.HIGHLIGHTS: "하이라이트", RecordKind.VIEWINGS: "시청 기록",
     RecordKind.TRANSCRIPT: "원어 자막", RecordKind.TRANSCRIPT_TRANSLATION: "원어 자막의 번역",
     RecordKind.ONSCREEN: "화면 자막", RecordKind.ONSCREEN_TRANSLATION: "화면 자막의 번역",
-    RecordKind.SUBTITLE_SETTINGS: "자막 싱크·용어집"}
+    RecordKind.SUBTITLE_SETTINGS: "자막 싱크·용어집", RecordKind.SERIES: "시리즈 소속"}
 
 
 def _changes_text(changes) -> str:

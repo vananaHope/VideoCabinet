@@ -451,3 +451,259 @@ def test_empty_template_gap_on_rescan_preserves_only_user_choices(core, tmp_path
         assert core.series_for_video(ids["5"]) is None
     else:
         assert core.series() == ()
+
+
+@pytest.mark.parametrize("present, replaced, added, expected", [
+    ((1, 4), 3, 2, ("1화", "2화", "원본", "4화")),
+    ((2, 4), 3, 1, ("1화", "2화", "원본", "4화")),
+    ((1, 2), 3, 4, ("1화", "2화", "원본", "4화")),
+])
+def test_protected_member_in_automatic_series_keeps_neighbor_order_when_new_episode_arrives(
+    tmp_path, present, replaced, added, expected
+):
+    from test_near_duplicate_cleanup import Shelf, scene
+
+    shelf = Shelf(tmp_path)
+    try:
+        keep = shelf.add("원본", places=("other/unrelated.mkv",))
+        episodes = {
+            number: shelf.add(
+                f"{number}화",
+                places=(f"shows/Show E{number:02d}.mkv",),
+                **({} if number == replaced else {"look": scene(0, number)}),
+            )
+            for number in sorted((*present, replaced))
+        }
+        auto, = shelf.core.series()
+        assert not auto.edited
+
+        shelf.merge(keep, episodes[replaced])
+        shelf.add(f"{added}화", places=(f"shows/Show E{added:02d}.mkv",), look=scene(0, 6))
+        shelf.core.scan()
+
+        after, = shelf.core.series()
+        titles = {video.id: video.title for video in shelf.core.videos()}
+        assert after.id == auto.id and not after.edited
+        assert tuple(titles[video_id] for video_id in after.video_ids) == expected
+
+        shelf.add("B1", places=("other_auto/Beta E01.mkv",), look=scene(0, 7))
+        shelf.add("B2", places=("other_auto/Beta E02.mkv",), look=scene(0, 8))
+        assert len(shelf.core.series()) == 2
+        shelf.add("B1 중복", places=("other_auto/Beta E01 1080p.mkv",), look=scene(0, 9))
+        shelf.core.scan()
+        assert [s.id for s in shelf.core.series()] == [auto.id]
+    finally:
+        shelf.core.close()
+
+
+def test_contiguous_protected_members_in_automatic_series_keep_relative_order_on_regroup(tmp_path):
+    from test_near_duplicate_cleanup import Shelf, scene
+
+    def axis(index):
+        return scene(*([0] * index), 1)
+
+    shelf = Shelf(tmp_path)
+    try:
+        keep1 = shelf.add("원본1", places=("other/u1.mkv",), look=axis(0))
+        keep2 = shelf.add("원본2", places=("other/u2.mkv",), look=axis(1))
+        e1 = shelf.add("1화", places=("shows/Show E01.mkv",), look=axis(2))
+        e3 = shelf.add("3화", places=("shows/Show E03.mkv",), look=axis(0))
+        e4 = shelf.add("4화", places=("shows/Show E04.mkv",), look=axis(1))
+        e5 = shelf.add("5화", places=("shows/Show E05.mkv",), look=axis(3))
+        auto, = shelf.core.series()
+
+        shelf.merge(keep1, e3)
+        shelf.merge(keep2, e4)
+        e2 = shelf.add("2화", places=("shows/Show E02.mkv",), look=axis(4))
+        shelf.core.scan()
+        assert shelf.core.series_for_video(keep1).video_ids == (e1, e2, keep1, keep2, e5)
+
+        keep3 = shelf.add("원본3", places=("other/u3.mkv",), look=axis(5))
+        keep4 = shelf.add("원본4", places=("other/u4.mkv",), look=axis(6))
+        t1 = shelf.add("T1", places=("tail/Tail E01.mkv",), look=axis(7))
+        t2 = shelf.add("T2", places=("tail/Tail E02.mkv",), look=axis(5))
+        t3 = shelf.add("T3", places=("tail/Tail E03.mkv",), look=axis(6))
+        shelf.merge(keep3, t2)
+        shelf.merge(keep4, t3)
+        t4 = shelf.add("T4", places=("tail/Tail E04.mkv",), look=axis(2))
+        shelf.core.scan()
+        assert shelf.core.series_for_video(keep3).video_ids == (t1, keep3, keep4, t4)
+        assert shelf.core.series_for_video(keep1).id == auto.id
+    finally:
+        shelf.core.close()
+
+
+def _series_store(tmp_path, video_count):
+    from contextlib import contextmanager
+    import sqlite3
+    from my_video_manager.series import SeriesStore
+
+    db_path = tmp_path / "series.sqlite3"
+
+    @contextmanager
+    def connect():
+        db = sqlite3.connect(db_path)
+        db.row_factory = sqlite3.Row
+        db.execute("PRAGMA foreign_keys = ON")
+        try:
+            with db:
+                yield db
+        finally:
+            db.close()
+
+    with connect() as db:
+        db.execute("CREATE TABLE videos (id INTEGER PRIMARY KEY)")
+        db.executemany("INSERT INTO videos (id) VALUES (?)", ((video_id,) for video_id in range(1, video_count + 1)))
+    return SeriesStore(connect)
+
+
+def test_regroup_preserves_order_in_linear_time_for_large_missing_automatic_series(tmp_path):
+    from types import SimpleNamespace
+    import time
+
+    total = 2000
+    folder = tmp_path / "shows"
+    store = _series_store(tmp_path, total)
+    present = [SimpleNamespace(id=i, locations=(SimpleNamespace(path=folder / f"Show E{i:04d}.mkv"),), excluded=False)
+               for i in range(1, total + 1)]
+    store.regroup(present)
+    expected = tuple(range(1, total + 1))
+    assert store.list()[0].video_ids == expected
+
+    mostly_missing = [
+        SimpleNamespace(id=i, locations=() if i < total else (SimpleNamespace(path=folder / f"Show E{i:04d}.mkv"),), excluded=False)
+        for i in range(1, total + 1)
+    ]
+    started = time.perf_counter()
+    store.regroup(mostly_missing)
+    elapsed = time.perf_counter() - started
+
+    series, = store.list()
+    assert not series.edited
+    assert series.video_ids == expected
+    assert elapsed < 1.0, f"regroup이 {elapsed:.3f}초 걸려 1초 기준을 넘겼습니다"
+
+
+def test_missing_episode_in_automatic_series_keeps_index_order_and_next_episode_when_later_episode_arrives(tmp_path):
+    from types import SimpleNamespace
+
+    folder = tmp_path / "shows"
+    store = _series_store(tmp_path, 4)
+
+    def video(video_id, number=None):
+        locations = () if number is None else (SimpleNamespace(path=folder / f"Show E{number:02d}.mkv"),)
+        return SimpleNamespace(id=video_id, locations=locations, excluded=False)
+
+    store.regroup([video(1, 1), video(2, 2), video(4, 4)])
+    assert store.list()[0].video_ids == (1, 2, 4)
+
+    store.regroup([video(1, 1), video(2), video(3, 3), video(4, 4)])
+    order = store.list()[0].video_ids
+    assert order == (1, 2, 3, 4)
+    assert next_episode(order, {1: ViewingStatus(finished=True)}) == 2
+    assert next_episode(order, {1: ViewingStatus(finished=True), 2: ViewingStatus(finished=True)}) == 3
+    assert next_episode(order, {1: ViewingStatus(finished=True), 2: ViewingStatus(finished=True), 3: ViewingStatus(finished=True)}) == 4
+
+
+def test_protected_and_general_missing_members_in_automatic_series_both_keep_order(tmp_path):
+    from test_near_duplicate_cleanup import Shelf, scene
+
+    def axis(index):
+        return scene(*([0] * index), 1)
+
+    shelf = Shelf(tmp_path)
+    try:
+        keep_a = shelf.add("원본A", places=("other/a.mkv",), look=axis(0))
+        a1 = shelf.add("A1", places=("s1/Alpha E01.mkv",), look=axis(1))
+        a2 = shelf.add("A2", places=("s1/Alpha E02.mkv",), look=axis(0))
+        a3 = shelf.add("A3", places=("s1/Alpha E03.mkv",), look=axis(2))
+        a4 = shelf.add("A4", places=("s1/Alpha E04.mkv",), look=axis(3))
+        shelf.merge(keep_a, a2)
+        (shelf.videos / "s1/Alpha E03.mkv").unlink()
+        shelf.core.scan()
+        assert shelf.core.series_for_video(keep_a).video_ids == (a1, keep_a, a3, a4)
+        a5 = shelf.add("A5", places=("s1/Alpha E05.mkv",), look=axis(4))
+        shelf.core.scan()
+        assert shelf.core.series_for_video(keep_a).video_ids == (a1, keep_a, a3, a4, a5)
+
+        keep_b = shelf.add("원본B", places=("other/b.mkv",), look=axis(5))
+        b1 = shelf.add("B1", places=("s2/Beta E01.mkv",), look=axis(1))
+        b2 = shelf.add("B2", places=("s2/Beta E02.mkv",), look=axis(2))
+        b4 = shelf.add("B4", places=("s2/Beta E04.mkv",), look=axis(5))
+        b5 = shelf.add("B5", places=("s2/Beta E05.mkv",), look=axis(3))
+        shelf.merge(keep_b, b4)
+        (shelf.videos / "s2/Beta E02.mkv").unlink()
+        shelf.core.scan()
+        b3 = shelf.add("B3", places=("s2/Beta E03.mkv",), look=axis(4))
+        shelf.core.scan()
+        assert shelf.core.series_for_video(keep_b).video_ids == (b1, b2, b3, keep_b, b5)
+
+        keep_c = shelf.add("원본C", places=("other/c.mkv",), look=axis(6))
+        c1 = shelf.add("C1", places=("s3/Gamma E01.mkv",), look=axis(6))
+        c2 = shelf.add("C2", places=("s3/Gamma E02.mkv",), look=axis(1))
+        c4 = shelf.add("C4", places=("s3/Gamma E04.mkv",), look=axis(2))
+        shelf.merge(keep_c, c1)
+        (shelf.videos / "s3/Gamma E02.mkv").unlink()
+        shelf.core.scan()
+        c3 = shelf.add("C3", places=("s3/Gamma E03.mkv",), look=axis(3))
+        shelf.core.scan()
+        assert shelf.core.series_for_video(keep_c).video_ids == (keep_c, c2, c3, c4)
+
+        keep_d = shelf.add("원본D", places=("other/d.mkv",), look=axis(7))
+        d1 = shelf.add("D1", places=("s4/Delta E01.mkv",), look=axis(1))
+        d2 = shelf.add("D2", places=("s4/Delta E02.mkv",), look=axis(2))
+        d4 = shelf.add("D4", places=("s4/Delta E04.mkv",), look=axis(3))
+        d5 = shelf.add("D5", places=("s4/Delta E05.mkv",), look=axis(7))
+        shelf.merge(keep_d, d5)
+        (shelf.videos / "s4/Delta E02.mkv").unlink()
+        shelf.core.scan()
+        d3 = shelf.add("D3", places=("s4/Delta E03.mkv",), look=axis(4))
+        d6 = shelf.add("D6", places=("s4/Delta E06.mkv",), look=axis(1))
+        shelf.core.scan()
+        assert shelf.core.series_for_video(keep_d).video_ids == (d1, d2, d3, d4, keep_d, d6)
+    finally:
+        shelf.core.close()
+
+
+def test_regroup_neighbor_order_handles_non_overlapping_and_reordered_protected_members(tmp_path):
+    from test_near_duplicate_cleanup import Shelf, scene
+
+    def axis(index):
+        return scene(*([0] * index), 1)
+
+    shelf = Shelf(tmp_path)
+    try:
+        keep_mid = shelf.add("원본중간", places=("other/mid.mkv",), look=axis(0))
+        e1 = shelf.add("E1", places=("nonov/Show E01.mkv",), look=axis(1))
+        e2 = shelf.add("E2", places=("nonov/Show E02.mkv",), look=axis(0))
+        e3 = shelf.add("E3", places=("nonov/Show E03.mkv",), look=axis(2))
+        shelf.merge(keep_mid, e2)
+        assert shelf.core.series_for_video(keep_mid).video_ids == (e1, keep_mid, e3)
+
+        for name in ("Show E01 1080p.mkv", "Show E03 1080p.mkv", "Show E05.mkv", "Show E06.mkv"):
+            path = shelf.videos / "nonov" / name
+            path.write_bytes(name.encode().ljust(100, b"."))
+            shelf.media.info[path] = MediaInfo(100.0, "matroska", 1920, 1080)
+        shelf.core.scan()
+        by_title = {video.title: video.id for video in shelf.core.videos()}
+        assert shelf.core.series_for_video(keep_mid).video_ids == (by_title["Show E05"], keep_mid, by_title["Show E06"])
+
+        keep2 = shelf.add("원본2", places=("other/r2.mkv",), look=axis(5))
+        keep4 = shelf.add("원본4", places=("other/r4.mkv",), look=axis(6))
+        r1 = shelf.add("R1", places=("rev/Rev E01.mkv",), look=axis(3))
+        r2 = shelf.add("R2", places=("rev/Rev E02.mkv",), look=axis(5))
+        r3 = shelf.add("R3", places=("rev/Rev E03.mkv",), look=axis(4))
+        r4 = shelf.add("R4", places=("rev/Rev E04.mkv",), look=axis(6))
+        shelf.merge(keep2, r2)
+        shelf.merge(keep4, r4)
+        assert shelf.core.series_for_video(keep2).video_ids == (r1, keep2, r3, keep4)
+
+        (shelf.videos / "rev/Rev E01.mkv").rename(shelf.videos / "rev/Rev E09.mkv")
+        (shelf.videos / "rev/Rev E03.mkv").rename(shelf.videos / "rev/Rev E01.mkv")
+        (shelf.videos / "rev/Rev E09.mkv").rename(shelf.videos / "rev/Rev E04.mkv")
+        shelf.media.info[shelf.videos / "rev/Rev E01.mkv"] = MediaInfo(100.0, "matroska", 1920, 1080)
+        shelf.media.info[shelf.videos / "rev/Rev E04.mkv"] = MediaInfo(100.0, "matroska", 1920, 1080)
+        shelf.core.scan()
+        assert shelf.core.series_for_video(keep2).video_ids == (keep2, r3, keep4, r1)
+    finally:
+        shelf.core.close()
