@@ -76,10 +76,12 @@ class ThumbnailBackfill:
                                              (str(Path('thumbnails') / target.name), vid, old_name)).rowcount
                     if updated:
                         # DB가 새 파일을 가리킨 다음 이전 캐시를 정리한다.
-                        try:
-                            (self.directory / Path(old_name).name).unlink(missing_ok=True)
-                        except OSError:
-                            pass  # 열린 캐시는 그대로 두되 성공한 교체를 다시 시도하지 않는다.
+                        old_file = Path(old_name).name if old_name else ''
+                        if old_file and old_file.casefold() != target.name.casefold():
+                            try:
+                                (self.directory / old_file).unlink(missing_ok=True)
+                            except OSError:
+                                pass  # 열린 캐시는 그대로 두되 성공한 교체를 다시 시도하지 않는다.
                     return ResolutionResult(vid, 'completed' if updated else 'retry')
                 except (OSError, ValueError, RuntimeError) as error:
                     message = str(error)

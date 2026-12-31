@@ -27,7 +27,7 @@ class ThumbnailHandler(QWebEngineUrlSchemeHandler):
             return
         try:
             video = self.core.video(video_id)
-            if video.excluded or not video.thumbnail:
+            if video.excluded or not video.thumbnail or not video.thumbnail.name or not video.thumbnail.is_file():
                 raise ValueError('없는 썸네일')
             file = QFile(str(video.thumbnail), job)
             if not file.open(QIODevice.OpenModeFlag.ReadOnly):

@@ -17,7 +17,7 @@ class SimilarVideo:
     video_id: int
     title: str
     duration: float
-    thumbnail: Path
+    thumbnail: Path | None
     missing: bool
     score: float
 

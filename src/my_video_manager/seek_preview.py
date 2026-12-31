@@ -52,6 +52,18 @@ class PreviewFrame:
     image: bytes
 
 
+@dataclass(frozen=True)
+class PreviewCleanupOutcome:
+    cleaned: int = 0
+    skipped: int = 0
+    failed: int = 0
+    reclaimed_bytes: int = 0
+
+
+def _preview_hash(fingerprint: str) -> str:
+    return fingerprint.split(':')[-1].lower()
+
+
 class PreviewMedia(Protocol):
     def capture_frames(self, path: Path, times: Iterable[float], *, size: int,
                        cancellation: Event) -> Iterator[tuple[float, bytes]]: ...
@@ -96,7 +108,37 @@ class PreviewCache:
         self._locks_lock = Lock()
 
     def path(self, fingerprint: str) -> Path:
-        return self.directory / (fingerprint.split(':')[-1] + PREVIEW_CACHE_SUFFIX)
+        return self.directory / (_preview_hash(fingerprint) + PREVIEW_CACHE_SUFFIX)
+
+    def scan_entries(self) -> tuple[dict[str, int], set[str], bool]:
+        """정리할 수 있는 저장분 크기(해시별), 링크된 저장분 해시, 폴더 연결 여부를 돌려준다."""
+        try:
+            self.directory.lstat()
+        except FileNotFoundError:
+            return {}, set(), False
+        if not plain_directory(self.directory):
+            return {}, set(), True
+        cleanable: dict[str, int] = {}
+        linked_hashes: set[str] = set()
+        try:
+            paths = list(self.directory.iterdir())
+        except FileNotFoundError:
+            return {}, set(), False
+        for path in paths:
+            if not path.name.endswith(PREVIEW_CACHE_SUFFIX):
+                continue
+            preview_hash = path.name.removesuffix(PREVIEW_CACHE_SUFFIX)
+            if not re.fullmatch(r'[0-9a-f]{64}', preview_hash):
+                continue
+            try:
+                info = path.lstat()
+            except OSError:
+                continue
+            if stat.S_ISLNK(info.st_mode) or (stat.S_ISREG(info.st_mode) and info.st_nlink > 1):
+                linked_hashes.add(preview_hash)
+            elif stat.S_ISREG(info.st_mode) and info.st_nlink == 1:
+                cleanable[preview_hash] = info.st_size
+        return cleanable, linked_hashes, False
 
     def _manifest(self, times: tuple[float, ...]) -> dict:
         return {'format': PREVIEW_CACHE_FORMAT, 'size': PREVIEW_SIZE, 'times': list(times)}
@@ -246,7 +288,7 @@ class SeekPreviews:
         self._lock = Lock()
         self._workers: list[Thread] = []
         self._current: _Preparation | None = None
-        self._generations: dict[str, int] = {}  # 지문마다 마지막으로 준비를 시작한 차례
+        self._generations: dict[str, int] = {}  # 미리보기 해시마다 마지막으로 준비를 시작한 차례
         self._listeners: list[Callable[[int], None]] = []
 
     def subscribe(self, listener: Callable[[int], None]) -> None:
@@ -329,9 +371,64 @@ class SeekPreviews:
                 logger.exception('미리보기 장면 알림 실패')
         return True
 
+    def storage_sizes(self) -> dict[str, int]:
+        cleanable, _, _ = self._cache.scan_entries()
+        return cleanable
+
+    def clean_previews(self, target_hashes: Iterable[str], *,
+                       known_hashes: set[str] | None = None) -> PreviewCleanupOutcome:
+        targets = {h.lower() for h in target_hashes}
+        known = None if known_hashes is None else {h.lower() for h in known_hashes}
+        cleanable, linked_hashes, directory_linked = self._cache.scan_entries()
+        if directory_linked:
+            skipped = max(len(targets), 1 if known is not None else 0)
+            return PreviewCleanupOutcome(skipped=skipped)
+        candidates = sorted(
+            h for h in (set(cleanable) | linked_hashes)
+            if h in targets or (known is not None and h not in known)
+        )
+        cleaned = skipped = failed = reclaimed_bytes = 0
+        for index, preview_hash in enumerate(candidates):
+            target = self._cache.directory / (preview_hash + PREVIEW_CACHE_SUFFIX)
+            with self._cache._lock(target):
+                if not plain_directory(self._cache.directory):
+                    skipped += len(candidates) - index
+                    break
+                try:
+                    info = target.lstat()
+                except FileNotFoundError:
+                    continue
+                except OSError:
+                    failed += 1
+                    continue
+                if stat.S_ISLNK(info.st_mode) or not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+                    skipped += 1
+                    continue
+                with self._lock:
+                    if self._current is not None:
+                        if self._current.fingerprint is None:
+                            skipped += 1
+                            continue
+                        if _preview_hash(self._current.fingerprint) == preview_hash:
+                            skipped += 1
+                            continue
+                    self._generations[preview_hash] = self._generations.get(preview_hash, 0) + 1
+                try:
+                    target.unlink()
+                except FileNotFoundError:
+                    continue
+                except OSError:
+                    failed += 1
+                else:
+                    cleaned += 1
+                    reclaimed_bytes += info.st_size
+        return PreviewCleanupOutcome(cleaned, skipped, failed, reclaimed_bytes)
+
     def _latest(self, preparation: _Preparation) -> bool:
         with self._lock:
-            return self._generations.get(preparation.fingerprint) == preparation.generation
+            if preparation.fingerprint is None:
+                return False
+            return self._generations.get(_preview_hash(preparation.fingerprint)) == preparation.generation
 
     def _save(self, preparation: _Preparation, times: tuple[float, ...], images: dict[float, bytes]) -> bool:
         """저장 실패(디스크 부족·권한)는 캐시만 포기하고 메모리의 장면 준비는 계속한다. 저장했으면 True.
@@ -357,13 +454,14 @@ class SeekPreviews:
             if _fingerprint(path) != fingerprint:
                 logger.info('미리보기 장면을 만들지 않음: 지문이 다른 파일 (영상 %s)', preparation.video_id)
                 return
+            preview_hash = _preview_hash(fingerprint)
             with self._lock:
                 # 지문을 확인하는 사이 멈추거나 바뀐 준비는 차례를 올리지 않는다. 올리면 그 사이 같은 영상으로
                 # 다시 시작한 새 준비의 저장이 모두 낡은 것으로 건너뛰어진다.
                 if cancellation.is_set() or self._current is not preparation:
                     return
-                preparation.generation = self._generations.get(fingerprint, 0) + 1
-                self._generations[fingerprint] = preparation.generation
+                preparation.generation = self._generations.get(preview_hash, 0) + 1
+                self._generations[preview_hash] = preparation.generation
                 preparation.fingerprint = fingerprint
             times = preview_times(duration)
             images = self._cache.load(fingerprint, times)

@@ -150,7 +150,7 @@ class VideoFoldersData(TypedDict):
 
 def thumbnail_url(video_id, thumbnail) -> str | None:
     """영상 썸네일의 웹 주소. 썸네일이 없으면 None이다. thumbnail_video_id가 이 주소만 받는다."""
-    if not thumbnail:
+    if not thumbnail or not thumbnail.name:
         return None
     # 숫자 host는 Chromium이 IP로 정규화하므로 고정 host 아래에 ID를 둔다.
     return f"mvm-thumb://video/{video_id}" + ('?v=640' if thumbnail.name.endswith('.640.jpg') else '')

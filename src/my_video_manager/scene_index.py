@@ -171,6 +171,23 @@ class SceneIndexStatus:
         return self.phase in ('checking', 'download', 'waiting', 'indexing')
 
 
+@dataclass(frozen=True)
+class SceneCleanupOutcome:
+    cleaned: int = 0
+    reclaimed_bytes: int = 0
+    compaction_warning: str = ''
+
+
+def _scene_disk_bytes(path: Path) -> int:
+    total = 0
+    for target in (path, Path(str(path) + '-wal')):
+        try:
+            total += target.stat().st_size
+        except OSError:
+            pass
+    return total
+
+
 def canonical_query(text: str) -> str:
     """OpenCLIP의 canonicalize: 밑줄은 띄어쓰기로, 문장부호는 지우고, 소문자로, 띄어쓰기는 한 칸으로."""
     text = text.replace('_', ' ').translate(str.maketrans('', '', string.punctuation)).lower()
@@ -552,7 +569,11 @@ class SceneStore:
         self._connections = ThreadConnections(path)
         self._opening, self._opened = Lock(), False
         self._state = Condition()
-        self._closed, self._active = False, 0
+        self._closed = False
+        self._active_reads = 0
+        self._active_writes = 0
+        self._compacting = False
+        self._checkpointing = False
         self._deadline = _CloseDeadline()
         self._cache: OrderedDict[str, tuple] = OrderedDict()
         self._cache_limit, self._cached = cache_bytes, 0
@@ -603,9 +624,15 @@ class SceneStore:
     @contextmanager
     def _db(self, *, write: bool = False):
         with self._state:
+            while (self._checkpointing or (write and self._compacting)) and not self._closed:
+                self._deadline.refuse_after()
+                self._state.wait(min(SCENE_LOCK_WAIT_SLICE_SECONDS, max(0.0, self._deadline.remaining())))
             if self._closed:
                 raise SceneStoreClosed()
-            self._active += 1
+            if write:
+                self._active_writes += 1
+            else:
+                self._active_reads += 1
         try:
             with entry_guard(self._deadline.refuse_after):
                 self._open()
@@ -616,8 +643,16 @@ class SceneStore:
             raise
         finally:
             with self._state:
-                self._active -= 1
+                if write:
+                    self._active_writes -= 1
+                else:
+                    self._active_reads -= 1
                 self._state.notify_all()
+
+    def _run_autocommit(self, action: Callable[[sqlite3.Connection], T]) -> T:
+        with ExitStack() as stack:
+            db = self._deadline.retry_while_locked_until_it_passes(lambda: stack.enter_context(self._connections()))
+            return self._deadline.retry_while_locked_until_it_passes(lambda: action(db))
 
     def close_by(self, deadline: float) -> None:
         """닫는 기한을 미리 알린다. deadline은 time.monotonic()의 시각이다. close()가 아직 불리지 않았어도 그 시각부터 close()의 기한 계약이 적용된다."""
@@ -635,7 +670,11 @@ class SceneStore:
         self._deadline.bring_forward_to(time.monotonic() + timeout)
         with self._state:
             self._closed = True
-            self._state.wait_for(lambda: not self._active, max(0.0, self._deadline.remaining()))
+            self._state.notify_all()
+            self._state.wait_for(
+                lambda: self._active_reads == 0 and self._active_writes == 0 and not self._compacting,
+                max(0.0, self._deadline.remaining()),
+            )
         self._deadline.bring_forward_to(time.monotonic())
         self._connections.interrupt()
         self._connections.close(wait=False)
@@ -741,6 +780,28 @@ class SceneStore:
         """저장된 모든 영상 지문. 장면이 아직 없는 영상도 들어간다."""
         return {row[0] for row in self._select('SELECT fingerprint FROM scene_videos')}
 
+    def fingerprint_sizes(self) -> dict[str, int]:
+        """저장된 지문별 추정 바이트 크기. 저장소 파일이 없으면 만들지 않고 빈 사전을 돌려준다."""
+        self._refuse_closed()
+        if not self._path.exists():
+            return {}
+        rows = self._select(
+            'SELECT v.fingerprint, '
+            'LENGTH(CAST(v.fingerprint AS BLOB)) + LENGTH(CAST(v.model AS BLOB)) + 16 '
+            '+ COALESCE(vec.bytes, 0) + COALESCE(s.bytes, 0) '
+            'FROM scene_videos v '
+            'LEFT JOIN ('
+            '    SELECT fingerprint, SUM(LENGTH(vector) + LENGTH(CAST(fingerprint AS BLOB)) + 8) AS bytes '
+            '    FROM scene_vectors '
+            '    GROUP BY fingerprint'
+            ') vec ON vec.fingerprint = v.fingerprint '
+            'LEFT JOIN ('
+            '    SELECT fingerprint, LENGTH(vector) + LENGTH(CAST(fingerprint AS BLOB)) + 8 AS bytes '
+            '    FROM scene_summaries'
+            ') s ON s.fingerprint = v.fingerprint'
+        )
+        return {row[0]: int(row[1]) for row in rows}
+
     def forget(self, fingerprints: Iterable[str]) -> int:
         """이 지문들의 장면을 지운다. 지운 영상 수를 돌려준다."""
         forgotten = []
@@ -752,6 +813,90 @@ class SceneStore:
         for fingerprint in forgotten:
             self._invalidate(fingerprint)
         return len(forgotten)
+
+    def forget_and_compact(self, fingerprints: Iterable[str]) -> SceneCleanupOutcome:
+        """이 지문들의 장면을 지우고 저장소 파일을 압축한다. 저장소 파일이 없으면 만들지 않는다."""
+        self._refuse_closed()
+        if not self._path.exists():
+            return SceneCleanupOutcome()
+        targets = set(fingerprints)
+        if not targets:
+            return SceneCleanupOutcome()
+        with self._state:
+            while (self._compacting or self._active_writes > 0) and not self._closed:
+                self._deadline.refuse_after()
+                self._state.wait(min(SCENE_LOCK_WAIT_SLICE_SECONDS, max(0.0, self._deadline.remaining())))
+            if self._closed:
+                raise SceneStoreClosed()
+            self._deadline.refuse_after()
+            self._compacting = True
+            self._active_writes += 1
+        try:
+            before_bytes = _scene_disk_bytes(self._path)
+            compaction_warning = ''
+            with entry_guard(self._deadline.refuse_after):
+                try:
+                    self._open()
+                    forgotten = []
+                    with self._transaction(write=True) as db:
+                        for fingerprint in targets:
+                            if db.execute('SELECT 1 FROM scene_videos WHERE fingerprint = ?', (fingerprint,)).fetchone():
+                                self._forget(db, fingerprint)
+                                forgotten.append(fingerprint)
+                except sqlite3.OperationalError as error:
+                    self._deadline.closed_if_it_cut_the_statement(error)
+                    raise
+                for fingerprint in forgotten:
+                    self._invalidate(fingerprint)
+                if not forgotten:
+                    return SceneCleanupOutcome()
+                try:
+                    self._run_autocommit(lambda db: db.execute('VACUUM'))
+                except sqlite3.OperationalError as error:
+                    self._deadline.closed_if_it_cut_the_statement(error)
+                    compaction_warning = f'장면 색인 항목은 지웠지만 저장소 파일을 압축하지 못했습니다: {error}'
+                except (sqlite3.Error, OSError) as error:
+                    compaction_warning = f'장면 색인 항목은 지웠지만 저장소 파일을 압축하지 못했습니다: {error}'
+                if not compaction_warning:
+                    wait_until = time.monotonic() + min(1.0, max(0.0, self._deadline.remaining()))
+                    with self._state:
+                        self._checkpointing = True
+                        try:
+                            while self._active_reads > 0 and not self._closed:
+                                left = min(wait_until - time.monotonic(), self._deadline.remaining())
+                                if left <= 0:
+                                    break
+                                self._state.wait(min(SCENE_LOCK_WAIT_SLICE_SECONDS, left))
+                        except BaseException:
+                            self._checkpointing = False
+                            self._state.notify_all()
+                            raise
+                    try:
+                        with self._state:
+                            if self._closed:
+                                raise SceneStoreClosed()
+                        self._deadline.refuse_after()
+                        try:
+                            self._run_autocommit(
+                                lambda db: db.execute('PRAGMA wal_checkpoint(TRUNCATE)').fetchone()
+                            )
+                        except sqlite3.OperationalError as error:
+                            self._deadline.closed_if_it_cut_the_statement(error)
+                            compaction_warning = f'장면 색인 항목은 지웠지만 저장소 파일을 압축하지 못했습니다: {error}'
+                        except (sqlite3.Error, OSError) as error:
+                            compaction_warning = f'장면 색인 항목은 지웠지만 저장소 파일을 압축하지 못했습니다: {error}'
+                    finally:
+                        with self._state:
+                            self._checkpointing = False
+                            self._state.notify_all()
+            after_bytes = _scene_disk_bytes(self._path)
+            return SceneCleanupOutcome(len(forgotten), max(0, before_bytes - after_bytes), compaction_warning)
+        finally:
+            with self._state:
+                self._checkpointing = False
+                self._compacting = False
+                self._active_writes -= 1
+                self._state.notify_all()
 
     def prune(self, known: Iterable[str]) -> int:
         """known(라이브러리의 모든 영상 지문)에 없는 지문의 장면을 지운다. 지운 영상 수를 돌려준다."""
@@ -865,13 +1010,15 @@ class SceneIndex:
         # 자동에서 GPU를 한 번 쓰지 못했으면 앱을 끌 때까지 CPU로 둔다. 영상마다 같은 실패를 되풀이하지 않는다. 색인 작업자만 읽고 쓴다.
         self._gpu_failed = False
         self._prepare, self._ready, self._damaged, self._known = prepare, ready, damaged, known
-        self._lock = Lock()
+        self._lock = Condition()
         self._queue: deque[int] = deque()
         self._current: _Run | None = None
         self._worker: Thread | None = None
         # 작업자가 줄을 맡고 있는지. 이미지 모델을 내린 뒤 줄이 빈 것을 본 그 잠금 안에서 내려놓는다.
         # 모델을 내리는 동안 온 요청은 그 작업자가 이어받고, 그 뒤 정리(prune) 중에 온 요청은 새 작업자를 띄운다.
         self._working = False
+        self._cleaning = False
+        self._pruning = 0
         self._status = SceneIndexStatus()
         self._failures: dict[int, SceneFailure] = {}
         self._version = 0  # 새 장면이 저장될 때마다 오른다. 화면이 결과를 다시 찾을지 정한다.
@@ -909,6 +1056,10 @@ class SceneIndex:
         with self._lock:
             return replace(self._status, queued=len(self._queue), failures=tuple(self._failures.values()))
 
+    def is_busy(self) -> bool:
+        with self._lock:
+            return bool(self._working or self._status.running or self._queue or self._pruning > 0)
+
     def store(self) -> SceneStore:
         self._refuse_closed()
         return self._store
@@ -937,19 +1088,71 @@ class SceneIndex:
             return {}
         return self.store().summaries(fingerprints, progress=progress, cancelled=cancelled)
 
+    def storage_fingerprint_sizes(self) -> dict[str, int]:
+        """저장된 지문별 추정 바이트 크기. 저장소를 아직 만든 적이 없으면 만들지 않고 빈 사전이다."""
+        if not self._store_path.exists():
+            return {}
+        return self.store().fingerprint_sizes()
+
+    def clean_fingerprints(self, fingerprints: Iterable[str]) -> SceneCleanupOutcome:
+        """지정한 지문의 장면 색인을 지우고 저장소를 압축한다. 저장소를 아직 만든 적이 없으면 만들지 않는다."""
+        if not self._store_path.exists():
+            return SceneCleanupOutcome()
+        targets = set(fingerprints)
+        outcome = self.store().forget_and_compact(targets)
+        if outcome.cleaned > 0:
+            self._version += 1
+            with self._score_lock:
+                for fingerprint in targets:
+                    self._scored.pop(fingerprint, None)
+        return outcome
+
+    @contextmanager
+    def exclusive_cleanup(self):
+        with self._lock:
+            while self._pruning > 0 and not self._closed:
+                self._lock.wait(0.05)
+            if self._closed:
+                raise SceneStoreClosed()
+            if self._working or self._status.running or self._queue:
+                raise ValueError('장면 색인이 진행 중입니다. 색인이 끝난 뒤 정리하세요.')
+            if self._cleaning:
+                raise ValueError('저장 공간 정리가 이미 진행 중입니다.')
+            self._cleaning = True
+        try:
+            yield
+        finally:
+            with self._lock:
+                self._cleaning = False
+                self._lock.notify_all()
+
     def prune(self) -> int:
         """known()에 없는 지문의 장면을 지운다. 지운 영상 수를 돌려준다.
 
         지울 후보(지금 저장된 지문)를 먼저 정한 뒤 라이브러리를 읽는다. 그 사이 등록되어 색인된 영상은 후보가 아니라 남는다.
         """
-        if self._known is None or not self._store_path.exists():
-            return 0
-        store = self.store()
-        candidates = store.fingerprints()
-        pruned = store.forget(candidates - set(self._read_library_unless_closed(self._known)))
-        if pruned:
-            self._version += 1
-        return pruned
+        return self._prune(counted=False)
+
+    def _prune(self, *, counted: bool) -> int:
+        if not counted:
+            with self._lock:
+                if self._cleaning or self._closed:
+                    return 0
+                self._pruning += 1
+        try:
+            if self._known is None or not self._store_path.exists():
+                return 0
+            store = self.store()
+            candidates = store.fingerprints()
+            pruned = store.forget(candidates - set(self._read_library_unless_closed(self._known)))
+            if pruned:
+                self._version += 1
+            return pruned
+        finally:
+            if not counted:
+                with self._lock:
+                    self._pruning -= 1
+                    self._lock.notify_all()
 
     # --- 색인 ---
 
@@ -961,6 +1164,8 @@ class SceneIndex:
         with self._lock:
             if self._closed:
                 return
+            if self._cleaning:
+                raise ValueError('저장 공간 정리가 진행 중입니다. 정리가 끝난 뒤 다시 시도하세요.')
             # 멈춘(취소 중인) 영상을 다시 고르면 줄에 넣어 지금 실행이 끝난 뒤 이어서 한다.
             running = self._current and not self._current.cancellation.is_set()
             current = self._current.video_id if running else None
@@ -996,6 +1201,7 @@ class SceneIndex:
         with self._lock:
             self._closed = True
             worker = self._worker
+            self._lock.notify_all()
         with self._search:
             searcher, self._wanted = self._searcher, None
             self._search_state = replace(self._search_state, searching=False, opening=False)
@@ -1013,7 +1219,7 @@ class SceneIndex:
             self._status = replace(self._status, **changes)
 
     def _work(self) -> None:
-        released = images_released = False
+        released = images_released = prune_started = False
         try:
             while True:
                 with self._lock:
@@ -1021,6 +1227,10 @@ class SceneIndex:
                     if idle and images_released:
                         self._current, self._working = None, False
                         self._status = SceneIndexStatus() if self._status.phase != 'error' else self._status
+                        if not self._closed and self._known is not None and not self._cleaning:
+                            self._pruning += 1
+                            prune_started = True
+                        self._lock.notify_all()
                         released = True
                         return
                     if idle:
@@ -1057,13 +1267,18 @@ class SceneIndex:
                 self._release_images()
                 with self._lock:
                     self._current, self._working = None, False
-            elif not self._closed:
+                    self._lock.notify_all()
+            elif prune_started:
                 try:
-                    self.prune()
+                    self._prune(counted=True)
                 except SceneStoreClosed:
                     pass
                 except Exception as error:
                     logger.warning('장면 색인 정리 실패: %s', error)
+                finally:
+                    with self._lock:
+                        self._pruning -= 1
+                        self._lock.notify_all()
 
     def _release_images(self) -> None:
         release = getattr(self._encoder, 'release_images', None)
