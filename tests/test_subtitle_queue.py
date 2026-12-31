@@ -9,7 +9,7 @@ import pytest
 from my_video_manager.core import AppCore
 from my_video_manager.subtitles import TranscriberCancelled, TranscriberResult, TranscriptSegment
 from my_video_manager.translation import TranslationError
-from test_subtitles import FakeMedia, FakeTranscriber, NOW, setup, reopen
+from test_subtitles import FakeMedia, FakeTranscriber, NOW, setup, reopen  # noqa: F401
 from test_translation import Translator
 
 

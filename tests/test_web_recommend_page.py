@@ -8,8 +8,8 @@ import pytest
 from PySide6.QtCore import Qt
 from PySide6.QtTest import QTest
 
-from test_web_library_page import window_factory
-from test_web_library_data import core
+from test_web_library_page import window_factory  # noqa: F401
+from test_web_library_data import core  # noqa: F401
 from test_library_return_ui import Player
 from qt_wait import wait_for
 from my_video_manager.recommendation import ROW_LIMIT

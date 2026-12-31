@@ -15,7 +15,7 @@ from my_video_manager.subtitle_queue_kind import TRANSCRIPTION
 from my_video_manager.web_queue_data import row_data
 from test_backup import apply
 from test_review import Transcriber
-from test_subtitles import FakeMedia, NOW, reopen, setup
+from test_subtitles import FakeMedia, NOW, reopen, setup  # noqa: F401
 
 
 def connection_factory(database):

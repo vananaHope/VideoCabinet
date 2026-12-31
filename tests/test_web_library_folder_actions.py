@@ -84,7 +84,7 @@ def test_panel_row_menu_acts_on_the_folder_under_the_pointer_without_going_there
     # 하위 폴더가 없는 폴더의 메뉴에는 모두 펴기·접기가 없다. 메뉴를 열어도 폴더는 옮기지 않고, 메뉴가 열린 행은 면으로 보인다.
     open_menu(window, row(window, '영화'), FOLDER_ITEMS)
     assert page.options['folder'] == '' and js(window, SELECTED_FOLDER) == '영상 전체'
-    looks = lambda name: json.loads(js(window, f"(() => {{ const s = getComputedStyle(document.querySelector('{row(window, name)}')); return JSON.stringify([s.backgroundColor, s.color]) }})()"))  # noqa: E731
+    looks = lambda name: json.loads(js(window, f"(() => {{ const s = getComputedStyle(document.querySelector('{row(window, name)}')); return JSON.stringify([s.backgroundColor, s.color]) }})()"))
     assert js(window, f"document.querySelector('{row(window, '영화')}').dataset.menu") == 'open'
     assert looks('영화')[0] != looks('애니')[0] and looks('영화')[1] != looks('애니')[1]
     choose(window, 'Windows 탐색기에서 열기')
@@ -717,7 +717,7 @@ def test_location_chevrons_list_subfolders_and_go_there(open_window, library):
     anime, two, ten = folder_id(library, '애니'), folder_id(library, '애니', '2화'), folder_id(library, '애니', '10화')
     window = open_window(folder=ten)
     root = root_name(library)
-    lists = lambda: json.loads(js(window, SUBFOLDER_LISTS))  # noqa: E731
+    lists = lambda: json.loads(js(window, SUBFOLDER_LISTS))
     current = "JSON.stringify(%s.filter(e => e.getAttribute('aria-current') === 'true').map(e => e.innerText))" % ITEMS
     # 폴더 이름 뒤의 ›는 그 폴더의 하위 폴더 목록을 연다. 하위 폴더가 없는 지금 폴더 뒤에는 없다.
     assert crumbs(window) == ['영상 전체', root, '애니', '10화'] and lists() == ['영상 전체', root, '애니']
@@ -756,9 +756,9 @@ def test_location_chevrons_list_subfolders_and_go_there(open_window, library):
 def test_toolbar_counts_folders_apart_from_videos_without_moving_the_toolbar(open_window, library):
     window = open_window()
     page = window.library_page
-    count = lambda: js(window, f'{COUNT}.innerText')  # noqa: E731
+    count = lambda: js(window, f'{COUNT}.innerText')
     assert count() == '등록 영상 52개 · 표시 52개'
-    places = lambda: [box(window, selector) for selector in ('button[aria-label="정렬 방향"]', '[aria-label="무작위 재생"]')]  # noqa: E731
+    places = lambda: [box(window, selector) for selector in ('button[aria-label="정렬 방향"]', '[aria-label="무작위 재생"]')]
     before = places()
     # 하위 폴더만 있는 폴더는 "표시 0개"가 아니라 폴더 수를 따로 적는다. 툴바의 다른 것들은 밀리지 않는다.
     click(window, 'button[aria-label="영상 전체의 하위 폴더"]')

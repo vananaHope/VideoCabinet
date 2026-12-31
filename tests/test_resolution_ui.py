@@ -4,8 +4,8 @@ from threading import Event, get_ident
 from PySide6.QtTest import QTest
 
 from my_video_manager.resolution import ResolutionResult
-from test_web_library_data import core
-from test_web_library_page import window_factory
+from test_web_library_data import core  # noqa: F401
+from test_web_library_page import window_factory  # noqa: F401
 from test_web_statistics import wait_for
 
 

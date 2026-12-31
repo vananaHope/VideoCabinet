@@ -11,8 +11,8 @@ from PySide6.QtCore import QEventLoop, Qt, QTimer
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QFileDialog
 
-from test_web_library_data import core, Media
-from test_web_library_page import window_factory
+from test_web_library_data import core, Media  # noqa: F401
+from test_web_library_page import window_factory  # noqa: F401
 from test_playback_page_ui import Player
 from my_video_manager.core import AppCore, CommandType, ScanIssue, ScanResult
 from qt_wait import wait_for

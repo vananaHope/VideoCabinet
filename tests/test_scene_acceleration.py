@@ -8,8 +8,8 @@ import pytest
 
 from my_video_manager.core import AppCore
 from my_video_manager.scene_index import (
-    SCENE_ACCELERATION_KEY, SCENE_GPU_PROVIDER, OnnxSceneEncoder, SceneGpuError, SceneIndex, SceneMatch,
-    SceneModelError, SceneSource, scene_model_key,
+    SCENE_ACCELERATION_KEY, SCENE_GPU_PROVIDER, OnnxSceneEncoder, SceneGpuError, SceneMatch,
+    SceneModelError, scene_model_key,
 )
 from test_library import NOW, video_file
 from test_scene_index import FakeEncoder, FakeMedia, finished, make_index, wait_until

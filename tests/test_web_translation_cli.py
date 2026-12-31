@@ -18,7 +18,7 @@ from qt_wait import wait_for
 from test_subscription_cli import make_fake, path_dir  # noqa: F401
 from test_translation import finish, setup, source  # noqa: F401
 from test_translation_connection import connected  # noqa: F401
-from test_web_dialogs import state, within
+from test_web_dialogs import within
 from test_web_library_page import window_factory as base_window_factory  # noqa: F401
 from test_web_translation import capture, choose, click, core, js, loaded, window_factory  # noqa: F401
 from test_web_translation_api import idle_gemma
@@ -70,16 +70,16 @@ def channel():
     return channel
 
 
-def use_fakes(core, channel):  # noqa: F811
+def use_fakes(core, channel):
     core.subscription_clis = SubscriptionClis(core.database.parent, core.settings, clock=core._clock,
                                               queue_idle=core._translations.idle, http=channel)
 
 
 @pytest.fixture
-def dialog(setup, path_dir, account, channel, monkeypatch):  # noqa: F811
+def dialog(setup, path_dir, account, channel, monkeypatch):
     """웹 화면 없이 번역 대화상자 모델만 연다. opened에는 브라우저로 연 주소가 쌓인다."""
     QApplication.instance() or QApplication([])
-    core, *_ = setup  # noqa: F811
+    core, *_ = setup
     use_fakes(core, channel)
     host = QMainWindow()
     host.core = core
@@ -238,7 +238,7 @@ def test_managed_copy_updates_rolls_back_and_is_removed_after_confirmation(dialo
     assert shown(dialog)['source'] == 'missing' and notice(dialog)[0] == 'success'
 
 
-def test_latest_version_notice_needs_a_known_version(dialog, account, path_dir):  # noqa: F811
+def test_latest_version_notice_needs_a_known_version(dialog, account, path_dir):
     launcher = make_fake(path_dir, 'codex')
     press(dialog, 'refresh')
     settle(dialog)
@@ -263,7 +263,7 @@ def test_failed_version_check_is_told(dialog, account, channel):
 
 
 def test_replacing_waits_for_the_translation_queue_and_can_be_cancelled(dialog, account, channel):
-    core = dialog.core  # noqa: F811
+    core = dialog.core
     account.state = 'logged_in'
     press(dialog, 'setup')
     settle(dialog)
@@ -302,7 +302,7 @@ def test_automatic_update_toggle_is_saved_right_away(dialog):
 
 
 @pytest.mark.parametrize('cli', CLIS)
-def test_system_cli_is_never_replaced_and_can_be_left_and_taken_back(dialog, account, channel, path_dir, cli):  # noqa: F811
+def test_system_cli_is_never_replaced_and_can_be_left_and_taken_back(dialog, account, channel, path_dir, cli):
     launcher = make_fake(path_dir, SUBSCRIPTION_CLIS[cli].executable)
     before = launcher.read_bytes()
     account.system, account.state = '2.99.0', 'logged_in'
@@ -328,7 +328,7 @@ def test_system_cli_is_never_replaced_and_can_be_left_and_taken_back(dialog, acc
     assert launcher.read_bytes() == before
 
 
-def test_cancelled_switch_keeps_the_system_cli(dialog, channel, path_dir):  # noqa: F811
+def test_cancelled_switch_keeps_the_system_cli(dialog, channel, path_dir):
     make_fake(path_dir, 'codex')
     press(dialog, 'refresh')
     settle(dialog)
@@ -339,7 +339,7 @@ def test_cancelled_switch_keeps_the_system_cli(dialog, channel, path_dir):  # no
     assert notice(dialog) == ('info', '전환을 취소했습니다.')
 
 
-def test_outdated_cli_is_warned_about_with_the_way_out(dialog, account, path_dir):  # noqa: F811
+def test_outdated_cli_is_warned_about_with_the_way_out(dialog, account, path_dir):
     account.system = '0.1.0'
     make_fake(path_dir, 'codex')
     press(dialog, 'refresh')
@@ -376,7 +376,7 @@ def test_automatic_update_failure_says_it_was_automatic(dialog, account, channel
     assert notice(dialog)[0] == 'error' and notice(dialog)[1].startswith('자동 업데이트하지 못했습니다.')
 
 
-def test_switching_replaces_a_managed_copy_that_cannot_translate(dialog, account, channel, path_dir):  # noqa: F811
+def test_switching_replaces_a_managed_copy_that_cannot_translate(dialog, account, channel, path_dir):
     account.state = 'logged_in'
     channel.publish('codex', '0.1.0', b'old')
     press(dialog, 'setup')
@@ -390,9 +390,9 @@ def test_switching_replaces_a_managed_copy_that_cannot_translate(dialog, account
     assert (shown(dialog)['source'], shown(dialog)['version'], shown(dialog)['warning']) == ('managed', '4.0.0', '')
 
 
-def test_confirming_retries_translations_that_failed_while_the_dialog_was_open(dialog, setup):  # noqa: F811
+def test_confirming_retries_translations_that_failed_while_the_dialog_was_open(dialog, setup):
     from my_video_manager.translation import TranslationError
-    core, _, adapter, *_ = setup  # noqa: F811
+    core, _, adapter, *_ = setup
     dialog.owner.pop = lambda **_: None
     dialog.owner.window.statusBar = lambda: SimpleNamespace(showMessage=lambda *_: None)
     source(core, core.videos()[0].id)
@@ -414,7 +414,7 @@ def test_second_command_is_refused_while_one_is_running(dialog):
             dialog.act('cli', values)
 
 
-def test_real_screen_installs_logs_in_and_shows_it_in_settings(window_factory, core, path_dir, account, channel):  # noqa: F811
+def test_real_screen_installs_logs_in_and_shows_it_in_settings(window_factory, core, path_dir, account, channel):
     use_fakes(core, channel)
     window = window_factory()
     window.resize(1100, 720)

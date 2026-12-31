@@ -13,7 +13,7 @@ from my_video_manager.subtitles import TranscriberCancelled, TranscriberResult, 
 from my_video_manager.translation import TranslatedLine, TranslationError
 from my_video_manager.translation_source import ONSCREEN
 from test_onscreen_subtitles import BAND
-from test_onscreen_translation import read_screen, screen
+from test_onscreen_translation import read_screen, screen  # noqa: F401
 
 
 class Media:

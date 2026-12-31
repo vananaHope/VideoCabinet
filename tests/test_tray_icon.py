@@ -7,7 +7,7 @@ from PySide6.QtCore import QSize
 from PySide6.QtWidgets import QStyle
 import pytest
 
-from test_emergency_hide_ui import app, window
+from test_emergency_hide_ui import app, window  # noqa: F401
 
 ROOT = Path(__file__).resolve().parents[1]
 

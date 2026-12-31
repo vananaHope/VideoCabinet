@@ -14,7 +14,7 @@ OPENING, ENDING = SegmentKind.OPENING, SegmentKind.ENDING
 
 
 @pytest.fixture
-def auto(series):  # noqa: F811
+def auto(series):
     """1~3화에 오프닝 60~150초, 엔딩 1310~1400초(1·2화, 3화는 끝 기준)를 정하고 시리즈 자동 건너뛰기를 켠다."""
     core, open_core, _, episodes, other = series
     core.apply_series_segments(episodes[0], {OPENING: (60, 150), ENDING: (1310, 1400)})
@@ -31,7 +31,7 @@ def report(core, *positions, seeked=False):
     return due
 
 
-def test_auto_skip_is_off_by_default_and_follows_the_series_setting(series):  # noqa: F811
+def test_auto_skip_is_off_by_default_and_follows_the_series_setting(series):
     core, _, _, (first, second, third), other = series
     assert [core.segment_auto_skip(video) for video in (first, other)] == [False, False]
     core.set_segment_auto_skip(second, True)

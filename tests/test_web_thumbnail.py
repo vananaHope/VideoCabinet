@@ -2,7 +2,7 @@
 from PySide6.QtCore import QObject, QUrl
 from PySide6.QtWebEngineCore import QWebEngineUrlRequestJob
 
-from test_web_library_data import core
+from test_web_library_data import core  # noqa: F401
 from my_video_manager.web_thumbnail import ThumbnailHandler
 
 

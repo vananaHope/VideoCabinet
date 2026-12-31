@@ -9,7 +9,7 @@ from threading import Event, get_ident
 import pytest
 
 from my_video_manager.library import ScanResult
-from test_library import Media, core, open_core, record, records, video_file
+from test_library import Media, core, open_core, record, records, video_file  # noqa: F401
 from test_external_subtitles import srt
 
 

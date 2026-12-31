@@ -33,7 +33,7 @@ def core(shelf):
 
 
 @pytest.fixture
-def window(window_factory):  # noqa: F811
+def window(window_factory):
     window = window_factory()
     window.navigate_web_tab('folders')
     return window

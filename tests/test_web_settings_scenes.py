@@ -5,9 +5,9 @@ import os
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 
 from qt_wait import wait_for
-from test_web_library_page import window_factory
+from test_web_library_page import window_factory  # noqa: F401
 from test_web_search_pending import js
-from test_web_settings_recommend import clock, core, settings
+from test_web_settings_recommend import clock, core, settings  # noqa: F401
 
 
 def test_scene_index_acceleration_is_saved_from_the_settings_page_and_unknown_values_are_refused(settings, core):

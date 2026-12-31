@@ -260,7 +260,7 @@ def test_quit_while_hidden_keeps_picture(window):
     assert last_screen.read(data(window)).picture is not None
 
 
-def test_cover_is_not_shown_off_screen(tmp_path, app):  # noqa: F811
+def test_cover_is_not_shown_off_screen(tmp_path, app):
     last_screen.Snapshot(tmp_path, b'', _picture(), (-100000, -100000, 200, 100), 1.0).write()
 
     assert last_screen.show_cover(tmp_path) is None

@@ -439,7 +439,7 @@ def test_cancelling_the_edit_dialog_changes_nothing_and_reopening_shows_the_save
 @pytest.mark.parametrize("answer", ["cancel-confirm", "confirm"])
 def test_delete_key_asks_with_the_reviewed_count_and_only_confirming_deletes(window, answer):
     kept = read_region(window, RegionRect(0.1, 0.02, 0.5, 0.1), reviewed=2)
-    subtitle = read_region(window, reviewed=1)
+    read_region(window, reviewed=1)
     video, selector = start(window)
     before = saved(window.core, video.id)
     seen = {}

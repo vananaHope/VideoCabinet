@@ -10,7 +10,7 @@ from PySide6.QtTest import QTest
 
 from qt_wait import wait_for
 from test_web_library_loading import click, js
-from test_web_tab_reshow import COUNT, GRID, QUERY, SELECTED, active_element, held, hold, library, open_window, release, view
+from test_web_tab_reshow import COUNT, GRID, QUERY, SELECTED, active_element, held, hold, library, open_window, release, view  # noqa: F401
 
 # 보기 요청(정렬·필터·빠른 검색)의 응답과, 다른 원인으로 밀어 보낸 전체 목록.
 VIEW_REPLY = "(kind, object, state) => kind === 'reply' && 'visibleIds' in state && !('videos' in state)"

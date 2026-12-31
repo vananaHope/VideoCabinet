@@ -10,8 +10,8 @@ from wait_helpers import CHILD_READY_TIMEOUT
 import pytest
 from PySide6.QtTest import QTest
 
-from test_web_library_data import core
-from test_web_library_page import window_factory
+from test_web_library_data import core  # noqa: F401
+from test_web_library_page import window_factory  # noqa: F401
 
 
 def wait_for(predicate, seconds=10):

@@ -247,7 +247,7 @@ def test_manual_series_and_removed_video_do_not_get_automatically_reassigned(cor
 
 
 def test_invalid_edits_are_atomic(core, tmp_path):
-    ids = add(core, tmp_path / "shows", "A E01.mkv", "A E02.mkv", "B E01.mkv", "B E02.mkv")
+    add(core, tmp_path / "shows", "A E01.mkv", "A E02.mkv", "B E01.mkv", "B E02.mkv")
     a, b = core.series()
     for name, members in [(" ", a.video_ids), ("bad", (9999,)), ("bad", (a.video_ids[0],) * 2), ("bad", b.video_ids)]:
         with pytest.raises(ValueError):

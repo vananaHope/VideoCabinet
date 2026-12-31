@@ -11,7 +11,7 @@ from my_video_manager.core import AppCore, Command, CommandType
 from my_video_manager.library_views import (FILTER_DEFAULTS, FOLDER_PANEL_WIDTH, default_options, filter_chips, folder_trail,
                                             nearest_folder, normalize_options)
 from test_library_details import Media, Transcriber, Translator
-from watching import watch, watch_a_minute_later
+from watching import watch_a_minute_later
 
 
 @pytest.fixture

@@ -18,7 +18,7 @@ from my_video_manager.ui import MainWindow
 from qt_wait import wait_for
 from test_onscreen_subtitles import FakeMedia, FakeOcr
 from test_onscreen_translation import Translator
-from test_playback_page_ui import Player, click, key
+from test_playback_page_ui import Player, key
 from test_translation import finish
 
 BOTTOM = RegionRect(0.1, 0.78, 0.8, 0.16)

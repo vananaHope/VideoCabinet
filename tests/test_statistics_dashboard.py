@@ -1,13 +1,12 @@
 """확장 통계는 AppCore의 저장·복습·자막 공개 시나리오로 검증한다."""
-from datetime import datetime, timedelta, timezone
-from pathlib import Path
+from datetime import datetime, timedelta
 
 import pytest
 
 from my_video_manager.core import AppCore, MediaInfo
-from test_statistics import library, watch, NOW, KST, UTC
-from test_translation import setup, source, finish
-from test_onscreen_translation import read_screen, screen
+from test_statistics import library, watch, NOW, KST, UTC  # noqa: F401
+from test_translation import setup, source, finish  # noqa: F401
+from test_onscreen_translation import read_screen, screen  # noqa: F401
 from my_video_manager.translation_source import ONSCREEN
 
 

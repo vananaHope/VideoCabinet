@@ -12,7 +12,7 @@ from my_video_manager.playback_page import SPEED_CHOICES
 from my_video_manager.subtitles import TranscriberResult, TranscriptSegment
 from my_video_manager.ui import MainWindow
 from qt_wait import wait_for
-from test_playback_page_ui import Player, app, click, click_video, key, window
+from test_playback_page_ui import Player, app, click, click_video, key, window  # noqa: F401
 from test_translation import Media, Transcriber, Translator, finish, source
 
 

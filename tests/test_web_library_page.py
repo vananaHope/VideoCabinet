@@ -10,7 +10,7 @@ from PySide6.QtCore import QEvent, Qt
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 
-from test_web_library_data import core
+from test_web_library_data import core  # noqa: F401
 from watching import watch
 from my_video_manager.ui import MainWindow
 

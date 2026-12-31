@@ -6,8 +6,8 @@ import pytest
 from qt_wait import wait_for
 from test_library_return_ui import Player
 from test_reel import mark
-from test_web_library_data import core
-from test_web_library_page import window_factory
+from test_web_library_data import core  # noqa: F401
+from test_web_library_page import window_factory  # noqa: F401
 from test_web_recommend_page import abandon, finish
 
 # 파일 이름 한도(255바이트) 안에서 결과 행 제목이 세 줄을 넘는 길이.

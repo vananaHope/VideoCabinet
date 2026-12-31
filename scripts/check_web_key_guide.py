@@ -334,7 +334,7 @@ with tempfile.TemporaryDirectory(prefix='mvm-236-') as temporary:
                 metrics['checks'].append('한글 조합 중 실제 F1과 무작위 재생 키 비교(결과는 ime 항목)')
             finally:
                 user32.ActivateKeyboardLayout(previous, 0)
-                js(f"(() => {{ const e = document.querySelector('[aria-label=\"영상 제목 빠른 검색\"]'); e.value = ''; e.dispatchEvent(new Event('input', {{bubbles: true}})) }})()")
+                js("(() => { const e = document.querySelector('[aria-label=\"영상 제목 빠른 검색\"]'); e.value = ''; e.dispatchEvent(new Event('input', {bubbles: true})) })()")
 
             # mpv 재생 화면의 F1 키 안내에 셸 키 줄이 보인다.
             window.play_video(core.videos()[0].id)

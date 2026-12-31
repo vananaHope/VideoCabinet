@@ -41,7 +41,7 @@ from my_video_manager import update_manifest
 from my_video_manager.core import AppCore, MediaInfo
 from my_video_manager.update_check import LAST_CHECK_KEY, InstalledUpdateInfo, release_notes_summary
 from my_video_manager.update_http import UpdateCheckError
-from my_video_manager.update_install import UpdateBusyState, update_busy_state
+from my_video_manager.update_install import update_busy_state
 from my_video_manager.ui import MainWindow
 
 

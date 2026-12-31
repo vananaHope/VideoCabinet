@@ -11,11 +11,11 @@ from PySide6.QtCore import QEvent, QTimer, Qt
 from PySide6.QtTest import QSignalSpy, QTest
 from PySide6.QtWidgets import QApplication, QFileDialog
 
-from test_web_library_data import core
-from test_web_library_page import window_factory
-from test_review import setup, finish, srt_bytes
+from test_web_library_data import core  # noqa: F401
+from test_web_library_page import window_factory  # noqa: F401
+from test_review import setup, finish, srt_bytes  # noqa: F401
 from test_onscreen_subtitles import BAND
-from test_onscreen_translation import read_screen, screen
+from test_onscreen_translation import read_screen, screen  # noqa: F401
 from my_video_manager.onscreen_subtitles import RegionEdit, RegionRect
 from my_video_manager.subtitle_queue_kind import ONSCREEN_SUBTITLE
 from my_video_manager.translation_source import ONSCREEN

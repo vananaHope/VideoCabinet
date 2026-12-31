@@ -11,7 +11,7 @@ import uuid
 
 import pytest
 
-from test_patch_installer import bundle, inno_compiler, snapshot, write_test_icon
+from test_patch_installer import bundle, inno_compiler, snapshot, write_test_icon  # noqa: F401
 
 ROOT = Path(__file__).resolve().parents[1]
 SETUP = ROOT / 'installer/my-video-manager.iss'

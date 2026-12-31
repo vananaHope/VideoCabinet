@@ -6,8 +6,8 @@ import pytest
 
 from legacy_schema import REMOVED_TABLES, replace_with_frozen, snapshot_rows
 from my_video_manager.library import LIBRARY_DB_VERSION, migrate_library
-from test_translation import finish, setup, source
-from test_translation_connection import connected
+from test_translation import finish, setup, source  # noqa: F401
+from test_translation_connection import connected  # noqa: F401
 
 
 @pytest.mark.parametrize('version', [2, 3])

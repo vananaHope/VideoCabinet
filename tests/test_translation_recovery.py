@@ -13,10 +13,10 @@ from my_video_manager.subtitles import TranscriberResult, TranscriptSegment
 from my_video_manager.translation import TranslatedLine, TranslationError, TranslationResponse, Translations
 from my_video_manager.translation_glossary import GlossaryEntry
 from my_video_manager.translation_source import ONSCREEN
-from test_onscreen_translation import read_screen, screen
+from test_onscreen_translation import read_screen, screen  # noqa: F401
 from test_translation import Media, Transcriber, finish, source
 from test_translation_cli import fake_cli
-from test_translation_connection import connected
+from test_translation_connection import connected  # noqa: F401
 
 
 class ScriptedTranslator:

@@ -19,7 +19,7 @@ from my_video_manager.translation_cli import (
     SubscriptionCLITranslator, classify_cli_failure, cli_failure_detail,
     parse_translation_response, translation_prompt,
 )
-from test_translation import setup, source
+from test_translation import setup, source  # noqa: F401
 from test_transcription import assert_processes_exited, wait_file
 from antigravity_failure_cases import (
     CASES, EXECUTOR_MODEL_ERROR, OBSERVED, SAMPLE_ORIGINS, SYNTHETIC, observed_case_from_log, validate_case_origins,

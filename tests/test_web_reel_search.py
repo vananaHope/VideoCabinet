@@ -6,8 +6,8 @@ from types import SimpleNamespace
 import pytest
 from PySide6.QtWidgets import QApplication
 
-from test_web_library_data import core
-from test_web_library_page import window_factory
+from test_web_library_data import core  # noqa: F401
+from test_web_library_page import window_factory  # noqa: F401
 from test_library_return_ui import Player
 from test_reel import mark
 from my_video_manager.core import Command, CommandType

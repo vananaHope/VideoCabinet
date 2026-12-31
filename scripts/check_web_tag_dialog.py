@@ -438,8 +438,8 @@ def windows_ime():
             wait(lambda: user32.GetForegroundWindow() == hwnd, 5)
             host.view.setFocus()
             js(f"document.querySelector('{SEARCH}').focus()")
-            js(f"""window.imeEvents = []; for (const n of ['compositionstart','compositionend','keydown']) document
-              .addEventListener(n, e => window.imeEvents.push(`${{n}}:${{e.key ?? e.data ?? ''}}:${{e.keyCode ?? ''}}:${{e.isComposing}}`), true)""")
+            js("""window.imeEvents = []; for (const n of ['compositionstart','compositionend','keydown']) document
+              .addEventListener(n, e => window.imeEvents.push(`${n}:${e.key ?? e.data ?? ''}:${e.keyCode ?? ''}:${e.isComposing}`), true)""")
             imm32 = ctypes.windll.imm32
             imm32.ImmGetContext.restype = ctypes.c_void_p
             imm32.ImmGetContext.argtypes = [ctypes.c_void_p]

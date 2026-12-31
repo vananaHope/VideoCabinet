@@ -39,7 +39,7 @@ def media():
 
 
 @pytest.fixture
-def reopen(tmp_path, media, server):  # noqa: F811
+def reopen(tmp_path, media, server):
     server.default = translated
     cli = Translator()
 
@@ -66,7 +66,7 @@ def video(core):
     return core.videos()[0].id
 
 
-def configure(core, server, **changes):  # noqa: F811
+def configure(core, server, **changes):
     core.save_translation_api_settings(**{**dict(preset='custom', base_url=server.url, model='local-model'), **changes})
     core.set_translation_cli(API_PROVIDER)
 
@@ -77,7 +77,7 @@ def speech(core, count, language='en'):
 
 
 @pytest.mark.parametrize('language,kind', [('en', 'translation'), ('ko', 'refinement')])
-def test_queue_runs_in_configured_batches_and_records_provider(core, video, server, reopen, language, kind):  # noqa: F811
+def test_queue_runs_in_configured_batches_and_records_provider(core, video, server, reopen, language, kind):
     speech(core, 5, language)
     configure(core, server, batch_size=2)
     lines = source(core, video, language).lines
@@ -97,7 +97,7 @@ def test_queue_runs_in_configured_batches_and_records_provider(core, video, serv
     assert core.cli.calls == []
 
 
-def test_onscreen_translation_runs_and_records_provider(core, video, media, server):  # noqa: F811
+def test_onscreen_translation_runs_and_records_provider(core, video, media, server):
     configure(core, server, batch_size=2)
     lines = read_screen(core, media, video)
     results = finish(core)
@@ -131,7 +131,7 @@ def test_presets_save_with_their_own_address(core, preset):
     *(dict(request_interval=value) for value in (-0.1, float('nan'), float('inf'), 601, '1', None, True)),
     *(dict(batch_size=value) for value in (0, -1, 201, 1.5, '80', None, True)),
 ])
-def test_invalid_settings_are_rejected_and_keep_the_saved_ones(core, server, changes):  # noqa: F811
+def test_invalid_settings_are_rejected_and_keep_the_saved_ones(core, server, changes):
     configure(core, server, request_interval=1.5, batch_size=30)
     before = core.translation_api_settings()
     with pytest.raises(ValueError):
@@ -140,12 +140,12 @@ def test_invalid_settings_are_rejected_and_keep_the_saved_ones(core, server, cha
 
 
 @pytest.mark.parametrize('model', ['~openai/gpt-latest', 'qwen2.5@q4_k_m', '/models/my llama.gguf', '한국어-모델'])
-def test_server_specific_model_ids_are_accepted(core, server, model):  # noqa: F811
+def test_server_specific_model_ids_are_accepted(core, server, model):
     configure(core, server, model=model)
     assert core.translation_api_settings()['model'] == model
 
 
-def test_failed_key_save_keeps_previous_settings(core, server, reopen):  # noqa: F811
+def test_failed_key_save_keeps_previous_settings(core, server, reopen):
     configure(core, server)
     before = core.translation_api_settings()
     with pytest.raises(ApiKeyStoreError):
@@ -154,7 +154,7 @@ def test_failed_key_save_keeps_previous_settings(core, server, reopen):  # noqa:
     assert core.translation_api_settings() == before
 
 
-def test_key_is_masked_and_never_sent_to_another_server(core, video, server, second_server):  # noqa: F811
+def test_key_is_masked_and_never_sent_to_another_server(core, video, server, second_server):
     second_server.default = translated
     speech(core, 3)
     configure(core, server, api_key=KEY, batch_size=1)
@@ -191,7 +191,7 @@ def test_unset_settings_fail_with_guidance_instead_of_using_another_provider(cor
     assert core.cli.calls == []
 
 
-def test_server_failure_fails_without_switching_provider_and_keeps_saved_lines(core, video, server):  # noqa: F811
+def test_server_failure_fails_without_switching_provider_and_keeps_saved_lines(core, video, server):
     configure(core, server, batch_size=2)
     source(core, video)
     core.process_next_translation()
@@ -202,7 +202,7 @@ def test_server_failure_fails_without_switching_provider_and_keeps_saved_lines(c
     assert not core.translation_ready() and core.cli.calls == []
 
 
-def test_timed_out_batches_shrink_until_the_server_can_answer(core, video, server):  # noqa: F811
+def test_timed_out_batches_shrink_until_the_server_can_answer(core, video, server):
     server.default = lambda request: (408, {}, {}) if len(targets(request)) > 10 else translated(request)
     speech(core, 40)
     configure(core, server, batch_size=40)
@@ -212,7 +212,7 @@ def test_timed_out_batches_shrink_until_the_server_can_answer(core, video, serve
     assert [len(targets(request)) for request in server.requests] == [40, 20, 10]
 
 
-def test_saving_another_server_releases_the_previous_limit_hold(core, video, server, second_server):  # noqa: F811
+def test_saving_another_server_releases_the_previous_limit_hold(core, video, server, second_server):
     server.default = (429, {'Retry-After': '0'}, {'error': {'message': 'slow down'}})
     second_server.default = translated
     configure(core, server)
@@ -225,7 +225,7 @@ def test_saving_another_server_releases_the_previous_limit_hold(core, video, ser
 
 
 @pytest.mark.parametrize('failure', [429, 500])
-def test_changing_server_during_a_retry_wait_continues_on_the_new_server(core, video, server, second_server, failure):  # noqa: F811
+def test_changing_server_during_a_retry_wait_continues_on_the_new_server(core, video, server, second_server, failure):
     failed = Event()
 
     def fail(request):
@@ -246,7 +246,7 @@ def test_changing_server_during_a_retry_wait_continues_on_the_new_server(core, v
 
 
 @pytest.mark.parametrize('failure,change', [(401, 'key'), (404, 'server')])
-def test_failure_of_replaced_settings_is_retried_with_the_new_ones(core, video, server, second_server, failure, change):  # noqa: F811
+def test_failure_of_replaced_settings_is_retried_with_the_new_ones(core, video, server, second_server, failure, change):
     second_server.default = translated
 
     def change_then_fail(request):
@@ -268,7 +268,7 @@ def test_failure_of_replaced_settings_is_retried_with_the_new_ones(core, video, 
         assert len(second_server.requests) == 1
 
 
-def test_unreadable_key_blocks_remote_but_not_local_servers(core, video, server, reopen):  # noqa: F811
+def test_unreadable_key_blocks_remote_but_not_local_servers(core, video, server, reopen):
     configure(core, server, api_key=KEY)
     core.save_translation_api_settings(preset='openai', base_url='https://api.openai.com/v1', model='m', api_key=KEY)
     core = reopen(FailingProtector())  # 데이터 폴더를 다른 Windows 사용자로 옮긴 상태
@@ -281,7 +281,7 @@ def test_unreadable_key_blocks_remote_but_not_local_servers(core, video, server,
     assert 'Authorization' not in server.requests[-1][2]
 
 
-def test_minimum_interval_spaces_every_request(core, video, server):  # noqa: F811
+def test_minimum_interval_spaces_every_request(core, video, server):
     server.default = lambda request: ((500, {'Retry-After': '0'}, {}) if len(server.requests) == 2
                                       else translated(request))
     speech(core, 3)
@@ -294,7 +294,7 @@ def test_minimum_interval_spaces_every_request(core, video, server):  # noqa: F8
 
 
 @pytest.mark.parametrize('action,state,requests', [('stop', 'queued', 1), ('shorten', 'completed', 2)])
-def test_interval_wait_ends_when_stopped_or_shortened(core, video, server, action, state, requests):  # noqa: F811
+def test_interval_wait_ends_when_stopped_or_shortened(core, video, server, action, state, requests):
     speech(core, 2)
     configure(core, server, batch_size=1, request_interval=600)
     source(core, video)
@@ -314,7 +314,7 @@ def test_interval_wait_ends_when_stopped_or_shortened(core, video, server, actio
     ((401, {}, {'error': {'message': f'bad {KEY}'}}), 'api_key_rejected', ()),
     ((404, {}, {}), 'models_unsupported', ()),
 ])
-def test_connection_check_distinguishes_results_without_saving(core, server, second_server, response, status, names):  # noqa: F811
+def test_connection_check_distinguishes_results_without_saving(core, server, second_server, response, status, names):
     configure(core, second_server, request_interval=600)
     before = core.translation_api_settings()
     server.default = response
@@ -334,7 +334,7 @@ def test_connection_check_reports_missing_and_invalid_input(core):
     assert core.check_translation_api(base_url='https://example.com').status == 'api_key_missing'
 
 
-def test_choosing_the_api_saves_both_parts_or_nothing(core, server):  # noqa: F811
+def test_choosing_the_api_saves_both_parts_or_nothing(core, server):
     clis = ['codex', 'claude', 'antigravity']
     settings = core.translation_settings()
     assert [p['id'] for p in settings['providers']] == [*clis, API_PROVIDER, 'gemma_local']
@@ -367,7 +367,7 @@ def controls(qapp, core):
     host.deleteLater()
 
 
-def test_background_check_reports_on_the_window_thread_and_drops_cancelled_results(controls, server):  # noqa: F811
+def test_background_check_reports_on_the_window_thread_and_drops_cancelled_results(controls, server):
     from threading import current_thread, main_thread
     from qt_wait import wait_for
     results = []
@@ -398,7 +398,7 @@ def test_background_check_reports_on_the_window_thread_and_drops_cancelled_resul
     assert results[2:] == [(('two',), '')]
 
 
-def test_running_check_stops_with_the_app(controls, server):  # noqa: F811
+def test_running_check_stops_with_the_app(controls, server):
     from qt_wait import wait_for
     results = []
     server.default = 'hang'

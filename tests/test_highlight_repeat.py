@@ -9,7 +9,7 @@ POINT = Command(CommandType.POINT_HIGHLIGHT)
 
 
 @pytest.fixture
-def ranges(setup):  # noqa: F811
+def ranges(setup):
     """a 영상에 구간 하이라이트 10~20초, 50~60초와 지점 하이라이트 35초가 있고 재생 중이다."""
     core, media, transcriber, (a, b) = setup
     core.switch_to(a.id, start=0)
@@ -99,7 +99,7 @@ def test_repeat_keeps_its_span_when_the_highlight_is_edited_or_deleted(ranges):
     assert core.highlight_repeat_due().target == pytest.approx(10)
 
 
-def test_repeat_wins_over_the_end_of_the_video(setup):  # noqa: F811
+def test_repeat_wins_over_the_end_of_the_video(setup):
     core, media, transcriber, (a, _) = setup
     core.switch_to(a.id, start=0)
     at(core, 90)
@@ -115,7 +115,7 @@ def test_repeat_wins_over_the_end_of_the_video(setup):  # noqa: F811
     assert core.highlight_repeat_due(eof=True) is None
 
 
-def test_line_repeat_and_range_repeat_are_never_on_together(ranges, setup):  # noqa: F811
+def test_line_repeat_and_range_repeat_are_never_on_together(ranges, setup):
     core, a, _ = ranges
     transcribe(core, a, setup[2])
     core.switch_to(a.id, start=15)
@@ -174,7 +174,7 @@ def make_range(core, start, end):
     (45, (40, 50)),  # 큰 구간 안에 든 작은 구간에 서 있으면 작은 구간이다.
     (5, (0, 100)),
 ])
-def test_the_innermost_range_holding_the_position_is_repeated(setup, position, expected):  # noqa: F811
+def test_the_innermost_range_holding_the_position_is_repeated(setup, position, expected):
     core, _, _, (a, _) = setup
     core.switch_to(a.id, start=0)
     for start, end in ((10, 20), (20, 30), (0, 100), (40, 50)):
