@@ -368,3 +368,50 @@ def test_windows_file_reparse_point_is_refused_and_preserved(tmp_path):
                     )
                 finally:
                     k32.CloseHandle(clear_handle)
+
+
+@pytest.mark.skipif(os.name != 'nt', reason='Windows 전용 FileDispositionInfo 대체 검증')
+def test_windows_file_disposition_fallback_only_for_unsupported_errors(tmp_path, monkeypatch):
+    from my_video_manager import pinned_directory as pinned_mod
+
+    real_kernel32 = pinned_mod._kernel32
+    directory = tmp_path / 'dir'
+    directory.mkdir()
+
+    def make_proxy(injected_error: int, calls: list[int]):
+        class _Kernel32Proxy:
+            def __getattr__(self, attr: str):
+                return getattr(real_kernel32, attr)
+
+            def SetFileInformationByHandle(self, handle, info_class, buf, size):
+                calls.append(int(info_class))
+                if int(info_class) == 21:
+                    ctypes.set_last_error(injected_error)
+                    return 0
+                return real_kernel32.SetFileInformationByHandle(handle, info_class, buf, size)
+
+        return _Kernel32Proxy()
+
+    for err in (1, 50, 87):
+        target = directory / f'fallback_{err}.jpg'
+        target.write_bytes(b'delete-me')
+        calls: list[int] = []
+        monkeypatch.setattr(pinned_mod, '_kernel32', make_proxy(err, calls))
+        with PinnedDirectory(directory) as pinned:
+            with pinned.open_file(target.name) as item:
+                item.delete()
+        assert calls == [21, 4]
+        assert not target.exists()
+
+    for err in (5, 32):
+        target = directory / f'no_fallback_{err}.jpg'
+        target.write_bytes(b'keep-me')
+        calls = []
+        monkeypatch.setattr(pinned_mod, '_kernel32', make_proxy(err, calls))
+        with PinnedDirectory(directory) as pinned:
+            with pinned.open_file(target.name) as item:
+                with pytest.raises(OSError) as exc_info:
+                    item.delete()
+        assert exc_info.value.winerror == err
+        assert calls == [21]
+        assert target.is_file() and target.read_bytes() == b'keep-me'

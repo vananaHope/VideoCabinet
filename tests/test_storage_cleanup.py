@@ -2127,3 +2127,104 @@ def test_pin_failure_reports_failed_without_deleting_files_or_clearing_thumbnail
         assert preview_b.is_file()
     finally:
         core.close()
+
+
+def test_preview_cleanup_generation_bump_prevents_dying_worker_resurrection(tmp_path):
+    frame_captured = threading.Event()
+    capture_gate = threading.Event()
+    save_entered = threading.Event()
+    save_gate = threading.Event()
+    save_finished = threading.Event()
+
+    class CapturingMedia(FakeMedia):
+        def capture_frames(self, path: Path, times, *, size: int, cancellation):
+            for index, seconds in enumerate(times):
+                if cancellation.is_set():
+                    return
+                if index == 0:
+                    yield seconds, b'\xff\xd8\xff\xd9' + b'F' * 64
+                    frame_captured.set()
+                    capture_gate.wait(5)
+                    return
+
+    core = _make_core(tmp_path, media=CapturingMedia())
+    try:
+        folder = tmp_path / 'videos'
+        folder.mkdir()
+        core.add_watched_folder(folder)
+        _make_video(folder, 'resurrect.mp4', b'dying-worker-' * 128)
+        core.scan()
+        video = core.videos()[0]
+        preview_path = _write_preview(core, video.fingerprint)
+
+        real_save = core._seek_previews._save
+
+        def paused_save(preparation, times, images):
+            save_entered.set()
+            assert save_gate.wait(5)
+            saved = real_save(preparation, times, images)
+            save_finished.set()
+            return saved
+
+        with patch.object(core._seek_previews, '_save', side_effect=paused_save):
+            core.playback.start(video.id, 0.0)
+            assert frame_captured.wait(5)
+
+            core.end_playback()
+            capture_gate.set()
+            assert save_entered.wait(5)
+
+            core.exclude_video(video.id)
+            res = core.clean_storage([StorageCleanupCategory.EXCLUDED])
+            assert res.previews.cleaned == 1
+            assert not preview_path.exists()
+
+            save_gate.set()
+            assert save_finished.wait(5)
+
+        assert not preview_path.exists()
+    finally:
+        capture_gate.set()
+        save_gate.set()
+        core.close()
+
+
+def test_preview_cleanup_recheck_after_open_file_skips_newly_playing_video(tmp_path):
+    from types import SimpleNamespace
+    from my_video_manager.pinned_directory import PinnedDirectory
+
+    core = _make_core(tmp_path)
+    try:
+        folder = tmp_path / 'videos'
+        folder.mkdir()
+        core.add_watched_folder(folder)
+        _make_video(folder, 'recheck.mp4', b'post-open-recheck-' * 128)
+        core.scan()
+        video = core.videos()[0]
+        preview_path = _write_preview(core, video.fingerprint)
+        with core._connect() as db:
+            db.execute("UPDATE videos SET thumbnail = ''")
+        core.exclude_video(video.id)
+
+        opened = threading.Event()
+        real_open_file = PinnedDirectory.open_file
+
+        def open_then_start_playing(self, name: str):
+            pinned_file = real_open_file(self, name)
+            if name == preview_path.name:
+                opened.set()
+                core._seek_previews._current = SimpleNamespace(fingerprint=video.fingerprint)
+            return pinned_file
+
+        try:
+            with patch.object(PinnedDirectory, 'open_file', open_then_start_playing):
+                res = core.clean_storage([StorageCleanupCategory.EXCLUDED])
+            assert opened.is_set()
+            assert res.previews.skipped == 1
+            assert res.previews.cleaned == 0
+            assert res.previews.failed == 0
+            assert preview_path.is_file()
+        finally:
+            core._seek_previews._current = None
+    finally:
+        core.close()
