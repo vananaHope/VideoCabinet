@@ -105,6 +105,21 @@ def next_episode(video_ids: tuple[int, ...],
     return video_ids[0] if video_ids else None
 
 
+def _insert_kept_members(ids: list[int], old_order: list[int], kept: set[int]) -> None:
+    for index, vid in enumerate(old_order):
+        if vid not in kept:
+            continue
+        following = next((other for other in old_order[index + 1:] if other in ids), None)
+        if following is not None:
+            ids.insert(ids.index(following), vid)
+            continue
+        preceding = next((other for other in reversed(old_order[:index]) if other in ids), None)
+        if preceding is not None:
+            ids.insert(ids.index(preceding) + 1, vid)
+            continue
+        ids.insert(min(index, len(ids)), vid)
+
+
 class SeriesStore:
     def __init__(self, connect):
         self._connect = connect
@@ -214,13 +229,14 @@ class SeriesStore:
             existing = {(row["folder"], row["title_template"]): row for row in rows}
             protected = {row[0] for row in db.execute("SELECT video_id FROM series_overrides")}
             reordered = {row[0] for row in db.execute("SELECT series_id FROM series_order_changes")}
-            kept_members = {row["id"]: [(index, vid) for index, vid in enumerate(
-                r[0] for r in db.execute("SELECT video_id FROM series_videos WHERE series_id=? ORDER BY position", (row["id"],)))
-                if vid in missing or vid in protected] for row in rows}
+            old_orders = {row["id"]: [r[0] for r in db.execute(
+                "SELECT video_id FROM series_videos WHERE series_id=? ORDER BY position", (row["id"],))] for row in rows}
+            kept_members = {sid: [vid for vid in order if vid in missing or vid in protected]
+                            for sid, order in old_orders.items()}
             db.execute("DELETE FROM series_videos WHERE series_id IN (SELECT id FROM series WHERE edited=0)")
             for row in rows:
                 if not row["edited"]:
-                    self._write_members(db, row["id"], [vid for _, vid in kept_members[row["id"]]])
+                    self._write_members(db, row["id"], kept_members[row["id"]])
             for row in rows:
                 if row["edited"]:
                     valid_ids = {vid for _, vid in valid_groups.get((row["folder"], row["title_template"]), ())}
@@ -251,8 +267,7 @@ class SeriesStore:
                     continue
                 ids = [vid for _, vid in valid if vid not in protected and vid not in assigned]
                 if row:
-                    for index, vid in kept_members[row["id"]]:
-                        ids.insert(min(index, len(ids)), vid)
+                    _insert_kept_members(ids, old_orders[row["id"]], set(kept_members[row["id"]]))
                 if len(ids) < 2:
                     continue
                 named = [c for c in candidates if c[1] in ids]

@@ -453,35 +453,81 @@ def test_empty_template_gap_on_rescan_preserves_only_user_choices(core, tmp_path
         assert core.series() == ()
 
 
-def test_protected_member_in_automatic_series_keeps_its_slot_without_marking_series_edited(tmp_path):
+@pytest.mark.parametrize("present, replaced, added, expected", [
+    ((1, 4), 3, 2, ("1화", "2화", "원본", "4화")),
+    ((2, 4), 3, 1, ("1화", "2화", "원본", "4화")),
+    ((1, 2), 3, 4, ("1화", "2화", "원본", "4화")),
+])
+def test_protected_member_in_automatic_series_keeps_neighbor_order_when_new_episode_arrives(
+    tmp_path, present, replaced, added, expected
+):
     from test_near_duplicate_cleanup import Shelf, scene
 
     shelf = Shelf(tmp_path)
     try:
         keep = shelf.add("원본", places=("other/unrelated.mkv",))
-        ep1 = shelf.add("1화", places=("shows/Show E01.mkv",), look=scene(0, 1))
-        ep2 = shelf.add("2화", places=("shows/Show E02.mkv",))
-        ep3 = shelf.add("3화", places=("shows/Show E03.mkv",), look=scene(0, 2))
+        episodes = {
+            number: shelf.add(
+                f"{number}화",
+                places=(f"shows/Show E{number:02d}.mkv",),
+                **({} if number == replaced else {"look": scene(0, number)}),
+            )
+            for number in sorted((*present, replaced))
+        }
         auto, = shelf.core.series()
-        assert not auto.edited and auto.video_ids == (ep1, ep2, ep3)
+        assert not auto.edited
 
-        shelf.merge(keep, ep2)
+        shelf.merge(keep, episodes[replaced])
+        shelf.add(f"{added}화", places=(f"shows/Show E{added:02d}.mkv",), look=scene(0, 6))
         shelf.core.scan()
+
         after, = shelf.core.series()
+        titles = {video.id: video.title for video in shelf.core.videos()}
         assert after.id == auto.id and not after.edited
-        assert after.video_ids == (ep1, keep, ep3)
+        assert tuple(titles[video_id] for video_id in after.video_ids) == expected
 
-        ep4 = shelf.add("4화", places=("shows/Show E04.mkv",), look=scene(0, 3))
-        shelf.core.scan()
-        extended, = shelf.core.series()
-        assert extended.id == auto.id and not extended.edited
-        assert extended.video_ids == (ep1, keep, ep3, ep4)
-
-        shelf.add("B1", places=("other_auto/Beta E01.mkv",), look=scene(0, 4))
-        shelf.add("B2", places=("other_auto/Beta E02.mkv",), look=scene(0, 5))
+        shelf.add("B1", places=("other_auto/Beta E01.mkv",), look=scene(0, 7))
+        shelf.add("B2", places=("other_auto/Beta E02.mkv",), look=scene(0, 8))
         assert len(shelf.core.series()) == 2
-        shelf.add("B1 중복", places=("other_auto/Beta E01 1080p.mkv",), look=scene(0, 6))
+        shelf.add("B1 중복", places=("other_auto/Beta E01 1080p.mkv",), look=scene(0, 9))
         shelf.core.scan()
         assert [s.id for s in shelf.core.series()] == [auto.id]
+    finally:
+        shelf.core.close()
+
+
+def test_contiguous_protected_members_in_automatic_series_keep_relative_order_on_regroup(tmp_path):
+    from test_near_duplicate_cleanup import Shelf, scene
+
+    def axis(index):
+        return scene(*([0] * index), 1)
+
+    shelf = Shelf(tmp_path)
+    try:
+        keep1 = shelf.add("원본1", places=("other/u1.mkv",), look=axis(0))
+        keep2 = shelf.add("원본2", places=("other/u2.mkv",), look=axis(1))
+        e1 = shelf.add("1화", places=("shows/Show E01.mkv",), look=axis(2))
+        e3 = shelf.add("3화", places=("shows/Show E03.mkv",), look=axis(0))
+        e4 = shelf.add("4화", places=("shows/Show E04.mkv",), look=axis(1))
+        e5 = shelf.add("5화", places=("shows/Show E05.mkv",), look=axis(3))
+        auto, = shelf.core.series()
+
+        shelf.merge(keep1, e3)
+        shelf.merge(keep2, e4)
+        e2 = shelf.add("2화", places=("shows/Show E02.mkv",), look=axis(4))
+        shelf.core.scan()
+        assert shelf.core.series_for_video(keep1).video_ids == (e1, e2, keep1, keep2, e5)
+
+        keep3 = shelf.add("원본3", places=("other/u3.mkv",), look=axis(5))
+        keep4 = shelf.add("원본4", places=("other/u4.mkv",), look=axis(6))
+        t1 = shelf.add("T1", places=("tail/Tail E01.mkv",), look=axis(7))
+        t2 = shelf.add("T2", places=("tail/Tail E02.mkv",), look=axis(5))
+        t3 = shelf.add("T3", places=("tail/Tail E03.mkv",), look=axis(6))
+        shelf.merge(keep3, t2)
+        shelf.merge(keep4, t3)
+        t4 = shelf.add("T4", places=("tail/Tail E04.mkv",), look=axis(2))
+        shelf.core.scan()
+        assert shelf.core.series_for_video(keep3).video_ids == (t1, keep3, keep4, t4)
+        assert shelf.core.series_for_video(keep1).id == auto.id
     finally:
         shelf.core.close()
