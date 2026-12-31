@@ -3,6 +3,7 @@ from __future__ import annotations
 import argparse
 from collections import Counter
 from collections.abc import Mapping, Sequence
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -83,13 +84,15 @@ BASELINE: dict[str, int] = {
 }
 
 
-def resolve_ruff_executable() -> str:
-    candidate = Path(sys.executable).resolve().parent / ("ruff.exe" if os.name == "nt" else "ruff")
+def resolve_ruff_command() -> list[str]:
+    candidate = Path(sys.executable).parent / ("ruff.exe" if os.name == "nt" else "ruff")
     if candidate.is_file():
-        return str(candidate)
+        return [str(candidate)]
+    if importlib.util.find_spec("ruff") is not None:
+        return [sys.executable, "-m", "ruff"]
     found = shutil.which("ruff")
     if found:
-        return found
+        return [found]
     raise FileNotFoundError("ruff 실행 파일을 찾을 수 없습니다.")
 
 
@@ -150,7 +153,17 @@ def find_per_file_ignore_mismatches(
 
 def run_ruff_ble001(root: Path = ROOT) -> list[dict[str, Any]]:
     proc = subprocess.run(
-        [resolve_ruff_executable(), "check", "--isolated", "--select", "BLE001", "--output-format", "json", "."],
+        [
+            *resolve_ruff_command(),
+            "check",
+            "--isolated",
+            "--select",
+            "BLE001",
+            "--ignore-noqa",
+            "--output-format",
+            "json",
+            ".",
+        ],
         cwd=root,
         capture_output=True,
         text=True,
