@@ -850,7 +850,6 @@ class SceneStore:
         return len(forgotten)
 
     def compact(self, *, before_bytes: int | None = None) -> tuple[int, str]:
-        """트랜잭션 밖에서 VACUUM과 WAL 체크포인트를 수행하고 (회수 바이트, 경고)를 돌려준다."""
         self._refuse_closed()
         if not self._path.exists():
             return 0, ''
@@ -1140,7 +1139,6 @@ class SceneIndex:
         return self.store().fingerprint_sizes()
 
     def forget_fingerprints(self, fingerprints: Iterable[str]) -> int:
-        """지정한 지문의 장면 색인 행만 지우고 캐시·버전을 무효화한다."""
         if not self._store_path.exists():
             return 0
         targets = set(fingerprints)
@@ -1155,7 +1153,6 @@ class SceneIndex:
         return cleaned
 
     def compact_storage(self, *, before_bytes: int | None = None) -> tuple[int, str]:
-        """장면 색인 저장소를 압축하고 (실제 회수 바이트, 경고)를 돌려준다."""
         if not self._store_path.exists():
             return 0, ''
         return self.store().compact(before_bytes=before_bytes)
