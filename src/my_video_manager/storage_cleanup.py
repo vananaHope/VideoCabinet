@@ -487,47 +487,51 @@ class StorageCleaner:
                         target_rows_by_key.setdefault(record.thumbnail_key, []).append(
                             (record.video_id, record.thumbnail)
                         )
+                    plan: list[tuple[list[tuple[int, str]], tuple[Path, int, bool] | None]] = []
+                    for key in batch_keys:
+                        rows = target_rows_by_key.get(key, [])
+                        entry = disk_entries.get(key)
+                        is_orphan = (
+                            StorageCleanupCategory.ORPHAN in categories
+                            and entry is not None
+                            and key not in all_referenced_keys
+                            and _is_app_thumbnail_name(entry[0].name)
+                        )
+                        if not rows and not is_orphan:
+                            continue
+                        plan.append((rows, entry))
 
-                    cleared_rows: list[tuple[int, str]] = []
-                    try:
-                        for key in batch_keys:
-                            rows = target_rows_by_key.get(key, [])
-                            entry = disk_entries.get(key)
-                            is_orphan = (
-                                StorageCleanupCategory.ORPHAN in categories
-                                and entry is not None
-                                and key not in all_referenced_keys
-                                and _is_app_thumbnail_name(entry[0].name)
-                            )
-                            if not rows and not is_orphan:
-                                continue
-                            if entry is None:
-                                cleared_rows.extend(rows)
-                                continue
-                            path, _, _ = entry
-                            try:
-                                info = path.lstat()
-                            except FileNotFoundError:
-                                cleared_rows.extend(rows)
-                                continue
-                            except OSError:
-                                failed += 1
-                                continue
-                            if stat.S_ISLNK(info.st_mode) or not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
-                                skipped += 1
-                                continue
-                            try:
-                                path.unlink()
-                            except FileNotFoundError:
-                                cleared_rows.extend(rows)
-                            except OSError:
-                                failed += 1
-                            else:
-                                cleaned += 1
-                                reclaimed_bytes += info.st_size
-                                cleared_rows.extend(rows)
-                    finally:
-                        if cleared_rows:
+                cleared_rows: list[tuple[int, str]] = []
+                try:
+                    for rows, entry in plan:
+                        if entry is None:
+                            cleared_rows.extend(rows)
+                            continue
+                        path, _, _ = entry
+                        try:
+                            info = path.lstat()
+                        except FileNotFoundError:
+                            cleared_rows.extend(rows)
+                            continue
+                        except OSError:
+                            failed += 1
+                            continue
+                        if stat.S_ISLNK(info.st_mode) or not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+                            skipped += 1
+                            continue
+                        try:
+                            path.unlink()
+                        except FileNotFoundError:
+                            cleared_rows.extend(rows)
+                        except OSError:
+                            failed += 1
+                        else:
+                            cleaned += 1
+                            reclaimed_bytes += info.st_size
+                            cleared_rows.extend(rows)
+                finally:
+                    if cleared_rows:
+                        with self._location_lock:
                             with self._connect() as db:
                                 db.executemany(
                                     "UPDATE videos SET thumbnail = '' WHERE id = ? AND thumbnail = ?",
@@ -573,13 +577,13 @@ class StorageCleaner:
                     h for h in batch
                     if h in target_hashes or (StorageCleanupCategory.ORPHAN in categories and h not in all_hashes)
                 ]
-                if not eligible:
-                    continue
-                outcome = self._seek_previews.clean_preview_hashes(eligible)
-                cleaned += outcome.cleaned
-                skipped += outcome.skipped
-                failed += outcome.failed
-                reclaimed_bytes += outcome.reclaimed_bytes
+            if not eligible:
+                continue
+            outcome = self._seek_previews.clean_preview_hashes(eligible)
+            cleaned += outcome.cleaned
+            skipped += outcome.skipped
+            failed += outcome.failed
+            reclaimed_bytes += outcome.reclaimed_bytes
         return StorageKindResult(
             cleaned=cleaned,
             skipped=skipped,
