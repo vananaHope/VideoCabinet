@@ -7,6 +7,7 @@ import pytest
 from qt_wait import wait_for
 from test_duplicate_cleanup import SRT, write
 from test_near_duplicate_cleanup import Shelf, highlight, transcribe, watch
+from test_near_duplicates import scene
 from test_web_library_page import window_factory  # noqa: F401
 
 
@@ -82,6 +83,7 @@ def test_the_confirmation_shows_what_the_cleanup_then_does(bridge, window, core,
     assert shown['files'] == [dict(path=str(root / name), size=100) for name in ('a/둘째.mkv', 'b/둘째.mkv', '셋째.mkv')]
     assert (shown['tags'], shown['newHighlights'], shown['enrichedHighlights'], shown['viewings']) == (1, 1, 1, 2)
     assert shown['subtitles'] == [dict(kind='원어 자막', lines=2, translated=2)]
+    assert shown['series'] is None
     assert shown['disconnects'] == [str(subtitle)] and shown['lengthsDiffer'] is True
 
     change, viewings = json.loads(bridge.snapshot())['libraryChange'], len(core.viewings(keep))
@@ -173,6 +175,55 @@ def test_a_video_whose_records_changed_before_its_turn_is_told(bridge, window, c
     stopped, = clean(bridge, window, group, token)['videos']
     assert stopped['title'] == '셋째' and stopped['message'].endswith('바뀐 것: 태그')
     assert '다시 확인' in stopped['message'] and (shelf.videos / '셋째.mkv').is_file()
+
+
+def test_the_confirmation_shows_inherited_series_and_transfers_it(bridge, window, core, shelf, group, previews):
+    keep, second, third = group
+    ep0 = shelf.add('프롤로그', look=scene(0, 1))
+    ep1 = shelf.add('첫편', look=scene(0, 2))
+    ep3 = shelf.add('셋째편', look=scene(0, 3))
+    series = core.create_series('강좌 묶음', (ep0, ep1, second, ep3))
+    core.exclude_video(ep0)
+
+    answer = preview(bridge, previews, *group)
+    assert answer['preview']['series'] == dict(name='강좌 묶음', episode=2)
+
+    report = clean(bridge, window, group, answer['preview']['token'])
+    assert (report['videos'], report['error']) == ([], '')
+    inherited = core.series_for_video(keep)
+    assert inherited is not None and inherited.id == series.id and inherited.video_ids == (ep1, keep, ep3)
+    assert core.series_for_video(second) is None
+
+
+def test_the_confirmation_omits_series_when_the_original_already_has_one(bridge, core, shelf, group, previews):
+    keep, second, _ = group
+    own_other = shelf.add('원본짝', look=scene(0, 1))
+    discard_other = shelf.add('버림짝', look=scene(0, 2))
+    core.create_series('원본 시리즈', (keep, own_other))
+    core.create_series('버릴 시리즈', (discard_other, second))
+
+    answer = preview(bridge, previews, *group)
+    assert answer['preview']['series'] is None
+
+
+@pytest.mark.parametrize('when', ['preparing', 'after'])
+def test_series_changes_before_or_after_moving_report_series_membership(bridge, window, core, shelf, group, previews, when):
+    keep, _, third = group
+    ep1 = shelf.add('첫편', look=scene(0, 1))
+    created = core.create_series('원래 시리즈', (ep1, third))
+    token = preview(bridge, previews, *group)['preview']['token']
+
+    setattr(shelf.trash, when, lambda path: path.name == '셋째.mkv'
+            and core.update_series(created.id, name='바뀐 시리즈', video_ids=(ep1, third)))
+    report = clean(bridge, window, group, token)
+    told, = report['videos']
+    assert told['title'] == '셋째' and told['message'].endswith('바뀐 것: 시리즈 소속')
+    if when == 'preparing':
+        assert '다시 확인' in told['message'] and (shelf.videos / '셋째.mkv').is_file()
+        assert core.series_for_video(keep) is None
+    else:
+        assert '확인한 것과 다르게' in report['message'] and '확인한 것과 다르게' in told['message']
+        assert core.series_for_video(keep).name == '바뀐 시리즈'
 
 
 def test_a_merge_that_could_not_be_saved_tells_how_to_recover(bridge, window, core, shelf, group, previews):

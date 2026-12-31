@@ -932,6 +932,7 @@ def near_clean(ui, kept, discarded, path):
     assert str(path) in ui.text(f'{DIALOG} [aria-label="휴지통으로 옮길 파일"]')
     for part in ('태그\n1개', '하이라이트\n새로 1개 · 기존에 보강 1개', '시청 기록\n1개', '자막\n없음', '번역\n없음'):
         assert part in shown, f'{part} 없음: {shown}'
+    assert '시리즈\n' not in shown
     assert LENGTH_WARNING not in shown
     assert ui.js(f'document.querySelector("{DIALOG}").contains(document.activeElement)'), '초점이 확인 창 밖에 있습니다'
     ui.key('Escape')
@@ -997,10 +998,34 @@ def check_near_clean():
         dismiss_cleanup_notice(ui)
         checks.append('정리한 영상은 라이브러리에서 바로 사라지고 원본은 남음')
 
+        series_ep1, = group('시리즈1화', ('강좌 1화', 5400))
+        series_ep2, = group('시리즈2화', ('강좌 2화', 5400))
+        series_kept, series_discarded = group('시리즈짝', ('강좌 3화 원본', 5400), ('강좌 3화 저화질', 5400))
+        series_ep4, = group('시리즈4화', ('강좌 4화', 5400))
+        course = core.create_series('강좌 묶음', (series_ep1, series_ep2, series_discarded, series_ep4))
+        ui.window.refresh()
+        ui.wait(lambda: ui.count(NEAR_GROUP) == 1 and ui.count('[data-near-duplicate-video]') == 2, '시리즈 유사 그룹')
+        open_near_confirmation(ui)
+        shown = ui.text(DIALOG)
+        assert '시리즈\n강좌 묶음 (3화 자리)' in shown, f'시리즈 표시 없음: {shown}'
+        ui.capture('near-confirm-series')
+        ui.click(ui.button(NEAR_CONFIRM, DIALOG))
+        ui.wait(lambda: '유사 영상 1편을 원본에 합치고 파일 1개를 휴지통으로 옮겼습니다' in ui.text(NOTICES), '시리즈 유사 정리 완료')
+        ui.wait(lambda: ui.count(NEAR_GROUP) == 0, '시리즈 그룹 사라짐')
+        inherited = core.series_for_video(series_kept)
+        assert inherited is not None and inherited.id == course.id and inherited.video_ids == (series_ep1, series_ep2, series_kept, series_ep4)
+        assert core.series_for_video(series_discarded) is None
+        dismiss_cleanup_notice(ui)
+        checks.append('이어받을 시리즈: 확인 창에 시리즈와 회차 자리가 보이고, 정리 뒤 원본이 그 자리를 이어받음')
+
         long = ('아주 긴 제목이 이어지는 영상 ' * 6).strip()
         first, *others = group('셋 이상', (f'첫째 {long}', 5400), *(
             (f'{index}번째 {long}', 5403, *(folder / f'{index}' / LONG_FOLDER.strip() / LONG_FOLDER.strip() / f'{copy} 사본.mkv' for copy in range(4)))
             for index in range(2, 6)))
+        long_ep1, = group('긴시리즈1화', ('긴 시리즈 1화', 5400))
+        long_ep2, = group('긴시리즈2화', ('긴 시리즈 2화', 5400))
+        long_series = ('아주 긴 시리즈 이름이 확인 대화상자에서 가로로 넘치지 않고 줄바꿈되는 묶음 ' * 2).strip()
+        core.create_series(long_series, (long_ep1, long_ep2, others[0]))
         for index, video_id in enumerate(others):
             core.add_video_tag(video_id, f'태그 {index}')
             add_highlight(core, video_id, 100 * index)
@@ -1012,8 +1037,10 @@ def check_near_clean():
         ui.capture('near-clean-group')
         open_near_confirmation(ui)
         text = ui.text(DIALOG)
-        for part in ('휴지통으로 옮길 파일 16개', '태그\n4개', '새로 4개', LENGTH_WARNING, '외부 자막 연결이 끊깁니다', subtitles[0].name):
+        for part in ('휴지통으로 옮길 파일 16개', '태그\n4개', '새로 4개', f'시리즈\n{long_series} (3화 자리)', LENGTH_WARNING, '외부 자막 연결이 끊깁니다', subtitles[0].name):
             assert part in text, f'{part} 없음: {text}'
+        assert ui.js(f'(e => e.scrollWidth <= e.clientWidth)(document.querySelector("{DIALOG}"))'), '확인 대화상자가 가로로 넘칩니다'
+        assert ui.js(f'(e => e.scrollWidth <= e.clientWidth)(document.querySelector("{DIALOG} dl"))'), '합칠 기록 목록이 가로로 넘칩니다'
         ui.capture('near-confirm-long')
         ui.js(f'[...document.querySelectorAll("{DIALOG} *")].filter(e => e.scrollHeight > e.clientHeight + 1 && !e.matches("ul")).forEach(e => e.scrollTop = 1e9)')
         ui.capture('near-confirm-long-end')
@@ -1025,7 +1052,7 @@ def check_near_clean():
         ui.wait(lambda: '확인하는 동안 이 그룹이 바뀌었습니다' in ui.text(DIALOG), '바뀐 그룹 안내')
         ui.js(f'document.querySelector({json.dumps(ui.button(NEAR_CONFIRM, DIALOG))}).focus()')
         ui.key('Return')
-        assert ui.count(DIALOG) == 1 and ui.window.worker is None and not core.excluded_videos()[1:]
+        assert ui.count(DIALOG) == 1 and ui.window.worker is None and {video.id for video in core.excluded_videos()} == {discarded, series_discarded}
         ui.capture('near-confirm-outdated')
         close_dialog(ui)
         checks.append('확인 창이 열린 동안 그룹이 바뀌면 실행할 수 없음')
@@ -1073,7 +1100,7 @@ def check_near_clean():
                      '1편은 확인한 것과 다르게 합쳤습니다', '바뀐 것: 태그', '옮기지 못한 파일 1개', '기록하지 못한 파일 1개 · 다시 검사하면'):
             assert part in text, f'{part} 없음: {text}'
         assert str(unrecorded) not in ui.text(f'{NOTICES} [aria-label^="옮기지 못한 파일"]')
-        assert stuck.is_file() and {video.id for video in core.excluded_videos()} == {discarded, *others[2:]}
+        assert stuck.is_file() and {video.id for video in core.excluded_videos()} == {discarded, series_discarded, *others[2:]}
         ui.wait(lambda: ui.count('[data-near-duplicate-video]') == 2, '남은 그룹')
         ui.capture('near-partial-failure')
         ui.js('document.querySelector("[data-folders-notices]").scrollTop = 1e9')

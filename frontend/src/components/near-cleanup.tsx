@@ -11,15 +11,16 @@ import { IssueList } from "@/components/scan-report"
 const counted = (parts: [string, number, string][]) => parts.filter(([, count]) => count).map(([label, count, unit]) => `${label}${count}${unit}`).join(" · ") || "없음"
 
 function MergedRecords({ preview }: { preview: NearCleanupPreviewData }) {
-  const rows = [
+  const rows: [string, string][] = [
     ["태그", counted([["", preview.tags, "개"]])],
     ["하이라이트", counted([["새로 ", preview.newHighlights, "개"], ["기존에 보강 ", preview.enrichedHighlights, "개"]])],
     ["시청 기록", counted([["", preview.viewings, "개"]])],
     ["자막", counted(preview.subtitles.map(copied => [`${copied.kind} `, copied.lines, "줄"]))],
     ["번역", counted(preview.subtitles.map(copied => [`${copied.kind} `, copied.translated, "줄"]))],
+    ...(preview.series ? [["시리즈", `${preview.series.name} (${preview.series.episode}화 자리)`] satisfies [string, string]] : []),
   ]
   return <section className="space-y-1"><h3 className="text-body-strong">원본에 합칠 기록</h3>
-    <dl aria-label="원본에 합칠 기록" className="text-body tabular-nums">{rows.map(([label, value]) => <div key={label} className="flex min-w-0 gap-3"><dt className="w-24 shrink-0 text-muted-foreground">{label}</dt><dd className="min-w-0">{value}</dd></div>)}</dl>
+    <dl aria-label="원본에 합칠 기록" className="text-body tabular-nums">{rows.map(([label, value]) => <div key={label} className="flex min-w-0 gap-3"><dt className="w-24 shrink-0 text-muted-foreground">{label}</dt><dd className="min-w-0 wrap-anywhere">{value}</dd></div>)}</dl>
     <p className="text-label text-muted-foreground">원본에 이미 있는 것은 빼고 셉니다. 자막과 번역은 원본에 그 종류의 자막이 없을 때만 옮깁니다.</p>
   </section>
 }
