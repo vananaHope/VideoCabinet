@@ -106,18 +106,37 @@ def next_episode(video_ids: tuple[int, ...],
 
 
 def _insert_kept_members(ids: list[int], old_order: list[int], kept: set[int]) -> None:
+    if not kept:
+        return
+    present = set(ids)
+    before: dict[int, list[int]] = defaultdict(list)
+    pending: list[int] = []
+    first_kept_index: int | None = None
+    last_anchor: int | None = None
     for index, vid in enumerate(old_order):
-        if vid not in kept:
-            continue
-        following = next((other for other in old_order[index + 1:] if other in ids), None)
-        if following is not None:
-            ids.insert(ids.index(following), vid)
-            continue
-        preceding = next((other for other in reversed(old_order[:index]) if other in ids), None)
-        if preceding is not None:
-            ids.insert(ids.index(preceding) + 1, vid)
-            continue
-        ids.insert(min(index, len(ids)), vid)
+        if vid in kept:
+            if first_kept_index is None:
+                first_kept_index = index
+            pending.append(vid)
+        elif vid in present:
+            if pending:
+                before[vid].extend(pending)
+                pending.clear()
+            last_anchor = vid
+    if first_kept_index is None:
+        return
+    if last_anchor is None:
+        position = min(first_kept_index, len(ids))
+        ids[position:position] = pending
+        return
+    result: list[int] = []
+    for vid in ids:
+        if vid in before:
+            result.extend(before[vid])
+        result.append(vid)
+        if vid == last_anchor and pending:
+            result.extend(pending)
+    ids[:] = result
 
 
 class SeriesStore:

@@ -531,3 +531,86 @@ def test_contiguous_protected_members_in_automatic_series_keep_relative_order_on
         assert shelf.core.series_for_video(keep1).id == auto.id
     finally:
         shelf.core.close()
+
+
+def _series_store(tmp_path, video_count):
+    from contextlib import contextmanager
+    import sqlite3
+    from my_video_manager.series import SeriesStore
+
+    db_path = tmp_path / "series.sqlite3"
+
+    @contextmanager
+    def connect():
+        db = sqlite3.connect(db_path)
+        db.row_factory = sqlite3.Row
+        db.execute("PRAGMA foreign_keys = ON")
+        try:
+            with db:
+                yield db
+        finally:
+            db.close()
+
+    with connect() as db:
+        db.execute("CREATE TABLE videos (id INTEGER PRIMARY KEY)")
+        db.executemany("INSERT INTO videos (id) VALUES (?)", ((video_id,) for video_id in range(1, video_count + 1)))
+    return SeriesStore(connect)
+
+
+def test_regroup_preserves_order_in_linear_time_for_large_missing_automatic_series(tmp_path):
+    from types import SimpleNamespace
+    import time
+
+    total = 2000
+    folder = tmp_path / "shows"
+    store = _series_store(tmp_path, total)
+    present = [SimpleNamespace(id=i, locations=(SimpleNamespace(path=folder / f"Show E{i:04d}.mkv"),), excluded=False)
+               for i in range(1, total + 1)]
+    store.regroup(present)
+    expected = tuple(range(1, total + 1))
+    assert store.list()[0].video_ids == expected
+
+    mostly_missing = [
+        SimpleNamespace(id=i, locations=() if i < total else (SimpleNamespace(path=folder / f"Show E{i:04d}.mkv"),), excluded=False)
+        for i in range(1, total + 1)
+    ]
+    started = time.perf_counter()
+    store.regroup(mostly_missing)
+    elapsed = time.perf_counter() - started
+
+    series, = store.list()
+    assert not series.edited
+    assert series.video_ids == expected
+    assert elapsed < 1.0, f"regroup이 {elapsed:.3f}초 걸려 1초 기준을 넘겼습니다"
+
+
+def test_regroup_neighbor_order_handles_front_middle_tail_and_non_overlapping_missing_members(tmp_path):
+    from types import SimpleNamespace
+
+    folder = tmp_path / "shows"
+    store = _series_store(tmp_path, 12)
+
+    def video(video_id, number=None, *, excluded=False):
+        locations = () if number is None else (SimpleNamespace(path=folder / f"Show E{number:02d}.mkv"),)
+        return SimpleNamespace(id=video_id, locations=locations, excluded=excluded)
+
+    store.regroup([video(1, 1), video(2, 2), video(3, 4), video(4, 5), video(5, 6), video(6, 8)])
+    assert store.list()[0].video_ids == (1, 2, 3, 4, 5, 6)
+
+    store.regroup([video(1), video(2, 2), video(3), video(4), video(5, 6), video(6), video(7, 3), video(8, 9)])
+    assert store.list()[0].video_ids == (1, 2, 7, 3, 4, 5, 6, 8)
+
+    store.regroup([video(1), video(2), video(3), video(4), video(5), video(6), video(9, 10), video(10, 11)])
+    assert store.list()[0].video_ids == (1, 2, 3, 4, 5, 6, 9, 10)
+
+    (tmp_path / "sub").mkdir(exist_ok=True)
+    store2 = _series_store(tmp_path / "sub", 6)
+    folder2 = tmp_path / "sub/shows"
+
+    def video2(video_id, number=None):
+        locations = () if number is None else (SimpleNamespace(path=folder2 / f"Show E{number:02d}.mkv"),)
+        return SimpleNamespace(id=video_id, locations=locations, excluded=False)
+
+    store2.regroup([video2(1, 1), video2(2, 2), video2(3, 3), video2(4, 4)])
+    store2.regroup([video2(1, 4), video2(2), video2(3, 1), video2(4)])
+    assert store2.list()[0].video_ids == (2, 3, 4, 1)
