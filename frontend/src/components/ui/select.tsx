@@ -1,5 +1,4 @@
 import * as React from "react"
-import { isContainerAutoResizing } from "@/lib/dialog-resize"
 import { cn } from "@/lib/utils"
 import { CheckIcon, ChevronDownIcon, ChevronUpIcon } from "lucide-react"
 import { Select as SelectPrimitive } from "radix-ui"
@@ -162,7 +161,7 @@ function SelectField({
   const [open, setOpen] = React.useState(false)
   const known = options.some(([option]) => option === value)
   function handleOpenChange(next: boolean) {
-    if (!next && isContainerAutoResizing()) return
+    if (!next && document.documentElement.dataset.dialogContainer === "true" && window.event?.type === "resize") return
     setOpen(next)
   }
   // 열린 목록의 Tab·Shift+Tab은 native select처럼 커서 항목을 확정하고 목록만 닫는다.

@@ -727,6 +727,31 @@ def test_dropdown_stays_closed_after_hiding_again_right_after_return(window):
     assert_stays_closed(window, "[role=option]")
 
 
+def assert_listbox_attached(window, label):
+    boxes = json.loads(js(window, f"""(() => {{
+        const t = {labeled(label)}?.getBoundingClientRect();
+        const l = {shown('[data-slot=select-content]')}?.getBoundingClientRect();
+        if (!t || !l) return null;
+        return JSON.stringify({{t: [t.left, t.top, t.width, t.bottom], l: [l.left, l.top, l.width, l.bottom]}});
+    }})()"""))
+    assert boxes is not None
+    t_left, t_top, t_width, t_bottom = boxes["t"]
+    l_left, l_top, l_width, l_bottom = boxes["l"]
+    assert abs(l_left - t_left) <= 2 and abs(l_width - t_width) <= 2, boxes
+    below = t_bottom - 1 <= l_top <= t_bottom + 12
+    above = l_bottom - 1 <= t_top <= l_bottom + 12
+    assert below or above, boxes
+
+
+def test_dropdown_in_web_shell_closes_on_window_resize(window):
+    value = open_sort_list_on_another_item(window)
+    window.resize(window.width() - 80, window.height() - 40)
+    wait_for(lambda: js(window, "innerWidth") == window.width())
+    wait_for(lambda: no_popup(window, "[role=option]"))
+    assert js(window, f"{labeled('정렬')}.getAttribute('aria-expanded')") == "false"
+    assert js(window, f"{labeled('정렬')}.textContent") == value
+
+
 def test_dropdown_in_playback_dialog_closes_and_the_dialog_returns(window):
     """재생 중 옮겨 띄운 대화상자(번역 설정) 안의 선택 목록은 닫히고 대화상자는 그대로 복귀한다."""
     play_to_twenty_seconds(window)
@@ -792,6 +817,7 @@ def test_dropdown_in_playback_dialog_stays_open_when_content_resizes_the_contain
         settle(window)
         assert js(window, f"!!{shown('[role=option]')}")
         assert js(window, f"{labeled('번역 방식')}.getAttribute('aria-expanded')") == "true"
+        assert_listbox_attached(window, "번역 방식")
 
         QTest.keyClick(view(window), Qt.Key.Key_Down)
         settle(window)
@@ -805,9 +831,14 @@ def test_dropdown_in_playback_dialog_stays_open_when_content_resizes_the_contain
         focus_field(window, "번역 방식")
         QTest.keyClick(view(window), Qt.Key.Key_Down)
         wait_shown(window, "[role=option]")
-        container.resize(container.width() + 60, container.height())
-        wait_for(lambda: js(window, "innerWidth") == container.width())
+        container.resize(container.width() + 60, container.height() + 40)
+        wait_for(lambda: js(window, "innerWidth") == container.width()
+                 and js(window, "innerHeight") == container.height())
         settle(window)
+        assert js(window, f"!!{shown('[role=option]')}")
+        assert js(window, f"{labeled('번역 방식')}.getAttribute('aria-expanded')") == "true"
+        assert_listbox_attached(window, "번역 방식")
+        QTest.keyClick(view(window), Qt.Key.Key_Escape)
         wait_for(lambda: no_popup(window, "[role=option]"))
         assert js(window, f"{labeled('번역 방식')}.getAttribute('aria-expanded')") == "false"
 
@@ -883,6 +914,7 @@ def test_dropdown_in_playback_dialog_stays_open_after_out_of_order_stale_resize(
         settle(window)
         assert js(window, f"!!{shown('[role=option]')}")
         assert js(window, f"{labeled('번역 방식')}.getAttribute('aria-expanded')") == "true"
+        assert_listbox_attached(window, "번역 방식")
 
     try:
         open_playback_dialog(window, check, entry=window.translations.settings)
