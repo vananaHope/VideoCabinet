@@ -567,20 +567,22 @@ def test_thumbnail_partial_exception_still_clears_already_deleted_rows(tmp_path)
         for v in videos:
             core.exclude_video(v.id)
 
-        real_unlink = Path.unlink
+        from my_video_manager.pinned_directory import PinnedFile
+
+        real_delete = PinnedFile.delete
         unlinked = []
 
-        def crash_on_second(self, *args, **kwargs):
-            if self.parent == core.database.parent / 'thumbnails':
-                if unlinked:
-                    raise RuntimeError('unexpected boom')
-                unlinked.append(self)
-            return real_unlink(self, *args, **kwargs)
+        def crash_on_second(self):
+            if unlinked:
+                raise RuntimeError('unexpected boom')
+            unlinked.append(self.name)
+            return real_delete(self)
 
-        with patch.object(Path, 'unlink', crash_on_second):
+        with patch.object(PinnedFile, 'delete', crash_on_second):
             with pytest.raises(RuntimeError, match='unexpected boom'):
                 core.clean_storage([StorageCleanupCategory.EXCLUDED])
 
+        assert len(unlinked) == 1
         assert not videos[0].thumbnail.exists()
         assert core.video(videos[0].id).thumbnail is None
         assert videos[1].thumbnail.exists()
@@ -832,19 +834,24 @@ def test_links_are_skipped_and_partial_failures_do_not_abort_cleanup(tmp_path, m
         for v in videos:
             core.exclude_video(v.id)
 
+        from my_video_manager.pinned_directory import PinnedFile
+
         hardlink_copy = tmp_path / 'external_hardlink.jpg'
         os.link(videos[0].thumbnail, hardlink_copy)
-        real_unlink = Path.unlink
-        fail_target = videos[1].thumbnail
+        real_delete = PinnedFile.delete
+        fail_target_name = videos[1].thumbnail.name.casefold()
+        intercepted = []
 
-        def failing_unlink(self, *args, **kwargs):
-            if self == fail_target:
+        def failing_delete(self):
+            if self.name.casefold() == fail_target_name:
+                intercepted.append(self.name)
                 raise PermissionError('locked by another process')
-            return real_unlink(self, *args, **kwargs)
+            return real_delete(self)
 
-        with patch.object(Path, 'unlink', failing_unlink):
+        with patch.object(PinnedFile, 'delete', failing_delete):
             result = core.clean_storage([StorageCleanupCategory.EXCLUDED])
 
+        assert len(intercepted) == 1
         assert result.thumbnails.skipped == 1
         assert result.thumbnails.failed == 1
         assert result.thumbnails.cleaned == 1
@@ -1319,17 +1326,20 @@ def test_orphan_thumbnail_delete_holds_location_lock_against_concurrent_add_file
         thumbs.mkdir(exist_ok=True)
         (thumbs / name).write_bytes(b'\xff\xd8\xff\xe0old')
 
-        real_unlink = Path.unlink
+        from my_video_manager.pinned_directory import PinnedFile
+
+        real_delete = PinnedFile.delete
         threads: list[threading.Thread] = []
 
-        def unlink_with_add_file(self, *args, **kwargs):
-            if self.name == name and not threads:
+        def delete_with_add_file(self):
+            if self.name.casefold() == name.casefold() and not threads:
                 threads.append(_interleave_action(lambda: core.add_file(path)))
-            return real_unlink(self, *args, **kwargs)
+            return real_delete(self)
 
-        with patch.object(Path, 'unlink', unlink_with_add_file):
+        with patch.object(PinnedFile, 'delete', delete_with_add_file):
             core.clean_storage([StorageCleanupCategory.ORPHAN])
 
+        assert len(threads) == 1
         for thread in threads:
             thread.join(timeout=5)
         video = core.videos()[0]
@@ -1724,3 +1734,305 @@ def test_restored_video_between_preview_batches_is_protected(tmp_path):
         assert res.previews.cleaned == count - 1
     finally:
         core.close()
+
+
+def _create_directory_junction_or_symlink(link: Path, target: Path) -> None:
+    if os.name == 'nt':
+        import subprocess
+
+        subprocess.run(
+            ['cmd', '/d', '/c', 'mklink', '/J', str(link), str(target)],
+            check=True,
+            capture_output=True,
+        )
+    else:
+        os.symlink(target, link)
+
+
+def _remove_directory_junction_or_symlink(link: Path) -> None:
+    if link.exists() or link.is_symlink():
+        if os.name == 'nt':
+            os.rmdir(link)
+        else:
+            link.unlink()
+
+
+def _set_inplace_junction_nt(directory: Path, target: Path) -> None:
+    import ctypes
+    from ctypes import wintypes
+    import struct
+
+    k32 = ctypes.WinDLL('kernel32', use_last_error=True)
+    k32.CreateFileW.argtypes = [
+        wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, wintypes.LPVOID,
+        wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE,
+    ]
+    k32.CreateFileW.restype = wintypes.HANDLE
+    k32.DeviceIoControl.argtypes = [
+        wintypes.HANDLE, wintypes.DWORD, wintypes.LPVOID, wintypes.DWORD,
+        wintypes.LPVOID, wintypes.DWORD, wintypes.LPVOID, wintypes.LPVOID,
+    ]
+    k32.DeviceIoControl.restype = wintypes.BOOL
+    k32.CloseHandle.argtypes = [wintypes.HANDLE]
+    k32.CloseHandle.restype = wintypes.BOOL
+
+    bad = wintypes.HANDLE(-1).value
+    handle = k32.CreateFileW(str(directory), 0x40000000, 7, None, 3, 0x02000000 | 0x00200000, None)
+    if handle == bad:
+        raise ctypes.WinError(ctypes.get_last_error())
+    try:
+        sub = ('\\??\\' + str(target)).encode('utf-16-le')
+        prt = str(target).encode('utf-16-le')
+        body = struct.pack('<HHHH', 0, len(sub), len(sub) + 2, len(prt)) + sub + b'\0\0' + prt + b'\0\0'
+        buf = struct.pack('<LHH', 0xA0000003, len(body), 0) + body
+        returned = wintypes.DWORD()
+        if not k32.DeviceIoControl(handle, 0x900A4, buf, len(buf), None, 0, ctypes.byref(returned), None):
+            raise ctypes.WinError(ctypes.get_last_error())
+    finally:
+        k32.CloseHandle(handle)
+
+
+def test_directory_rename_swap_attack_between_batches_preserves_victim_for_thumbnails_and_previews(tmp_path):
+    import my_video_manager.storage_cleanup as storage_cleanup_mod
+    from my_video_manager.storage_cleanup import PREVIEW_BATCH_SIZE, THUMBNAIL_BATCH_SIZE
+
+    for kind in ('thumb', 'preview'):
+        core = _make_core(tmp_path / f'swap_{kind}')
+        target_dir = core.database.parent / ('thumbnails' if kind == 'thumb' else 'previews')
+        moved_dir = tmp_path / f'moved_{kind}'
+        victim_dir = tmp_path / f'victim_{kind}'
+        victim_dir.mkdir()
+        swapped = False
+        try:
+            folder = tmp_path / f'videos_{kind}'
+            folder.mkdir()
+            core.add_watched_folder(folder)
+            batch_size = THUMBNAIL_BATCH_SIZE if kind == 'thumb' else PREVIEW_BATCH_SIZE
+            for idx in range(batch_size + 2):
+                _make_video(folder, f'{kind}{idx:03d}.mp4', f'swap-{kind}-{idx:03d}-'.encode() * 128)
+            core.scan()
+            videos = core.videos()
+
+            if kind == 'thumb':
+                videos = sorted(videos, key=lambda v: v.thumbnail.name.casefold())
+                victim_video = videos[-1]
+                victim_name = 'important.txt'
+                victim_video.thumbnail.unlink(missing_ok=True)
+                (target_dir / victim_name).write_bytes(b'cache-copy')
+                with core._connect() as db:
+                    db.execute(
+                        'UPDATE videos SET thumbnail = ? WHERE id = ?',
+                        (f'thumbnails/{victim_name}', victim_video.id),
+                    )
+            else:
+                videos = sorted(videos, key=lambda v: v.fingerprint.split(':')[-1].lower())
+                for v in videos:
+                    _write_preview(core, v.fingerprint)
+                victim_video = videos[-1]
+                victim_name = victim_video.fingerprint.split(':')[-1].lower() + '.preview.zip'
+                with core._connect() as db:
+                    db.execute("UPDATE videos SET thumbnail = ''")
+
+            for v in videos:
+                core.exclude_video(v.id)
+
+            victim_file = victim_dir / victim_name
+            victim_file.write_bytes(b'victim-precious-data')
+
+            attacked = threading.Event()
+            rename_blocked: list[bool] = []
+            real_sleep = storage_cleanup_mod.time.sleep
+
+            def attack_between_batches(seconds):
+                nonlocal swapped
+                if not attacked.is_set():
+                    attacked.set()
+                    try:
+                        target_dir.rename(moved_dir)
+                    except OSError:
+                        rename_blocked.append(True)
+                    else:
+                        rename_blocked.append(False)
+                        _create_directory_junction_or_symlink(target_dir, victim_dir)
+                        swapped = True
+                real_sleep(seconds)
+
+            with patch.object(storage_cleanup_mod.time, 'sleep', attack_between_batches):
+                core.clean_storage([StorageCleanupCategory.EXCLUDED])
+
+            assert attacked.is_set()
+            assert victim_file.is_file() and victim_file.read_bytes() == b'victim-precious-data'
+            if os.name == 'nt':
+                assert rename_blocked == [True], f'{kind}: Windows에서 고정된 폴더 이름 변경이 차단되어야 한다'
+        finally:
+            if swapped:
+                _remove_directory_junction_or_symlink(target_dir)
+            core.close()
+
+
+@pytest.mark.skipif(os.name != 'nt', reason='Windows 전용 제자리 FSCTL_SET_REPARSE_POINT junction 공격')
+def test_inplace_junction_attack_between_batches_preserves_victim_for_thumbnails_and_previews(tmp_path):
+    import my_video_manager.storage_cleanup as storage_cleanup_mod
+    from my_video_manager.storage_cleanup import PREVIEW_BATCH_SIZE, THUMBNAIL_BATCH_SIZE
+
+    for kind in ('thumb', 'preview'):
+        core = _make_core(tmp_path / f'inplace_{kind}')
+        target_dir = core.database.parent / ('thumbnails' if kind == 'thumb' else 'previews')
+        parked_dir = tmp_path / f'parked_{kind}'
+        parked_dir.mkdir()
+        victim_dir = tmp_path / f'victim_inplace_{kind}'
+        victim_dir.mkdir()
+        junction_set = False
+        try:
+            folder = tmp_path / f'videos_inplace_{kind}'
+            folder.mkdir()
+            core.add_watched_folder(folder)
+            batch_size = THUMBNAIL_BATCH_SIZE if kind == 'thumb' else PREVIEW_BATCH_SIZE
+            for idx in range(batch_size + 2):
+                _make_video(folder, f'ip{kind}{idx:03d}.mp4', f'inplace-{kind}-{idx:03d}-'.encode() * 128)
+            core.scan()
+            videos = core.videos()
+
+            if kind == 'thumb':
+                videos = sorted(videos, key=lambda v: v.thumbnail.name.casefold())
+                victim_video = videos[-1]
+                victim_name = 'important.txt'
+                victim_video.thumbnail.unlink(missing_ok=True)
+                (target_dir / victim_name).write_bytes(b'cache-copy')
+                with core._connect() as db:
+                    db.execute(
+                        'UPDATE videos SET thumbnail = ? WHERE id = ?',
+                        (f'thumbnails/{victim_name}', victim_video.id),
+                    )
+            else:
+                videos = sorted(videos, key=lambda v: v.fingerprint.split(':')[-1].lower())
+                for v in videos:
+                    _write_preview(core, v.fingerprint)
+                victim_video = videos[-1]
+                victim_name = victim_video.fingerprint.split(':')[-1].lower() + '.preview.zip'
+                with core._connect() as db:
+                    db.execute("UPDATE videos SET thumbnail = ''")
+
+            for v in videos:
+                core.exclude_video(v.id)
+
+            victim_file = victim_dir / victim_name
+            victim_file.write_bytes(b'victim-inplace-secret')
+
+            attacked = threading.Event()
+            path_reaches_victim: list[bool] = []
+            real_sleep = storage_cleanup_mod.time.sleep
+
+            def inplace_attack(seconds):
+                nonlocal junction_set
+                if not attacked.is_set():
+                    attacked.set()
+                    for remaining in list(target_dir.iterdir()):
+                        remaining.rename(parked_dir / remaining.name)
+                    _set_inplace_junction_nt(target_dir, victim_dir)
+                    junction_set = True
+                    path_reaches_victim.append(
+                        (target_dir / victim_name).is_file()
+                        and (target_dir / victim_name).read_bytes() == b'victim-inplace-secret'
+                    )
+                real_sleep(seconds)
+
+            with patch.object(storage_cleanup_mod.time, 'sleep', inplace_attack):
+                core.clean_storage([StorageCleanupCategory.EXCLUDED])
+
+            assert attacked.is_set()
+            assert path_reaches_victim == [True], f'{kind}: 경로 접근이 피해자 파일에 닿아 공격이 성립해야 한다'
+            assert victim_file.is_file() and victim_file.read_bytes() == b'victim-inplace-secret'
+        finally:
+            if junction_set:
+                _remove_directory_junction_or_symlink(target_dir)
+            core.close()
+
+
+def test_cleanup_closes_pinned_handles_on_success_failure_and_unexpected_error_without_leaking(tmp_path):
+    from my_video_manager.pinned_directory import PinnedFile
+
+    def assert_dirs_unlocked(core: AppCore, tag: str) -> None:
+        thumbs = core.database.parent / 'thumbnails'
+        previews = core.database.parent / 'previews'
+        for idx, directory in enumerate((thumbs, previews)):
+            if not directory.exists():
+                continue
+            for leftover in list(directory.iterdir()):
+                leftover.unlink()
+            moved = tmp_path / f'renamed_{tag}_{idx}'
+            directory.rename(moved)
+            moved.rmdir()
+
+    def seed_one(name: str) -> AppCore:
+        core = _make_core(tmp_path / name)
+        folder = tmp_path / f'{name}_videos'
+        folder.mkdir()
+        core.add_watched_folder(folder)
+        _make_video(folder, 'one.mp4', f'handle-close-{name}-'.encode() * 128)
+        core.scan()
+        video = core.videos()[0]
+        _write_preview(core, video.fingerprint)
+        core.exclude_video(video.id)
+        return core
+
+    core_ok = seed_one('ok')
+    try:
+        res = core_ok.clean_storage([StorageCleanupCategory.EXCLUDED])
+        assert res.thumbnails.cleaned == 1 and res.previews.cleaned == 1
+        assert_dirs_unlocked(core_ok, 'ok')
+    finally:
+        core_ok.close()
+
+    core_fail = seed_one('oserr')
+    try:
+        with patch.object(PinnedFile, 'delete', side_effect=PermissionError('denied')):
+            res = core_fail.clean_storage([StorageCleanupCategory.EXCLUDED])
+        assert res.thumbnails.failed == 1 and res.previews.failed == 1
+        assert_dirs_unlocked(core_fail, 'oserr')
+    finally:
+        core_fail.close()
+
+    core_boom = seed_one('boom')
+    try:
+        with patch.object(PinnedFile, 'delete', side_effect=RuntimeError('unexpected')):
+            with pytest.raises(RuntimeError, match='unexpected'):
+                core_boom.clean_storage([StorageCleanupCategory.EXCLUDED])
+        assert_dirs_unlocked(core_boom, 'boom')
+    finally:
+        core_boom.close()
+
+    if os.name == 'nt':
+        import ctypes
+        from ctypes import wintypes
+
+        k32 = ctypes.WinDLL('kernel32', use_last_error=True)
+        k32.GetCurrentProcess.restype = wintypes.HANDLE
+        k32.GetProcessHandleCount.argtypes = [wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD)]
+        k32.GetProcessHandleCount.restype = wintypes.BOOL
+
+        def handle_count() -> int:
+            val = wintypes.DWORD()
+            assert k32.GetProcessHandleCount(k32.GetCurrentProcess(), ctypes.byref(val))
+            return int(val.value)
+
+        core_loop = _make_core(tmp_path / 'handle_loop')
+        try:
+            thumbs = core_loop.database.parent / 'thumbnails'
+            previews = core_loop.database.parent / 'previews'
+            thumbs.mkdir(exist_ok=True)
+            previews.mkdir(exist_ok=True)
+            repeat_fp = f'v1:10:{"0" * 64}'
+            (thumbs / f'{"0" * 64}.640.jpg').write_bytes(b'x')
+            _write_preview(core_loop, repeat_fp)
+            core_loop.clean_storage([StorageCleanupCategory.ORPHAN])
+            before = handle_count()
+            for idx in range(1, 21):
+                (thumbs / f'{idx:064x}.640.jpg').write_bytes(b'x')
+                _write_preview(core_loop, repeat_fp)
+                res = core_loop.clean_storage([StorageCleanupCategory.ORPHAN])
+                assert res.thumbnails.cleaned == 1 and res.previews.cleaned == 1
+            after = handle_count()
+            assert after - before < 10, f'핸들 누수 의심: before={before}, after={after}'
+        finally:
+            core_loop.close()

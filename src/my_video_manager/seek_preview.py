@@ -5,6 +5,7 @@
 """
 
 from bisect import bisect_left
+from contextlib import ExitStack, contextmanager
 import json
 from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass
@@ -23,6 +24,7 @@ import zlib
 
 from .library import _fingerprint
 from .managed_paths import linked_file, plain_directory, require_plain_directories
+from .pinned_directory import PinnedDirectory
 
 # 영상 길이와 상관없이 최대 장수와 장면 사이 최소 간격. 짧은 영상은 촘촘하고, 긴 영상도 준비 시간이 묶인다.
 PREVIEW_FRAME_LIMIT = 100
@@ -290,6 +292,8 @@ class SeekPreviews:
         self._current: _Preparation | None = None
         self._generation_by_preview_hash: dict[str, int] = {}
         self._listeners: list[Callable[[int], None]] = []
+        self._cleanup_pin: PinnedDirectory | None = None
+        self._cleanup_pin_state: str = ''
 
     def subscribe(self, listener: Callable[[int], None]) -> None:
         """새 장면이 준비될 때마다 영상 ID로 부른다. 준비 스레드에서 부르므로 화면은 자기 스레드로 넘겨야 한다."""
@@ -378,48 +382,75 @@ class SeekPreviews:
         cleanable, _, _ = self._cache.scan_entries()
         return cleanable
 
+    @contextmanager
+    def cleanup_session(self):
+        pinned: PinnedDirectory | None = None
+        state = 'open'
+        try:
+            pinned = PinnedDirectory(self._cache.directory)
+        except FileNotFoundError:
+            state = 'missing'
+        except NotADirectoryError:
+            state = 'linked'
+        except OSError:
+            state = 'failed'
+        previous = (self._cleanup_pin, self._cleanup_pin_state)
+        self._cleanup_pin, self._cleanup_pin_state = pinned, state
+        try:
+            yield state
+        finally:
+            self._cleanup_pin, self._cleanup_pin_state = previous
+            if pinned is not None:
+                pinned.close()
+
     def clean_preview_hashes(self, preview_hashes: Iterable[str]) -> PreviewCleanupOutcome:
         candidates = sorted({h.lower() for h in preview_hashes})
         if not candidates:
             return PreviewCleanupOutcome()
-        cleaned = skipped = failed = reclaimed_bytes = 0
-        for index, preview_hash in enumerate(candidates):
-            target = self._cache.directory / (preview_hash + PREVIEW_CACHE_SUFFIX)
-            with self._cache._lock(target):
-                if not plain_directory(self._cache.directory):
-                    skipped += len(candidates) - index
-                    break
-                try:
-                    info = target.lstat()
-                except FileNotFoundError:
-                    continue
-                except OSError:
-                    failed += 1
-                    continue
-                if stat.S_ISLNK(info.st_mode) or not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
-                    skipped += 1
-                    continue
-                with self._lock:
-                    if self._current is not None:
-                        if self._current.fingerprint is None:
-                            skipped += 1
-                            continue
-                        if _preview_hash(self._current.fingerprint) == preview_hash:
-                            skipped += 1
-                            continue
-                    self._generation_by_preview_hash[preview_hash] = (
-                        self._generation_by_preview_hash.get(preview_hash, 0) + 1
-                    )
-                try:
-                    target.unlink()
-                except FileNotFoundError:
-                    continue
-                except OSError:
-                    failed += 1
-                else:
-                    cleaned += 1
-                    reclaimed_bytes += info.st_size
-        return PreviewCleanupOutcome(cleaned, skipped, failed, reclaimed_bytes)
+        with ExitStack() as stack:
+            if self._cleanup_pin_state:
+                pin_state = self._cleanup_pin_state
+                pinned_dir = self._cleanup_pin
+            else:
+                pin_state = stack.enter_context(self.cleanup_session())
+                pinned_dir = self._cleanup_pin
+            if pin_state == 'missing':
+                return PreviewCleanupOutcome()
+            if pin_state == 'linked':
+                return PreviewCleanupOutcome(skipped=len(candidates))
+            if pin_state == 'failed' or pinned_dir is None:
+                return PreviewCleanupOutcome(failed=len(candidates))
+            cleaned = skipped = failed = reclaimed_bytes = 0
+            for preview_hash in candidates:
+                file_name = preview_hash + PREVIEW_CACHE_SUFFIX
+                target = self._cache.directory / file_name
+                with self._cache._lock(target):
+                    try:
+                        with pinned_dir.open_file(file_name) as target_file:
+                            if not target_file.is_plain_regular_file:
+                                skipped += 1
+                                continue
+                            with self._lock:
+                                if self._current is not None:
+                                    if self._current.fingerprint is None:
+                                        skipped += 1
+                                        continue
+                                    if _preview_hash(self._current.fingerprint) == preview_hash:
+                                        skipped += 1
+                                        continue
+                                self._generation_by_preview_hash[preview_hash] = (
+                                    self._generation_by_preview_hash.get(preview_hash, 0) + 1
+                                )
+                            file_size = target_file.size
+                            target_file.delete()
+                    except FileNotFoundError:
+                        continue
+                    except OSError:
+                        failed += 1
+                    else:
+                        cleaned += 1
+                        reclaimed_bytes += file_size
+            return PreviewCleanupOutcome(cleaned, skipped, failed, reclaimed_bytes)
 
     def _latest(self, preparation: _Preparation) -> bool:
         with self._lock:

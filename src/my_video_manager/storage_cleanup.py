@@ -10,6 +10,7 @@ import stat
 import time
 
 from .managed_paths import plain_directory
+from .pinned_directory import PinnedDirectory
 from .scene_index import SceneStoreClosed
 
 SCENE_BATCH_SIZE = 1
@@ -515,8 +516,20 @@ class StorageCleaner:
         self,
         categories: frozenset[StorageCleanupCategory],
     ) -> StorageKindResult:
-        with self._thumbnail_lock:
-            disk_entries, directory_linked = _scan_thumbnail_directory(self._thumbnails)
+        with self._thumbnail_lock, ExitStack() as dir_stack:
+            directory_linked = False
+            pinned_dir: PinnedDirectory | None = None
+            try:
+                pinned_dir = dir_stack.enter_context(PinnedDirectory(self._thumbnails))
+            except FileNotFoundError:
+                disk_entries: dict[str, tuple[Path, int, bool]] = {}
+            except NotADirectoryError:
+                disk_entries = {}
+                directory_linked = True
+            except OSError:
+                return StorageKindResult(failed=1)
+            else:
+                disk_entries, directory_linked = _scan_thumbnail_directory(self._thumbnails)
             thumb_index = _KeyVideoIndex(lambda r: r.thumbnail_key)
             with self._location_lock:
                 initial_groups = self._classify_videos()
@@ -584,30 +597,24 @@ class StorageCleaner:
                             )
                             if not rows and not is_orphan:
                                 continue
-                            if entry is None:
+                            if entry is None or pinned_dir is None:
                                 cleared_rows.extend(rows)
                                 continue
                             path, _, _ = entry
                             try:
-                                info = path.lstat()
-                            except FileNotFoundError:
-                                cleared_rows.extend(rows)
-                                continue
-                            except OSError:
-                                failed += 1
-                                continue
-                            if stat.S_ISLNK(info.st_mode) or not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
-                                skipped += 1
-                                continue
-                            try:
-                                path.unlink()
+                                with pinned_dir.open_file(path.name) as target_file:
+                                    if not target_file.is_plain_regular_file:
+                                        skipped += 1
+                                        continue
+                                    file_size = target_file.size
+                                    target_file.delete()
                             except FileNotFoundError:
                                 cleared_rows.extend(rows)
                             except OSError:
                                 failed += 1
                             else:
                                 cleaned += 1
-                                reclaimed_bytes += info.st_size
+                                reclaimed_bytes += file_size
                                 cleared_rows.extend(rows)
                     finally:
                         if cleared_rows:
@@ -627,65 +634,71 @@ class StorageCleaner:
         self,
         categories: frozenset[StorageCleanupCategory],
     ) -> StorageKindResult:
-        cleanable, linked_hashes, directory_linked = self._seek_previews.scan_entries()
-        if directory_linked:
+        with self._seek_previews.cleanup_session() as pin_state:
+            if pin_state == 'failed':
+                return StorageKindResult(failed=1)
+            if pin_state == 'linked':
+                cleanable, linked_hashes, directory_linked = {}, set(), True
+            else:
+                cleanable, linked_hashes, directory_linked = self._seek_previews.scan_entries()
+            if directory_linked:
+                with self._location_lock:
+                    groups = self._classify_videos()
+                    selected_records, preserved_records = groups.partition(categories)
+                    protected_hashes = {r.preview_hash for r in preserved_records}
+                    target_hashes = {r.preview_hash for r in selected_records if r.preview_hash not in protected_hashes}
+                skipped = max(
+                    len(target_hashes),
+                    1 if StorageCleanupCategory.ORPHAN in categories else 0,
+                )
+                return StorageKindResult(skipped=skipped)
+
+            disk_hashes = sorted(set(cleanable) | linked_hashes)
+            if not disk_hashes:
+                return StorageKindResult()
+
+            preview_index = _KeyVideoIndex(lambda r: r.preview_hash)
             with self._location_lock:
-                groups = self._classify_videos()
-                selected_records, preserved_records = groups.partition(categories)
-                protected_hashes = {r.preview_hash for r in preserved_records}
-                target_hashes = {r.preview_hash for r in selected_records if r.preview_hash not in protected_hashes}
-            skipped = max(
-                len(target_hashes),
-                1 if StorageCleanupCategory.ORPHAN in categories else 0,
-            )
-            return StorageKindResult(skipped=skipped)
-
-        disk_hashes = sorted(set(cleanable) | linked_hashes)
-        if not disk_hashes:
-            return StorageKindResult()
-
-        preview_index = _KeyVideoIndex(lambda r: r.preview_hash)
-        with self._location_lock:
-            initial_groups = self._classify_videos()
-            preview_index.seed(initial_groups)
-            initial_selected, initial_preserved = initial_groups.partition(categories)
-            initial_protected = {r.preview_hash for r in initial_preserved}
-            initial_targets = {
-                r.preview_hash
-                for r in initial_selected
-                if r.preview_hash not in initial_protected
-            }
-            initial_all = {r.preview_hash for r in initial_groups.all_records}
-            candidate_hashes = [
-                h for h in disk_hashes
-                if h in initial_targets or (StorageCleanupCategory.ORPHAN in categories and h not in initial_all)
-            ]
-
-        cleaned = skipped = failed = reclaimed_bytes = 0
-        for offset in range(0, len(candidate_hashes), PREVIEW_BATCH_SIZE):
-            if offset > 0:
-                time.sleep(_BATCH_YIELD_SECONDS)
-            batch = candidate_hashes[offset:offset + PREVIEW_BATCH_SIZE]
-            with self._location_lock:
-                groups = self._classify_by_key_index(preview_index, batch)
-                selected_records, preserved_records = groups.partition(categories)
-                protected_hashes = {r.preview_hash for r in preserved_records}
-                target_hashes = {r.preview_hash for r in selected_records if r.preview_hash not in protected_hashes}
-                all_hashes = {r.preview_hash for r in groups.all_records}
-                eligible = [
-                    h for h in batch
-                    if h in target_hashes or (StorageCleanupCategory.ORPHAN in categories and h not in all_hashes)
+                initial_groups = self._classify_videos()
+                preview_index.seed(initial_groups)
+                initial_selected, initial_preserved = initial_groups.partition(categories)
+                initial_protected = {r.preview_hash for r in initial_preserved}
+                initial_targets = {
+                    r.preview_hash
+                    for r in initial_selected
+                    if r.preview_hash not in initial_protected
+                }
+                initial_all = {r.preview_hash for r in initial_groups.all_records}
+                candidate_hashes = [
+                    h for h in disk_hashes
+                    if h in initial_targets or (StorageCleanupCategory.ORPHAN in categories and h not in initial_all)
                 ]
-                if not eligible:
-                    continue
-                outcome = self._seek_previews.clean_preview_hashes(eligible)
-                cleaned += outcome.cleaned
-                skipped += outcome.skipped
-                failed += outcome.failed
-                reclaimed_bytes += outcome.reclaimed_bytes
-        return StorageKindResult(
-            cleaned=cleaned,
-            skipped=skipped,
-            failed=failed,
-            reclaimed_bytes=reclaimed_bytes,
-        )
+
+            cleaned = skipped = failed = reclaimed_bytes = 0
+            for offset in range(0, len(candidate_hashes), PREVIEW_BATCH_SIZE):
+                if offset > 0:
+                    time.sleep(_BATCH_YIELD_SECONDS)
+                batch = candidate_hashes[offset:offset + PREVIEW_BATCH_SIZE]
+                with self._location_lock:
+                    groups = self._classify_by_key_index(preview_index, batch)
+                    selected_records, preserved_records = groups.partition(categories)
+                    protected_hashes = {r.preview_hash for r in preserved_records}
+                    target_hashes = {r.preview_hash for r in selected_records if r.preview_hash not in protected_hashes}
+                    all_hashes = {r.preview_hash for r in groups.all_records}
+                    eligible = [
+                        h for h in batch
+                        if h in target_hashes or (StorageCleanupCategory.ORPHAN in categories and h not in all_hashes)
+                    ]
+                    if not eligible:
+                        continue
+                    outcome = self._seek_previews.clean_preview_hashes(eligible)
+                    cleaned += outcome.cleaned
+                    skipped += outcome.skipped
+                    failed += outcome.failed
+                    reclaimed_bytes += outcome.reclaimed_bytes
+            return StorageKindResult(
+                cleaned=cleaned,
+                skipped=skipped,
+                failed=failed,
+                reclaimed_bytes=reclaimed_bytes,
+            )
