@@ -105,6 +105,10 @@ def _is_reusable_caller(workflow_ref: str) -> bool:
     return workflow_file != _SELF_WORKFLOW_FILE
 
 
+FULL_RUN = ChangeFlags(tests=True, frontend=True)
+CALLER_HANDLES_FRONTEND = ChangeFlags(tests=True, frontend=False)
+
+
 def detect_changes(
     event_name: str,
     *,
@@ -114,15 +118,15 @@ def detect_changes(
     git_runner: GitRunner = _run_git,
 ) -> ChangeFlags:
     if event_name == 'workflow_call' or _is_reusable_caller(workflow_ref):
-        return ChangeFlags(tests=True, frontend=False)
+        return CALLER_HANDLES_FRONTEND
     if event_name == 'workflow_dispatch':
-        return ChangeFlags(tests=True, frontend=True)
+        return FULL_RUN
     if event_name != 'pull_request':
         print(
             f'ci_changes: 알 수 없는 이벤트({event_name!r}) — fail-closed로 전체 검사 실행',
             file=sys.stderr,
         )
-        return ChangeFlags(tests=True, frontend=True)
+        return FULL_RUN
 
     try:
         try:
@@ -153,7 +157,7 @@ def detect_changes(
             f'ci_changes: 변경 경로 판별 실패({exc}) — fail-closed로 전체 검사 실행',
             file=sys.stderr,
         )
-        return ChangeFlags(tests=True, frontend=True)
+        return FULL_RUN
 
 
 def evaluate_gate(
