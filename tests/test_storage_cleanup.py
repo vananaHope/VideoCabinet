@@ -148,8 +148,8 @@ def test_summary_classifies_mutually_exclusively_ignores_temps_and_never_creates
         folder.mkdir()
         core.add_watched_folder(folder)
 
-        kept_path = _make_video(folder, 'kept.mp4', b'kept-video-' * 100)
-        excluded_present_path = _make_video(folder, 'excluded_present.mp4', b'excl-present-' * 100)
+        _make_video(folder, 'kept.mp4', b'kept-video-' * 100)
+        _make_video(folder, 'excluded_present.mp4', b'excl-present-' * 100)
         excluded_missing_path = _make_video(folder, 'excluded_missing.mp4', b'excl-missing-' * 100)
         missing_path = _make_video(folder, 'missing.mp4', b'missing-only-' * 100)
         core.scan()
@@ -249,7 +249,7 @@ def test_scene_index_cleanup_reclaims_disk_preserves_records_and_allows_reindex(
         hl = core._highlights.add_point()
         core.update_highlight(hl.id, start=40.0, end=None, note='중요 장면')
         core.end_playback()
-        series = core.create_series('시리즈A', (kept_v.id, ex1_v.id))
+        core.create_series('시리즈A', (kept_v.id, ex1_v.id))
 
         _index_videos(core, [kept_v.id, ex1_v.id, ex2_v.id])
         assert core.scene_indexed_video_count() == 3
@@ -412,7 +412,7 @@ def test_scene_cleanup_close_during_real_vacuum_does_not_hang_and_keeps_db_intac
         def run():
             try:
                 core.clean_storage([StorageCleanupCategory.EXCLUDED])
-            except Exception as exc:
+            except SceneStoreClosed as exc:
                 errors.append(exc)
 
         worker = threading.Thread(target=run)
@@ -468,8 +468,8 @@ def test_thumbnail_cleanup_legacy_restored_empty_paths_and_auto_regeneration(tmp
         folder = tmp_path / 'videos'
         folder.mkdir()
         core.add_watched_folder(folder)
-        kept_path = _make_video(folder, 'kept.mp4', b'thumb-kept-' * 128)
-        excl_path = _make_video(folder, 'excl.mp4', b'thumb-excl-' * 128)
+        _make_video(folder, 'kept.mp4', b'thumb-kept-' * 128)
+        _make_video(folder, 'excl.mp4', b'thumb-excl-' * 128)
         miss_path = _make_video(folder, 'miss.mp4', b'thumb-miss-' * 128)
         core.scan()
 
@@ -631,7 +631,7 @@ def test_empty_thumbnail_survives_backup_restore_and_near_duplicates(tmp_path):
         folder.mkdir()
         core.add_watched_folder(folder)
         p1 = _make_video(folder, 'n1.mp4', b'near-1-' * 128)
-        p2 = _make_video(folder, 'n2.mp4', b'near-2-' * 128)
+        _make_video(folder, 'n2.mp4', b'near-2-' * 128)
         core.scan()
         v1, v2 = core.videos()
         _index_videos(core, [v1.id, v2.id])
@@ -693,8 +693,8 @@ def test_preview_cleanup_protects_playing_and_prevents_dying_worker_resurrection
         folder = tmp_path / 'videos'
         folder.mkdir()
         core.add_watched_folder(folder)
-        v1_path = _make_video(folder, 'v1.mp4', b'prev-v1-' * 128)
-        v2_path = _make_video(folder, 'v2.mp4', b'prev-v2-' * 128)
+        _make_video(folder, 'v1.mp4', b'prev-v1-' * 128)
+        _make_video(folder, 'v2.mp4', b'prev-v2-' * 128)
         core.scan()
         by_title = {v.title: v for v in core.videos()}
         v1, v2 = by_title['v1'], by_title['v2']

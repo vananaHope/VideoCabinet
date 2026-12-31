@@ -5,13 +5,12 @@ import json
 import threading
 import time
 
-import pytest
 from PySide6.QtCore import QEventLoop, QObject, QTimer, QUrl
 from PySide6.QtWebEngineCore import QWebEngineUrlRequestJob
 from PySide6.QtWidgets import QFileDialog, QMessageBox
 
-from test_web_library_data import core
-from test_web_library_page import window_factory
+from test_web_library_data import core as core
+from test_web_library_page import window_factory as window_factory
 from my_video_manager.core import ScanResult
 from my_video_manager.seek_preview import PreviewCache, preview_times
 from my_video_manager.web_thumbnail import ThumbnailHandler
@@ -461,3 +460,71 @@ def test_r6_corrupted_scene_db_surfaces_korean_warning_and_clean_exception_refre
     assert window.web_host.change > before_change
     assert window.library_page.card_index[missing_video.id]['thumbnail'] is None
     assert scene_db.read_bytes() == corrupt_bytes
+
+
+def test_unexpected_summary_exception_clears_busy_reports_error_and_allows_next_refresh(
+    window_factory, core, monkeypatch
+):
+    _seed_storage_items(core)
+    window = window_factory()
+    bridge = bridge_for(window)
+
+    real_summary = core.storage_cleanup_summary
+
+    def fail_unexpected():
+        raise KeyError('unexpected summary bug')
+
+    monkeypatch.setattr(core, 'storage_cleanup_summary', fail_unexpected)
+    failed = refresh_storage(bridge)
+    assert not failed['busy']
+    assert failed['operation'] == ''
+    assert failed['error'] != ''
+
+    monkeypatch.setattr(core, 'storage_cleanup_summary', real_summary)
+    recovered = refresh_storage(bridge)
+    assert not recovered['busy']
+    assert recovered['loaded'] is True
+    assert recovered['error'] == ''
+    assert recovered['totalBytes'] > 0
+
+
+def test_unexpected_clean_exception_clears_busy_reports_error_and_refreshes_library(
+    window_factory, core, monkeypatch
+):
+    _seed_storage_items(core)
+    window = window_factory()
+    bridge = bridge_for(window)
+    refresh_storage(bridge)
+
+    before_change = window.web_host.change
+
+    def fail_unexpected(categories):
+        raise KeyError('unexpected clean bug')
+
+    monkeypatch.setattr(QMessageBox, 'warning', lambda *args: None)
+    monkeypatch.setattr(core, 'clean_storage', fail_unexpected)
+    failed = clean_storage(bridge, ['excluded'])
+    assert not failed['busy']
+    assert failed['operation'] == ''
+    assert failed['lastResult'] is None
+    assert failed['error'] != ''
+    assert window.web_host.change > before_change
+
+
+def test_unexpected_completed_exception_clears_busy_and_keeps_error_notice(
+    window_factory, core, monkeypatch
+):
+    _seed_storage_items(core)
+    window = window_factory()
+    bridge = bridge_for(window)
+    refresh_storage(bridge)
+
+    def fail_library_refresh(*args, **kwargs):
+        raise KeyError('unexpected library refresh bug')
+
+    monkeypatch.setattr(QMessageBox, 'warning', lambda *args: None)
+    monkeypatch.setattr(window.library_page, 'refresh', fail_library_refresh)
+    failed = clean_storage(bridge, ['excluded'])
+    assert not failed['busy']
+    assert failed['operation'] == ''
+    assert failed['error'] != ''

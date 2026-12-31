@@ -1,4 +1,6 @@
 """설정 안의 저장 공간 정리 작업 수명. 디스크 집계와 정리는 UI 스레드 밖에서 직렬 실행한다."""
+import sqlite3
+
 from PySide6.QtCore import QObject, Qt, QThread
 
 from .web_json import encode
@@ -10,6 +12,8 @@ from .web_storage_data import (
 )
 
 _SELF_CLEANUP_BLOCKER = '저장 공간 정리가 진행 중입니다.'
+_STORAGE_ERRORS = (ValueError, OSError, sqlite3.Error, RuntimeError)
+_UNEXPECTED_ERROR_MESSAGE = '저장 공간 작업이 예상하지 못한 오류로 끝났습니다.'
 
 
 class StorageWorker(QThread):
@@ -17,13 +21,15 @@ class StorageWorker(QThread):
         super().__init__(parent)
         self.operation = operation
         self.result = None
-        self.error = ''
+        self.error = _UNEXPECTED_ERROR_MESSAGE
 
     def run(self):
         try:
             self.result = self.operation()
-        except Exception as error:
+        except _STORAGE_ERRORS as error:
             self.error = str(error)
+        else:
+            self.error = ''
 
 
 class StorageControls(QObject):
@@ -124,13 +130,13 @@ class StorageControls(QObject):
             clean_error = ''
             try:
                 result = self.core.clean_storage(categories)
-            except Exception as error:
+            except _STORAGE_ERRORS as error:
                 clean_error = str(error)
             summary = None
             refresh_error = ''
             try:
                 summary = self.core.storage_cleanup_summary()
-            except Exception as error:
+            except _STORAGE_ERRORS as error:
                 refresh_error = str(error)
             return result, clean_error, summary, refresh_error
 
@@ -146,6 +152,7 @@ class StorageControls(QObject):
             if not isValid(self) or not isValid(self.page):
                 return
             operation = self.operation
+            finished = False
             try:
                 if operation == 'refresh':
                     if worker.error:
@@ -183,14 +190,19 @@ class StorageControls(QObject):
                         else:
                             self.state['error'] = ''
                         self.page.library.refresh(preserve_selection=True)
-            except Exception as error:
+                finished = True
+            except _STORAGE_ERRORS as error:
                 self.state['error'] = str(error)
-            self.busy = False
-            self.operation = ''
-            self.emit()
-            if self._pending_refresh:
-                self._pending_refresh = False
-                self.refresh()
+                finished = True
+            finally:
+                if not finished and not self.state['error']:
+                    self.state['error'] = _UNEXPECTED_ERROR_MESSAGE
+                self.busy = False
+                self.operation = ''
+                self.emit()
+                if self._pending_refresh:
+                    self._pending_refresh = False
+                    self.refresh()
         finally:
             worker.deleteLater()
 
