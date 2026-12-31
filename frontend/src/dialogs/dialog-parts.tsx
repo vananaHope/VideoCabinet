@@ -5,6 +5,7 @@ import { Dialog, DialogContent, DialogHeader } from '@/components/ui/dialog'
 import { SelectField } from '@/components/ui/select'
 import { listFrame, listRow } from '@/components/ui/list'
 import { tagPickerKeepsEscape } from '@/lib/tag-search'
+import { expectContainerResize, resetExpectedContainerResizes } from '@/lib/dialog-resize'
 import { highlightTime } from '@/components/highlight-time'
 
 export function DialogFrame({ title, description, children, onClose, composing, onSize, wide, initialFocus }: {
@@ -16,10 +17,18 @@ export function DialogFrame({ title, description, children, onClose, composing, 
     if (!content) return
     const observer = new ResizeObserver(() => {
       const rect = content.getBoundingClientRect()
-      if (rect) onSize(Math.ceil(rect.width), Math.ceil(rect.height))
+      if (rect) {
+        const width = Math.ceil(rect.width)
+        const height = Math.ceil(rect.height)
+        expectContainerResize(width, height)
+        onSize(width, height)
+      }
     })
     observer.observe(content)
-    return () => observer.disconnect()
+    return () => {
+      observer.disconnect()
+      resetExpectedContainerResizes()
+    }
   }, [content, onSize])
   // 재생 중에는 셸이 이 틀을 내용 크기의 창으로 옮긴다(공용 틀의 container 배치). 그 창 크기는 이 틀의 크기를 따른다.
   return <Dialog open onOpenChange={open => { if (!open) onClose() }}>

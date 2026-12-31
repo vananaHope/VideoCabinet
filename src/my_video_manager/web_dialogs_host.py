@@ -278,6 +278,8 @@ class WebDialogs(QObject):
             return
         self.moving = True
         started = perf_counter()
+        init_w = max(1, min(self.content_size[0], self.window.width()))
+        init_h = max(1, min(self.content_size[1], self.window.height()))
         self.host.engine_page.runJavaScript("""window.mvmDialogScroll = Array.from(document.querySelectorAll('#root *'))
             .filter(e => e.scrollTop || e.scrollLeft).map(e => [e, e.scrollTop, e.scrollLeft]);
             {
@@ -294,7 +296,8 @@ class WebDialogs(QObject):
                 // 창으로 옮긴 첫 화면에도 뒤의 목록이 노출되지 않게 분리 응답 전에 가린다.
                 root.style.visibility = 'hidden';
                 document.documentElement.dataset.dialogContainer = 'true';
-            } true""" % (self.window.width(), self.window.height()),
+                document.documentElement.dataset.dialogAutoSize = '%dx%d';
+            } true""" % (self.window.width(), self.window.height(), init_w, init_h),
             lambda _: self.detach(started))
 
     def detach(self, started):
@@ -384,12 +387,15 @@ class WebDialogs(QObject):
             else:
                 # 숨은 호스트는 Qt 레이아웃을 아직 확정하지 않는다. 실제로 보일 때까지
                 # 페이지 크기를 유지해야 다음 모달에서도 가상 격자가 축소되지 않는다.
-                self.host.engine_page.runJavaScript("delete document.documentElement.dataset.dialogContainer")
+                self.host.engine_page.runJavaScript(
+                    "delete document.documentElement.dataset.dialogContainer;"
+                    " delete document.documentElement.dataset.dialogAutoSize")
             self.metrics.append({'attach_ms': (perf_counter() - started) * 1000})
 
     def restore_page(self):
         self.host.engine_page.runJavaScript("""{
                 delete document.documentElement.dataset.dialogContainer;
+                delete document.documentElement.dataset.dialogAutoSize;
                 document.documentElement.style.removeProperty('--dialog-max-width');
                 document.documentElement.style.removeProperty('--dialog-max-height');
                 if (window.mvmDialogRootStyle) {
