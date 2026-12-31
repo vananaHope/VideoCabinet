@@ -71,10 +71,9 @@ def closed(window):
 def wait_container_viewport(window, *, open_dialog=False):
     web_view = window.web_host.view
     container = window.web_host.dialogs.container
-    target = container if container is not None else web_view
-    wait_for(lambda: web_view.size() == target.size()
-             and js(window, 'innerWidth') == target.width()
-             and js(window, 'innerHeight') == target.height()
+    wait_for(lambda: web_view.size() == container.size()
+             and js(window, 'innerWidth') == container.width()
+             and js(window, 'innerHeight') == container.height()
              and (not open_dialog or js(window, f"!!{OPEN}")))
     settle(window)
 
