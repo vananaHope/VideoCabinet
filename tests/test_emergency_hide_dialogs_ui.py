@@ -1,5 +1,6 @@
 """긴급 탈출: 대화상자·메뉴·팝업·입력 중에도 실제 키 입력으로 숨기고, 복귀하면 대화상자가 그대로다."""
 
+import contextlib
 import json
 import os
 import signal
@@ -776,189 +777,193 @@ def test_dropdown_in_playback_dialog_closes_and_the_dialog_returns(window):
     open_playback_dialog(window, check, entry=window.translations.settings)
 
 
+@contextlib.contextmanager
+def hold_codex_cli_status(window, monkeypatch):
+    from my_video_manager import cli_manager, subscription_cli
+
+    monkeypatch.setattr(
+        cli_manager,
+        "resolve_cli",
+        lambda cli, mode, managed: subscription_cli.ResolvedCli(cli, "missing", None),
+    )
+    started = threading.Event()
+    release = threading.Event()
+    original_status = window.core.subscription_clis.status
+
+    def gated_status(cli):
+        if cli == "codex":
+            started.set()
+            release.wait()
+        return original_status(cli)
+
+    monkeypatch.setattr(window.core.subscription_clis, "status", gated_status)
+    try:
+        yield started, release
+    finally:
+        release.set()
+
+
 def test_dropdown_in_playback_dialog_stays_open_when_content_resizes_the_container(window, monkeypatch):
-    from my_video_manager import cli_manager, subscription_cli
+    with hold_codex_cli_status(window, monkeypatch) as (started, release):
+        play_to_twenty_seconds(window)
+        dialogs = window.web_host.dialogs
 
-    monkeypatch.setattr(
-        cli_manager,
-        "resolve_cli",
-        lambda cli, mode, managed: subscription_cli.ResolvedCli(cli, "missing", None),
-    )
-    started = threading.Event()
-    release = threading.Event()
-    original_status = window.core.subscription_clis.status
-
-    def gated_status(cli):
-        if cli == "codex":
-            started.set()
-            release.wait(10)
-        return original_status(cli)
-
-    monkeypatch.setattr(window.core.subscription_clis, "status", gated_status)
-    play_to_twenty_seconds(window)
-    dialogs = window.web_host.dialogs
-
-    def check():
-        wait_for(lambda: dialogs.container is not None and dialogs.container.isVisible())
-        container = dialogs.container
-        wait_for(lambda: started.is_set() and container.height() > 320
-                 and js(window, "innerWidth") == container.width()
-                 and js(window, "innerHeight") == container.height())
-        settle(window)
-        before_height = container.height()
-        focus_field(window, "번역 방식")
-        value = js(window, f"{labeled('번역 방식')}.textContent")
-        QTest.keyClick(view(window), Qt.Key.Key_Down)
-        wait_shown(window, "[role=option]")
-        assert js(window, f"{labeled('번역 방식')}.getAttribute('aria-expanded')") == "true"
-
-        release.set()
-        wait_for(lambda: container.height() > before_height
-                 and js(window, "innerHeight") == container.height())
-        settle(window)
-        assert js(window, f"!!{shown('[role=option]')}")
-        assert js(window, f"{labeled('번역 방식')}.getAttribute('aria-expanded')") == "true"
-        assert_listbox_attached(window, "번역 방식")
-
-        QTest.keyClick(view(window), Qt.Key.Key_Down)
-        settle(window)
-        assert js(window, "document.activeElement?.getAttribute('role')") == "option"
-        assert js(window, "document.activeElement?.textContent") != value
-        QTest.keyClick(view(window), Qt.Key.Key_Escape)
-        wait_for(lambda: no_popup(window, "[role=option]"))
-        assert dialogs.active
-        assert js(window, f"{labeled('번역 방식')}.textContent") == value
-
-        focus_field(window, "번역 방식")
-        QTest.keyClick(view(window), Qt.Key.Key_Down)
-        wait_shown(window, "[role=option]")
-        container.resize(container.width() + 60, container.height() + 40)
-        wait_for(lambda: js(window, "innerWidth") == container.width()
-                 and js(window, "innerHeight") == container.height())
-        settle(window)
-        assert js(window, f"!!{shown('[role=option]')}")
-        assert js(window, f"{labeled('번역 방식')}.getAttribute('aria-expanded')") == "true"
-        assert_listbox_attached(window, "번역 방식")
-        QTest.keyClick(view(window), Qt.Key.Key_Escape)
-        wait_for(lambda: no_popup(window, "[role=option]"))
-        assert js(window, f"{labeled('번역 방식')}.getAttribute('aria-expanded')") == "false"
-
-    try:
-        open_playback_dialog(window, check, entry=window.translations.settings)
-    finally:
-        release.set()
-
-
-def test_dropdown_in_playback_dialog_stays_open_after_out_of_order_stale_resize(window, monkeypatch):
-    from my_video_manager import cli_manager, subscription_cli
-
-    monkeypatch.setattr(
-        cli_manager,
-        "resolve_cli",
-        lambda cli, mode, managed: subscription_cli.ResolvedCli(cli, "missing", None),
-    )
-    started = threading.Event()
-    release = threading.Event()
-    original_status = window.core.subscription_clis.status
-
-    def gated_status(cli):
-        if cli == "codex":
-            started.set()
-            release.wait(10)
-        return original_status(cli)
-
-    monkeypatch.setattr(window.core.subscription_clis, "status", gated_status)
-    play_to_twenty_seconds(window)
-    dialogs = window.web_host.dialogs
-    original_resize = dialogs.resize_container
-    held = []
-    hold_next = False
-
-    def intercept_resize(width, height):
-        if hold_next and dialogs.container is not None:
-            held.append((width, height))
-            return
-        original_resize(width, height)
-
-    monkeypatch.setattr(dialogs, "resize_container", intercept_resize)
-
-    def check():
-        nonlocal hold_next
-        wait_for(lambda: dialogs.container is not None and dialogs.container.isVisible())
-        container = dialogs.container
-        wait_for(lambda: started.is_set() and container.height() > 320
-                 and js(window, "innerWidth") == container.width()
-                 and js(window, "innerHeight") == container.height())
-        settle(window)
-
-        hold_next = True
-        release.set()
-        wait_for(lambda: bool(held))
-        target_size = held[-1]
-
-        container.resize(window.width(), window.height())
-        wait_for(lambda: js(window, "innerWidth") == window.width()
-                 and js(window, "innerHeight") == window.height())
-        container.resize(640, 320)
-        wait_for(lambda: js(window, "innerWidth") == 640 and js(window, "innerHeight") == 320)
-        settle(window)
-
-        focus_field(window, "번역 방식")
-        QTest.keyClick(view(window), Qt.Key.Key_Down)
-        wait_shown(window, "[role=option]")
-        assert js(window, f"{labeled('번역 방식')}.getAttribute('aria-expanded')") == "true"
-
-        hold_next = False
-        original_resize(*target_size)
-        wait_for(lambda: js(window, "innerWidth") == container.width()
-                 and js(window, "innerHeight") == container.height())
-        settle(window)
-        assert js(window, f"!!{shown('[role=option]')}")
-        assert js(window, f"{labeled('번역 방식')}.getAttribute('aria-expanded')") == "true"
-        assert_listbox_attached(window, "번역 방식")
-
-    try:
-        open_playback_dialog(window, check, entry=window.translations.settings)
-    finally:
-        hold_next = False
-        release.set()
-
-
-def test_playback_dialog_opened_before_web_load_keeps_content_size_and_opens_dropdown(window):
-    assert not window.loaded
-    play_to_twenty_seconds(window)
-    dialogs = window.web_host.dialogs
-    errors = []
-
-    def check():
-        try:
-            wait_for(lambda: window.loaded and dialogs.container is not None and dialogs.container.isVisible())
+        def check():
+            wait_for(lambda: dialogs.container is not None and dialogs.container.isVisible())
             container = dialogs.container
-            settle(window)
-            assert js(window, "document.documentElement.dataset.dialogContainer") == "true"
-            wait_for(lambda: container.height() > 500
+            wait_for(lambda: started.is_set() and container.height() > 320
+                     and js(window, "document.fonts.status") == "loaded"
                      and js(window, "innerWidth") == container.width()
                      and js(window, "innerHeight") == container.height())
             settle(window)
-            stable = (container.width(), container.height())
-            assert stable[0] == 640 and stable[1] > 500
+            before_height = container.height()
+            focus_field(window, "번역 방식")
+            value = js(window, f"{labeled('번역 방식')}.textContent")
+            QTest.keyClick(view(window), Qt.Key.Key_Down)
+            wait_shown(window, "[role=option]")
+            assert js(window, f"{labeled('번역 방식')}.getAttribute('aria-expanded')") == "true"
+
+            release.set()
+            wait_for(lambda: window.clis.status("codex") is not None
+                     and container.height() > before_height
+                     and js(window, "innerHeight") == container.height())
             settle(window)
-            assert (container.width(), container.height()) == stable
+            assert js(window, f"!!{shown('[role=option]')}")
+            assert js(window, f"{labeled('번역 방식')}.getAttribute('aria-expanded')") == "true"
+            assert_listbox_attached(window, "번역 방식")
+
+            QTest.keyClick(view(window), Qt.Key.Key_Down)
+            settle(window)
+            assert js(window, "document.activeElement?.getAttribute('role')") == "option"
+            assert js(window, "document.activeElement?.textContent") != value
+            QTest.keyClick(view(window), Qt.Key.Key_Escape)
+            wait_for(lambda: no_popup(window, "[role=option]"))
+            assert dialogs.active
+            assert js(window, f"{labeled('번역 방식')}.textContent") == value
+
+            focus_field(window, "번역 방식")
+            QTest.keyClick(view(window), Qt.Key.Key_Down)
+            wait_shown(window, "[role=option]")
+            container.resize(container.width() + 60, container.height() + 40)
+            wait_for(lambda: js(window, "innerWidth") == container.width()
+                     and js(window, "innerHeight") == container.height())
+            settle(window)
+            assert js(window, f"!!{shown('[role=option]')}")
+            assert js(window, f"{labeled('번역 방식')}.getAttribute('aria-expanded')") == "true"
+            assert_listbox_attached(window, "번역 방식")
+            QTest.keyClick(view(window), Qt.Key.Key_Escape)
+            wait_for(lambda: no_popup(window, "[role=option]"))
+            assert js(window, f"{labeled('번역 방식')}.getAttribute('aria-expanded')") == "false"
+
+        open_playback_dialog(window, check, entry=window.translations.settings)
+
+
+def test_dropdown_in_playback_dialog_stays_open_after_out_of_order_stale_resize(window, monkeypatch):
+    with hold_codex_cli_status(window, monkeypatch) as (started, release):
+        play_to_twenty_seconds(window)
+        dialogs = window.web_host.dialogs
+        original_resize = dialogs.resize_container
+        held = []
+        hold_next = False
+
+        def intercept_resize(width, height):
+            if hold_next and dialogs.container is not None:
+                held.append((width, height))
+                return
+            original_resize(width, height)
+
+        monkeypatch.setattr(dialogs, "resize_container", intercept_resize)
+
+        def check():
+            nonlocal hold_next
+            wait_for(lambda: dialogs.container is not None and dialogs.container.isVisible())
+            container = dialogs.container
+            wait_for(lambda: started.is_set() and container.height() > 320
+                     and js(window, "document.fonts.status") == "loaded"
+                     and js(window, "innerWidth") == container.width()
+                     and js(window, "innerHeight") == container.height())
+            settle(window)
+            before_height = container.height()
+
+            hold_next = True
+            release.set()
+            wait_for(lambda: window.clis.status("codex") is not None
+                     and any(height > before_height for _, height in held))
+            target_size = held[-1]
+
+            container.resize(window.width(), window.height())
+            wait_for(lambda: js(window, "innerWidth") == window.width()
+                     and js(window, "innerHeight") == window.height())
+            container.resize(640, 320)
+            wait_for(lambda: js(window, "innerWidth") == 640 and js(window, "innerHeight") == 320)
+            settle(window)
+
             focus_field(window, "번역 방식")
             QTest.keyClick(view(window), Qt.Key.Key_Down)
             wait_shown(window, "[role=option]")
             assert js(window, f"{labeled('번역 방식')}.getAttribute('aria-expanded')") == "true"
-            assert_listbox_attached(window, "번역 방식")
-        except (AssertionError, RuntimeError, TimeoutError, OSError) as error:
-            errors.append(error)
-        finally:
-            while dialogs.active:
-                dialogs.pop()
 
-    QTimer.singleShot(50, check)
-    window.translations.settings()
-    if errors:
-        raise errors[0]
+            hold_next = False
+            original_resize(*target_size)
+            wait_for(lambda: js(window, "innerWidth") == container.width()
+                     and js(window, "innerHeight") == container.height())
+            settle(window)
+            assert js(window, f"!!{shown('[role=option]')}")
+            assert js(window, f"{labeled('번역 방식')}.getAttribute('aria-expanded')") == "true"
+            assert_listbox_attached(window, "번역 방식")
+
+        try:
+            open_playback_dialog(window, check, entry=window.translations.settings)
+        finally:
+            hold_next = False
+
+
+def test_playback_dialog_opened_before_web_load_keeps_content_size_and_opens_dropdown(window, monkeypatch):
+    assert not window.loaded
+    with hold_codex_cli_status(window, monkeypatch) as (started, release):
+        play_to_twenty_seconds(window)
+        dialogs = window.web_host.dialogs
+        errors = []
+
+        def check():
+            try:
+                wait_for(lambda: window.loaded and dialogs.container is not None and dialogs.container.isVisible())
+                container = dialogs.container
+                settle(window)
+                assert js(window, "document.documentElement.dataset.dialogContainer") == "true"
+                wait_for(lambda: started.is_set() and container.height() > 500
+                         and js(window, "document.fonts.status") == "loaded"
+                         and js(window, "innerWidth") == container.width()
+                         and js(window, "innerHeight") == container.height())
+                settle(window)
+                before_height = container.height()
+                release.set()
+                wait_for(lambda: window.clis.status("codex") is not None
+                         and window.clis.task("codex") is None
+                         and js(window, "Boolean(document.querySelector('[data-dialog-frame]')?.textContent?.includes('설치 안 됨'))")
+                         and container.height() > before_height
+                         and js(window, "innerWidth") == container.width()
+                         and js(window, "innerHeight") == container.height())
+                settle(window)
+                stable = (container.width(), container.height())
+                assert stable[0] == 640 and stable[1] > 500
+                settle(window)
+                assert (container.width(), container.height()) == stable
+                focus_field(window, "번역 방식")
+                QTest.keyClick(view(window), Qt.Key.Key_Down)
+                wait_shown(window, "[role=option]")
+                assert js(window, f"{labeled('번역 방식')}.getAttribute('aria-expanded')") == "true"
+                assert_listbox_attached(window, "번역 방식")
+            except (AssertionError, RuntimeError, TimeoutError, OSError) as error:
+                errors.append(error)
+            finally:
+                while dialogs.active:
+                    dialogs.pop()
+
+        QTimer.singleShot(50, check)
+        window.translations.settings()
+        if errors:
+            raise errors[0]
 
 
 @pytest.mark.parametrize("reason", ["load_failed", "renderer_terminated", "already_failed"])
