@@ -888,8 +888,10 @@ class SceneStore:
                                 self._deadline.retry_while_locked_until_it_passes(
                                     lambda: db.execute(f'PRAGMA wal_autocheckpoint = {previous}')
                                 )
-                    except (SceneStoreClosed, sqlite3.Error, OSError):
+                    except SceneStoreClosed:
                         pass
+                    except (sqlite3.Error, OSError) as error:
+                        logger.warning('장면 색인 WAL 자동 체크포인트 복원 실패: %s', error)
 
     def compact(self, *, before_bytes: int | None = None) -> SceneCompactionOutcome:
         self._refuse_closed()
