@@ -105,6 +105,21 @@ def next_episode(video_ids: tuple[int, ...],
     return video_ids[0] if video_ids else None
 
 
+def _insert_at_indices(ids: list[int], items: list[tuple[int, int]]) -> None:
+    if not items:
+        return
+    result: list[int] = []
+    cursor = 0
+    for position, vid in items:
+        while len(result) < position and cursor < len(ids):
+            result.append(ids[cursor])
+            cursor += 1
+        result.append(vid)
+    if cursor < len(ids):
+        result.extend(ids[cursor:])
+    ids[:] = result
+
+
 def _insert_kept_members(ids: list[int], old_order: list[int], kept: set[int]) -> None:
     if not kept:
         return
@@ -286,7 +301,18 @@ class SeriesStore:
                     continue
                 ids = [vid for _, vid in valid if vid not in protected and vid not in assigned]
                 if row:
-                    _insert_kept_members(ids, old_orders[row["id"]], set(kept_members[row["id"]]))
+                    old_order = old_orders[row["id"]]
+                    missing_only: list[tuple[int, int]] = []
+                    protected_in_series: set[int] = set()
+                    protected_before = 0
+                    for index, vid in enumerate(old_order):
+                        if vid in protected:
+                            protected_in_series.add(vid)
+                            protected_before += 1
+                        elif vid in missing:
+                            missing_only.append((index - protected_before, vid))
+                    _insert_at_indices(ids, missing_only)
+                    _insert_kept_members(ids, old_order, protected_in_series)
                 if len(ids) < 2:
                     continue
                 named = [c for c in candidates if c[1] in ids]
