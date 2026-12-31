@@ -817,6 +817,80 @@ def test_dropdown_in_playback_dialog_stays_open_when_content_resizes_the_contain
         release.set()
 
 
+def test_dropdown_in_playback_dialog_stays_open_after_out_of_order_stale_resize(window, monkeypatch):
+    from my_video_manager import cli_manager, subscription_cli
+
+    monkeypatch.setattr(
+        cli_manager,
+        "resolve_cli",
+        lambda cli, mode, managed: subscription_cli.ResolvedCli(cli, "missing", None),
+    )
+    started = threading.Event()
+    release = threading.Event()
+    original_status = window.core.subscription_clis.status
+
+    def gated_status(cli):
+        if cli == "codex":
+            started.set()
+            release.wait(10)
+        return original_status(cli)
+
+    monkeypatch.setattr(window.core.subscription_clis, "status", gated_status)
+    play_to_twenty_seconds(window)
+    dialogs = window.web_host.dialogs
+    original_resize = dialogs.resize_container
+    held = []
+    hold_next = False
+
+    def intercept_resize(width, height):
+        if hold_next and dialogs.container is not None:
+            held.append((width, height))
+            return
+        original_resize(width, height)
+
+    monkeypatch.setattr(dialogs, "resize_container", intercept_resize)
+
+    def check():
+        nonlocal hold_next
+        wait_for(lambda: dialogs.container is not None and dialogs.container.isVisible())
+        container = dialogs.container
+        wait_for(lambda: started.is_set() and container.height() > 320
+                 and js(window, "innerWidth") == container.width()
+                 and js(window, "innerHeight") == container.height())
+        settle(window)
+
+        hold_next = True
+        release.set()
+        wait_for(lambda: bool(held))
+        target_size = held[-1]
+
+        container.resize(window.width(), window.height())
+        wait_for(lambda: js(window, "innerWidth") == window.width()
+                 and js(window, "innerHeight") == window.height())
+        container.resize(640, 320)
+        wait_for(lambda: js(window, "innerWidth") == 640 and js(window, "innerHeight") == 320)
+        settle(window)
+
+        focus_field(window, "번역 방식")
+        QTest.keyClick(view(window), Qt.Key.Key_Down)
+        wait_shown(window, "[role=option]")
+        assert js(window, f"{labeled('번역 방식')}.getAttribute('aria-expanded')") == "true"
+
+        hold_next = False
+        original_resize(*target_size)
+        wait_for(lambda: js(window, "innerWidth") == container.width()
+                 and js(window, "innerHeight") == container.height())
+        settle(window)
+        assert js(window, f"!!{shown('[role=option]')}")
+        assert js(window, f"{labeled('번역 방식')}.getAttribute('aria-expanded')") == "true"
+
+    try:
+        open_playback_dialog(window, check, entry=window.translations.settings)
+    finally:
+        hold_next = False
+        release.set()
+
+
 def test_tag_picker_drops_active_candidate_on_hiding_and_the_typed_text_returns(window):
     from my_video_manager.web_dialogs_entries import TagEditor
     core = window.core
