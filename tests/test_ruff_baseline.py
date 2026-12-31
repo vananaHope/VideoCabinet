@@ -1,4 +1,3 @@
-"""Ruff 최소 규칙 구성과 BLE001 기준선 래칫을 검증한다."""
 import importlib.util
 import json
 import os
@@ -11,7 +10,7 @@ import pytest
 
 try:
     import tomllib
-except ModuleNotFoundError:  # Python 3.10
+except ModuleNotFoundError:
     import tomli as tomllib
 
 ROOT = Path(__file__).resolve().parents[1]

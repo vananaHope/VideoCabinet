@@ -5,7 +5,6 @@
 name: Windows tests
 
 # 모든 PR에서 실행해 집계 체크(PR checks)를 항상 완료한다. 문서만 바뀐 PR은 changes가 무거운 작업을 건너뛰게 한다.
-# 새 커밋이 오면 concurrency가 같은 PR의 이전 실행을 취소한다.
 on:
   pull_request:
   workflow_dispatch:

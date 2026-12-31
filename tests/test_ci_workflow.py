@@ -1,5 +1,3 @@
-"""PR 필수 체크 집계(scripts/ci_changes.py)와 CI 워크플로 계약 검증."""
-
 from __future__ import annotations
 
 import importlib.util
@@ -84,11 +82,6 @@ def _make_pr_merge_commit(repo: Path, mutate_fn) -> tuple[str, str]:
     return base_sha, head_sha
 
 
-# ---------------------------------------------------------------------------
-# 1. classify_paths 단위 테스트
-# ---------------------------------------------------------------------------
-
-
 @pytest.mark.parametrize(
     ('paths', 'expected_tests', 'expected_frontend'),
     [
@@ -119,11 +112,6 @@ def test_classify_paths(ci_changes, paths, expected_tests, expected_frontend):
     assert flags == ci_changes.ChangeFlags(tests=expected_tests, frontend=expected_frontend)
 
 
-# ---------------------------------------------------------------------------
-# 2. detect_changes 단위 및 실제 git 저장소 테스트
-# ---------------------------------------------------------------------------
-
-
 def test_detect_changes_non_pr_events(ci_changes, capsys):
     assert ci_changes.detect_changes('workflow_call') == ci_changes.ChangeFlags(tests=True, frontend=False)
     assert ci_changes.detect_changes('workflow_dispatch') == ci_changes.ChangeFlags(tests=True, frontend=True)
@@ -142,13 +130,11 @@ def test_detect_changes_non_pr_events(ci_changes, capsys):
         workflow_ref='vananaHope/VideoCabinet/.github/workflows/release.yml@refs/heads/main',
     ) == ci_changes.ChangeFlags(tests=True, frontend=False)
 
-    # 직접 실행된 windows-tests.yml의 workflow_dispatch는 frontend까지 실행한다.
     assert ci_changes.detect_changes(
         'workflow_dispatch',
         workflow_ref='vananaHope/VideoCabinet/.github/workflows/windows-tests.yml@refs/heads/main',
     ) == ci_changes.ChangeFlags(tests=True, frontend=True)
 
-    # 비정상 workflow_ref와 알 수 없는 이벤트는 fail-closed로 전체 실행한다.
     for bad_ref in (
         '',
         'garbage',
@@ -212,7 +198,6 @@ def test_detect_changes_merge_commit_frontend_delete(ci_changes, tmp_path, monke
 
 
 def test_detect_changes_merge_commit_rename_from_src_to_docs_runs_tests(ci_changes, tmp_path, monkeypatch):
-    """--no-renames로 src/ -> docs/*.md 이름 변경 시 원본 src/ 경로를 놓치지 않는다."""
     _init_repo(tmp_path)
 
     def mutate(repo: Path):
@@ -250,17 +235,14 @@ def test_detect_changes_fail_closed_on_missing_refs_or_git_error(ci_changes, tmp
     _init_repo(tmp_path)
     monkeypatch.chdir(tmp_path)
 
-    # 비병합 커밋인데 base_sha/head_sha 없음 -> fail-closed
     flags = ci_changes.detect_changes('pull_request')
     assert flags == ci_changes.ChangeFlags(tests=True, frontend=True)
     assert capsys.readouterr().err
 
-    # 없는 커밋 SHA -> fail-closed
     flags_bad = ci_changes.detect_changes('pull_request', base_sha='0' * 40, head_sha='1' * 40)
     assert flags_bad == ci_changes.ChangeFlags(tests=True, frontend=True)
     assert capsys.readouterr().err
 
-    # git 실행 자체 실패 -> fail-closed
     def broken_runner(_args):
         raise OSError('git not found')
 
@@ -269,15 +251,9 @@ def test_detect_changes_fail_closed_on_missing_refs_or_git_error(ci_changes, tmp
     assert capsys.readouterr().err
 
 
-# ---------------------------------------------------------------------------
-# 3. evaluate_gate 단위 테스트
-# ---------------------------------------------------------------------------
-
-
 @pytest.mark.parametrize(
     ('kwargs', 'expected_ok'),
     [
-        # 정상 통과 케이스
         (dict(changes_result='success', tests_required=False, frontend_required=False,
               web_result='skipped', pytest_result='skipped', frontend_result='skipped'), True),
         (dict(changes_result='success', tests_required=True, frontend_required=False,
@@ -288,7 +264,6 @@ def test_detect_changes_fail_closed_on_missing_refs_or_git_error(ci_changes, tmp
               web_result='skipped', pytest_result='skipped', frontend_result='success'), True),
         (dict(changes_result='success', tests_required=False, frontend_required=False,
               web_result='success', pytest_result='success', frontend_result='success'), True),
-        # changes 실패/취소/건너뜀/빈 값
         (dict(changes_result='failure', tests_required=False, frontend_required=False,
               web_result='skipped', pytest_result='skipped', frontend_result='skipped'), False),
         (dict(changes_result='cancelled', tests_required=False, frontend_required=False,
@@ -297,14 +272,12 @@ def test_detect_changes_fail_closed_on_missing_refs_or_git_error(ci_changes, tmp
               web_result='skipped', pytest_result='skipped', frontend_result='skipped'), False),
         (dict(changes_result='', tests_required=False, frontend_required=False,
               web_result='skipped', pytest_result='skipped', frontend_result='skipped'), False),
-        # 필수 작업이 예상 외로 skipped
         (dict(changes_result='success', tests_required=True, frontend_required=False,
               web_result='skipped', pytest_result='success', frontend_result='skipped'), False),
         (dict(changes_result='success', tests_required=True, frontend_required=False,
               web_result='success', pytest_result='skipped', frontend_result='skipped'), False),
         (dict(changes_result='success', tests_required=True, frontend_required=True,
               web_result='success', pytest_result='success', frontend_result='skipped'), False),
-        # 개별 작업 failure / cancelled (필수 여부와 무관하게 실패)
         (dict(changes_result='success', tests_required=True, frontend_required=True,
               web_result='failure', pytest_result='success', frontend_result='success'), False),
         (dict(changes_result='success', tests_required=True, frontend_required=True,
@@ -317,7 +290,6 @@ def test_detect_changes_fail_closed_on_missing_refs_or_git_error(ci_changes, tmp
               web_result='failure', pytest_result='skipped', frontend_result='skipped'), False),
         (dict(changes_result='success', tests_required=False, frontend_required=False,
               web_result='skipped', pytest_result='skipped', frontend_result='cancelled'), False),
-        # 알 수 없거나 빈 상태 값
         (dict(changes_result='success', tests_required=True, frontend_required=False,
               web_result='', pytest_result='success', frontend_result='skipped'), False),
         (dict(changes_result='success', tests_required=False, frontend_required=False,
@@ -332,11 +304,6 @@ def test_evaluate_gate(ci_changes, kwargs, expected_ok):
         assert verdict.reasons == ()
     else:
         assert len(verdict.reasons) >= 1
-
-
-# ---------------------------------------------------------------------------
-# 4. CLI (detect / gate) 통합 테스트
-# ---------------------------------------------------------------------------
 
 
 def _run_cli(subcmd: str, env_overrides: dict[str, str], cwd: Path = ROOT) -> subprocess.CompletedProcess[str]:
@@ -430,7 +397,6 @@ def test_cli_gate_pass_and_fail_cases():
     })
     assert ok_code.returncode == 0
 
-    # changes 실패 시 TESTS_REQUIRED/FRONTEND_REQUIRED가 빈 문자열이어도 깔끔하게 실패(exit 1)
     fail_changes = _run_cli('gate', {
         'CHANGES_RESULT': 'failure',
         'TESTS_REQUIRED': '',
@@ -442,7 +408,6 @@ def test_cli_gate_pass_and_fail_cases():
     assert fail_changes.returncode == 1
     assert 'Traceback' not in fail_changes.stderr
 
-    # changes 성공인데 출력 플래그가 비어 있으면 fail-closed
     fail_missing_flag = _run_cli('gate', {
         'CHANGES_RESULT': 'success',
         'TESTS_REQUIRED': '',
@@ -464,11 +429,6 @@ def test_cli_gate_pass_and_fail_cases():
     assert fail_pytest.returncode == 1
 
 
-# ---------------------------------------------------------------------------
-# 5. 워크플로 YAML 계약 검증
-# ---------------------------------------------------------------------------
-
-
 def test_windows_tests_workflow_contract():
     doc = _load_yaml(WINDOWS_TESTS_YML)
     triggers = doc.get('on') or doc.get(True)
@@ -484,7 +444,6 @@ def test_windows_tests_workflow_contract():
     jobs = doc['jobs']
     assert {'changes', 'web', 'pytest', 'frontend', 'ci-gate'}.issubset(jobs)
 
-    # changes job
     changes = jobs['changes']
     assert changes['runs-on'] == 'ubuntu-latest'
     assert set(changes['outputs']) == {'tests', 'frontend'}
@@ -495,7 +454,6 @@ def test_windows_tests_workflow_contract():
     assert detect_step['env']['WORKFLOW_REF'] == '${{ github.workflow_ref }}'
     assert 'scripts/ci_changes.py detect' in detect_step['run']
 
-    # web job: needs/if + ruff 정적 검사 스텝
     web = jobs['web']
     assert web['needs'] == ['changes']
     assert web['if'] == "needs.changes.outputs.tests == 'true'"
@@ -509,12 +467,10 @@ def test_windows_tests_workflow_contract():
     node_idx = next(i for i, s in enumerate(web_steps) if '-m frontend_tools' in (s.get('run') or ''))
     assert env_idx < ruff_idx < node_idx
 
-    # pytest job
     pytest_job = jobs['pytest']
     assert pytest_job['needs'] == ['changes']
     assert pytest_job['if'] == "needs.changes.outputs.tests == 'true'"
 
-    # frontend job (reusable workflow)
     frontend_job = jobs['frontend']
     assert frontend_job['name'] == 'Frontend checks'
     assert frontend_job['needs'] == ['changes']
@@ -522,7 +478,6 @@ def test_windows_tests_workflow_contract():
     assert frontend_job['permissions'] == {'contents': 'read'}
     assert frontend_job['uses'] == './.github/workflows/frontend.yml'
 
-    # ci-gate job (Ruleset 30279501 필수 체크 컨텍스트: PR checks)
     gate = jobs['ci-gate']
     assert gate['name'] == 'PR checks'
     assert gate['needs'] == ['changes', 'web', 'pytest', 'frontend']

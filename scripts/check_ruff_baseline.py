@@ -1,11 +1,3 @@
-"""BLE001(광범위한 except Exception) 기준선 래칫 검사.
-
-`pyproject.toml`의 `per-file-ignores`는 기존 BLE001 파일의 경고를 억제한다.
-이 스크립트는 `--isolated --select BLE001`로 저장소 전체를 다시 세어:
-1. 어느 파일이든(기존 `per-file-ignores` 파일 포함) BLE001 건수가 기준선보다 1건이라도 늘면 실패한다.
-2. 기준선 파일의 BLE001이 0건으로 줄었는데 기준선/예외 목록에 남아 있으면 정리를 요구한다.
-3. `pyproject.toml`의 `BLE001` `per-file-ignores` 목록과 `BASELINE` 키가 정확히 일치하는지 검증한다.
-"""
 from __future__ import annotations
 
 import argparse
@@ -21,7 +13,7 @@ from typing import Any
 
 try:
     import tomllib
-except ModuleNotFoundError:  # Python 3.10
+except ModuleNotFoundError:
     import tomli as tomllib
 
 ROOT = Path(__file__).resolve().parents[1]

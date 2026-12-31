@@ -1,8 +1,3 @@
-"""PR 변경 범위 판별과 집계 게이트(PR checks) 판정 CLI.
-
-표준 라이브러리만 사용하며 GitHub Actions의 `windows-tests.yml`에서 호출한다.
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -23,16 +18,12 @@ GitRunner = Callable[[Sequence[str]], subprocess.CompletedProcess]
 
 @dataclass(frozen=True)
 class ChangeFlags:
-    """변경 경로에 따라 실행할 CI 작업 범위."""
-
     tests: bool
     frontend: bool
 
 
 @dataclass(frozen=True)
 class GateVerdict:
-    """집계 게이트(`PR checks`)의 최종 판정과 실패 사유."""
-
     ok: bool
     reasons: tuple[str, ...] = ()
 
@@ -61,7 +52,6 @@ def _is_frontend_path(path: str) -> bool:
 
 
 def classify_paths(paths: Iterable[str]) -> ChangeFlags:
-    """정규화된 변경 경로 목록을 바탕으로 테스트·프런트 검사 필요 여부를 판별한다."""
     tests = False
     frontend = False
     for raw in paths:
@@ -106,7 +96,6 @@ _SELF_WORKFLOW_FILE = 'windows-tests.yml'
 
 
 def _is_reusable_caller(workflow_ref: str) -> bool:
-    """`github.workflow_ref`가 다른 워크플로에서 `workflow_call`로 호출된 경우인지 판별한다."""
     if _WORKFLOWS_MARKER not in workflow_ref:
         return False
     _, rest = workflow_ref.split(_WORKFLOWS_MARKER, 1)
@@ -124,12 +113,7 @@ def detect_changes(
     workflow_ref: str = '',
     git_runner: GitRunner = _run_git,
 ) -> ChangeFlags:
-    """GitHub Actions 이벤트와 git diff로 실행할 작업 범위를 결정한다.
-
-    판별에 실패하거나 알 수 없는 이벤트면 안전하게 전체 실행(fail-closed)을 반환한다.
-    """
     if event_name == 'workflow_call' or _is_reusable_caller(workflow_ref):
-        # release.yml preflight와 main push의 frontend.yml 중복 실행을 피한다.
         return ChangeFlags(tests=True, frontend=False)
     if event_name == 'workflow_dispatch':
         return ChangeFlags(tests=True, frontend=True)
@@ -181,7 +165,6 @@ def evaluate_gate(
     pytest_result: str,
     frontend_result: str,
 ) -> GateVerdict:
-    """선행 작업 결과와 필요 여부를 대조해 집계 게이트 통과 여부를 판정한다."""
     reasons: list[str] = []
 
     if changes_result != 'success':
