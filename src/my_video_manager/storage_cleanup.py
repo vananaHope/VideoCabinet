@@ -4,9 +4,24 @@ from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
 import re
+import sqlite3
 import stat
+import time
 
 from .managed_paths import plain_directory
+from .scene_index import SceneStoreClosed
+
+THUMBNAIL_BATCH_SIZE = 32
+PREVIEW_BATCH_SIZE = 32
+
+_SCENE_SUMMARY_CORRUPT_WARNING = (
+    '장면 색인 저장소를 읽지 못했습니다(파일이 손상되었거나 접근할 수 없습니다). '
+    '썸네일과 미리보기 장면은 계속 집계하고 정리할 수 있습니다.'
+)
+_SCENE_CLEAN_CORRUPT_WARNING = (
+    '장면 색인 저장소를 읽거나 정리하지 못했습니다(파일이 손상되었거나 접근할 수 없습니다). '
+    '썸네일과 미리보기 장면 정리는 계속 진행했습니다.'
+)
 
 
 class StorageCleanupCategory(Enum):
@@ -71,6 +86,7 @@ class StorageCategorySummary:
 class StorageCleanupSummary:
     categories: tuple[StorageCategorySummary, ...]
     blocked_reason: str = ''
+    scene_index_warning: str = ''
 
     @property
     def total_bytes(self) -> int:
@@ -117,6 +133,19 @@ class _VideoGroups:
     @property
     def all_records(self) -> tuple[_VideoRecord, ...]:
         return (*self.excluded, *self.missing, *self.kept)
+
+    def partition(self, categories: frozenset[StorageCleanupCategory]) -> tuple[list[_VideoRecord], list[_VideoRecord]]:
+        selected: list[_VideoRecord] = []
+        preserved: list[_VideoRecord] = list(self.kept)
+        if StorageCleanupCategory.EXCLUDED in categories:
+            selected.extend(self.excluded)
+        else:
+            preserved.extend(self.excluded)
+        if StorageCleanupCategory.MISSING in categories:
+            selected.extend(self.missing)
+        else:
+            preserved.extend(self.missing)
+        return selected, preserved
 
 
 def _is_temp_file(name: str) -> bool:
@@ -170,12 +199,13 @@ def _scan_thumbnail_directory(directory: Path) -> tuple[dict[str, tuple[Path, in
 
 class StorageCleaner:
     def __init__(self, connect, thumbnails_dir: Path, scenes, seek_previews,
-                 thumbnail_backfill_lock, blocker: Callable[[], str]):
+                 thumbnail_backfill_lock, location_lock, blocker: Callable[[], str]):
         self._connect = connect
         self._thumbnails = thumbnails_dir
         self._scenes = scenes
         self._seek_previews = seek_previews
         self._thumbnail_lock = thumbnail_backfill_lock
+        self._location_lock = location_lock
         self._blocker = blocker
 
     def _classify_videos(self) -> _VideoGroups:
@@ -210,7 +240,14 @@ class StorageCleaner:
 
     def summary(self) -> StorageCleanupSummary:
         groups = self._classify_videos()
-        scene_sizes = self._scenes.storage_fingerprint_sizes()
+        scene_warning = ''
+        try:
+            scene_sizes = self._scenes.storage_fingerprint_sizes()
+        except SceneStoreClosed:
+            raise
+        except (sqlite3.Error, OSError):
+            scene_sizes = {}
+            scene_warning = _SCENE_SUMMARY_CORRUPT_WARNING
         preview_sizes = self._seek_previews.storage_sizes()
         thumb_entries, _ = _scan_thumbnail_directory(self._thumbnails)
 
@@ -296,25 +333,16 @@ class StorageCleaner:
             )
             for cat in STORAGE_CLEANUP_CATEGORIES
         )
-        return StorageCleanupSummary(categories=categories, blocked_reason=self._blocker())
+        return StorageCleanupSummary(
+            categories=categories,
+            blocked_reason=self._blocker(),
+            scene_index_warning=scene_warning,
+        )
 
     def clean(self, categories: frozenset[StorageCleanupCategory]) -> StorageCleanupResult:
-        groups = self._classify_videos()
-
-        selected_records: list[_VideoRecord] = []
-        preserved_records: list[_VideoRecord] = list(groups.kept)
-        if StorageCleanupCategory.EXCLUDED in categories:
-            selected_records.extend(groups.excluded)
-        else:
-            preserved_records.extend(groups.excluded)
-        if StorageCleanupCategory.MISSING in categories:
-            selected_records.extend(groups.missing)
-        else:
-            preserved_records.extend(groups.missing)
-
-        scene_result, compaction_warning = self._clean_scenes(groups, selected_records, categories)
-        thumb_result = self._clean_thumbnails(groups, selected_records, preserved_records, categories)
-        preview_result = self._clean_previews(groups, selected_records, preserved_records, categories)
+        scene_result, compaction_warning = self._clean_scenes(categories)
+        thumb_result = self._clean_thumbnails(categories)
+        preview_result = self._clean_previews(categories)
 
         total_reclaimed = (
             scene_result.reclaimed_bytes
@@ -332,95 +360,131 @@ class StorageCleaner:
 
     def _clean_scenes(
         self,
-        groups: _VideoGroups,
-        selected_records: list[_VideoRecord],
         categories: frozenset[StorageCleanupCategory],
     ) -> tuple[StorageKindResult, str]:
-        target_fps = {r.fingerprint for r in selected_records}
-        if StorageCleanupCategory.ORPHAN in categories:
-            all_fps = {r.fingerprint for r in groups.all_records}
-            stored_fps = set(self._scenes.storage_fingerprint_sizes())
-            target_fps |= stored_fps - all_fps
-        outcome = self._scenes.clean_fingerprints(target_fps)
-        return (
-            StorageKindResult(cleaned=outcome.cleaned, reclaimed_bytes=outcome.reclaimed_bytes),
-            outcome.compaction_warning,
-        )
+        before_bytes = self._scenes.storage_disk_bytes()
+        try:
+            with self._location_lock:
+                groups = self._classify_videos()
+                selected_records, _ = groups.partition(categories)
+                target_fps = {r.fingerprint for r in selected_records}
+                if StorageCleanupCategory.ORPHAN in categories:
+                    all_fps = {r.fingerprint for r in groups.all_records}
+                    stored_fps = set(self._scenes.storage_fingerprint_sizes())
+                    target_fps |= stored_fps - all_fps
+                cleaned = self._scenes.forget_fingerprints(target_fps)
+        except SceneStoreClosed:
+            raise
+        except (sqlite3.Error, OSError):
+            return StorageKindResult(failed=1), _SCENE_CLEAN_CORRUPT_WARNING
+
+        if not cleaned:
+            return StorageKindResult(), ''
+
+        try:
+            reclaimed_bytes, compaction_warning = self._scenes.compact_storage(before_bytes=before_bytes)
+        except SceneStoreClosed:
+            raise
+        except (sqlite3.Error, OSError):
+            return StorageKindResult(cleaned=cleaned), _SCENE_CLEAN_CORRUPT_WARNING
+        return StorageKindResult(cleaned=cleaned, reclaimed_bytes=reclaimed_bytes), compaction_warning
 
     def _clean_thumbnails(
         self,
-        groups: _VideoGroups,
-        selected_records: list[_VideoRecord],
-        preserved_records: list[_VideoRecord],
         categories: frozenset[StorageCleanupCategory],
     ) -> StorageKindResult:
-        protected_keys = {r.thumbnail_key for r in preserved_records if r.thumbnail_key}
-        all_referenced_keys = {r.thumbnail_key for r in groups.all_records if r.thumbnail_key}
-
-        target_rows_by_key: dict[str, list[tuple[int, str]]] = {}
-        for record in selected_records:
-            if not record.thumbnail_key or record.thumbnail_key in protected_keys:
-                continue
-            target_rows_by_key.setdefault(record.thumbnail_key, []).append((record.video_id, record.thumbnail))
-
         with self._thumbnail_lock:
-            disk_entries, directory_linked = _scan_thumbnail_directory(self._thumbnails)
-            if directory_linked:
-                skipped = max(
-                    len(target_rows_by_key),
-                    1 if StorageCleanupCategory.ORPHAN in categories else 0,
-                )
-                return StorageKindResult(skipped=skipped)
-
-            orphan_keys = (
-                {
-                    key
-                    for key, (path, _, _) in disk_entries.items()
-                    if key not in all_referenced_keys and _is_app_thumbnail_name(path.name)
+            with self._location_lock:
+                disk_entries, directory_linked = _scan_thumbnail_directory(self._thumbnails)
+                initial_groups = self._classify_videos()
+                initial_selected, initial_preserved = initial_groups.partition(categories)
+                initial_protected = {r.thumbnail_key for r in initial_preserved if r.thumbnail_key}
+                initial_target_keys = {
+                    r.thumbnail_key
+                    for r in initial_selected
+                    if r.thumbnail_key and r.thumbnail_key not in initial_protected
                 }
-                if StorageCleanupCategory.ORPHAN in categories
-                else set()
-            )
-            all_target_keys = sorted(set(target_rows_by_key) | orphan_keys)
+                if directory_linked:
+                    skipped = max(
+                        len(initial_target_keys),
+                        1 if StorageCleanupCategory.ORPHAN in categories else 0,
+                    )
+                    return StorageKindResult(skipped=skipped)
+                initial_all_referenced = {r.thumbnail_key for r in initial_groups.all_records if r.thumbnail_key}
+                initial_orphan_keys = (
+                    {
+                        key
+                        for key, (path, _, _) in disk_entries.items()
+                        if key not in initial_all_referenced and _is_app_thumbnail_name(path.name)
+                    }
+                    if StorageCleanupCategory.ORPHAN in categories
+                    else set()
+                )
+                candidate_keys = sorted(initial_target_keys | initial_orphan_keys)
 
             cleaned = skipped = failed = reclaimed_bytes = 0
-            cleared_rows: list[tuple[int, str]] = []
-            try:
-                for key in all_target_keys:
-                    rows = target_rows_by_key.get(key, [])
-                    entry = disk_entries.get(key)
-                    if entry is None:
-                        cleared_rows.extend(rows)
-                        continue
-                    path, _, _ = entry
-                    try:
-                        info = path.lstat()
-                    except FileNotFoundError:
-                        cleared_rows.extend(rows)
-                        continue
-                    except OSError:
-                        failed += 1
-                        continue
-                    if stat.S_ISLNK(info.st_mode) or not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
-                        skipped += 1
-                        continue
-                    try:
-                        path.unlink()
-                    except FileNotFoundError:
-                        cleared_rows.extend(rows)
-                    except OSError:
-                        failed += 1
-                    else:
-                        cleaned += 1
-                        reclaimed_bytes += info.st_size
-                        cleared_rows.extend(rows)
-            finally:
-                if cleared_rows:
-                    with self._connect() as db:
-                        db.executemany(
-                            "UPDATE videos SET thumbnail = '' WHERE id = ? AND thumbnail = ?",
-                            cleared_rows,
+            for offset in range(0, len(candidate_keys), THUMBNAIL_BATCH_SIZE):
+                if offset > 0:
+                    time.sleep(0)
+                batch_keys = candidate_keys[offset:offset + THUMBNAIL_BATCH_SIZE]
+                with self._location_lock:
+                    groups = self._classify_videos()
+                    selected_records, preserved_records = groups.partition(categories)
+                    protected_keys = {r.thumbnail_key for r in preserved_records if r.thumbnail_key}
+                    all_referenced_keys = {r.thumbnail_key for r in groups.all_records if r.thumbnail_key}
+                    target_rows_by_key: dict[str, list[tuple[int, str]]] = {}
+                    for record in selected_records:
+                        if not record.thumbnail_key or record.thumbnail_key in protected_keys:
+                            continue
+                        target_rows_by_key.setdefault(record.thumbnail_key, []).append(
+                            (record.video_id, record.thumbnail)
                         )
+
+                    cleared_rows: list[tuple[int, str]] = []
+                    try:
+                        for key in batch_keys:
+                            rows = target_rows_by_key.get(key, [])
+                            entry = disk_entries.get(key)
+                            is_orphan = (
+                                StorageCleanupCategory.ORPHAN in categories
+                                and entry is not None
+                                and key not in all_referenced_keys
+                                and _is_app_thumbnail_name(entry[0].name)
+                            )
+                            if not rows and not is_orphan:
+                                continue
+                            if entry is None:
+                                cleared_rows.extend(rows)
+                                continue
+                            path, _, _ = entry
+                            try:
+                                info = path.lstat()
+                            except FileNotFoundError:
+                                cleared_rows.extend(rows)
+                                continue
+                            except OSError:
+                                failed += 1
+                                continue
+                            if stat.S_ISLNK(info.st_mode) or not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+                                skipped += 1
+                                continue
+                            try:
+                                path.unlink()
+                            except FileNotFoundError:
+                                cleared_rows.extend(rows)
+                            except OSError:
+                                failed += 1
+                            else:
+                                cleaned += 1
+                                reclaimed_bytes += info.st_size
+                                cleared_rows.extend(rows)
+                    finally:
+                        if cleared_rows:
+                            with self._connect() as db:
+                                db.executemany(
+                                    "UPDATE videos SET thumbnail = '' WHERE id = ? AND thumbnail = ?",
+                                    cleared_rows,
+                                )
             return StorageKindResult(
                 cleaned=cleaned,
                 skipped=skipped,
@@ -430,22 +494,47 @@ class StorageCleaner:
 
     def _clean_previews(
         self,
-        groups: _VideoGroups,
-        selected_records: list[_VideoRecord],
-        preserved_records: list[_VideoRecord],
         categories: frozenset[StorageCleanupCategory],
     ) -> StorageKindResult:
-        protected_hashes = {r.preview_hash for r in preserved_records}
-        target_hashes = {r.preview_hash for r in selected_records if r.preview_hash not in protected_hashes}
-        known_hashes = (
-            {r.preview_hash for r in groups.all_records}
-            if StorageCleanupCategory.ORPHAN in categories
-            else None
-        )
-        outcome = self._seek_previews.clean_previews(target_hashes, known_hashes=known_hashes)
+        cleanable, linked_hashes, directory_linked = self._seek_previews.scan_entries()
+        if directory_linked:
+            with self._location_lock:
+                groups = self._classify_videos()
+                selected_records, preserved_records = groups.partition(categories)
+                protected_hashes = {r.preview_hash for r in preserved_records}
+                target_hashes = {r.preview_hash for r in selected_records if r.preview_hash not in protected_hashes}
+            skipped = max(
+                len(target_hashes),
+                1 if StorageCleanupCategory.ORPHAN in categories else 0,
+            )
+            return StorageKindResult(skipped=skipped)
+
+        disk_hashes = sorted(set(cleanable) | linked_hashes)
+        cleaned = skipped = failed = reclaimed_bytes = 0
+        for offset in range(0, len(disk_hashes), PREVIEW_BATCH_SIZE):
+            if offset > 0:
+                time.sleep(0)
+            batch = disk_hashes[offset:offset + PREVIEW_BATCH_SIZE]
+            with self._location_lock:
+                groups = self._classify_videos()
+                selected_records, preserved_records = groups.partition(categories)
+                protected_hashes = {r.preview_hash for r in preserved_records}
+                target_hashes = {r.preview_hash for r in selected_records if r.preview_hash not in protected_hashes}
+                all_hashes = {r.preview_hash for r in groups.all_records}
+                eligible = [
+                    h for h in batch
+                    if h in target_hashes or (StorageCleanupCategory.ORPHAN in categories and h not in all_hashes)
+                ]
+                if not eligible:
+                    continue
+                outcome = self._seek_previews.clean_preview_hashes(eligible)
+                cleaned += outcome.cleaned
+                skipped += outcome.skipped
+                failed += outcome.failed
+                reclaimed_bytes += outcome.reclaimed_bytes
         return StorageKindResult(
-            cleaned=outcome.cleaned,
-            skipped=outcome.skipped,
-            failed=outcome.failed,
-            reclaimed_bytes=outcome.reclaimed_bytes,
+            cleaned=cleaned,
+            skipped=skipped,
+            failed=failed,
+            reclaimed_bytes=reclaimed_bytes,
         )

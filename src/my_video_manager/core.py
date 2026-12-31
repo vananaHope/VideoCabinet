@@ -353,7 +353,7 @@ class AppCore:
             self.playback.subscribe(self._near_duplicate_cleaner)
             self._storage_cleanup = StorageCleaner(
                 self._connect, self._thumbnails, self._scenes, self._seek_previews,
-                self._thumbnail_backfill.lock, self.storage_cleanup_blocker)
+                self._thumbnail_backfill.lock, self._library.location_lock(), self.storage_cleanup_blocker)
         except BaseException:
             self._connections.close()
             raise
@@ -662,18 +662,17 @@ class AppCore:
         if not self._lock.acquire(blocking=False):
             raise ValueError(self.storage_cleanup_blocker() or "다른 작업이 진행 중입니다. 작업이 끝난 뒤 정리하세요.")
         try:
-            with self._library.location_lock():
+            with self._ops_lock:
+                blocker = self._operation_blocker(self._active_operation, self._backup_active)
+                if blocker:
+                    raise ValueError(blocker)
+                self._active_operation = "storage_cleanup"
+            try:
+                with self._scenes.exclusive_cleanup():
+                    yield
+            finally:
                 with self._ops_lock:
-                    blocker = self._operation_blocker(self._active_operation, self._backup_active)
-                    if blocker:
-                        raise ValueError(blocker)
-                    self._active_operation = "storage_cleanup"
-                try:
-                    with self._scenes.exclusive_cleanup():
-                        yield
-                finally:
-                    with self._ops_lock:
-                        self._active_operation = None
+                    self._active_operation = None
         finally:
             self._lock.release()
 

@@ -25,11 +25,17 @@ class FakeMedia:
         self.captured_thumbnails: list[Path] = []
         self.preview_gate: threading.Event | None = None
         self.preview_entered: threading.Event | None = None
+        self.capture_gate: threading.Event | None = None
+        self.capture_entered: threading.Event | None = None
 
     def read(self, path: Path) -> MediaInfo:
         return MediaInfo(120.0, 'mp4', 1920, 1080)
 
     def capture(self, path: Path, destination: Path, seconds: float) -> None:
+        if self.capture_entered is not None:
+            self.capture_entered.set()
+        if self.capture_gate is not None:
+            self.capture_gate.wait(5)
         destination.parent.mkdir(parents=True, exist_ok=True)
         destination.write_bytes(b'\xff\xd8\xff\xe0' + path.name.encode('utf-8') * 32)
         self.captured_thumbnails.append(destination)
@@ -311,8 +317,8 @@ def test_scene_vacuum_failure_keeps_deleted_rows_and_reports_warning(tmp_path):
         core.close()
 
 
-def test_scene_cleanup_allows_concurrent_reads_and_respects_close_deadline(tmp_path):
-    core = _make_core(tmp_path, media=FakeMedia(frame_count=20))
+def test_scene_cleanup_allows_concurrent_reads_during_vacuum(tmp_path):
+    core = _make_core(tmp_path, media=FakeMedia(frame_count=80), encoder=FakeSceneEncoder(dim=512))
     try:
         folder = tmp_path / 'videos'
         folder.mkdir()
@@ -323,34 +329,54 @@ def test_scene_cleanup_allows_concurrent_reads_and_respects_close_deadline(tmp_p
         by_title = {v.title: v for v in core.videos()}
         _index_videos(core, [by_title['kept'].id, by_title['excl'].id])
         core.exclude_video(by_title['excl'].id)
+        core.prepare_scene_search()
 
         store = core._scenes.store()
         entered, release = threading.Event(), threading.Event()
         real_autocommit = store._run_autocommit
 
-        def slow_vacuum(action):
-            entered.set()
-            release.wait(5)
-            return real_autocommit(action)
+        def observed_vacuum(action):
+            def wrapped(db):
+                in_vacuum = False
+
+                def on_progress():
+                    nonlocal in_vacuum
+                    if not in_vacuum:
+                        in_vacuum = True
+                        entered.set()
+                        release.wait(5)
+                    return 0
+
+                db.set_progress_handler(on_progress, 50)
+                try:
+                    return action(db)
+                finally:
+                    db.set_progress_handler(None, 0)
+
+            return real_autocommit(wrapped)
 
         outcome = []
-        with patch.object(store, '_run_autocommit', side_effect=slow_vacuum):
+        with patch.object(store, '_run_autocommit', side_effect=observed_vacuum):
             worker = threading.Thread(
                 target=lambda: outcome.append(core.clean_storage([StorageCleanupCategory.EXCLUDED]))
             )
             worker.start()
             assert entered.wait(5)
+            assert store._compacting
             assert core.scene_indexed_video_count() == 1
             assert not core.scene_index_status().running
+            matches = core.scene_search('cat')
+            assert {m.video_id for m in matches} == {by_title['kept'].id}
             release.set()
             worker.join(5)
         assert len(outcome) == 1 and outcome[0].scene_index.cleaned == 1
+        assert outcome[0].scene_index.reclaimed_bytes > 0
     finally:
         core.close()
 
 
-def test_scene_cleanup_close_during_vacuum_does_not_hang_and_keeps_db_intact(tmp_path):
-    core = _make_core(tmp_path, media=FakeMedia(frame_count=20))
+def test_scene_cleanup_close_during_real_vacuum_does_not_hang_and_keeps_db_intact(tmp_path):
+    core = _make_core(tmp_path, media=FakeMedia(frame_count=120), encoder=FakeSceneEncoder(dim=512))
     folder = tmp_path / 'videos'
     folder.mkdir()
     core.add_watched_folder(folder)
@@ -362,16 +388,27 @@ def test_scene_cleanup_close_during_vacuum_does_not_hang_and_keeps_db_intact(tmp
     core.exclude_video(by_title['excl'].id)
 
     store = core._scenes.store()
-    entered, release = threading.Event(), threading.Event()
+    entered, closed_called = threading.Event(), threading.Event()
     errors = []
+    real_autocommit = store._run_autocommit
 
-    def stuck_vacuum(action):
-        entered.set()
-        release.wait(10)
-        store._deadline.refuse_after()
-        return action
+    def interruptible_vacuum(action):
+        def wrapped(db):
+            def on_progress():
+                entered.set()
+                closed_called.wait(5)
+                time.sleep(0.02)
+                return 0
 
-    with patch.object(store, '_run_autocommit', side_effect=stuck_vacuum):
+            db.set_progress_handler(on_progress, 10)
+            try:
+                return action(db)
+            finally:
+                db.set_progress_handler(None, 0)
+
+        return real_autocommit(wrapped)
+
+    with patch.object(store, '_run_autocommit', side_effect=interruptible_vacuum):
         def run():
             try:
                 core.clean_storage([StorageCleanupCategory.EXCLUDED])
@@ -382,8 +419,8 @@ def test_scene_cleanup_close_during_vacuum_does_not_hang_and_keeps_db_intact(tmp
         worker.start()
         assert entered.wait(5)
         start = time.monotonic()
-        store.close(timeout=0.15)
-        release.set()
+        closed_called.set()
+        store.close(timeout=0.05)
         worker.join(3)
         elapsed = time.monotonic() - start
     assert elapsed < 2.0
@@ -392,6 +429,37 @@ def test_scene_cleanup_close_during_vacuum_does_not_hang_and_keeps_db_intact(tmp
 
     with sqlite3.connect(core.database.parent / SCENE_INDEX_FILE) as db:
         assert db.execute('PRAGMA integrity_check').fetchone()[0] == 'ok'
+
+
+def test_scene_cleanup_preserves_similar_videos_and_near_duplicates_for_remaining_videos(tmp_path):
+    core = _make_core(tmp_path, media=FakeMedia(frame_count=20), encoder=FakeSceneEncoder(dim=512))
+    try:
+        folder = tmp_path / 'videos'
+        folder.mkdir()
+        core.add_watched_folder(folder)
+        for name in ('ex_tag1.mp4', 'ex_tag2.mp4', 'candidate.mp4', 'excluded.mp4'):
+            _make_video(folder, name, f'sim-{name}-'.encode() * 128)
+        core.scan()
+        by_title = {v.title: v for v in core.videos()}
+        tag = core.add_video_tag(by_title['ex_tag1'].id, '고양이')
+        core.add_video_tag(by_title['ex_tag2'].id, '고양이')
+        _index_videos(core, [v.id for v in by_title.values()])
+        core.exclude_video(by_title['excluded'].id)
+
+        result = core.clean_storage([StorageCleanupCategory.EXCLUDED])
+        assert result.scene_index.cleaned == 1
+
+        similar = core.similar_videos(tag.id)
+        assert similar is not None
+        assert [c.video_id for c in similar.candidates()] == [by_title['candidate'].id]
+
+        near = core.near_duplicates()
+        assert near is not None and len(near.groups) == 1
+        group_ids = {v.video_id for v in near.groups[0].videos}
+        assert by_title['excluded'].id not in group_ids
+        assert {by_title['ex_tag1'].id, by_title['ex_tag2'].id, by_title['candidate'].id} == group_ids
+    finally:
+        core.close()
 
 
 def test_thumbnail_cleanup_legacy_restored_empty_paths_and_auto_regeneration(tmp_path):
@@ -726,14 +794,14 @@ def test_blocking_mutual_exclusion_for_scan_duplicates_scenes_and_backup(tmp_pat
             t.join(5)
 
         clean_entered, clean_gate = threading.Event(), threading.Event()
-        real_clean_previews = core._seek_previews.clean_previews
+        real_scan_entries = core._seek_previews.scan_entries
 
         def slow_clean(*args, **kwargs):
             clean_entered.set()
             clean_gate.wait(5)
-            return real_clean_previews(*args, **kwargs)
+            return real_scan_entries(*args, **kwargs)
 
-        with patch.object(core._seek_previews, 'clean_previews', side_effect=slow_clean):
+        with patch.object(core._seek_previews, 'scan_entries', side_effect=slow_clean):
             t = threading.Thread(target=lambda: core.clean_storage([StorageCleanupCategory.EXCLUDED]))
             t.start()
             assert clean_entered.wait(5)
@@ -818,3 +886,284 @@ def test_links_are_skipped_and_partial_failures_do_not_abort_cleanup(tmp_path, m
         assert core2.video(vx.id).thumbnail is not None
     finally:
         core2.close()
+
+
+def test_r1_backfill_overlap_preserves_upgraded_thumbnail_during_orphan_cleanup(tmp_path):
+    media = FakeMedia()
+    core = _make_core(tmp_path, media=media)
+    try:
+        folder = tmp_path / 'videos'
+        folder.mkdir()
+        core.add_watched_folder(folder)
+        _make_video(folder, 'excl.mp4', b'r1-excl-' * 128)
+        _make_video(folder, 'kept.mp4', b'r1-kept-' * 128)
+        core.scan()
+        by_title = {v.title: v for v in core.videos()}
+        excl_v, kept_v = by_title['excl'], by_title['kept']
+        thumbs_dir = core.database.parent / 'thumbnails'
+
+        legacy_name = f"{kept_v.fingerprint.split(':')[-1]}.jpg"
+        (thumbs_dir / legacy_name).write_bytes(b'\xff\xd8\xff\xe0legacy-kept')
+        kept_v.thumbnail.unlink(missing_ok=True)
+        with core._connect() as db:
+            db.execute('UPDATE videos SET thumbnail = ? WHERE id = ?', (f'thumbnails/{legacy_name}', kept_v.id))
+        core.exclude_video(excl_v.id)
+
+        capture_entered, capture_gate = threading.Event(), threading.Event()
+        media.capture_entered = capture_entered
+        media.capture_gate = capture_gate
+        cancel = threading.Event()
+
+        backfill_res = []
+        clean_res = []
+        t_backfill = threading.Thread(
+            target=lambda: backfill_res.append(core.fill_next_thumbnail(cancellation=cancel))
+        )
+        t_clean = threading.Thread(
+            target=lambda: clean_res.append(
+                core.clean_storage([StorageCleanupCategory.EXCLUDED, StorageCleanupCategory.ORPHAN])
+            )
+        )
+        t_backfill.start()
+        assert capture_entered.wait(5)
+        t_clean.start()
+        time.sleep(0.15)
+        capture_gate.set()
+        t_backfill.join(5)
+        t_clean.join(5)
+
+        assert backfill_res and backfill_res[0].state == 'completed'
+        assert clean_res
+        reloaded_kept = core.video(kept_v.id)
+        assert reloaded_kept.thumbnail is not None
+        assert reloaded_kept.thumbnail.name.endswith('.640.jpg')
+        assert reloaded_kept.thumbnail.is_file()
+    finally:
+        media.capture_gate = None
+        core.close()
+
+
+def test_r2_ui_library_actions_do_not_block_during_vacuum_or_backfill_and_restored_video_is_protected(tmp_path):
+    media = FakeMedia(frame_count=20)
+    core = _make_core(tmp_path, media=media)
+    try:
+        folder = tmp_path / 'videos'
+        folder.mkdir()
+        core.add_watched_folder(folder)
+        _make_video(folder, 'excl1.mp4', b'r2-e1-' * 128)
+        _make_video(folder, 'excl2.mp4', b'r2-e2-' * 128)
+        _make_video(folder, 'kept.mp4', b'r2-k-' * 128)
+        core.scan()
+        by_title = {v.title: v for v in core.videos()}
+        excl1, excl2, kept = by_title['excl1'], by_title['excl2'], by_title['kept']
+        _index_videos(core, [excl1.id, kept.id])
+        core.exclude_video(excl1.id)
+        core.exclude_video(excl2.id)
+
+        store = core._scenes.store()
+        vac_entered, vac_gate = threading.Event(), threading.Event()
+        real_autocommit = store._run_autocommit
+
+        def paused_vacuum(action):
+            vac_entered.set()
+            vac_gate.wait(5)
+            return real_autocommit(action)
+
+        with patch.object(store, '_run_autocommit', side_effect=paused_vacuum):
+            t_clean = threading.Thread(target=lambda: core.clean_storage([StorageCleanupCategory.EXCLUDED]))
+            t_clean.start()
+            assert vac_entered.wait(5)
+
+            ui_done = threading.Event()
+            def ui_actions():
+                core.restore_video(excl2.id)
+                core.rename_video(kept.id, '이름 바꿈')
+                core.set_minimum_duration(30.0)
+                ui_done.set()
+
+            t_ui = threading.Thread(target=ui_actions)
+            t_ui.start()
+            finished_before_release = ui_done.wait(1.5)
+            vac_gate.set()
+            t_ui.join(5)
+            t_clean.join(5)
+            assert finished_before_release, 'VACUUM 중 화면 스레드 라이브러리 동작이 멈추지 않고 먼저 돌아와야 한다'
+
+        thumbs_dir = core.database.parent / 'thumbnails'
+        legacy_name = f"{kept.fingerprint.split(':')[-1]}.jpg"
+        (thumbs_dir / legacy_name).write_bytes(b'\xff\xd8\xff\xe0legacy-r2')
+        kept.thumbnail.unlink(missing_ok=True)
+        with core._connect() as db:
+            db.execute('UPDATE videos SET thumbnail = ? WHERE id = ?', (f'thumbnails/{legacy_name}', kept.id))
+        core.exclude_video(excl2.id)
+
+        cap_entered, cap_gate = threading.Event(), threading.Event()
+        media.capture_entered = cap_entered
+        media.capture_gate = cap_gate
+        cancel = threading.Event()
+        t_backfill = threading.Thread(target=lambda: core.fill_next_thumbnail(cancellation=cancel))
+        t_clean2 = threading.Thread(
+            target=lambda: core.clean_storage([StorageCleanupCategory.EXCLUDED, StorageCleanupCategory.ORPHAN])
+        )
+        t_backfill.start()
+        assert cap_entered.wait(5)
+        t_clean2.start()
+        time.sleep(0.15)
+
+        restore_done = threading.Event()
+        t_restore = threading.Thread(target=lambda: (core.restore_video(excl2.id), restore_done.set()))
+        t_restore.start()
+        restored_before_release = restore_done.wait(1.5)
+        cap_gate.set()
+        t_restore.join(5)
+        t_backfill.join(5)
+        t_clean2.join(5)
+        assert restored_before_release, '백필 캡처 대기 중에도 restore_video가 멈추지 않고 돌아와야 한다'
+        assert core.video(excl2.id).thumbnail is not None and core.video(excl2.id).thumbnail.is_file()
+    finally:
+        media.capture_gate = None
+        core.close()
+
+
+def test_r3_busy_wal_checkpoint_reports_compaction_warning_and_keeps_deletions(tmp_path):
+    core = _make_core(tmp_path, media=FakeMedia(frame_count=40))
+    try:
+        folder = tmp_path / 'videos'
+        folder.mkdir()
+        core.add_watched_folder(folder)
+        _make_video(folder, 'kept.mp4', b'r3-k-' * 128)
+        _make_video(folder, 'excl.mp4', b'r3-e-' * 128)
+        core.scan()
+        by_title = {v.title: v for v in core.videos()}
+        _index_videos(core, [by_title['kept'].id, by_title['excl'].id])
+        core.exclude_video(by_title['excl'].id)
+
+        scene_db = core.database.parent / SCENE_INDEX_FILE
+        reader = sqlite3.connect(scene_db, isolation_level=None)
+        try:
+            reader.execute('BEGIN')
+            assert reader.execute('SELECT COUNT(*) FROM scene_videos').fetchone()[0] == 2
+            result = core.clean_storage([StorageCleanupCategory.EXCLUDED])
+        finally:
+            reader.execute('ROLLBACK')
+            reader.close()
+
+        assert result.scene_index.cleaned == 1
+        assert result.compaction_warning != ''
+        assert core.scene_indexed_video_count() == 1
+    finally:
+        core.close()
+
+
+def test_r4_scene_index_estimated_bytes_matches_actual_reclaimed_within_ratio(tmp_path):
+    core = _make_core(tmp_path, media=FakeMedia(frame_count=300), encoder=FakeSceneEncoder(dim=512))
+    try:
+        folder = tmp_path / 'videos'
+        folder.mkdir()
+        core.add_watched_folder(folder)
+        for idx in range(4):
+            _make_video(folder, f'v{idx}.mp4', f'r4-video-{idx}-'.encode() * 128)
+        core.scan()
+        videos = list(core.videos())
+        _index_videos(core, [v.id for v in videos])
+        core.exclude_video(videos[0].id)
+        core.exclude_video(videos[1].id)
+
+        summary = core.storage_cleanup_summary()
+        estimated = summary.by_category(StorageCleanupCategory.EXCLUDED).scene_index.bytes
+        scene_db = core.database.parent / SCENE_INDEX_FILE
+        with sqlite3.connect(scene_db) as db:
+            page_size = db.execute('PRAGMA page_size').fetchone()[0]
+            page_count = db.execute('PRAGMA page_count').fetchone()[0]
+            freelist = db.execute('PRAGMA freelist_count').fetchone()[0]
+        used_bytes = (page_count - freelist) * page_size
+        assert estimated <= used_bytes
+
+        result = core.clean_storage([StorageCleanupCategory.EXCLUDED])
+        actual = result.scene_index.reclaimed_bytes
+        assert actual > 0
+        ratio = estimated / actual
+        assert 0.7 <= ratio <= 1.4, f'estimated={estimated}, actual={actual}, ratio={ratio:.3f}'
+    finally:
+        core.close()
+
+
+def test_r2_restored_video_between_thumbnail_batches_is_protected(tmp_path):
+    import my_video_manager.storage_cleanup as storage_cleanup_mod
+    from my_video_manager.storage_cleanup import THUMBNAIL_BATCH_SIZE
+
+    core = _make_core(tmp_path)
+    try:
+        folder = tmp_path / 'videos'
+        folder.mkdir()
+        core.add_watched_folder(folder)
+        count = THUMBNAIL_BATCH_SIZE + 6
+        for idx in range(count):
+            _make_video(folder, f'b{idx:03d}.mp4', f'batch-video-{idx:03d}-'.encode() * 128)
+        core.scan()
+        videos = sorted(core.videos(), key=lambda v: v.thumbnail.name.casefold())
+        for v in videos:
+            core.exclude_video(v.id)
+        victim_in_second_batch = videos[-1]
+
+        restored = threading.Event()
+        real_sleep = storage_cleanup_mod.time.sleep
+
+        def restore_between_batches(seconds):
+            if not restored.is_set():
+                def do_restore():
+                    core.restore_video(victim_in_second_batch.id)
+                    restored.set()
+
+                t = threading.Thread(target=do_restore)
+                t.start()
+                assert restored.wait(5), '배치 사이에서 restore_video가 잠금을 기다리지 않고 끝나야 한다'
+                t.join(timeout=5)
+            real_sleep(seconds)
+
+        with patch.object(storage_cleanup_mod.time, 'sleep', restore_between_batches):
+            res = core.clean_storage([StorageCleanupCategory.EXCLUDED])
+
+        assert restored.is_set()
+        reloaded = core.video(victim_in_second_batch.id)
+        assert not reloaded.excluded
+        assert reloaded.thumbnail is not None and reloaded.thumbnail.is_file()
+        assert res.thumbnails.cleaned == count - 1
+    finally:
+        core.close()
+
+
+def test_r6_corrupted_scene_index_still_summarizes_and_cleans_thumbnails_and_previews(tmp_path):
+    core = _make_core(tmp_path)
+    try:
+        folder = tmp_path / 'videos'
+        folder.mkdir()
+        core.add_watched_folder(folder)
+        _make_video(folder, 'excl.mp4', b'r6-excl-' * 128)
+        core.scan()
+        excl_v = core.videos()[0]
+        excl_preview = _write_preview(core, excl_v.fingerprint)
+        core.exclude_video(excl_v.id)
+
+        scene_db = core.database.parent / SCENE_INDEX_FILE
+        corrupt_payload = b'not-a-valid-sqlite-database-file'
+        scene_db.write_bytes(corrupt_payload)
+
+        summary = core.storage_cleanup_summary()
+        assert summary.scene_index_warning != ''
+        assert 'file is not a database' not in summary.scene_index_warning
+        assert summary.by_category(StorageCleanupCategory.EXCLUDED).thumbnails.count == 1
+        assert summary.by_category(StorageCleanupCategory.EXCLUDED).previews.count == 1
+        assert scene_db.read_bytes() == corrupt_payload
+
+        result = core.clean_storage([StorageCleanupCategory.EXCLUDED])
+        assert result.thumbnails.cleaned == 1
+        assert result.previews.cleaned == 1
+        assert result.scene_index.failed == 1
+        assert result.compaction_warning != ''
+        assert 'file is not a database' not in result.compaction_warning
+        assert not excl_v.thumbnail.exists()
+        assert not excl_preview.exists()
+        assert scene_db.read_bytes() == corrupt_payload
+    finally:
+        core.close()

@@ -178,6 +178,19 @@ class SceneCleanupOutcome:
     compaction_warning: str = ''
 
 
+def _format_compaction_error(error: Exception) -> str:
+    text = str(error).lower()
+    if 'full' in text or getattr(error, 'errno', None) == 28 or getattr(error, 'winerror', None) == 112:
+        reason = '디스크 공간이 부족합니다.'
+    elif 'locked' in text or 'busy' in text:
+        reason = '다른 작업이 저장소를 사용 중입니다.'
+    elif 'not a database' in text or 'malformed' in text or 'corrupt' in text:
+        reason = '저장소 파일이 손상되었습니다.'
+    else:
+        reason = '저장소 파일 압축 중 오류가 발생했습니다.'
+    return f'장면 색인 항목은 지웠지만 저장소 파일을 압축하지 못했습니다({reason})'
+
+
 def _scene_disk_bytes(path: Path) -> int:
     total = 0
     for target in (path, Path(str(path) + '-wal')):
@@ -781,26 +794,48 @@ class SceneStore:
         return {row[0] for row in self._select('SELECT fingerprint FROM scene_videos')}
 
     def fingerprint_sizes(self) -> dict[str, int]:
-        """저장된 지문별 추정 바이트 크기. 저장소 파일이 없으면 만들지 않고 빈 사전을 돌려준다."""
+        """저장된 지문별 추정 바이트 크기. 실제 페이지 사용량을 지문별 페이지 가중치로 배분한다."""
         self._refuse_closed()
         if not self._path.exists():
             return {}
-        rows = self._select(
-            'SELECT v.fingerprint, '
-            'LENGTH(CAST(v.fingerprint AS BLOB)) + LENGTH(CAST(v.model AS BLOB)) + 16 '
-            '+ COALESCE(vec.bytes, 0) + COALESCE(s.bytes, 0) '
-            'FROM scene_videos v '
-            'LEFT JOIN ('
-            '    SELECT fingerprint, SUM(LENGTH(vector) + LENGTH(CAST(fingerprint AS BLOB)) + 8) AS bytes '
-            '    FROM scene_vectors '
-            '    GROUP BY fingerprint'
-            ') vec ON vec.fingerprint = v.fingerprint '
-            'LEFT JOIN ('
-            '    SELECT fingerprint, LENGTH(vector) + LENGTH(CAST(fingerprint AS BLOB)) + 8 AS bytes '
-            '    FROM scene_summaries'
-            ') s ON s.fingerprint = v.fingerprint'
-        )
-        return {row[0]: int(row[1]) for row in rows}
+        with self._db() as db:
+            def read():
+                page_size = int(db.execute('PRAGMA page_size').fetchone()[0])
+                page_count = int(db.execute('PRAGMA page_count').fetchone()[0])
+                freelist = int(db.execute('PRAGMA freelist_count').fetchone()[0])
+                rows = db.execute(
+                    'SELECT v.fingerprint, '
+                    '1 + COALESCE(vec.weight, 0) + COALESCE(s.weight, 0) '
+                    'FROM scene_videos v '
+                    'LEFT JOIN ('
+                    '    SELECT fingerprint, '
+                    '           SUM(1 + ((LENGTH(vector) + LENGTH(CAST(fingerprint AS BLOB)) + 32) / ?)) AS weight '
+                    '    FROM scene_vectors '
+                    '    GROUP BY fingerprint'
+                    ') vec ON vec.fingerprint = v.fingerprint '
+                    'LEFT JOIN ('
+                    '    SELECT fingerprint, '
+                    '           1 + ((LENGTH(vector) + LENGTH(CAST(fingerprint AS BLOB)) + 32) / ?) AS weight '
+                    '    FROM scene_summaries'
+                    ') s ON s.fingerprint = v.fingerprint',
+                    (page_size, page_size),
+                ).fetchall()
+                return page_size, page_count, freelist, rows
+
+            page_size, page_count, freelist, rows = self._deadline.retry_while_locked_until_it_passes(read)
+        if not rows:
+            return {}
+        used_pages = max(0, page_count - freelist)
+        used_bytes = used_pages * page_size
+        reclaimable_budget = max(0, (used_pages - 4) * page_size) if used_pages > 4 else used_bytes
+        disk_bytes = _scene_disk_bytes(self._path)
+        if disk_bytes > 0:
+            reclaimable_budget = min(reclaimable_budget, disk_bytes)
+        weights = {row[0]: max(1, int(row[1])) for row in rows}
+        total_weight = sum(weights.values())
+        if total_weight <= 0 or reclaimable_budget <= 0:
+            return {fp: 0 for fp in weights}
+        return {fp: (reclaimable_budget * weight) // total_weight for fp, weight in weights.items()}
 
     def forget(self, fingerprints: Iterable[str]) -> int:
         """이 지문들의 장면을 지운다. 지운 영상 수를 돌려준다."""
@@ -814,14 +849,11 @@ class SceneStore:
             self._invalidate(fingerprint)
         return len(forgotten)
 
-    def forget_and_compact(self, fingerprints: Iterable[str]) -> SceneCleanupOutcome:
-        """이 지문들의 장면을 지우고 저장소 파일을 압축한다. 저장소 파일이 없으면 만들지 않는다."""
+    def compact(self, *, before_bytes: int | None = None) -> tuple[int, str]:
+        """트랜잭션 밖에서 VACUUM과 WAL 체크포인트를 수행하고 (회수 바이트, 경고)를 돌려준다."""
         self._refuse_closed()
         if not self._path.exists():
-            return SceneCleanupOutcome()
-        targets = set(fingerprints)
-        if not targets:
-            return SceneCleanupOutcome()
+            return 0, ''
         with self._state:
             while (self._compacting or self._active_writes > 0) and not self._closed:
                 self._deadline.refuse_after()
@@ -832,31 +864,21 @@ class SceneStore:
             self._compacting = True
             self._active_writes += 1
         try:
-            before_bytes = _scene_disk_bytes(self._path)
+            start_bytes = _scene_disk_bytes(self._path) if before_bytes is None else before_bytes
             compaction_warning = ''
             with entry_guard(self._deadline.refuse_after):
                 try:
                     self._open()
-                    forgotten = []
-                    with self._transaction(write=True) as db:
-                        for fingerprint in targets:
-                            if db.execute('SELECT 1 FROM scene_videos WHERE fingerprint = ?', (fingerprint,)).fetchone():
-                                self._forget(db, fingerprint)
-                                forgotten.append(fingerprint)
                 except sqlite3.OperationalError as error:
                     self._deadline.closed_if_it_cut_the_statement(error)
                     raise
-                for fingerprint in forgotten:
-                    self._invalidate(fingerprint)
-                if not forgotten:
-                    return SceneCleanupOutcome()
                 try:
                     self._run_autocommit(lambda db: db.execute('VACUUM'))
                 except sqlite3.OperationalError as error:
                     self._deadline.closed_if_it_cut_the_statement(error)
-                    compaction_warning = f'장면 색인 항목은 지웠지만 저장소 파일을 압축하지 못했습니다: {error}'
+                    compaction_warning = _format_compaction_error(error)
                 except (sqlite3.Error, OSError) as error:
-                    compaction_warning = f'장면 색인 항목은 지웠지만 저장소 파일을 압축하지 못했습니다: {error}'
+                    compaction_warning = _format_compaction_error(error)
                 if not compaction_warning:
                     wait_until = time.monotonic() + min(1.0, max(0.0, self._deadline.remaining()))
                     with self._state:
@@ -877,26 +899,46 @@ class SceneStore:
                                 raise SceneStoreClosed()
                         self._deadline.refuse_after()
                         try:
-                            self._run_autocommit(
+                            row = self._run_autocommit(
                                 lambda db: db.execute('PRAGMA wal_checkpoint(TRUNCATE)').fetchone()
                             )
+                            if row is not None and row[0] != 0:
+                                compaction_warning = (
+                                    '장면 색인 항목은 지웠지만 다른 읽기 작업 때문에 저장소 파일 크기를 즉시 줄이지 못했습니다. '
+                                    '잠시 뒤 다시 확인하세요.'
+                                )
                         except sqlite3.OperationalError as error:
                             self._deadline.closed_if_it_cut_the_statement(error)
-                            compaction_warning = f'장면 색인 항목은 지웠지만 저장소 파일을 압축하지 못했습니다: {error}'
+                            compaction_warning = _format_compaction_error(error)
                         except (sqlite3.Error, OSError) as error:
-                            compaction_warning = f'장면 색인 항목은 지웠지만 저장소 파일을 압축하지 못했습니다: {error}'
+                            compaction_warning = _format_compaction_error(error)
                     finally:
                         with self._state:
                             self._checkpointing = False
                             self._state.notify_all()
             after_bytes = _scene_disk_bytes(self._path)
-            return SceneCleanupOutcome(len(forgotten), max(0, before_bytes - after_bytes), compaction_warning)
+            return max(0, start_bytes - after_bytes), compaction_warning
         finally:
             with self._state:
                 self._checkpointing = False
                 self._compacting = False
                 self._active_writes -= 1
                 self._state.notify_all()
+
+    def forget_and_compact(self, fingerprints: Iterable[str]) -> SceneCleanupOutcome:
+        """이 지문들의 장면을 지우고 저장소 파일을 압축한다. 저장소 파일이 없으면 만들지 않는다."""
+        self._refuse_closed()
+        if not self._path.exists():
+            return SceneCleanupOutcome()
+        targets = set(fingerprints)
+        if not targets:
+            return SceneCleanupOutcome()
+        before_bytes = _scene_disk_bytes(self._path)
+        cleaned = self.forget(targets)
+        if not cleaned:
+            return SceneCleanupOutcome()
+        reclaimed_bytes, compaction_warning = self.compact(before_bytes=before_bytes)
+        return SceneCleanupOutcome(cleaned, reclaimed_bytes, compaction_warning)
 
     def prune(self, known: Iterable[str]) -> int:
         """known(라이브러리의 모든 영상 지문)에 없는 지문의 장면을 지운다. 지운 영상 수를 돌려준다."""
@@ -1088,24 +1130,46 @@ class SceneIndex:
             return {}
         return self.store().summaries(fingerprints, progress=progress, cancelled=cancelled)
 
+    def storage_disk_bytes(self) -> int:
+        return _scene_disk_bytes(self._store_path) if self._store_path.exists() else 0
+
     def storage_fingerprint_sizes(self) -> dict[str, int]:
         """저장된 지문별 추정 바이트 크기. 저장소를 아직 만든 적이 없으면 만들지 않고 빈 사전이다."""
         if not self._store_path.exists():
             return {}
         return self.store().fingerprint_sizes()
 
-    def clean_fingerprints(self, fingerprints: Iterable[str]) -> SceneCleanupOutcome:
-        """지정한 지문의 장면 색인을 지우고 저장소를 압축한다. 저장소를 아직 만든 적이 없으면 만들지 않는다."""
+    def forget_fingerprints(self, fingerprints: Iterable[str]) -> int:
+        """지정한 지문의 장면 색인 행만 지우고 캐시·버전을 무효화한다."""
         if not self._store_path.exists():
-            return SceneCleanupOutcome()
+            return 0
         targets = set(fingerprints)
-        outcome = self.store().forget_and_compact(targets)
-        if outcome.cleaned > 0:
+        if not targets:
+            return 0
+        cleaned = self.store().forget(targets)
+        if cleaned > 0:
             self._version += 1
             with self._score_lock:
                 for fingerprint in targets:
                     self._scored.pop(fingerprint, None)
-        return outcome
+        return cleaned
+
+    def compact_storage(self, *, before_bytes: int | None = None) -> tuple[int, str]:
+        """장면 색인 저장소를 압축하고 (실제 회수 바이트, 경고)를 돌려준다."""
+        if not self._store_path.exists():
+            return 0, ''
+        return self.store().compact(before_bytes=before_bytes)
+
+    def clean_fingerprints(self, fingerprints: Iterable[str]) -> SceneCleanupOutcome:
+        """지정한 지문의 장면 색인을 지우고 저장소를 압축한다. 저장소를 아직 만든 적이 없으면 만들지 않는다."""
+        if not self._store_path.exists():
+            return SceneCleanupOutcome()
+        before_bytes = self.storage_disk_bytes()
+        cleaned = self.forget_fingerprints(fingerprints)
+        if not cleaned:
+            return SceneCleanupOutcome()
+        reclaimed_bytes, compaction_warning = self.compact_storage(before_bytes=before_bytes)
+        return SceneCleanupOutcome(cleaned, reclaimed_bytes, compaction_warning)
 
     @contextmanager
     def exclusive_cleanup(self):

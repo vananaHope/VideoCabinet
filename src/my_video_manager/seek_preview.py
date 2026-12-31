@@ -371,22 +371,17 @@ class SeekPreviews:
                 logger.exception('미리보기 장면 알림 실패')
         return True
 
+    def scan_entries(self) -> tuple[dict[str, int], set[str], bool]:
+        return self._cache.scan_entries()
+
     def storage_sizes(self) -> dict[str, int]:
         cleanable, _, _ = self._cache.scan_entries()
         return cleanable
 
-    def clean_previews(self, target_hashes: Iterable[str], *,
-                       known_hashes: set[str] | None = None) -> PreviewCleanupOutcome:
-        targets = {h.lower() for h in target_hashes}
-        known = None if known_hashes is None else {h.lower() for h in known_hashes}
-        cleanable, linked_hashes, directory_linked = self._cache.scan_entries()
-        if directory_linked:
-            skipped = max(len(targets), 1 if known is not None else 0)
-            return PreviewCleanupOutcome(skipped=skipped)
-        candidates = sorted(
-            h for h in (set(cleanable) | linked_hashes)
-            if h in targets or (known is not None and h not in known)
-        )
+    def clean_preview_hashes(self, preview_hashes: Iterable[str]) -> PreviewCleanupOutcome:
+        candidates = sorted({h.lower() for h in preview_hashes})
+        if not candidates:
+            return PreviewCleanupOutcome()
         cleaned = skipped = failed = reclaimed_bytes = 0
         for index, preview_hash in enumerate(candidates):
             target = self._cache.directory / (preview_hash + PREVIEW_CACHE_SUFFIX)
@@ -412,7 +407,9 @@ class SeekPreviews:
                         if _preview_hash(self._current.fingerprint) == preview_hash:
                             skipped += 1
                             continue
-                    self._generation_by_preview_hash[preview_hash] = self._generation_by_preview_hash.get(preview_hash, 0) + 1
+                    self._generation_by_preview_hash[preview_hash] = (
+                        self._generation_by_preview_hash.get(preview_hash, 0) + 1
+                    )
                 try:
                     target.unlink()
                 except FileNotFoundError:
@@ -423,6 +420,20 @@ class SeekPreviews:
                     cleaned += 1
                     reclaimed_bytes += info.st_size
         return PreviewCleanupOutcome(cleaned, skipped, failed, reclaimed_bytes)
+
+    def clean_previews(self, target_hashes: Iterable[str], *,
+                       known_hashes: set[str] | None = None) -> PreviewCleanupOutcome:
+        targets = {h.lower() for h in target_hashes}
+        known = None if known_hashes is None else {h.lower() for h in known_hashes}
+        cleanable, linked_hashes, directory_linked = self._cache.scan_entries()
+        if directory_linked:
+            skipped = max(len(targets), 1 if known is not None else 0)
+            return PreviewCleanupOutcome(skipped=skipped)
+        candidates = [
+            h for h in (set(cleanable) | linked_hashes)
+            if h in targets or (known is not None and h not in known)
+        ]
+        return self.clean_preview_hashes(candidates)
 
     def _latest(self, preparation: _Preparation) -> bool:
         with self._lock:
