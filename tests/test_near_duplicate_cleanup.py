@@ -2141,3 +2141,47 @@ def test_discarded_series_change_is_irrelevant_when_original_already_has_a_serie
     result = shelf.core.clean_near_duplicates(request)
     assert [(discard.state, discard.changes) for discard in result.discards] == [(DiscardState.MERGED, ())] * 2
     assert shelf.core.series_for_video(keep).id == own_series.id
+
+
+def test_two_deferred_videos_in_the_same_auto_series_before_an_edited_series_all_merge(shelf):
+    keep = shelf.add('원본', places=('elsewhere/orig.mkv',))
+    shelf.add('E01', places=('auto/Show E01.mkv',), look=scene(0, 1))
+    b1 = shelf.add('E02', places=('auto/Show E02.mkv',))
+    b2 = shelf.add('E03', places=('auto/Show E03.mkv',))
+    manual_ep1 = shelf.add('수동1', places=('manual/m1.mkv',), look=scene(0, 2))
+    b3 = shelf.add('수동2', places=('manual/m2.mkv',))
+    edited = shelf.core.create_series('직접 묶음', (manual_ep1, b3))
+
+    preview = shelf.preview(keep, b1, b2, b3)
+    assert preview.records.series is not None and preview.records.series.series_id == edited.id
+
+    result = shelf.core.clean_near_duplicates(NearCleanupRequest(preview.choice, preview.token))
+    assert [(discard.state, discard.changes) for discard in result.discards] == [(DiscardState.MERGED, ())] * 3
+    assert shelf.core.series_for_video(keep).id == edited.id
+    assert shelf.core.series_for_video(keep).video_ids == (manual_ep1, keep)
+
+
+@pytest.mark.parametrize('when', ['after_first', 'before_second'])
+def test_external_exclusion_in_the_same_auto_series_still_stops_later_deferred_video(shelf, when):
+    keep = shelf.add('원본', places=('elsewhere/orig.mkv',))
+    ep1 = shelf.add('E01', places=('auto/Show E01.mkv',), look=scene(0, 1))
+    b1 = shelf.add('E02', places=('auto/Show E02.mkv',))
+    b2 = shelf.add('E03', places=('auto/Show E03.mkv',))
+    manual_ep1 = shelf.add('수동1', places=('manual/m1.mkv',), look=scene(0, 2))
+    b3 = shelf.add('수동2', places=('manual/m2.mkv',))
+    edited = shelf.core.create_series('직접 묶음', (manual_ep1, b3))
+
+    request = shelf.request(keep, b1, b2, b3)
+    if when == 'after_first':
+        shelf.trash.after = lambda path: path.name == 'Show E02.mkv' and shelf.core.exclude_video(ep1)
+    else:
+        shelf.trash.preparing = lambda path: path.name == 'Show E03.mkv' and shelf.core.exclude_video(ep1)
+
+    first, second, third = shelf.core.clean_near_duplicates(request).discards
+    if when == 'after_first':
+        assert (first.state, first.changes) == (DiscardState.MERGED, (RecordKind.SERIES,))
+    else:
+        assert (first.state, first.changes) == (DiscardState.MERGED, ())
+    assert (second.state, second.changes) == (DiscardState.STOPPED, (RecordKind.SERIES,))
+    assert (third.state, third.changes) == (DiscardState.MERGED, ())
+    assert shelf.core.series_for_video(keep).id == edited.id

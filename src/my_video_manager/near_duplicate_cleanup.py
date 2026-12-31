@@ -1,6 +1,6 @@
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from enum import Enum
 import hashlib
 import json
@@ -12,7 +12,8 @@ from typing import Protocol
 from .duplicates import (CleanupResult, Duplicates, FileLocation, KeptVideo, UncheckedFolders, forget_locations,
                          subtitles_left_without)
 from .highlights import Highlights
-from .record_inputs import RecordKind, SourceRecords, TargetRecords, merge_inputs, source_records, target_records
+from .record_inputs import (RecordKind, SeriesMembership, SourceRecords, TargetRecords, merge_inputs, series_membership,
+                            source_records, target_records)
 from .record_merge import MergedRecords, combined, merge_records
 
 LENGTHS_DIFFER_SECONDS = 2.0
@@ -126,9 +127,16 @@ class _Run:
         known = self.changed.get(source.video_id, ())
         return tuple(kind for kind in RecordKind if kind in known or now[kind] != expected[kind])
 
-    def merged(self, video_id: int, before: TargetRecords, after: TargetRecords | None) -> None:
+    def merged(self, video_id: int, before: TargetRecords, after: TargetRecords | None,
+               later_series: tuple[dict[int, SeriesMembership | None], dict[int, SeriesMembership | None]] = ({}, {})) -> None:
+        before_series, after_series = later_series
         for later in self.choice.discard[self.choice.discard.index(video_id) + 1:]:
-            self.changed[later] = set(self.changes(self.sources[later], before))
+            source = self.sources[later]
+            checked = replace(source, series=before_series[later]) if later in before_series else source
+            self.changed[later] = set(self.changes(checked, before))
+            if (before_one := before_series.get(later)) is not None and (after_one := after_series.get(later)) is not None:
+                if after_one != before_one and source.series == before_one:
+                    self.sources[later] = replace(source, series=after_one)
         self.target = after
 
 
@@ -255,18 +263,20 @@ class NearDuplicateCleaner:
 
     def _merge(self, video_id: int, moved: tuple[Path, ...], run: _Run) -> tuple[MergedRecords, tuple[RecordKind, ...]]:
         keep = run.choice.keep
+        later_ids = run.choice.discard[run.choice.discard.index(video_id) + 1:]
         with self._connect() as db:
             db.execute("BEGIN IMMEDIATE")
             forget_locations(db, moved)
             before = target_records(db, keep)
             source = source_records(db, video_id, before.subtitles)
+            later_before = {later: series_membership(db, later) for later in later_ids}
             records = merge_records(db, source, before, self._highlights,
                                     defer_auto=_defer_auto(video_id, run.choice.discard, run.sources))
             db.execute("UPDATE videos SET excluded = 1 WHERE id = ?", (video_id,))
             self._settle_queues(db, video_id, keep, records)
-            after = _readable_target(db, keep)
+            after, later_after = _readable_after(db, keep, later_ids)
         changes = run.changes(source, before)
-        run.merged(video_id, before, after)
+        run.merged(video_id, before, after, (later_before, later_after))
         return records, changes
 
 
@@ -288,12 +298,13 @@ def _data_version(db) -> int:
     return db.execute("PRAGMA data_version").fetchone()[0]
 
 
-def _readable_target(db, video_id: int) -> TargetRecords | None:
+def _readable_after(db, video_id: int,
+                    later_ids: tuple[int, ...]) -> tuple[TargetRecords | None, dict[int, SeriesMembership | None]]:
     try:
-        return target_records(db, video_id)
+        return target_records(db, video_id), {later: series_membership(db, later) for later in later_ids}
     except sqlite3.Error:
         logging.getLogger(__name__).exception("합친 원본의 기록을 읽지 못했습니다")
-        return None
+        return None, {}
 
 
 def _group(db, choice: NearCleanupChoice) -> _Group:

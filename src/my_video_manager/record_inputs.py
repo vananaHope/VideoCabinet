@@ -220,7 +220,7 @@ def source_records(db, video_id: int, kept_subtitles: frozenset[str]) -> SourceR
     delay = db.execute("SELECT seconds FROM subtitle_delays WHERE video_id = ?", (video_id,)).fetchone()
     glossary = db.execute("SELECT source, target, ordinal FROM translation_glossary WHERE video_id = ? ORDER BY ordinal", (video_id,))
     return SourceRecords(video_id, tuple(Tag(*tag) for tag in tags), _highlights(db, video_id), _viewings(db, video_id),
-                         subtitles, delay[0] if delay else None, tuple(map(tuple, glossary)), _series(db, video_id))
+                         subtitles, delay[0] if delay else None, tuple(map(tuple, glossary)), series_membership(db, video_id))
 
 
 def target_records(db, video_id: int) -> TargetRecords:
@@ -232,10 +232,10 @@ def target_records(db, video_id: int) -> TargetRecords:
         _highlights(db, video_id), _viewings(db, video_id),
         frozenset(source for source, has_lines in ((TRANSCRIPT, _transcript_id(db, video_id)), (ONSCREEN, _has_onscreen_lines(db, video_id)))
                   if has_lines),
-        onscreen_regions(db, video_id), has("subtitle_delays"), has("translation_glossary"), _series(db, video_id))
+        onscreen_regions(db, video_id), has("subtitle_delays"), has("translation_glossary"), series_membership(db, video_id))
 
 
-def _series(db, video_id: int) -> SeriesMembership | None:
+def series_membership(db, video_id: int) -> SeriesMembership | None:
     row = db.execute("""SELECT s.id, s.name, s.edited, sv.position,
             (SELECT COUNT(*) FROM series_videos o JOIN videos v ON v.id = o.video_id
              WHERE o.series_id = sv.series_id AND v.excluded = 0 AND o.position < sv.position) + 1
