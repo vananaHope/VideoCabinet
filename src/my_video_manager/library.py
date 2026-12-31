@@ -61,7 +61,7 @@ class Video:
     fingerprint: str
     duration: float
     format: str
-    thumbnail: Path
+    thumbnail: Path | None
     registered_at: datetime
     locations: tuple[Location, ...]
     excluded: bool = False
@@ -113,6 +113,11 @@ class ScanResult:
     added: int
     issues: tuple[ScanIssue, ...]
     reconnected: bool = False
+
+
+def thumbnail_path(directory: Path, stored: str) -> Path | None:
+    name = Path(stored).name if stored else ""
+    return directory / name if name else None
 
 
 def _fingerprint(path: Path) -> str:
@@ -358,7 +363,7 @@ class _BuiltVideos:
                         location = known_locations.get(place)
                         own.append(Location(Path(place[0]), place[1]) if location is None else location)
                     built = (row, places, Video(
-                        video_id, row[1], row[2], row[3], row[4], self._thumbnails / Path(row[5]).name,
+                        video_id, row[1], row[2], row[3], row[4], thumbnail_path(self._thumbnails, row[5]),
                         datetime.fromisoformat(row[6]), tuple(own), bool(row[7]), row[8], row[9]))
                 videos[video_id] = built
                 for place, location in zip(places, built[2].locations):
@@ -554,7 +559,7 @@ class Library:
             locations = tuple(Location(Path(r[0]), r[1]) for r in db.execute(
                 "SELECT path, mtime_ns FROM locations WHERE video_id = ? ORDER BY path", (video_id,)))
             return Video(row["id"], row["title"], row["fingerprint"], row["duration"], row["format"],
-                         self._thumbnails / Path(row["thumbnail"]).name, datetime.fromisoformat(row["registered_at"]),
+                         thumbnail_path(self._thumbnails, row["thumbnail"]), datetime.fromisoformat(row["registered_at"]),
                          locations, bool(row["excluded"]), row["width"], row["height"])
 
     @staticmethod

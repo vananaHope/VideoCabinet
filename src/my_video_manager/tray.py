@@ -186,8 +186,11 @@ class TrayControls(QObject):
 
     def quit_blocker(self):
         """완전 종료를 막는 작업의 안내. 막는 작업이 없으면 빈 문자열."""
-        if self.window.web_host.controllers['settings'].backups.busy:
+        settings = self.window.web_host.controllers['settings']
+        if settings.backups.busy:
             return "백업 작업이 끝난 뒤 완전 종료해 주세요."
+        if settings.storage.cleaning:
+            return "저장 공간 정리가 끝난 뒤 완전 종료해 주세요."
         if self.window.worker and self.window.worker.isRunning():
             return f"{'중복 정리가' if self.window.library_page.cleaning else '검사가'} 끝난 뒤 완전 종료해 주세요."
         return ""

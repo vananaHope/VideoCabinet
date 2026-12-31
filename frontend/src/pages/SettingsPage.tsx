@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react"
 import { connectBridge, request } from "@/bridge"
-import { appName, type SettingsBridge, type SettingsData, type ShellBridge, type TranslationApiSettingsData, type TranslationCliData, type TranslationGemmaSummaryData } from "@/bridge-types"
+import { appName, type SettingsBridge, type SettingsData, type ShellBridge, type ShellData, type TranslationApiSettingsData, type TranslationCliData, type TranslationGemmaSummaryData } from "@/bridge-types"
 import { Button } from "@/components/ui/button"
 import { Notice, NoticeStack } from "@/components/ui/notice"
 import { ConfirmDialog, PageHeader, StatusBadge } from "@/components/page-parts"
@@ -8,6 +8,7 @@ import { MinimumDuration } from "@/components/minimum-duration"
 import { AutomaticDetection } from "@/components/automatic-detection"
 import { KeyBindingsEditor } from "@/components/key-bindings-editor"
 import { BackupSettings } from "@/components/backup-settings"
+import { StorageSettings } from "@/components/storage-settings"
 import { UpdateSettings } from "@/components/update-settings"
 import { RecommendationPeriods } from "@/components/recommendation-periods"
 import { SceneIndexAcceleration } from "@/components/scene-index-acceleration"
@@ -21,7 +22,7 @@ import { focusPage } from "@/lib/page-focus"
 import appIcon from "@/assets/app-icon.png"
 import { firstData } from "@/lib/entry"
 
-const categories = [['general', '일반'], ['keys', '키 배치'], ['recommend', '추천'], ['translation', '번역'], ['transcription', '받아쓰기'], ['scenes', '장면 색인'], ['backup', '백업'], ['update', '업데이트']] as const
+const categories = [['general', '일반'], ['keys', '키 배치'], ['recommend', '추천'], ['translation', '번역'], ['transcription', '받아쓰기'], ['scenes', '장면 색인'], ['backup', '백업'], ['storage', '저장 공간'], ['update', '업데이트']] as const
 
 // 이 화면에서만 쓰는 키. pages/index.ts의 pageKeyGuides에 등록해 키 안내 '지금 화면'에 보인다.
 export const keyGuide: readonly KeyGuideGroup[] = [
@@ -57,6 +58,7 @@ export default function SettingsPage() {
   const [data, setData] = useState<SettingsData | null>(null)
   const fresh = useGenerationGuard()
   const [category, setCategory] = useState('general')
+  const [tabVisible, setTabVisible] = useState(false)
   const [error, setError] = useState('')
   const [quit, setQuit] = useState(false)
   // 분류를 바꾸면 이미 붙은 구역의 hidden만 바뀌므로 셸 안내 묶음에 배치가 바뀌었다고 알린다.
@@ -66,19 +68,34 @@ export default function SettingsPage() {
     let disconnect = () => {}
     connectBridge().then(async ({ settings: api, shell }) => {
       if (disposed) return
+      let seenShellChange = false
       const changed = (json: string) => { const next: SettingsData = JSON.parse(json); if (fresh(next)) setData(next) }
       const focus = (target: string) => {
         if (target === 'settings-keys') setCategory('keys')
         // 분류를 바꾼 렌더가 끝난 뒤 공용 규칙이 지금 분류 단추에 초점을 둔다.
         focusPage('settings', target)
       }
+      const shellChanged = (json: string) => {
+        seenShellChange = true
+        setTabVisible((JSON.parse(json) as { tab?: string }).tab === 'settings')
+      }
       api.settingsChanged.connect(changed)
       api.settingsError.connect(setError)
       api.settingsFocusRequested.connect(focus)
-      disconnect = () => { api.settingsChanged.disconnect(changed); api.settingsError.disconnect(setError); api.settingsFocusRequested.disconnect(focus) }
-      const initial = await firstData("settings", () => request<SettingsData>(reply => api.snapshot(reply)))
+      shell.shellChanged.connect(shellChanged)
+      disconnect = () => {
+        api.settingsChanged.disconnect(changed)
+        api.settingsError.disconnect(setError)
+        api.settingsFocusRequested.disconnect(focus)
+        shell.shellChanged.disconnect(shellChanged)
+      }
+      const [initial, shellInitial] = await Promise.all([
+        firstData("settings", () => request<SettingsData>(reply => api.snapshot(reply))),
+        request<ShellData>(reply => shell.shellSnapshot(reply)),
+      ])
       if (disposed) return
       if (fresh(initial)) setData(initial)
+      if (!seenShellChange) setTabVisible(shellInitial.tab === 'settings')
       setBridge(api); setShell(shell)
     }).catch(error => setError(String(error)))
     return () => { disposed = true; disconnect() }
@@ -100,9 +117,10 @@ export default function SettingsPage() {
     <PageHeader title="설정" description="키 배치와 라이브러리 설정을 한곳에서 관리합니다. Alt+S 또는 Ctrl+8로 엽니다." />
     <NoticeStack items={[error && { tone: 'error', message: error, onDismiss: () => setError('') }]} />
     <div className="flex min-h-0 flex-1 gap-6">
-      <nav id="settings-category" aria-label="설정 분류" className="flex w-40 shrink-0 flex-col gap-1">{categories.map(([id, label]) => <Button key={id} variant={category === id ? 'item-selected' : 'item'} aria-current={category === id ? 'true' : undefined} data-category={id} onClick={() => setCategory(id)}>{label}</Button>)}</nav>
+      <nav id="settings-category" aria-label="설정 분류" className="flex min-h-0 w-40 shrink-0 flex-col gap-1 overflow-y-auto">{categories.map(([id, label]) => <Button key={id} size="sm" variant={category === id ? 'item-selected' : 'item'} aria-current={category === id ? 'true' : undefined} data-category={id} onClick={() => setCategory(id)}>{label}</Button>)}</nav>
       <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto">
         <BackupSettings bridge={bridge} active={category === 'backup'} />
+        <StorageSettings bridge={bridge} active={category === 'storage'} pageVisible={tabVisible} />
         <SettingsSection hidden={category !== 'general'} aria-label="일반 설정" title="일반">
           <SettingsCard icon={<img src={appIcon} alt="" className="size-10 shrink-0" />} title={`${appName} · ${data.version}`}
             control={<Button variant="link" title={data.releasesUrl} onClick={() => action('releases')}>GitHub Release에서 버전 보기 ↗</Button>} />

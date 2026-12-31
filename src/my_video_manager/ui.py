@@ -781,6 +781,7 @@ class MainWindow(QMainWindow):
     def wait_for_database_workers(self):
         from PySide6.QtCore import QThreadPool
         self.web_host.controllers["search"].preparation.shutdown()
+        self.web_host.controllers['settings'].storage.wait_for_worker()
         self.updates.wait_for_check()
         self.clis.wait_for_workers()
         self.gemma.wait_for_workers()

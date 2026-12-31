@@ -1422,9 +1422,58 @@ export interface BackupData {
   guidance: string
 }
 
+export interface StorageKindSummaryData {
+  count: number
+  bytes: number
+}
+
+export interface StorageCategorySummaryData {
+  category: string
+  label: string
+  description: string
+  warning: string
+  defaultSelected: boolean
+  targetCount: number
+  totalCount: number
+  totalBytes: number
+  sceneIndex: StorageKindSummaryData
+  thumbnails: StorageKindSummaryData
+  previews: StorageKindSummaryData
+}
+
+export interface StorageKindResultData {
+  cleaned: number
+  skipped: number
+  failed: number
+  reclaimedBytes: number
+}
+
+export interface StorageCleanupResultData {
+  categories: Array<string>
+  reclaimedBytes: number
+  sceneIndex: StorageKindResultData
+  thumbnails: StorageKindResultData
+  previews: StorageKindResultData
+  compactionWarning: string
+}
+
+export interface StorageData {
+  generation: number
+  loaded: boolean
+  busy: boolean
+  operation: string
+  lockReason: string
+  totalBytes: number
+  categories: Array<StorageCategorySummaryData>
+  lastResult: StorageCleanupResultData | null
+  warning: string
+  error: string
+}
+
 export type SettingsAction = "translation" | "quit" | "releases"
 export type SceneIndexAcceleration = "auto" | "cpu"
 export type BackupAction = "refresh" | "create" | "choose" | "preview" | "schedule" | "discard" | "cancel" | "restart" | "openFolder"
+export type StorageCategory = "excluded" | "orphan" | "missing"
 export interface SettingsBridge {
   ready: (reply: Reply) => void
   snapshot: (reply: Reply) => void
@@ -1442,11 +1491,15 @@ export interface SettingsBridge {
   action: (name: SettingsAction, reply: Reply) => void
   backupSnapshot: (reply: Reply) => void
   backupAction: (name: BackupAction, target: string, includeThumbnails: boolean, reply: Reply) => void
+  storageSnapshot: (reply: Reply) => void
+  storageRefresh: (reply: Reply) => void
+  storageClean: (categories: string, reply: Reply) => void
   settingsChanged: Signal<string>
   settingsFocusRequested: Signal<string>
   keyCaptured: Signal<string>
   settingsError: Signal<string>
   backupChanged: Signal<string>
+  storageChanged: Signal<string>
 }
 export function publicSettingsBridge(raw: SettingsBridge): SettingsBridge {
   return Object.freeze({
@@ -1466,11 +1519,15 @@ export function publicSettingsBridge(raw: SettingsBridge): SettingsBridge {
     action: raw.action.bind(raw),
     backupSnapshot: raw.backupSnapshot.bind(raw),
     backupAction: raw.backupAction.bind(raw),
+    storageSnapshot: raw.storageSnapshot.bind(raw),
+    storageRefresh: raw.storageRefresh.bind(raw),
+    storageClean: raw.storageClean.bind(raw),
     settingsChanged: Object.freeze({ connect: raw.settingsChanged.connect.bind(raw.settingsChanged), disconnect: raw.settingsChanged.disconnect.bind(raw.settingsChanged) }),
     settingsFocusRequested: Object.freeze({ connect: raw.settingsFocusRequested.connect.bind(raw.settingsFocusRequested), disconnect: raw.settingsFocusRequested.disconnect.bind(raw.settingsFocusRequested) }),
     keyCaptured: Object.freeze({ connect: raw.keyCaptured.connect.bind(raw.keyCaptured), disconnect: raw.keyCaptured.disconnect.bind(raw.keyCaptured) }),
     settingsError: Object.freeze({ connect: raw.settingsError.connect.bind(raw.settingsError), disconnect: raw.settingsError.disconnect.bind(raw.settingsError) }),
     backupChanged: Object.freeze({ connect: raw.backupChanged.connect.bind(raw.backupChanged), disconnect: raw.backupChanged.disconnect.bind(raw.backupChanged) }),
+    storageChanged: Object.freeze({ connect: raw.storageChanged.connect.bind(raw.storageChanged), disconnect: raw.storageChanged.disconnect.bind(raw.storageChanged) }),
   })
 }
 

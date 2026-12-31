@@ -5,6 +5,7 @@
 """
 
 from bisect import bisect_left
+from contextlib import ExitStack, contextmanager
 import json
 from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass
@@ -23,6 +24,7 @@ import zlib
 
 from .library import _fingerprint
 from .managed_paths import linked_file, plain_directory, require_plain_directories
+from .pinned_directory import PinnedDirectory
 
 # 영상 길이와 상관없이 최대 장수와 장면 사이 최소 간격. 짧은 영상은 촘촘하고, 긴 영상도 준비 시간이 묶인다.
 PREVIEW_FRAME_LIMIT = 100
@@ -50,6 +52,18 @@ class PreviewFrame:
     """미리보기 장면 하나. image는 JPEG 바이트다."""
     seconds: float
     image: bytes
+
+
+@dataclass(frozen=True)
+class PreviewCleanupOutcome:
+    cleaned: int = 0
+    skipped: int = 0
+    failed: int = 0
+    reclaimed_bytes: int = 0
+
+
+def _preview_hash(fingerprint: str) -> str:
+    return fingerprint.split(':')[-1].lower()
 
 
 class PreviewMedia(Protocol):
@@ -96,7 +110,37 @@ class PreviewCache:
         self._locks_lock = Lock()
 
     def path(self, fingerprint: str) -> Path:
-        return self.directory / (fingerprint.split(':')[-1] + PREVIEW_CACHE_SUFFIX)
+        return self.directory / (_preview_hash(fingerprint) + PREVIEW_CACHE_SUFFIX)
+
+    def scan_entries(self) -> tuple[dict[str, int], set[str], bool]:
+        """정리할 수 있는 저장분 크기(해시별), 링크된 저장분 해시, 폴더 연결 여부를 돌려준다."""
+        try:
+            self.directory.lstat()
+        except FileNotFoundError:
+            return {}, set(), False
+        if not plain_directory(self.directory):
+            return {}, set(), True
+        cleanable: dict[str, int] = {}
+        linked_hashes: set[str] = set()
+        try:
+            paths = list(self.directory.iterdir())
+        except FileNotFoundError:
+            return {}, set(), False
+        for path in paths:
+            if not path.name.endswith(PREVIEW_CACHE_SUFFIX):
+                continue
+            preview_hash = path.name.removesuffix(PREVIEW_CACHE_SUFFIX)
+            if not re.fullmatch(r'[0-9a-f]{64}', preview_hash):
+                continue
+            try:
+                info = path.lstat()
+            except OSError:
+                continue
+            if stat.S_ISLNK(info.st_mode) or (stat.S_ISREG(info.st_mode) and info.st_nlink > 1):
+                linked_hashes.add(preview_hash)
+            elif stat.S_ISREG(info.st_mode) and info.st_nlink == 1:
+                cleanable[preview_hash] = info.st_size
+        return cleanable, linked_hashes, False
 
     def _manifest(self, times: tuple[float, ...]) -> dict:
         return {'format': PREVIEW_CACHE_FORMAT, 'size': PREVIEW_SIZE, 'times': list(times)}
@@ -246,8 +290,10 @@ class SeekPreviews:
         self._lock = Lock()
         self._workers: list[Thread] = []
         self._current: _Preparation | None = None
-        self._generations: dict[str, int] = {}  # 지문마다 마지막으로 준비를 시작한 차례
+        self._generation_by_preview_hash: dict[str, int] = {}
         self._listeners: list[Callable[[int], None]] = []
+        self._cleanup_pin: PinnedDirectory | None = None
+        self._cleanup_pin_state: str = ''
 
     def subscribe(self, listener: Callable[[int], None]) -> None:
         """새 장면이 준비될 때마다 영상 ID로 부른다. 준비 스레드에서 부르므로 화면은 자기 스레드로 넘겨야 한다."""
@@ -329,9 +375,95 @@ class SeekPreviews:
                 logger.exception('미리보기 장면 알림 실패')
         return True
 
+    def scan_entries(self) -> tuple[dict[str, int], set[str], bool]:
+        return self._cache.scan_entries()
+
+    def storage_sizes(self) -> dict[str, int]:
+        cleanable, _, _ = self._cache.scan_entries()
+        return cleanable
+
+    @contextmanager
+    def cleanup_session(self):
+        pinned: PinnedDirectory | None = None
+        state = 'open'
+        try:
+            pinned = PinnedDirectory(self._cache.directory)
+        except FileNotFoundError:
+            state = 'missing'
+        except NotADirectoryError:
+            state = 'linked'
+        except OSError:
+            state = 'failed'
+        previous = (self._cleanup_pin, self._cleanup_pin_state)
+        self._cleanup_pin, self._cleanup_pin_state = pinned, state
+        try:
+            yield state
+        finally:
+            self._cleanup_pin, self._cleanup_pin_state = previous
+            if pinned is not None:
+                pinned.close()
+
+    def _is_playing_preview_locked(self, preview_hash: str) -> bool:
+        if self._current is None:
+            return False
+        if self._current.fingerprint is None:
+            return True
+        return _preview_hash(self._current.fingerprint) == preview_hash
+
+    def clean_preview_hashes(self, preview_hashes: Iterable[str]) -> PreviewCleanupOutcome:
+        candidates = sorted({h.lower() for h in preview_hashes})
+        if not candidates:
+            return PreviewCleanupOutcome()
+        with ExitStack() as stack:
+            if self._cleanup_pin_state:
+                pin_state = self._cleanup_pin_state
+                pinned_dir = self._cleanup_pin
+            else:
+                pin_state = stack.enter_context(self.cleanup_session())
+                pinned_dir = self._cleanup_pin
+            if pin_state == 'missing':
+                return PreviewCleanupOutcome()
+            if pin_state == 'linked':
+                return PreviewCleanupOutcome(skipped=len(candidates))
+            if pin_state == 'failed' or pinned_dir is None:
+                return PreviewCleanupOutcome(failed=len(candidates))
+            cleaned = skipped = failed = reclaimed_bytes = 0
+            for preview_hash in candidates:
+                file_name = preview_hash + PREVIEW_CACHE_SUFFIX
+                target = self._cache.directory / file_name
+                with self._cache._lock(target):
+                    with self._lock:
+                        if self._is_playing_preview_locked(preview_hash):
+                            skipped += 1
+                            continue
+                    try:
+                        with pinned_dir.open_file(file_name) as target_file:
+                            if not target_file.is_plain_regular_file:
+                                skipped += 1
+                                continue
+                            with self._lock:
+                                if self._is_playing_preview_locked(preview_hash):
+                                    skipped += 1
+                                    continue
+                                self._generation_by_preview_hash[preview_hash] = (
+                                    self._generation_by_preview_hash.get(preview_hash, 0) + 1
+                                )
+                            file_size = target_file.size
+                            target_file.delete()
+                    except FileNotFoundError:
+                        continue
+                    except OSError:
+                        failed += 1
+                    else:
+                        cleaned += 1
+                        reclaimed_bytes += file_size
+            return PreviewCleanupOutcome(cleaned, skipped, failed, reclaimed_bytes)
+
     def _latest(self, preparation: _Preparation) -> bool:
         with self._lock:
-            return self._generations.get(preparation.fingerprint) == preparation.generation
+            if preparation.fingerprint is None:
+                return False
+            return self._generation_by_preview_hash.get(_preview_hash(preparation.fingerprint)) == preparation.generation
 
     def _save(self, preparation: _Preparation, times: tuple[float, ...], images: dict[float, bytes]) -> bool:
         """저장 실패(디스크 부족·권한)는 캐시만 포기하고 메모리의 장면 준비는 계속한다. 저장했으면 True.
@@ -357,13 +489,14 @@ class SeekPreviews:
             if _fingerprint(path) != fingerprint:
                 logger.info('미리보기 장면을 만들지 않음: 지문이 다른 파일 (영상 %s)', preparation.video_id)
                 return
+            preview_hash = _preview_hash(fingerprint)
             with self._lock:
                 # 지문을 확인하는 사이 멈추거나 바뀐 준비는 차례를 올리지 않는다. 올리면 그 사이 같은 영상으로
                 # 다시 시작한 새 준비의 저장이 모두 낡은 것으로 건너뛰어진다.
                 if cancellation.is_set() or self._current is not preparation:
                     return
-                preparation.generation = self._generations.get(fingerprint, 0) + 1
-                self._generations[fingerprint] = preparation.generation
+                preparation.generation = self._generation_by_preview_hash.get(preview_hash, 0) + 1
+                self._generation_by_preview_hash[preview_hash] = preparation.generation
                 preparation.fingerprint = fingerprint
             times = preview_times(duration)
             images = self._cache.load(fingerprint, times)

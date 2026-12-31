@@ -242,7 +242,7 @@ def create_backup(database: Path, destination: Path, *, include_thumbnails=False
                 bundle.write(snapshot, DATABASE_NAME)
                 if include_thumbnails:
                     with closing(_readonly(snapshot)) as db:
-                        names = {Path(row[0]).name for row in db.execute("SELECT thumbnail FROM videos")}
+                        names = {name for (raw,) in db.execute("SELECT thumbnail FROM videos") if raw and (name := Path(raw).name)}
                     included = set()
                     for name in sorted(names):
                         member = "thumbnails/" + name
@@ -580,7 +580,7 @@ def _apply_backup_restore(database: Path) -> BackupRestoreResult:
                 if renamed:
                     rows = db.execute("SELECT id, thumbnail FROM videos")
                     updates = [(name, video_id) for video_id, thumbnail in rows
-                               if (name := renamed.get(Path(thumbnail).name))]
+                               if thumbnail and (name := renamed.get(Path(thumbnail).name))]
                     db.executemany("UPDATE videos SET thumbnail=? WHERE id=?", updates)
             _sync(snapshot)
             safety = _safety_backup(database)

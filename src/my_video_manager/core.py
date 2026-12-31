@@ -61,6 +61,8 @@ from .statistics import StatisticsDashboard
 from .external_subtitles import ExternalSubtitleFile, ExternalSubtitleFileSummary
 from .resolution import ResolutionBackfill, ResolutionResult
 from .library_views import build_index, default_options, normalize_options, upgrade_options
+from .storage_cleanup import (StorageCleaner, StorageCleanupCategory, StorageCleanupResult,
+                              StorageCleanupSummary, parse_categories)
 from .thumbnails import ThumbnailBackfill
 from .scene_index import (SCENE_ACCELERATION_DEFAULT, SCENE_ACCELERATION_KEY, SCENE_ACCELERATIONS, SceneEncoder, SceneIndex,
                           SceneIndexStatus, SceneSource, SceneSourceError, SceneVideo)
@@ -241,6 +243,9 @@ class AppCore:
         self.update_installation = update_installation
         self._installed_update = None
         self._lock = RLock()
+        self._ops_lock = Lock()
+        self._active_operation: str | None = None
+        self._backup_active = 0
         new_database = not self.database.exists()
         self._connections = ThreadConnections(self.database)
         try:
@@ -346,6 +351,9 @@ class AppCore:
                 self._connect, self._duplicates, self._highlights, self._near_duplicates.is_group,
                 self._settle_merged_queues)
             self.playback.subscribe(self._near_duplicate_cleaner)
+            self._storage_cleanup = StorageCleaner(
+                self._connect, self._thumbnails, self._scenes, self._seek_previews,
+                self._thumbnail_backfill.lock, self._library.location_lock(), self.storage_cleanup_blocker)
         except BaseException:
             self._connections.close()
             raise
@@ -615,22 +623,88 @@ class AppCore:
             return ''
         return f'자막 기능 준비에 CUDA와 Whisper 모델 {preparation_download_label()}를 내려받습니다. 준비 중 취소할 수 있습니다.'
 
+    @contextmanager
+    def _backup_operation(self) -> Iterator[None]:
+        with self._ops_lock:
+            if self._active_operation == "storage_cleanup":
+                raise ValueError("저장 공간 정리가 진행 중입니다. 정리가 끝난 뒤 다시 시도하세요.")
+            self._backup_active += 1
+        try:
+            yield
+        finally:
+            with self._ops_lock:
+                self._backup_active -= 1
+
+    @staticmethod
+    def _operation_blocker(operation: str | None, backup_active: int) -> str:
+        if operation == "storage_cleanup":
+            return "저장 공간 정리가 진행 중입니다."
+        if operation == "scan":
+            return "폴더 검사가 진행 중입니다. 검사가 끝난 뒤 정리하세요."
+        if operation == "duplicate_cleanup":
+            return "중복 정리가 진행 중입니다. 정리가 끝난 뒤 다시 시도하세요."
+        if backup_active > 0:
+            return "백업 작업이 진행 중입니다. 백업이 끝난 뒤 정리하세요."
+        return ""
+
+    def storage_cleanup_blocker(self) -> str:
+        """저장 공간 정리를 막는 진행 중 작업 안내. 없으면 빈 문자열."""
+        with self._ops_lock:
+            blocker = self._operation_blocker(self._active_operation, self._backup_active)
+        if blocker:
+            return blocker
+        if self._scenes.is_busy():
+            return "장면 색인이 진행 중입니다. 색인이 끝난 뒤 정리하세요."
+        return ""
+
+    @contextmanager
+    def _enter_storage_cleanup(self) -> Iterator[None]:
+        if not self._lock.acquire(blocking=False):
+            raise ValueError(self.storage_cleanup_blocker() or "다른 작업이 진행 중입니다. 작업이 끝난 뒤 정리하세요.")
+        try:
+            with self._ops_lock:
+                blocker = self._operation_blocker(self._active_operation, self._backup_active)
+                if blocker:
+                    raise ValueError(blocker)
+                self._active_operation = "storage_cleanup"
+            try:
+                with self._scenes.exclusive_cleanup():
+                    yield
+            finally:
+                with self._ops_lock:
+                    self._active_operation = None
+        finally:
+            self._lock.release()
+
+    def storage_cleanup_summary(self) -> StorageCleanupSummary:
+        """분류별 정리 가능 용량·항목 수와 현재 잠금 이유를 집계한다."""
+        return self._storage_cleanup.summary()
+
+    def clean_storage(self, categories: Iterable[StorageCleanupCategory | str]) -> StorageCleanupResult:
+        """고른 분류의 재생성 가능 캐시와 장면 색인을 정리한다. 실행 시 잠금 안에서 대상을 다시 분류한다."""
+        parsed = parse_categories(categories)
+        with self._enter_storage_cleanup():
+            return self._storage_cleanup.clean(parsed)
+
     def create_backup(self, destination: Path, *, include_thumbnails=False):
         from .backup import create_backup
-        session = self.playback.session
-        active = tuple(viewing for viewing in self.viewings(session.video_id) if viewing.ended_at is None) if session else ()
-        return create_backup(self.database, destination, include_thumbnails=include_thumbnails,
-                             active_viewings=active)
+        with self._backup_operation():
+            session = self.playback.session
+            active = tuple(viewing for viewing in self.viewings(session.video_id) if viewing.ended_at is None) if session else ()
+            return create_backup(self.database, destination, include_thumbnails=include_thumbnails,
+                                 active_viewings=active)
 
     def inspect_backup(self, archive: Path):
         from .backup import inspect_backup
-        return inspect_backup(archive)
+        with self._backup_operation():
+            return inspect_backup(archive)
 
     def request_backup_restore(self, archive: Path):
         from .backup import request_backup_restore
-        result = request_backup_restore(self.database, archive)
-        self.set_backup_restore_startup_result(result)
-        return result
+        with self._backup_operation():
+            result = request_backup_restore(self.database, archive)
+            self.set_backup_restore_startup_result(result)
+            return result
 
     def has_pending_backup_restore(self) -> bool:
         """창을 닫는 경로에서는 ZIP을 풀어 검증하지 않고 예약 여부만 본다."""
@@ -644,8 +718,9 @@ class AppCore:
 
     def cancel_backup_restore(self):
         from .backup import cancel_backup_restore
-        cancel_backup_restore(self.database)
-        self.set_backup_restore_startup_result(None)
+        with self._backup_operation():
+            cancel_backup_restore(self.database)
+            self.set_backup_restore_startup_result(None)
 
     def set_backup_restore_startup_result(self, result):
         """시작 경로가 받은 복원 결과를 화면에서 조회할 수 있게 보관한다."""
@@ -1673,6 +1748,7 @@ class AppCore:
 
     def restore_video(self, video_id: int) -> None:
         self._library.set_excluded(video_id, False)
+        self._thumbnail_backfill.retry_unavailable()
 
     def excluded_videos(self) -> tuple[Video, ...]:
         return self._library.videos(excluded=True)
@@ -1752,8 +1828,15 @@ class AppCore:
         if not self._lock.acquire(blocking=False):
             raise ValueError("검사 중입니다. 검사가 끝난 뒤 정리하세요.")
         try:
-            with self._library.location_lock():
-                yield
+            with self._ops_lock:
+                previous = self._active_operation
+                self._active_operation = "duplicate_cleanup"
+            try:
+                with self._library.location_lock():
+                    yield
+            finally:
+                with self._ops_lock:
+                    self._active_operation = previous
         finally:
             self._lock.release()
 
@@ -1973,13 +2056,20 @@ class AppCore:
         전체/지정 폴더 검사는 자동 자막 규칙 적용과 후처리까지 순서대로 실행한다.
         """
         with self._lock:
-            rules = self._auto_subtitle_rules.list()
-            result = self._library.scan(
-                folders=folders, on_registered=lambda video_id: self._auto_subtitle_rules.apply(video_id, rules=rules))
-            if folders is None or result.reconnected:
-                self._thumbnail_backfill.retry_unavailable()
-            self._regroup()
-            return result
+            with self._ops_lock:
+                previous = self._active_operation
+                self._active_operation = "scan"
+            try:
+                rules = self._auto_subtitle_rules.list()
+                result = self._library.scan(
+                    folders=folders, on_registered=lambda video_id: self._auto_subtitle_rules.apply(video_id, rules=rules))
+                if folders is None or result.reconnected:
+                    self._thumbnail_backfill.retry_unavailable()
+                self._regroup()
+                return result
+            finally:
+                with self._ops_lock:
+                    self._active_operation = previous
 
 
     def videos(self) -> tuple[Video, ...]:

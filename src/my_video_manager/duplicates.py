@@ -11,7 +11,7 @@ from threading import Lock
 from typing import TYPE_CHECKING, Protocol
 
 from .external_subtitles import longest_video_key, matching_key
-from .library import _fingerprint, _identity
+from .library import _fingerprint, _identity, thumbnail_path
 from .viewing import ViewingStatus
 
 if TYPE_CHECKING:
@@ -42,7 +42,7 @@ class ComparedVideo:
     title: str
     duration: float
     format: str
-    thumbnail: Path
+    thumbnail: Path | None
     width: int | None
     height: int | None
     locations: tuple[FileLocation, ...]
@@ -398,7 +398,7 @@ def read_compared_fields(db, video_ids: Collection[int], thumbnails: Path, statu
         for table in ("video_tags", "highlights", "transcripts"))
     translated = translated_video_ids(transcripts, connection=db)
     return [dict(video_id=row["id"], title=row["title"], duration=row["duration"], format=row["format"],
-                 thumbnail=thumbnails / Path(row["thumbnail"]).name, width=row["width"], height=row["height"],
+                 thumbnail=thumbnail_path(thumbnails, row["thumbnail"]), width=row["width"], height=row["height"],
                  tag_count=tags.get(row["id"], 0), highlight_count=highlights.get(row["id"], 0),
                  has_subtitles=row["id"] in transcripts, has_translation=row["id"] in translated,
                  status=statuses.get(row["id"], ViewingStatus())) for row in videos]
