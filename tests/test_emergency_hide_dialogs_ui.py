@@ -949,7 +949,7 @@ def test_playback_dialog_opened_before_web_load_keeps_content_size_and_opens_dro
             wait_shown(window, "[role=option]")
             assert js(window, f"{labeled('번역 방식')}.getAttribute('aria-expanded')") == "true"
             assert_listbox_attached(window, "번역 방식")
-        except BaseException as error:
+        except (AssertionError, RuntimeError, TimeoutError, OSError) as error:
             errors.append(error)
         finally:
             while dialogs.active:
@@ -988,7 +988,7 @@ def test_playback_dialog_closes_when_web_load_fails_or_renderer_terminates(windo
                          and window.web_host.engine_page.renderProcessPid() > 0)
                 os.kill(window.web_host.engine_page.renderProcessPid(), signal.SIGTERM)
                 guard.start(5000)
-        except BaseException as error:
+        except (AssertionError, RuntimeError, TimeoutError, OSError) as error:
             errors.append(error)
             abort()
 
@@ -1042,7 +1042,7 @@ def test_early_playback_dialog_does_not_detach_late_after_close_return_or_emerge
                 QApplication.processEvents()
                 wait_for(lambda: dialogs.container is not None and dialogs.container.isVisible())
                 assert window.web_host.view.parent() is dialogs.container
-        except BaseException as error:
+        except (AssertionError, RuntimeError, TimeoutError, OSError) as error:
             errors.append(error)
         finally:
             while dialogs.active:
