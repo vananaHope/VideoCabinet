@@ -568,7 +568,6 @@ def test_empty_thumbnail_survives_backup_restore_and_near_duplicates(tmp_path):
         v1, v2 = core.videos()
         _index_videos(core, [v1.id, v2.id])
 
-        # v1을 파일 없음으로 만들어 썸네일 비운 뒤 재연결 → 유사 중복 비교·백업 복원 확인
         raw_p1 = p1.read_bytes()
         p1.unlink()
         core.scan()
@@ -584,7 +583,6 @@ def test_empty_thumbnail_survives_backup_restore_and_near_duplicates(tmp_path):
 
         from test_backup import ownership
         archive = core.create_backup(tmp_path / 'roundtrip.zip', include_thumbnails=True).path
-        # 복원 시 이름 충돌(renamed) 경로에서도 빈 videos.thumbnail이 안전하게 처리되는지 확인
         v2.thumbnail.write_bytes(b'\xff\xd8\xff\xe0colliding-different-bytes')
         core.request_backup_restore(archive)
         core.close()
@@ -680,7 +678,6 @@ def test_blocking_mutual_exclusion_for_scan_duplicates_scenes_and_backup(tmp_pat
         by_title = {v.title: v for v in core.videos()}
         core.exclude_video(by_title['v2'].id)
 
-        # 1. 장면 색인 진행 중 차단
         core.request_scene_index([by_title['v1'].id])
         assert encode_entered.wait(5)
         assert core.storage_cleanup_summary().blocked_reason != ''
@@ -691,7 +688,6 @@ def test_blocking_mutual_exclusion_for_scan_duplicates_scenes_and_backup(tmp_pat
         _wait_until(lambda: not core.scene_index_status().running)
         assert core.storage_cleanup_summary().blocked_reason == ''
 
-        # 2. 폴더 검사 중 차단
         scan_entered, scan_gate = threading.Event(), threading.Event()
         real_read = core._library.scan
 
@@ -710,7 +706,6 @@ def test_blocking_mutual_exclusion_for_scan_duplicates_scenes_and_backup(tmp_pat
             scan_gate.set()
             t.join(5)
 
-        # 3. 백업 중 차단
         backup_entered, backup_gate = threading.Event(), threading.Event()
         from my_video_manager import backup as backup_mod
         real_create = backup_mod.create_backup
@@ -730,7 +725,6 @@ def test_blocking_mutual_exclusion_for_scan_duplicates_scenes_and_backup(tmp_pat
             backup_gate.set()
             t.join(5)
 
-        # 4. 저장 공간 정리 중 백업·중복정리·장면색인 거부
         clean_entered, clean_gate = threading.Event(), threading.Event()
         real_clean_previews = core._seek_previews.clean_previews
 
@@ -770,7 +764,6 @@ def test_links_are_skipped_and_partial_failures_do_not_abort_cleanup(tmp_path, m
         for v in videos:
             core.exclude_video(v.id)
 
-        # e1 썸네일은 하드링크, e2 썸네일은 unlink 실패(OSError), e3는 정상 삭제
         hardlink_copy = tmp_path / 'external_hardlink.jpg'
         os.link(videos[0].thumbnail, hardlink_copy)
         real_unlink = Path.unlink
@@ -793,7 +786,6 @@ def test_links_are_skipped_and_partial_failures_do_not_abort_cleanup(tmp_path, m
     finally:
         core.close()
 
-    # 디렉터리 정션/심볼릭 링크 보호
     core2 = _make_core(tmp_path / 'linked')
     try:
         folder2 = tmp_path / 'linked' / 'videos'

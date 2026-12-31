@@ -225,7 +225,6 @@ def test_live_lock_reason_tracks_scan_duplicate_cleanup_backup_and_scene_index(w
     emitted = []
     bridge.storageChanged.connect(lambda raw: emitted.append(json.loads(raw)))
 
-    # 1. 폴더 검사 시작·완료
     scan_entered, scan_release = threading.Event(), threading.Event()
     def slow_scan():
         scan_entered.set()
@@ -244,7 +243,6 @@ def test_live_lock_reason_tracks_scan_duplicate_cleanup_backup_and_scene_index(w
         wait_scan_idle(window)
     assert emitted[-1]['lockReason'] == ''
 
-    # 2. 중복 정리 시작·완료
     emitted.clear()
     dup_entered, dup_release = threading.Event(), threading.Event()
     def slow_dup():
@@ -266,7 +264,6 @@ def test_live_lock_reason_tracks_scan_duplicate_cleanup_backup_and_scene_index(w
         wait_scan_idle(window)
     assert emitted[-1]['lockReason'] == ''
 
-    # 3. 백업 작업 시작·완료
     emitted.clear()
     backup_entered, backup_release = threading.Event(), threading.Event()
     real_create = core.create_backup
@@ -289,7 +286,6 @@ def test_live_lock_reason_tracks_scan_duplicate_cleanup_backup_and_scene_index(w
         wait_backup_idle(bridge)
     assert emitted[-1]['lockReason'] == ''
 
-    # 4. 장면 색인 진행 중·완료 (설정 활성 1초 타이머 경로)
     emitted.clear()
     monkeypatch.setattr(core._scenes, 'is_busy', lambda: True)
     settings.refresh()
@@ -306,7 +302,6 @@ def test_validation_and_worker_errors_and_partial_resummary_failure(window_facto
     window = window_factory()
     bridge = bridge_for(window)
 
-    # 경계 검증 오류
     for raw in ('not-json', '{}', '[]', '["unknown"]'):
         reply = json.loads(bridge.storageClean(raw))
         assert 'error' in reply and not storage_state(bridge)['busy']
@@ -315,7 +310,6 @@ def test_validation_and_worker_errors_and_partial_resummary_failure(window_facto
     saved_bytes = loaded['totalBytes']
     assert saved_bytes > 0
 
-    # 집계 실패 시 이전 스냅숏 유지
     real_summary = core.storage_cleanup_summary
     def fail_summary():
         raise OSError('디스크 읽기 실패')
@@ -327,7 +321,6 @@ def test_validation_and_worker_errors_and_partial_resummary_failure(window_facto
     assert '디스크 읽기 실패' in failed_refresh['error']
     assert not failed_refresh['busy']
 
-    # 정리 실패 시 오류 보고 및 재시도 가능
     monkeypatch.setattr(core, 'storage_cleanup_summary', real_summary)
     real_clean = core.clean_storage
     def fail_clean(categories):
@@ -340,7 +333,6 @@ def test_validation_and_worker_errors_and_partial_resummary_failure(window_facto
     assert failed_clean['totalBytes'] == saved_bytes
     assert not failed_clean['busy']
 
-    # 정리 성공 + 재집계 실패 시 결과와 카드 갱신은 반영하고 경고 오류 표시
     monkeypatch.setattr(core, 'clean_storage', real_clean)
     monkeypatch.setattr(core, 'storage_cleanup_summary', fail_summary)
     before_change = window.web_host.change
@@ -396,7 +388,6 @@ def test_clean_blocks_quit_and_concurrent_requests_and_queues_refresh(window_fac
         release.set()
         final = wait_idle(bridge)
 
-    # 정리 안의 재집계 1회 + 예약된 storageRefresh 1회
     assert summary_calls == 2
     assert final['loaded'] and not final['busy']
     assert final['lastResult'] is not None

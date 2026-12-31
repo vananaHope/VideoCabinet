@@ -288,7 +288,7 @@ class SeekPreviews:
         self._lock = Lock()
         self._workers: list[Thread] = []
         self._current: _Preparation | None = None
-        self._generations: dict[str, int] = {}  # 미리보기 해시마다 마지막으로 준비를 시작한 차례
+        self._generations: dict[str, int] = {}
         self._listeners: list[Callable[[int], None]] = []
 
     def subscribe(self, listener: Callable[[int], None]) -> None:

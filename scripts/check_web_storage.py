@@ -555,7 +555,6 @@ def seed_cleanup_fixture(name: str) -> tuple[AppCore, CleanupFixture]:
     excluded_v = by_title['excluded']
     missing_v = by_title['missing']
 
-    # 보관 영상: 태그 + 하이라이트
     core.add_video_tag(kept_v.id, '보관태그')
     core.playback.start(kept_v.id, 10.0)
     core.playback.report(25.0)
@@ -563,7 +562,6 @@ def seed_cleanup_fixture(name: str) -> tuple[AppCore, CleanupFixture]:
     core.update_highlight(kept_hl.id, start=25.0, end=None, note='보관 하이라이트')
     core.end_playback()
 
-    # 제외 영상: 태그 + 하이라이트 + 시청 기록
     core.add_video_tag(excluded_v.id, '제외태그')
     core.playback.start(excluded_v.id, 5.0)
     core.playback.report(40.0)
@@ -571,20 +569,16 @@ def seed_cleanup_fixture(name: str) -> tuple[AppCore, CleanupFixture]:
     core.update_highlight(excl_hl.id, start=40.0, end=None, note='제외 하이라이트')
     core.end_playback()
 
-    # 장면 색인: kept + excluded
     _index_videos(core, [kept_v.id, excluded_v.id])
     assert {kept_v.fingerprint, excluded_v.fingerprint} <= core._scenes.indexed()
 
-    # 미리보기 장면: kept + excluded + missing
     kept_preview = _write_preview(core, kept_v.fingerprint, payload=b'K' * 4096)
     excluded_preview = _write_preview(core, excluded_v.fingerprint, payload=b'E' * 4096)
     missing_preview = _write_preview(core, missing_v.fingerprint, payload=b'M' * 4096)
 
-    # excluded 제외 처리 (원본 파일은 남겨 둔다)
     core.exclude_video(excluded_v.id)
     assert excluded_path.is_file()
 
-    # missing은 파일 삭제 후 재검사해 위치 0개로 만든다 (excluded=0 유지)
     missing_path.unlink()
     core.scan()
     assert core.video(missing_v.id).missing and not core.video(missing_v.id).excluded
@@ -596,7 +590,6 @@ def seed_cleanup_fixture(name: str) -> tuple[AppCore, CleanupFixture]:
     assert excluded_thumb and excluded_thumb.is_file()
     assert missing_thumb and missing_thumb.is_file()
 
-    # 고아 썸네일 + 고아 미리보기 + 진행 중 임시 파일 + 사용자 파일
     thumbs_dir = core.database.parent / 'thumbnails'
     thumbs_dir.mkdir(parents=True, exist_ok=True)
     orphan_hash = 'a' * 64
@@ -649,7 +642,6 @@ def run_keyboard_cleanup_flow(window: MainWindow, core: AppCore, *, offscreen: b
         window.activateWindow()
         assert QTest.qWaitForWindowActive(window, 5000), '실창 활성화 실패'
 
-    # 1. Ctrl+8 -> 설정 탭 진입
     key(window, Qt.Key.Key_8, Qt.KeyboardModifier.ControlModifier)
     wait_until(
         lambda: host.active_tab == 'settings'
@@ -657,7 +649,6 @@ def run_keyboard_cleanup_flow(window: MainWindow, core: AppCore, *, offscreen: b
         'Ctrl+8 설정 탭 초점',
     )
 
-    # 2. Tab으로 #settings-category 안에서 'storage'까지 이동 후 Return
     for _ in range(15):
         if js(window, "document.activeElement?.dataset?.category") == 'storage':
             break
@@ -665,7 +656,6 @@ def run_keyboard_cleanup_flow(window: MainWindow, core: AppCore, *, offscreen: b
     assert js(window, "document.activeElement?.dataset?.category") == 'storage', '저장 공간 분류 초점 실패'
     key(window, Qt.Key.Key_Return)
 
-    # 3. 집계 완료 대기 (bridge + DOM 동시 확인)
     wait_storage_idle(window, require_loaded=True)
     wait_until(
         lambda: js(
@@ -679,12 +669,10 @@ def run_keyboard_cleanup_flow(window: MainWindow, core: AppCore, *, offscreen: b
         '저장 공간 화면 집계 반영',
     )
 
-    # 4. 기본 체크박스 상태 확인: excluded=true, orphan=true, missing=false
     assert js(window, "document.getElementById('storage-category-excluded')?.getAttribute('aria-checked')") == 'true'
     assert js(window, "document.getElementById('storage-category-orphan')?.getAttribute('aria-checked')") == 'true'
     assert js(window, "document.getElementById('storage-category-missing')?.getAttribute('aria-checked')") == 'false'
 
-    # 5. 파일 없음 영상 경고 문구 확인
     missing_text = js(window, "document.querySelector('[data-storage-category=missing]')?.textContent ?? ''")
     assert MISSING_WARNING in missing_text, missing_text
 
@@ -693,7 +681,6 @@ def run_keyboard_cleanup_flow(window: MainWindow, core: AppCore, *, offscreen: b
         capture_fn('storage-few')
         assert_layout(window, 'storage-few')
 
-    # 6. Tab으로 '선택 항목 정리' 버튼까지 이동 후 Return -> 확인 대화상자 열기
     for _ in range(30):
         if js(window, "document.activeElement?.hasAttribute('data-storage-clean') ?? false"):
             break
@@ -714,7 +701,6 @@ def run_keyboard_cleanup_flow(window: MainWindow, core: AppCore, *, offscreen: b
     if capture_fn:
         capture_fn('storage-confirm')
 
-    # 7. Esc로 취소 -> 대화상자 닫힘 + 디스크/DB 무변경
     key(window, Qt.Key.Key_Escape)
     wait_until(
         lambda: not host.dialogs.blocks_shell_actions
@@ -726,7 +712,6 @@ def run_keyboard_cleanup_flow(window: MainWindow, core: AppCore, *, offscreen: b
     assert core.video(fixture.excluded_id).thumbnail is not None
     assert fixture.excluded_fingerprint in core._scenes.indexed()
 
-    # 8. Return으로 다시 열기 -> Tab으로 '정리 실행' -> Return으로 실행
     wait_until(
         lambda: js(window, "document.activeElement?.hasAttribute('data-storage-clean') ?? false"),
         '취소 후 선택 항목 정리 버튼 초점 복귀',
@@ -743,7 +728,6 @@ def run_keyboard_cleanup_flow(window: MainWindow, core: AppCore, *, offscreen: b
     assert js(window, "document.activeElement?.textContent?.trim()") == '정리 실행', '정리 실행 버튼 초점 실패'
     key(window, Qt.Key.Key_Return)
 
-    # 9. 정리 완료 대기
     wait_until(
         lambda: (not storage_state(window)['busy'])
         and storage_state(window)['lastResult'] is not None
@@ -769,7 +753,6 @@ def run_keyboard_cleanup_flow(window: MainWindow, core: AppCore, *, offscreen: b
         capture_fn('storage-done-success')
         assert_layout(window, 'storage-done-success')
 
-    # 10. 실제 디스크·DB 상태 검증
     assert not fixture.excluded_thumb.exists(), '제외 영상 썸네일이 지워지지 않음'
     assert not fixture.excluded_preview.exists(), '제외 영상 미리보기가 지워지지 않음'
     assert core.video(fixture.excluded_id).thumbnail is None, '제외 영상 DB 썸네일 컬럼이 비워지지 않음'
@@ -807,7 +790,6 @@ def run_keyboard_cleanup_flow(window: MainWindow, core: AppCore, *, offscreen: b
 
 
 def check_part_flow() -> None:
-    # 1. 0개 (empty)
     empty_core = make_core('empty')
     empty_window = make_window(empty_core)
     try:
@@ -822,7 +804,6 @@ def check_part_flow() -> None:
     finally:
         close_session(empty_window, empty_core)
 
-    # 2. 적음 + 키보드 흐름 + 확인 + 완료(전부 성공) + 진행 중 + 늦은 응답 시 사용자 선택 유지
     core, fixture = seed_cleanup_fixture('flow')
     window = make_window(core)
     try:
@@ -833,7 +814,6 @@ def check_part_flow() -> None:
             capture_fn=lambda name: capture(window, name),
         )
 
-        # 3. 진행 중 (in progress)
         thumbs_dir = core.database.parent / 'thumbnails'
         extra_orphan = thumbs_dir / ('b' * 64 + '.640.jpg')
         extra_orphan.write_bytes(b'\xff\xd8\xff\xe0' + b'X' * 2048)
@@ -878,8 +858,6 @@ def check_part_flow() -> None:
                 release.set()
                 wait_storage_idle(window, require_loaded=True)
 
-        # 4. 늦은 응답 시 사용자 선택 유지
-        # 체크박스는 busy 동안 disabled이므로 먼저 사용자 선택을 바꾼 뒤 지연된 새로고침 응답에도 선택이 유지되는지 확인한다.
         click_selector(window, '#storage-category-missing')
         click_selector(window, '#storage-category-orphan')
         wait_until(
@@ -954,7 +932,6 @@ def check_part_locks_errors() -> None:
                 f'실시간 잠금 해제({label})',
             )
 
-        # 1. 폴더 검사 잠금 + 실시간 해제
         scan_entered, scan_release = threading.Event(), threading.Event()
 
         def slow_scan():
@@ -972,7 +949,6 @@ def check_part_locks_errors() -> None:
             wait_until(lambda: window.library_page.worker is None, '폴더 검사 종료')
         assert_unlocked('폴더 검사')
 
-        # 2. 중복 정리 잠금 + 실시간 해제
         dup_entered, dup_release = threading.Event(), threading.Event()
 
         def slow_dup():
@@ -992,14 +968,12 @@ def check_part_locks_errors() -> None:
             wait_until(lambda: window.library_page.worker is None, '중복 정리 종료')
         assert_unlocked('중복 정리')
 
-        # 3. 장면 색인 잠금 + 실시간 해제
         with patch.object(core._scenes, 'is_busy', return_value=True):
             settings.storage.sync_lock_reason()
             assert_locked('장면 색인', 'storage-lock-scenes')
         settings.storage.sync_lock_reason()
         assert_unlocked('장면 색인')
 
-        # 4. 백업 잠금 + 실시간 해제
         backup_entered, backup_release = threading.Event(), threading.Event()
         real_create_backup = core.create_backup
         backup_archive = workspace / 'locks-errors' / 'lock-test.zip'
@@ -1024,7 +998,6 @@ def check_part_locks_errors() -> None:
         assert_unlocked('백업')
         checks.append('잠금 이유 4종(폴더 검사·중복 정리·장면 색인·백업) 배지·경고·비활성 및 수동 새로고침 없는 실시간 해제')
 
-        # 5. 완료 (실패·건너뜀 있음 + 압축 경고)
         partial_result = StorageCleanupResult(
             categories=frozenset({StorageCleanupCategory.EXCLUDED, StorageCleanupCategory.ORPHAN}),
             reclaimed_bytes=1_572_864,
@@ -1057,7 +1030,6 @@ def check_part_locks_errors() -> None:
         assert_layout(window, 'storage-done-partial')
         checks.append('완료(실패·건너뜀·압축 경고): 경고 배지·건너뜀/실패 수치·압축 경고 표시, 레이아웃 정상')
 
-        # 6. 집계 실패
         scroll_storage(window, 0)
         with patch.object(core, 'storage_cleanup_summary', side_effect=OSError('디스크 읽기 오류')):
             click_selector(window, REFRESH_BUTTON)
@@ -1075,7 +1047,6 @@ def check_part_locks_errors() -> None:
         capture(window, 'storage-refresh-error')
         assert_layout(window, 'storage-refresh-error')
 
-        # 재시도 복구 확인
         click_selector(window, REFRESH_BUTTON)
         wait_until(
             lambda: (not storage_state(window)['busy']) and storage_state(window)['error'] == '',
@@ -1087,7 +1058,6 @@ def check_part_locks_errors() -> None:
 
 
 def check_part_many() -> None:
-    # 1. 실제 SQLite 5,000편 규모 집계 성능 및 정확도 검증
     bench_core = make_core('many-5000')
     try:
         thumbs_dir = bench_core.database.parent / 'thumbnails'
@@ -1102,7 +1072,6 @@ def check_part_many() -> None:
             excluded = 1 if idx < 2000 else 0
             video_rows.append((idx + 1, fp, f'영상 {idx + 1}', 120.0, 'mp4', thumb, now_iso, excluded, 1920, 1080, 1))
             if idx >= 3000:
-                # 2,000편 보관(위치 있음), 2,000편 제외, 1,000편 파일 없음(위치 없음)
                 location_rows.append((str(workspace / 'many-5000' / f'v{idx}.mp4'), idx + 1, 1024, 1700000000000000000))
         with closing(sqlite3.connect(bench_core.database)) as db:
             with db:
@@ -1129,7 +1098,6 @@ def check_part_many() -> None:
     finally:
         bench_core.close()
 
-    # 2. 5,000개+ 규모 & multi-GB 긴 숫자 UI 레이아웃 검증 (상단·하단)
     ui_core = make_core('many-ui')
     large_summary = StorageCleanupSummary(
         categories=(
