@@ -730,13 +730,14 @@ def test_dropdown_stays_closed_after_hiding_again_right_after_return(window):
 
 
 def assert_listbox_attached(window, label):
-    boxes = json.loads(js(window, f"""(() => {{
+    raw = js(window, f"""(() => {{
         const t = {labeled(label)}?.getBoundingClientRect();
         const l = {shown('[data-slot=select-content]')}?.getBoundingClientRect();
         if (!t || !l) return null;
         return JSON.stringify({{t: [t.left, t.top, t.width, t.bottom], l: [l.left, l.top, l.width, l.bottom]}});
-    }})()"""))
-    assert boxes is not None
+    }})()""")
+    assert raw, f"선택 목록 또는 트리거를 찾지 못했습니다: {label!r}"
+    boxes = json.loads(raw)
     t_left, t_top, t_width, t_bottom = boxes["t"]
     l_left, l_top, l_width, l_bottom = boxes["l"]
     assert abs(l_left - t_left) <= 2 and abs(l_width - t_width) <= 2, boxes
@@ -923,6 +924,7 @@ def test_playback_dialog_opened_before_web_load_keeps_content_size_and_opens_dro
     with hold_codex_cli_status(window, monkeypatch) as (started, release):
         play_to_twenty_seconds(window)
         dialogs = window.web_host.dialogs
+        completed = []
         errors = []
 
         def check():
@@ -954,6 +956,7 @@ def test_playback_dialog_opened_before_web_load_keeps_content_size_and_opens_dro
                 wait_shown(window, "[role=option]")
                 assert js(window, f"{labeled('번역 방식')}.getAttribute('aria-expanded')") == "true"
                 assert_listbox_attached(window, "번역 방식")
+                completed.append(True)
             except (AssertionError, RuntimeError, TimeoutError, OSError) as error:
                 errors.append(error)
             finally:
@@ -964,12 +967,14 @@ def test_playback_dialog_opened_before_web_load_keeps_content_size_and_opens_dro
         window.translations.settings()
         if errors:
             raise errors[0]
+        assert completed
 
 
 @pytest.mark.parametrize("reason", ["load_failed", "renderer_terminated", "already_failed"])
 def test_playback_dialog_closes_when_web_load_fails_or_renderer_terminates(window, reason):
     play_to_twenty_seconds(window)
     dialogs = window.web_host.dialogs
+    completed = []
     hung = []
     errors = []
 
@@ -993,9 +998,13 @@ def test_playback_dialog_closes_when_web_load_fails_or_renderer_terminates(windo
                          and window.web_host.engine_page.renderProcessPid() > 0)
                 os.kill(window.web_host.engine_page.renderProcessPid(), signal.SIGTERM)
                 guard.start(5000)
+            completed.append(True)
         except (AssertionError, RuntimeError, TimeoutError, OSError) as error:
             errors.append(error)
-            abort()
+        finally:
+            if not completed:
+                while dialogs.active:
+                    dialogs.pop()
 
     if reason == "already_failed":
         window.web_host.view.loadFinished.emit(False)
@@ -1010,6 +1019,8 @@ def test_playback_dialog_closes_when_web_load_fails_or_renderer_terminates(windo
 
     if errors:
         raise errors[0]
+    if reason != "already_failed":
+        assert completed
     assert not hung
     assert not dialogs.active and not dialogs.blocks_shell_actions
     assert dialogs.container is None
@@ -1021,6 +1032,7 @@ def test_early_playback_dialog_does_not_detach_late_after_close_return_or_emerge
     assert not window.loaded
     play_to_twenty_seconds(window)
     dialogs = window.web_host.dialogs
+    completed = []
     errors = []
 
     def check():
@@ -1047,6 +1059,7 @@ def test_early_playback_dialog_does_not_detach_late_after_close_return_or_emerge
                 QApplication.processEvents()
                 wait_for(lambda: dialogs.container is not None and dialogs.container.isVisible())
                 assert window.web_host.view.parent() is dialogs.container
+            completed.append(True)
         except (AssertionError, RuntimeError, TimeoutError, OSError) as error:
             errors.append(error)
         finally:
@@ -1057,6 +1070,7 @@ def test_early_playback_dialog_does_not_detach_late_after_close_return_or_emerge
     window.translations.settings()
     if errors:
         raise errors[0]
+    assert completed
 
 
 def test_tag_picker_drops_active_candidate_on_hiding_and_the_typed_text_returns(window):
