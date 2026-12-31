@@ -8,12 +8,15 @@ import threading
 import pytest
 
 from my_video_manager import near_duplicate_cleanup
+from my_video_manager.audio import AudioTrack
 from my_video_manager.core import AppCore, Command, CommandType, MediaInfo
 from my_video_manager.near_duplicate_cleanup import DiscardState, NearCleanupChoice, NearCleanupRequest
 from my_video_manager.near_duplicates import DismissalRequest
 from my_video_manager.onscreen_subtitles import CHECKPOINT_SAMPLES, RegionOrigin, RegionRect
 from my_video_manager.record_inputs import RecordKind
 from my_video_manager.record_merge import combined
+from my_video_manager.segments import SegmentKind, SegmentOrigin
+from my_video_manager.series import next_episode
 from my_video_manager.statistics import StatisticsVideo, viewing_statistics
 from my_video_manager.subtitle_queue_kind import ONSCREEN_SUBTITLE
 from my_video_manager.subtitles import TranscriberResult, TranscriptSegment
@@ -1355,10 +1358,10 @@ def test_records_that_cannot_be_read_stop_only_the_videos_not_yet_moved(shelf, m
 def merging(monkeypatch, before=lambda source, db: None):
     merged, original = [], near_duplicate_cleanup.merge_records
 
-    def merge(db, source, *args):
+    def merge(db, source, *args, **kwargs):
         before(source, db)
         merged.append(source.video_id)
-        return original(db, source, *args)
+        return original(db, source, *args, **kwargs)
     monkeypatch.setattr(near_duplicate_cleanup, 'merge_records', merge)
     return merged
 
@@ -1705,3 +1708,409 @@ def test_a_waiting_transcription_of_the_discarded_video_is_dropped(shelf):
     shelf.core.request_subtitles(other)
     shelf.merge(keep, other)
     assert shelf.core.subtitle_queue(kind=None) == ()
+
+
+def test_series_membership_and_episode_slot_follow_to_the_original(shelf):
+    keep, discarded = shelf.add('원본'), shelf.add('다른 화질')
+    ep0, ep1, ep3 = (shelf.add(name, look=scene(0, index)) for index, name in enumerate(('프롤로그', '첫편', '마지막편'), 1))
+    created = shelf.core.create_series('내 시리즈', (ep0, ep1, discarded, ep3))
+
+    preview = shelf.preview(keep, discarded)
+    assert preview.records.series is not None
+    assert (preview.records.series.series_id, preview.records.series.name,
+            preview.records.series.position, preview.records.series.episode) == (created.id, '내 시리즈', 2, 3)
+
+    shelf.core.exclude_video(ep0)
+    before = shelf.everything()
+    preview_with_excluded = shelf.preview(keep, discarded)
+    assert shelf.everything() == before
+    assert (preview_with_excluded.records.series.series_id, preview_with_excluded.records.series.name,
+            preview_with_excluded.records.series.position, preview_with_excluded.records.series.episode) == (
+        created.id, '내 시리즈', 2, 2)
+
+    result = shelf.merge(keep, discarded)
+    assert result.discards[0].records.series == preview_with_excluded.records.series
+    series = shelf.core.series_for_video(keep)
+    assert series is not None and series.id == created.id and series.video_ids == (ep1, keep, ep3)
+    assert shelf.core.series_for_video(discarded) is None
+    assert shelf.core.series() == (series,)
+
+    watch(shelf, ep1, 95)
+    assert next_episode(series.video_ids, shelf.core.viewing_status_map()) == keep
+    watch(shelf, keep, 95)
+    assert next_episode(series.video_ids, shelf.core.viewing_status_map()) == ep3
+
+    shelf.restore(discarded)
+    assert shelf.core.series_for_video(discarded) is None
+    assert shelf.core.series_for_video(keep).video_ids == (ep1, keep, ep3)
+
+
+def test_series_of_the_original_is_never_replaced(shelf):
+    keep, discarded = shelf.add('원본'), shelf.add('다른 화질')
+    other_a, other_b = shelf.add('A 2화', look=scene(0, 1)), shelf.add('B 1화', look=scene(0, 2))
+    series_a = shelf.core.create_series('시리즈 A', (keep, other_a))
+    series_b = shelf.core.create_series('시리즈 B', (other_b, discarded))
+
+    assert shelf.preview(keep, discarded).records.series is None
+    result = shelf.merge(keep, discarded)
+    assert result.discards[0].records.series is None
+    assert shelf.core.series_for_video(keep).id == series_a.id
+    assert shelf.core.series_for_video(keep).video_ids == (keep, other_a)
+    assert shelf.core.series_for_video(other_b).video_ids == (other_b,)
+
+    shelf.restore(discarded)
+    assert shelf.core.series_for_video(discarded).id == series_b.id
+    assert shelf.core.series_for_video(other_b).video_ids == (other_b, discarded)
+
+
+def test_edited_series_wins_over_automatic_series(shelf):
+    keep = shelf.add('원본', places=('elsewhere/원본.mkv',))
+    auto_ep1 = shelf.add('자동1화', places=('auto/Drama E01.mkv',), look=scene(0, 1))
+    b1_auto = shelf.add('자동2화', places=('auto/Drama E02.mkv',))
+    b2_edited = shelf.add('수동둘째', places=('manual/둘째편.mkv',))
+    manual_ep1 = shelf.add('수동첫째', places=('manual/첫편.mkv',), look=scene(0, 2))
+    auto_series = shelf.core.series_for_video(b1_auto)
+    assert auto_series is not None and not auto_series.edited
+    edited_series = shelf.core.create_series('직접 묶음', (manual_ep1, b2_edited))
+
+    preview = shelf.preview(keep, b1_auto, b2_edited)
+    assert preview.records.series is not None
+    assert (preview.records.series.series_id, preview.records.series.name,
+            preview.records.series.position, preview.records.series.episode) == (edited_series.id, '직접 묶음', 1, 2)
+
+    result = shelf.merge(keep, b1_auto, b2_edited)
+    assert result.discards[0].records.series is None
+    assert result.discards[1].records.series == preview.records.series
+    assert shelf.core.series_for_video(keep).id == edited_series.id
+    assert shelf.core.series_for_video(keep).video_ids == (manual_ep1, keep)
+    assert shelf.core.series_for_video(b2_edited) is None
+    assert shelf.core.series_for_video(auto_ep1).video_ids == (auto_ep1,)
+    shelf.core.restore_video(b1_auto)
+    assert shelf.core.series_for_video(b1_auto).id == auto_series.id
+    assert shelf.core.series_for_video(b1_auto).video_ids == (auto_ep1, b1_auto)
+
+
+def test_same_priority_edited_series_picks_first_in_discard_order(shelf):
+    keep, b1, b2 = shelf.add('원본'), shelf.add('둘째'), shelf.add('셋째')
+    other1, other2 = shelf.add('첫번째짝', look=scene(0, 1)), shelf.add('두번째짝', look=scene(0, 2))
+    s1 = shelf.core.create_series('편집 1', (other1, b1))
+    s2 = shelf.core.create_series('편집 2', (other2, b2))
+
+    preview = shelf.preview(keep, b1, b2)
+    assert preview.records.series.series_id == s1.id
+    result = shelf.merge(keep, b1, b2)
+    assert result.discards[0].records.series.series_id == s1.id
+    assert result.discards[1].records.series is None
+    assert shelf.core.series_for_video(keep).video_ids == (other1, keep)
+    assert shelf.core.series_for_video(other2).video_ids == (other2,)
+    shelf.core.restore_video(b2)
+    assert shelf.core.series_for_video(b2).id == s2.id
+    assert shelf.core.series_for_video(b2).video_ids == (other2, b2)
+
+
+def test_file_move_or_merge_failure_leaves_series_unchanged(shelf):
+    keep, discarded = shelf.add('원본'), shelf.add('다른 화질')
+    ep1 = shelf.add('첫편', look=scene(0, 1))
+    created = shelf.core.create_series('내 시리즈', (ep1, discarded))
+
+    shelf.trash.refused[shelf.videos / '다른 화질.mkv'] = '사용 중'
+    left, = shelf.clean(keep, discarded).discards
+    assert left.state == DiscardState.FILES_LEFT and left.records.series is None
+    assert shelf.core.series_for_video(keep) is None
+    assert shelf.core.series_for_video(discarded).video_ids == (ep1, discarded)
+
+    shelf.trash.refused.clear()
+    request = shelf.request(keep, discarded)
+    with closing(sqlite3.connect(shelf.core.database)) as db:
+        db.execute(f"CREATE TRIGGER broken BEFORE UPDATE ON videos WHEN NEW.id = {discarded} "
+                   "BEGIN SELECT RAISE(ABORT, '디스크 오류'); END")
+        db.commit()
+    failed, = shelf.core.clean_near_duplicates(request).discards
+    assert failed.state == DiscardState.NOT_MERGED
+    assert shelf.core.series_for_video(keep) is None
+    assert shelf.core.series_for_video(discarded).id == created.id
+    assert shelf.core.series_for_video(discarded).video_ids == (ep1, discarded)
+
+
+@pytest.mark.parametrize('edited', [False, True])
+def test_inherited_series_survives_rescan_for_automatic_and_edited_series(shelf, edited):
+    keep = shelf.add('원본', places=('elsewhere/unrelated.mkv',))
+    ep1 = shelf.add('1화', places=('shows/Show E01.mkv',), look=scene(0, 1))
+    ep2 = shelf.add('2화', places=('shows/Show E02.mkv',))
+    ep3 = shelf.add('3화', places=('shows/Show E03.mkv',), look=scene(0, 2))
+    series = shelf.core.series_for_video(ep2)
+    assert series is not None and not series.edited
+    if edited:
+        series = shelf.core.update_series(series.id, name='직접 편집한 시리즈', video_ids=(ep1, ep2, ep3))
+        assert series.edited
+
+    shelf.merge(keep, ep2)
+    shelf.core.scan()
+
+    after = shelf.core.series_for_video(keep)
+    assert after is not None and after.id == series.id and after.edited is edited
+    assert after.video_ids == (ep1, keep, ep3)
+    shelf.core.restore_video(ep2)
+    assert shelf.core.series_for_video(ep2) is None
+    shelf.core.exclude_video(ep2)
+
+    ep4 = shelf.add('4화', places=('shows/Show E04.mkv',), look=scene(0, 3))
+    shelf.core.scan()
+    extended = shelf.core.series_for_video(keep)
+    assert extended is not None and extended.id == series.id and extended.edited is edited
+    assert extended.video_ids == (ep1, keep, ep3, ep4)
+
+
+def test_automatic_series_tie_picks_first_and_failed_edited_falls_back_to_automatic(shelf):
+    keep1 = shelf.add('원본1', places=('elsewhere/orig1.mkv',))
+    shelf.add('A1', places=('auto1/Alpha E01.mkv',), look=scene(0, 1))
+    b1 = shelf.add('A2', places=('auto1/Alpha E02.mkv',))
+    shelf.add('B1', places=('auto2/Beta E01.mkv',), look=scene(0, 2))
+    b2 = shelf.add('B2', places=('auto2/Beta E02.mkv',))
+    s1, s2 = shelf.core.series_for_video(b1), shelf.core.series_for_video(b2)
+    assert s1 and s2 and not s1.edited and not s2.edited
+
+    preview = shelf.preview(keep1, b1, b2)
+    assert preview.records.series.series_id == s1.id
+    result = shelf.merge(keep1, b1, b2)
+    assert result.discards[0].records.series.series_id == s1.id
+    assert result.discards[1].records.series is None
+    shelf.core.scan()
+    assert shelf.core.series_for_video(keep1).id == s1.id and not shelf.core.series_for_video(keep1).edited
+    shelf.core.restore_video(b2)
+    assert shelf.core.series_for_video(b2).id == s2.id
+
+    keep2 = shelf.add('원본2', places=('elsewhere/orig2.mkv',), look=scene(0, 0, 1))
+    edited_other = shelf.add('편집짝', places=('manual2/짝.mkv',), look=scene(0, 3))
+    b_edited = shelf.add('편집대상', places=('manual2/대상.mkv',), look=scene(0, 0, 1))
+    auto_other = shelf.add('감마1', places=('auto3/Gamma E01.mkv',), look=scene(0, 4))
+    b_auto = shelf.add('감마2', places=('auto3/Gamma E02.mkv',), look=scene(0, 0, 1))
+    edited_series = shelf.core.create_series('편집 우선', (edited_other, b_edited))
+    auto_series = shelf.core.series_for_video(b_auto)
+    assert auto_series is not None and not auto_series.edited
+
+    shelf.trash.refused[shelf.videos / 'manual2/대상.mkv'] = '사용 중'
+    left, merged = shelf.clean(keep2, b_edited, b_auto).discards
+    assert left.state == DiscardState.FILES_LEFT and left.records.series is None
+    assert merged.state == DiscardState.MERGED and merged.records.series.series_id == auto_series.id
+    shelf.core.scan()
+    assert shelf.core.series_for_video(b_edited).id == edited_series.id
+    assert shelf.core.series_for_video(keep2).id == auto_series.id
+    assert shelf.core.series_for_video(keep2).video_ids == (auto_other, keep2)
+
+
+def test_inheriting_a_series_applies_series_settings_without_copying_episode_overrides(shelf):
+    keep, discarded = shelf.add('원본'), shelf.add('다른 화질')
+    ep1, ep3 = shelf.add('첫편', look=scene(0, 1)), shelf.add('셋째편', look=scene(0, 2))
+    shelf.core.create_series('상속 시리즈', (ep1, discarded, ep3))
+
+    shelf.core.apply_series_segments(ep1, {SegmentKind.OPENING: (5.0, 15.0), SegmentKind.ENDING: (80.0, 95.0)})
+    shelf.core.set_segment_auto_skip(ep1, True)
+    track_en = AudioTrack(1, 1, language='en', title='English')
+    track_ja = AudioTrack(2, 2, language='ja', title='Japanese')
+    shelf.core.remember_audio_track(discarded, track_en)
+    shelf.core.remember_audio_track(ep1, track_ja)
+    shelf.core.set_segment(discarded, SegmentKind.ENDING, 70.0, 88.0)
+
+    shelf.core.add_onscreen_subtitle_region(ep1, TOP, 'ja', series=True)
+    for video_id in (ep1, discarded, ep3):
+        shelf.core.remove_from_subtitle_queue(video_id, kind=ONSCREEN_SUBTITLE)
+
+    shelf.merge(keep, discarded)
+
+    assert [(seg.kind, seg.start, seg.end, seg.origin) for seg in shelf.core.segments(keep)] == [
+        (SegmentKind.OPENING, 5.0, 15.0, SegmentOrigin.SERIES),
+        (SegmentKind.ENDING, 80.0, 95.0, SegmentOrigin.SERIES),
+    ]
+    assert shelf.core.segment_auto_skip(keep) is True
+    assert shelf.core.audio_track_chooser(keep)((track_en, track_ja)) == track_ja
+    assert [(r.rect, r.language, r.origin) for r in shelf.core.onscreen_subtitle_regions(keep)] == [
+        (TOP, 'ja', RegionOrigin.SERIES),
+    ]
+    assert [entry.video_id for entry in shelf.core.subtitle_queue(kind=ONSCREEN_SUBTITLE)] == [keep]
+
+    assert [(seg.kind, seg.start, seg.end, seg.origin) for seg in shelf.core.segments(discarded)] == [
+        (SegmentKind.OPENING, 5.0, 15.0, SegmentOrigin.DIRECT),
+        (SegmentKind.ENDING, 70.0, 88.0, SegmentOrigin.DIRECT),
+    ]
+    assert [(r.rect, r.language, r.origin) for r in shelf.core.onscreen_subtitle_regions(discarded)] == [
+        (TOP, 'ja', RegionOrigin.DIRECT),
+    ]
+
+    solo_keep = shelf.add('단독원본', look=scene(0, 0, 1))
+    solo_discard = shelf.add('단독버림', look=scene(0, 0, 1))
+    shelf.core.set_segment(solo_discard, SegmentKind.OPENING, 3.0, 12.0)
+    shelf.core.remember_audio_track(solo_discard, track_en)
+    shelf.merge(solo_keep, solo_discard)
+    assert shelf.core.segments(solo_keep) == ()
+    assert shelf.core.audio_track_chooser(solo_keep)((track_en, track_ja)) is None
+
+
+def test_originals_own_onscreen_regions_segments_and_audio_survive_series_inheritance(shelf):
+    keep, discarded = shelf.add('원본'), shelf.add('다른 화질')
+    ep1 = shelf.add('첫편', look=scene(0, 1))
+    shelf.core.create_series('상속 시리즈', (ep1, discarded))
+    shelf.core.apply_series_segments(ep1, {SegmentKind.OPENING: (5.0, 15.0), SegmentKind.ENDING: (80.0, 95.0)})
+    track_ko = AudioTrack(1, 1, language='ko', title='Korean')
+    track_ja = AudioTrack(2, 2, language='ja', title='Japanese')
+    shelf.core.remember_audio_track(ep1, track_ja)
+    shelf.core.add_onscreen_subtitle_region(ep1, TOP, 'ja', series=True)
+    for video_id in (ep1, discarded):
+        shelf.core.remove_from_subtitle_queue(video_id, kind=ONSCREEN_SUBTITLE)
+
+    shelf.core.set_onscreen_subtitle_regions(keep, [(BAND, 'en')])
+    shelf.core.remove_from_subtitle_queue(keep, kind=ONSCREEN_SUBTITLE)
+    shelf.core.set_segment(keep, SegmentKind.OPENING, 2.0, 10.0)
+    shelf.core.remember_audio_track(keep, track_ko)
+
+    shelf.merge(keep, discarded)
+
+    assert [(r.rect, r.language, r.origin) for r in shelf.core.onscreen_subtitle_regions(keep)] == [
+        (BAND, 'en', RegionOrigin.DIRECT),
+    ]
+    assert [(seg.kind, seg.start, seg.end, seg.origin) for seg in shelf.core.segments(keep)] == [
+        (SegmentKind.OPENING, 2.0, 10.0, SegmentOrigin.DIRECT),
+        (SegmentKind.ENDING, 80.0, 95.0, SegmentOrigin.SERIES),
+    ]
+    assert shelf.core.audio_track_chooser(keep)((track_ko, track_ja)) == track_ko
+
+    keep2 = shelf.add('원본2', look=scene(0, 0, 1))
+    discard2 = shelf.add('버림2', look=scene(0, 0, 1))
+    ep2_1 = shelf.add('시리즈2첫편', look=scene(0, 2))
+    shelf.core.create_series('복사 우선 시리즈', (ep2_1, discard2))
+    shelf.core.add_onscreen_subtitle_region(ep2_1, TOP, 'ja', series=True)
+    for video_id in (ep2_1, discard2):
+        shelf.core.remove_from_subtitle_queue(video_id, kind=ONSCREEN_SUBTITLE)
+    read_screen(shelf, discard2, (BAND, 'en', ['Copied']))
+
+    shelf.merge(keep2, discard2)
+    assert [(r.rect, r.language, r.origin) for r in shelf.core.onscreen_subtitle_regions(keep2)] == [
+        (BAND, 'en', RegionOrigin.DIRECT),
+    ]
+
+
+def test_concurrent_series_edit_outside_the_group_is_not_overwritten_by_cleanup_snapshot(shelf):
+    keep, discarded = shelf.add('원본'), shelf.add('다른 화질')
+    ep1 = shelf.add('그룹첫편', look=scene(0, 1))
+    shelf.core.create_series('그룹 시리즈', (ep1, discarded))
+
+    out_a, out_b, out_c = (shelf.add(name, look=scene(0, index)) for index, name in enumerate(('외부A', '외부B', '외부C'), 2))
+    outside = shelf.core.create_series('외부 시리즈', (out_a, out_b))
+    shelf.core.apply_series_segments(out_a, {SegmentKind.OPENING: (5.0, 15.0)})
+    shelf.core.add_onscreen_subtitle_region(out_a, TOP, 'ja', series=True)
+    for video_id in (out_a, out_b):
+        shelf.core.remove_from_subtitle_queue(video_id, kind=ONSCREEN_SUBTITLE)
+
+    def edit_outside(_path):
+        shelf.core.update_series(outside.id, name=outside.name, video_ids=(out_a, out_c))
+        shelf.core.clear_segment(out_b, SegmentKind.OPENING)
+        shelf.core.add_onscreen_subtitle_region(out_c, BAND, 'en')
+        for region in shelf.core.onscreen_subtitle_regions(out_c):
+            shelf.core.delete_onscreen_subtitle_region(region.id)
+
+    request = shelf.request(keep, discarded)
+    shelf.trash.after = edit_outside
+    result, = shelf.core.clean_near_duplicates(request).discards
+    assert result.state == DiscardState.MERGED
+    assert shelf.core.segments(out_b) == ()
+    assert shelf.core.onscreen_subtitle_regions(out_c) == ()
+
+
+@pytest.mark.parametrize('change', [
+    '시리즈에서 빠짐', '다른 시리즈로 옮김', '시리즈 이름 변경', '자동에서 편집으로 변경',
+    '시리즈 자리 변경', '표시 회차 변경', '원본이 시리즈에 들어감', '연기된 앞 영상의 자동 시리즈 변경',
+])
+def test_series_changes_since_the_preview_have_to_be_confirmed_again(shelf, change):
+    keep = shelf.add('원본', places=('elsewhere/원본.mkv',))
+    auto_ep1 = shelf.add('자동1화', places=('auto/Show E01.mkv',), look=scene(0, 1))
+    b1_auto = shelf.add('자동2화', places=('auto/Show E02.mkv',))
+    ep0 = shelf.add('프롤로그', places=('manual/프롤로그.mkv',), look=scene(0, 2))
+    ep1 = shelf.add('첫편', places=('manual/첫편.mkv',), look=scene(0, 3))
+    b2_edited = shelf.add('둘째편', places=('manual/둘째편.mkv',))
+    other_ep = shelf.add('다른시리즈편', places=('other/다른편.mkv',), look=scene(0, 4))
+    auto_series = shelf.core.series_for_video(b1_auto)
+    edited_series = shelf.core.create_series('편집 시리즈', (ep0, ep1, b2_edited))
+    other_series = shelf.core.create_series('다른 시리즈', (other_ep,))
+    shelf.core.exclude_video(ep0)
+
+    if change == '연기된 앞 영상의 자동 시리즈 변경':
+        request = shelf.request(keep, b1_auto, b2_edited)
+        shelf.core.update_series(auto_series.id, name='자동에서 바뀜', video_ids=(auto_ep1, b1_auto))
+        assert '다시 확인' in shelf.refused(request)
+        return
+    if change == '자동에서 편집으로 변경':
+        request = shelf.request(keep, b1_auto)
+        shelf.core.update_series(auto_series.id, name=auto_series.name, video_ids=(auto_ep1, b1_auto))
+        assert '다시 확인' in shelf.refused(request)
+        return
+
+    request = shelf.request(keep, b2_edited)
+    if change == '시리즈에서 빠짐':
+        shelf.core.update_series(edited_series.id, name=edited_series.name, video_ids=(ep1,))
+    elif change == '다른 시리즈로 옮김':
+        shelf.core.update_series(edited_series.id, name=edited_series.name, video_ids=(ep1,))
+        shelf.core.update_series(other_series.id, name=other_series.name, video_ids=(other_ep, b2_edited))
+    elif change == '시리즈 이름 변경':
+        shelf.core.update_series(edited_series.id, name='바뀐 이름', video_ids=(ep1, b2_edited))
+    elif change == '시리즈 자리 변경':
+        shelf.core.update_series(edited_series.id, name=edited_series.name, video_ids=(b2_edited, ep1))
+    elif change == '표시 회차 변경':
+        shelf.core.restore_video(ep0)
+    elif change == '원본이 시리즈에 들어감':
+        shelf.core.update_series(other_series.id, name=other_series.name, video_ids=(other_ep, keep))
+    assert '다시 확인' in shelf.refused(request)
+
+
+@pytest.mark.parametrize('when, state', [('preparing', DiscardState.STOPPED), ('after', DiscardState.MERGED)])
+def test_a_series_change_before_or_after_the_move_is_stopped_or_reported(shelf, when, state):
+    keep, discarded = shelf.add('원본'), shelf.add('다른 화질')
+    ep1 = shelf.add('첫편', look=scene(0, 1))
+    created = shelf.core.create_series('원래 시리즈', (ep1, discarded))
+    request = shelf.request(keep, discarded)
+
+    setattr(shelf.trash, when, lambda _path: shelf.core.update_series(
+        created.id, name='바뀐 시리즈', video_ids=(ep1, discarded)))
+    result, = shelf.core.clean_near_duplicates(request).discards
+    assert (result.state, result.changes) == (state, (RecordKind.SERIES,))
+    if state == DiscardState.STOPPED:
+        assert len(shelf.trash) == 0 and shelf.core.series_for_video(keep) is None
+        assert shelf.core.series_for_video(discarded).video_ids == (ep1, discarded)
+    else:
+        assert len(shelf.trash) == 1 and shelf.core.series_for_video(keep).name == '바뀐 시리즈'
+        assert shelf.core.series_for_video(keep).video_ids == (ep1, keep)
+
+
+def test_original_joining_a_series_after_move_keeps_its_new_series_and_reports_change(shelf):
+    keep, discarded = shelf.add('원본'), shelf.add('다른 화질')
+    ep1, ep2 = shelf.add('첫편', look=scene(0, 1)), shelf.add('다른첫편', look=scene(0, 2))
+    source_series = shelf.core.create_series('원래 시리즈', (ep1, discarded))
+    target_series = shelf.core.create_series('새 원본 시리즈', (ep2,))
+    request = shelf.request(keep, discarded)
+
+    shelf.trash.after = lambda _path: shelf.core.update_series(
+        target_series.id, name=target_series.name, video_ids=(ep2, keep))
+    result, = shelf.core.clean_near_duplicates(request).discards
+    assert (result.state, result.changes, result.records.series) == (DiscardState.MERGED, (RecordKind.SERIES,), None)
+    assert shelf.core.series_for_video(keep).id == target_series.id
+    shelf.core.restore_video(discarded)
+    assert shelf.core.series_for_video(discarded).id == source_series.id
+
+
+@pytest.mark.parametrize('during', [False, True])
+def test_discarded_series_change_is_irrelevant_when_original_already_has_a_series(shelf, during):
+    keep, second, third = shelf.add('원본'), shelf.add('둘째'), shelf.add('셋째')
+    own_other, other = shelf.add('원본짝', look=scene(0, 1)), shelf.add('버림짝', look=scene(0, 2))
+    own_series = shelf.core.create_series('원본 시리즈', (keep, own_other))
+    discard_series = shelf.core.create_series('버릴 시리즈', (other, third))
+    request = shelf.request(keep, second, third)
+
+    def change():
+        shelf.core.update_series(discard_series.id, name='바뀐 버릴 시리즈', video_ids=(third, other))
+
+    if during:
+        shelf.trash.after = lambda path: path.name == '둘째.mkv' and change()
+    else:
+        change()
+    result = shelf.core.clean_near_duplicates(request)
+    assert [(discard.state, discard.changes) for discard in result.discards] == [(DiscardState.MERGED, ())] * 2
+    assert shelf.core.series_for_video(keep).id == own_series.id

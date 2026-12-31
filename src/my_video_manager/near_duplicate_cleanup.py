@@ -175,7 +175,9 @@ class NearDuplicateCleaner:
         choice, videos = group.choice, group.videos
         return NearCleanupPreview(
             choice, tuple(location for video_id in choice.discard for location in videos[video_id].locations),
-            combined(merge_records(db, source, target_records(db, choice.keep), self._highlights) for source in group.sources.values()),
+            combined(merge_records(db, source, target_records(db, choice.keep), self._highlights,
+                                   defer_auto=_defer_auto(source.video_id, choice.discard, group.sources))
+                     for source in group.sources.values()),
             group.disconnects,
             any(abs(videos[video_id].duration - videos[choice.keep].duration) > LENGTHS_DIFFER_SECONDS for video_id in choice.discard),
             token)
@@ -258,13 +260,19 @@ class NearDuplicateCleaner:
             forget_locations(db, moved)
             before = target_records(db, keep)
             source = source_records(db, video_id, before.subtitles)
-            records = merge_records(db, source, before, self._highlights)
+            records = merge_records(db, source, before, self._highlights,
+                                    defer_auto=_defer_auto(video_id, run.choice.discard, run.sources))
             db.execute("UPDATE videos SET excluded = 1 WHERE id = ?", (video_id,))
             self._settle_queues(db, video_id, keep, records)
             after = _readable_target(db, keep)
         changes = run.changes(source, before)
         run.merged(video_id, before, after)
         return records, changes
+
+
+def _defer_auto(video_id: int, discard: tuple[int, ...], sources: dict[int, SourceRecords]) -> bool:
+    return any(sources[later].series is not None and sources[later].series.edited
+               for later in discard[discard.index(video_id) + 1:])
 
 
 @contextmanager

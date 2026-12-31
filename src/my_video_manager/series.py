@@ -214,14 +214,13 @@ class SeriesStore:
             existing = {(row["folder"], row["title_template"]): row for row in rows}
             protected = {row[0] for row in db.execute("SELECT video_id FROM series_overrides")}
             reordered = {row[0] for row in db.execute("SELECT series_id FROM series_order_changes")}
-            # 파일 없음/제외는 영상 기록을 지우는 명령이 아니다. 기존 위치의 순서도 기억한다.
-            missing_members = {row["id"]: [(index, vid) for index, vid in enumerate(
+            kept_members = {row["id"]: [(index, vid) for index, vid in enumerate(
                 r[0] for r in db.execute("SELECT video_id FROM series_videos WHERE series_id=? ORDER BY position", (row["id"],)))
-                if vid in missing] for row in rows}
+                if vid in missing or vid in protected] for row in rows}
             db.execute("DELETE FROM series_videos WHERE series_id IN (SELECT id FROM series WHERE edited=0)")
             for row in rows:
                 if not row["edited"]:
-                    self._write_members(db, row["id"], [vid for _, vid in missing_members[row["id"]]])
+                    self._write_members(db, row["id"], [vid for _, vid in kept_members[row["id"]]])
             for row in rows:
                 if row["edited"]:
                     valid_ids = {vid for _, vid in valid_groups.get((row["folder"], row["title_template"]), ())}
@@ -230,7 +229,7 @@ class SeriesStore:
                     # 뒤늦게 중복 번호/다른 기준 위치가 생기면 이 화만 재계산한다.
                     self._write_members(db, row["id"], [vid for vid in ids if vid in protected or vid in valid_ids or vid in missing])
             assigned = {row[0] for row in db.execute("SELECT video_id FROM series_videos")}
-            retained = {sid for sid, members in missing_members.items() if members}
+            retained = {sid for sid, members in kept_members.items() if members}
             for key, candidates in sorted(groups.items()):
                 valid = valid_groups[key]
                 row = existing.get(key)
@@ -252,7 +251,7 @@ class SeriesStore:
                     continue
                 ids = [vid for _, vid in valid if vid not in protected and vid not in assigned]
                 if row:
-                    for index, vid in missing_members[row["id"]]:
+                    for index, vid in kept_members[row["id"]]:
                         ids.insert(min(index, len(ids)), vid)
                 if len(ids) < 2:
                     continue

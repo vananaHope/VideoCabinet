@@ -451,3 +451,38 @@ def test_empty_template_gap_on_rescan_preserves_only_user_choices(core, tmp_path
         assert core.series_for_video(ids["5"]) is None
     else:
         assert core.series() == ()
+
+
+def test_protected_member_in_automatic_series_keeps_its_slot_without_marking_series_edited(tmp_path):
+    from test_near_duplicate_cleanup import Shelf, scene
+
+    shelf = Shelf(tmp_path)
+    try:
+        keep = shelf.add("원본", places=("other/unrelated.mkv",))
+        ep1 = shelf.add("1화", places=("shows/Show E01.mkv",), look=scene(0, 1))
+        ep2 = shelf.add("2화", places=("shows/Show E02.mkv",))
+        ep3 = shelf.add("3화", places=("shows/Show E03.mkv",), look=scene(0, 2))
+        auto, = shelf.core.series()
+        assert not auto.edited and auto.video_ids == (ep1, ep2, ep3)
+
+        shelf.merge(keep, ep2)
+        shelf.core.scan()
+        after, = shelf.core.series()
+        assert after.id == auto.id and not after.edited
+        assert after.video_ids == (ep1, keep, ep3)
+
+        ep4 = shelf.add("4화", places=("shows/Show E04.mkv",), look=scene(0, 3))
+        shelf.core.scan()
+        extended, = shelf.core.series()
+        assert extended.id == auto.id and not extended.edited
+        assert extended.video_ids == (ep1, keep, ep3, ep4)
+
+        # 다른 자동 시리즈는 구성원이 무효화되면 기존처럼 빈 시리즈로 남지 않고 지워진다.
+        shelf.add("B1", places=("other_auto/Beta E01.mkv",), look=scene(0, 4))
+        shelf.add("B2", places=("other_auto/Beta E02.mkv",), look=scene(0, 5))
+        assert len(shelf.core.series()) == 2
+        shelf.add("B1 중복", places=("other_auto/Beta E01 1080p.mkv",), look=scene(0, 6))
+        shelf.core.scan()
+        assert [s.id for s in shelf.core.series()] == [auto.id]
+    finally:
+        shelf.core.close()

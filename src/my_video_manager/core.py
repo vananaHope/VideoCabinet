@@ -1740,10 +1740,11 @@ class AppCore:
         확인한 뒤 디스크의 외부 자막이 달라져 거절할 때만 그 자막 연결을 새로 읽은 대로 남긴다.
         """
         with self._between_scans():
+            before_memberships = self._onscreen_series.memberships(), self._segments.memberships()
             result = self._near_duplicate_cleaner.clean(
                 request, lambda video_id, records: self._follow_merge(video_id, request.choice.keep, records))
             if any(discard.files.moved for discard in result.discards):
-                self._follow_moved_files(*request.choice.video_ids)
+                self._follow_moved_files(*request.choice.video_ids, before_memberships=before_memberships)
             return result
 
     @contextmanager
@@ -1784,11 +1785,11 @@ class AppCore:
         if self._onscreen.remove(video_id):
             self._subtitle_queue.forget(video_id, kind=ONSCREEN_SUBTITLE)
 
-    def _follow_moved_files(self, *video_ids: int) -> None:
+    def _follow_moved_files(self, *video_ids: int, before_memberships=None) -> None:
         try:
             for video_id in video_ids:
                 self._duplicates.refresh_subtitles(video_id)
-            self._regroup()
+            self._regroup(before_memberships=before_memberships, membership_video_ids=video_ids)
         except (OSError, ValueError, sqlite3.Error):
             logging.getLogger(__name__).exception("정리한 영상의 자막 연결과 시리즈를 맞추지 못했습니다")
 
@@ -1838,11 +1839,18 @@ class AppCore:
         self._segments.follow_membership(segments)
         return next(series for series in self.series() if series.id == edited.id)
 
-    def _regroup(self):
+    def _regroup(self, *, before_memberships=None, membership_video_ids=()):
         """자동 묶기. 소속이 바뀌면 화면 자막 영역을 맞춘다: 시리즈에서 빠진 화는 직접 정함이 되고, 새로 들어온 화
         가운데 영역이 없는 화는 시리즈 영역을 받는다. 오프닝·엔딩 구간도 같다: 빠진 화는 받던 시리즈 구간을 직접
         정함으로 남긴다."""
         before, segments = self._onscreen_series.memberships(), self._segments.memberships()
+        if before_memberships is not None:
+            scoped = set(membership_video_ids)
+            prior_onscreen, prior_segments = before_memberships
+            before = (frozenset(pair for pair in before if pair[1] not in scoped)
+                      | frozenset(pair for pair in prior_onscreen if pair[1] in scoped))
+            segments = ({vid: value for vid, value in segments.items() if vid not in scoped}
+                        | {vid: value for vid, value in prior_segments.items() if vid in scoped})
         self._series.regroup(self.videos() + self.excluded_videos())
         self._onscreen_series.follow_membership(before)
         self._segments.follow_membership(segments)
