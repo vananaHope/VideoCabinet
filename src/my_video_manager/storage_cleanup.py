@@ -17,6 +17,12 @@ THUMBNAIL_BATCH_SIZE = 16
 PREVIEW_BATCH_SIZE = 16
 _BATCH_YIELD_SECONDS = 0.001
 _BATCH_TIME_BUDGET_SECONDS = 0.03
+_SQLITE_IN_CHUNK = 500
+_VIDEO_SELECT = (
+    'SELECT v.id, v.fingerprint, v.thumbnail, v.excluded, '
+    'EXISTS (SELECT 1 FROM locations l WHERE l.video_id = v.id) AS has_location '
+    'FROM videos v'
+)
 
 _SCENE_SUMMARY_CORRUPT_WARNING = (
     '장면 색인 저장소를 읽지 못했습니다(파일이 손상되었거나 접근할 수 없습니다). '
@@ -174,6 +180,74 @@ def _preview_hash(fingerprint: str) -> str:
     return fingerprint.split(':')[-1].lower()
 
 
+def _group_video_rows(rows) -> _VideoGroups:
+    excluded: list[_VideoRecord] = []
+    missing: list[_VideoRecord] = []
+    kept: list[_VideoRecord] = []
+    for row in rows:
+        raw_thumb = row['thumbnail'] or ''
+        name = _thumbnail_name(raw_thumb)
+        record = _VideoRecord(
+            video_id=row['id'],
+            fingerprint=row['fingerprint'],
+            thumbnail=raw_thumb,
+            thumbnail_name=name,
+            thumbnail_key=name.casefold(),
+            preview_hash=_preview_hash(row['fingerprint']),
+        )
+        if row['excluded']:
+            excluded.append(record)
+        elif not row['has_location']:
+            missing.append(record)
+        else:
+            kept.append(record)
+    return _VideoGroups(tuple(excluded), tuple(missing), tuple(kept))
+
+
+def _fetch_videos_by_column(db, column: str, values: Iterable) -> list:
+    unique = list(dict.fromkeys(values))
+    if not unique:
+        return []
+    rows = []
+    for offset in range(0, len(unique), _SQLITE_IN_CHUNK):
+        chunk = unique[offset:offset + _SQLITE_IN_CHUNK]
+        placeholders = ','.join('?' for _ in chunk)
+        rows.extend(
+            db.execute(f'{_VIDEO_SELECT} WHERE v.{column} IN ({placeholders})', chunk).fetchall()
+        )
+    return rows
+
+
+class _KeyVideoIndex:
+    def __init__(self, key_of: Callable[[_VideoRecord], str]):
+        self._key_of = key_of
+        self._ids_by_key: dict[str, set[int]] = {}
+        self._max_id = 0
+
+    def seed(self, groups: _VideoGroups) -> None:
+        for record in groups.all_records:
+            if record.video_id > self._max_id:
+                self._max_id = record.video_id
+            key = self._key_of(record)
+            if key:
+                self._ids_by_key.setdefault(key, set()).add(record.video_id)
+
+    def refresh_and_classify(self, db, keys: Iterable[str]) -> _VideoGroups:
+        # videos 행은 삭제되지 않아 새 행 id는 늘 더 크고, fingerprint는 불변이며,
+        # 기존 행의 thumbnail 변경은 정리 중 ThumbnailBackfill.lock과 시작 시 백업 복원으로 배제된다.
+        new_rows = db.execute(f'{_VIDEO_SELECT} WHERE v.id > ?', (self._max_id,)).fetchall()
+        if new_rows:
+            self.seed(_group_video_rows(new_rows))
+        target_ids: set[int] = set()
+        for key in keys:
+            ids = self._ids_by_key.get(key)
+            if ids:
+                target_ids.update(ids)
+        if not target_ids:
+            return _VideoGroups((), (), ())
+        return _group_video_rows(_fetch_videos_by_column(db, 'id', target_ids))
+
+
 def _scan_thumbnail_directory(directory: Path) -> tuple[dict[str, tuple[Path, int, bool]], bool]:
     """(casefold 키 -> (경로, 크기, 링크 여부), 폴더가 링크인지)."""
     try:
@@ -215,32 +289,19 @@ class StorageCleaner:
     def _classify_videos(self) -> _VideoGroups:
         with self._connect() as db:
             db.execute('BEGIN')
-            rows = db.execute(
-                'SELECT v.id, v.fingerprint, v.thumbnail, v.excluded, '
-                'EXISTS (SELECT 1 FROM locations l WHERE l.video_id = v.id) AS has_location '
-                'FROM videos v'
-            ).fetchall()
-        excluded: list[_VideoRecord] = []
-        missing: list[_VideoRecord] = []
-        kept: list[_VideoRecord] = []
-        for row in rows:
-            raw_thumb = row['thumbnail'] or ''
-            name = _thumbnail_name(raw_thumb)
-            record = _VideoRecord(
-                video_id=row['id'],
-                fingerprint=row['fingerprint'],
-                thumbnail=raw_thumb,
-                thumbnail_name=name,
-                thumbnail_key=name.casefold(),
-                preview_hash=_preview_hash(row['fingerprint']),
-            )
-            if row['excluded']:
-                excluded.append(record)
-            elif not row['has_location']:
-                missing.append(record)
-            else:
-                kept.append(record)
-        return _VideoGroups(tuple(excluded), tuple(missing), tuple(kept))
+            rows = db.execute(_VIDEO_SELECT).fetchall()
+        return _group_video_rows(rows)
+
+    def _classify_by_fingerprints(self, fingerprints: Iterable[str]) -> _VideoGroups:
+        with self._connect() as db:
+            db.execute('BEGIN')
+            rows = _fetch_videos_by_column(db, 'fingerprint', fingerprints)
+        return _group_video_rows(rows)
+
+    def _classify_by_key_index(self, index: _KeyVideoIndex, keys: Iterable[str]) -> _VideoGroups:
+        with self._connect() as db:
+            db.execute('BEGIN')
+            return index.refresh_and_classify(db, keys)
 
     def summary(self) -> StorageCleanupSummary:
         groups = self._classify_videos()
@@ -403,12 +464,14 @@ class StorageCleaner:
             except (sqlite3.Error, OSError):
                 return StorageKindResult(failed=1), _SCENE_CLEAN_CORRUPT_WARNING
 
+            last_yield = time.monotonic()
             for offset in range(0, len(candidate_fps), SCENE_BATCH_SIZE):
-                if offset > 0:
+                if offset > 0 and time.monotonic() - last_yield >= _BATCH_TIME_BUDGET_SECONDS:
                     time.sleep(_BATCH_YIELD_SECONDS)
+                    last_yield = time.monotonic()
                 batch = candidate_fps[offset:offset + SCENE_BATCH_SIZE]
                 with self._location_lock:
-                    groups = self._classify_videos()
+                    groups = self._classify_by_fingerprints(batch)
                     selected_records, preserved_records = groups.partition(categories)
                     protected_fps = {r.fingerprint for r in preserved_records}
                     target_fps = {
@@ -454,8 +517,10 @@ class StorageCleaner:
     ) -> StorageKindResult:
         with self._thumbnail_lock:
             disk_entries, directory_linked = _scan_thumbnail_directory(self._thumbnails)
+            thumb_index = _KeyVideoIndex(lambda r: r.thumbnail_key)
             with self._location_lock:
                 initial_groups = self._classify_videos()
+                thumb_index.seed(initial_groups)
                 initial_selected, initial_preserved = initial_groups.partition(categories)
                 initial_protected = {r.thumbnail_key for r in initial_preserved if r.thumbnail_key}
                 initial_target_keys = {
@@ -486,9 +551,10 @@ class StorageCleaner:
             while idx < len(candidate_keys):
                 if idx > 0:
                     time.sleep(_BATCH_YIELD_SECONDS)
+                batch_keys = candidate_keys[idx:idx + THUMBNAIL_BATCH_SIZE]
                 with self._location_lock:
                     batch_start = time.monotonic()
-                    groups = self._classify_videos()
+                    groups = self._classify_by_key_index(thumb_index, batch_keys)
                     selected_records, preserved_records = groups.partition(categories)
                     protected_keys = {r.thumbnail_key for r in preserved_records if r.thumbnail_key}
                     all_referenced_keys = {r.thumbnail_key for r in groups.all_records if r.thumbnail_key}
@@ -503,10 +569,9 @@ class StorageCleaner:
                     cleared_rows: list[tuple[int, str]] = []
                     processed = 0
                     try:
-                        while idx < len(candidate_keys) and processed < THUMBNAIL_BATCH_SIZE:
+                        for key in batch_keys:
                             if processed > 0 and time.monotonic() - batch_start >= _BATCH_TIME_BUDGET_SECONDS:
                                 break
-                            key = candidate_keys[idx]
                             idx += 1
                             processed += 1
                             rows = target_rows_by_key.get(key, [])
@@ -576,13 +641,33 @@ class StorageCleaner:
             return StorageKindResult(skipped=skipped)
 
         disk_hashes = sorted(set(cleanable) | linked_hashes)
+        if not disk_hashes:
+            return StorageKindResult()
+
+        preview_index = _KeyVideoIndex(lambda r: r.preview_hash)
+        with self._location_lock:
+            initial_groups = self._classify_videos()
+            preview_index.seed(initial_groups)
+            initial_selected, initial_preserved = initial_groups.partition(categories)
+            initial_protected = {r.preview_hash for r in initial_preserved}
+            initial_targets = {
+                r.preview_hash
+                for r in initial_selected
+                if r.preview_hash not in initial_protected
+            }
+            initial_all = {r.preview_hash for r in initial_groups.all_records}
+            candidate_hashes = [
+                h for h in disk_hashes
+                if h in initial_targets or (StorageCleanupCategory.ORPHAN in categories and h not in initial_all)
+            ]
+
         cleaned = skipped = failed = reclaimed_bytes = 0
-        for offset in range(0, len(disk_hashes), PREVIEW_BATCH_SIZE):
+        for offset in range(0, len(candidate_hashes), PREVIEW_BATCH_SIZE):
             if offset > 0:
                 time.sleep(_BATCH_YIELD_SECONDS)
-            batch = disk_hashes[offset:offset + PREVIEW_BATCH_SIZE]
+            batch = candidate_hashes[offset:offset + PREVIEW_BATCH_SIZE]
             with self._location_lock:
-                groups = self._classify_videos()
+                groups = self._classify_by_key_index(preview_index, batch)
                 selected_records, preserved_records = groups.partition(categories)
                 protected_hashes = {r.preview_hash for r in preserved_records}
                 target_hashes = {r.preview_hash for r in selected_records if r.preview_hash not in protected_hashes}

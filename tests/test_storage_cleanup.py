@@ -1121,7 +1121,10 @@ def test_r2_restored_video_between_thumbnail_batches_is_protected(tmp_path):
                 t.join(timeout=5)
             real_sleep(seconds)
 
-        with patch.object(storage_cleanup_mod.time, 'sleep', restore_between_batches):
+        with (
+            patch.object(storage_cleanup_mod, '_BATCH_TIME_BUDGET_SECONDS', 0),
+            patch.object(storage_cleanup_mod.time, 'sleep', restore_between_batches),
+        ):
             res = core.clean_storage([StorageCleanupCategory.EXCLUDED])
 
         assert restored.is_set()
@@ -1201,7 +1204,10 @@ def test_r2_restored_video_between_scene_batches_is_protected(tmp_path):
                 t.join(timeout=5)
             real_sleep(seconds)
 
-        with patch.object(storage_cleanup_mod.time, 'sleep', restore_between_batches):
+        with (
+            patch.object(storage_cleanup_mod, '_BATCH_TIME_BUDGET_SECONDS', 0),
+            patch.object(storage_cleanup_mod.time, 'sleep', restore_between_batches),
+        ):
             res = core.clean_storage([StorageCleanupCategory.EXCLUDED])
 
         assert restored.is_set(), '장면 색인 정리가 묶음 사이에서 잠금을 풀고 양보해야 한다'
@@ -1417,5 +1423,307 @@ def test_scene_cleanup_restores_wal_autocheckpoint_after_success_and_error(tmp_p
         assert err_res.scene_index.failed == 1
         with store._connections() as db:
             assert int(db.execute('PRAGMA wal_autocheckpoint').fetchone()[0]) == initial_cp
+    finally:
+        core.close()
+
+
+def _seed_bulk_excluded_videos(core: AppCore, count: int) -> tuple[list[str], list[str]]:
+    import hashlib
+
+    hexes = [hashlib.sha256(f'bulk-{i}'.encode()).hexdigest() for i in range(count)]
+    fps = [f'v1:{i}:{h}' for i, h in enumerate(hexes)]
+    with core._connect() as db:
+        db.executemany(
+            'INSERT INTO videos (fingerprint, title, duration, format, thumbnail, registered_at, excluded) '
+            "VALUES (?, ?, 60.0, 'mp4', ?, '2026-01-01T00:00:00+00:00', 1)",
+            [(fp, fp, f'thumbnails/{h}.640.jpg') for fp, h in zip(fps, hexes)],
+        )
+        db.executemany(
+            'INSERT INTO locations (path, video_id, size, mtime_ns) '
+            'SELECT ?, id, 1, 1 FROM videos WHERE fingerprint = ?',
+            [(f'C:/bulk/{h}.mp4', fp) for fp, h in zip(fps, hexes)],
+        )
+    return fps, hexes
+
+
+def test_storage_cleanup_db_work_scales_linearly_across_scenes_thumbnails_and_previews(tmp_path):
+    from contextlib import nullcontext
+    from my_video_manager.scene_index import SceneCompactionOutcome
+    from my_video_manager.seek_preview import PreviewCleanupOutcome
+
+    def measure_ops(case_name: str, count: int, kind: str) -> int:
+        core = _make_core(tmp_path / f'{case_name}_{kind}_{count}')
+        try:
+            fps, hexes = _seed_bulk_excluded_videos(core, count)
+            with core._connect() as db:
+                conn = db
+                ticks = 0
+
+                def count_op():
+                    nonlocal ticks
+                    ticks += 1
+                    return 0
+
+                conn.set_progress_handler(count_op, 10)
+            try:
+                if kind == 'scene':
+                    with (
+                        patch.object(core._scenes, 'storage_disk_bytes', return_value=0),
+                        patch.object(core._scenes, 'storage_fingerprints', return_value=set(fps)),
+                        patch.object(core._scenes, 'defer_storage_autocheckpoint', side_effect=nullcontext),
+                        patch.object(core._scenes, 'forget_fingerprints', side_effect=lambda batch: len(batch)),
+                        patch.object(core._scenes, 'compact_storage', return_value=SceneCompactionOutcome()),
+                        patch.object(core._seek_previews, 'scan_entries', return_value=({}, set(), False)),
+                    ):
+                        with core._connect() as db:
+                            db.execute("UPDATE videos SET thumbnail = ''")
+                        ticks = 0
+                        res = core.clean_storage([StorageCleanupCategory.EXCLUDED, StorageCleanupCategory.ORPHAN])
+                    assert res.scene_index.cleaned == count
+                elif kind == 'thumb':
+                    with (
+                        patch.object(core._scenes, 'storage_fingerprints', return_value=set()),
+                        patch.object(core._seek_previews, 'scan_entries', return_value=({}, set(), False)),
+                    ):
+                        ticks = 0
+                        core.clean_storage([StorageCleanupCategory.EXCLUDED, StorageCleanupCategory.ORPHAN])
+                else:
+                    cleanable = {h: 1 for h in hexes}
+                    with (
+                        patch.object(core._scenes, 'storage_fingerprints', return_value=set()),
+                        patch.object(core._seek_previews, 'scan_entries', return_value=(cleanable, set(), False)),
+                        patch.object(
+                            core._seek_previews,
+                            'clean_preview_hashes',
+                            side_effect=lambda batch: PreviewCleanupOutcome(cleaned=len(batch)),
+                        ),
+                    ):
+                        with core._connect() as db:
+                            db.execute("UPDATE videos SET thumbnail = ''")
+                        ticks = 0
+                        res = core.clean_storage([StorageCleanupCategory.EXCLUDED, StorageCleanupCategory.ORPHAN])
+                    assert res.previews.cleaned == count
+                return ticks
+            finally:
+                conn.set_progress_handler(None, 0)
+        finally:
+            core.close()
+
+    for kind in ('scene', 'thumb', 'preview'):
+        ops_small = measure_ops('linear', 300, kind)
+        ops_large = measure_ops('linear', 1200, kind)
+        assert ops_small > 0
+        ratio = ops_large / ops_small
+        assert ratio < 8.0, f'{kind}: ops_300={ops_small}, ops_1200={ops_large}, ratio={ratio:.2f}'
+
+
+def test_storage_cleanup_5000_excluded_videos_finishes_within_budget(tmp_path):
+    from contextlib import nullcontext
+    from my_video_manager.scene_index import SceneCompactionOutcome
+    from my_video_manager.seek_preview import PreviewCleanupOutcome
+
+    core = _make_core(tmp_path)
+    try:
+        fps, hexes = _seed_bulk_excluded_videos(core, 5000)
+        cleanable_previews = {h: 1 for h in hexes}
+
+        started = time.perf_counter()
+        with (
+            patch.object(core._scenes, 'storage_disk_bytes', return_value=0),
+            patch.object(core._scenes, 'storage_fingerprints', return_value=set(fps)),
+            patch.object(core._scenes, 'defer_storage_autocheckpoint', side_effect=nullcontext),
+            patch.object(core._scenes, 'forget_fingerprints', side_effect=lambda batch: len(batch)),
+            patch.object(core._scenes, 'compact_storage', return_value=SceneCompactionOutcome()),
+            patch.object(core._seek_previews, 'scan_entries', return_value=(cleanable_previews, set(), False)),
+            patch.object(
+                core._seek_previews,
+                'clean_preview_hashes',
+                side_effect=lambda batch: PreviewCleanupOutcome(cleaned=len(batch)),
+            ),
+        ):
+            res = core.clean_storage([StorageCleanupCategory.EXCLUDED, StorageCleanupCategory.ORPHAN])
+        elapsed = time.perf_counter() - started
+
+        assert res.scene_index.cleaned == 5000
+        assert res.previews.cleaned == 5000
+        assert all(video.thumbnail is None for video in core.excluded_videos())
+        assert elapsed < 30.0, f'5000편 정리 시간 초과: {elapsed:.2f}s'
+    finally:
+        core.close()
+
+
+def test_newly_added_video_between_batches_protects_remaining_orphan_caches(tmp_path):
+    import my_video_manager.storage_cleanup as storage_cleanup_mod
+    from my_video_manager.library import _fingerprint
+    from my_video_manager.storage_cleanup import PREVIEW_BATCH_SIZE, THUMBNAIL_BATCH_SIZE
+
+    def run_for_kind(kind: str) -> None:
+        core = _make_core(tmp_path / f'late_{kind}', media=FakeMedia(frame_count=6))
+        try:
+            folder = tmp_path / f'late_{kind}_videos'
+            folder.mkdir()
+            late_path = _make_video(folder, f'late_{kind}.mp4', f'late-orphan-{kind}-'.encode() * 128)
+            late_fp = _fingerprint(late_path)
+            late_hex = late_fp.split(':')[-1].lower()
+            late_thumb = None
+            late_preview = None
+
+            if kind == 'scene':
+                scene_store = core._scenes.store()
+                vec = np.ones((1, 512), dtype=np.float32)
+                for fp in (f'v1:10:{0:064x}', f'v1:10:{1:064x}', late_fp):
+                    scene_store.append(fp, [0.0], vec, 2.0)
+                    scene_store.finish(fp, 2.0)
+            elif kind == 'thumb':
+                thumbs_dir = core.database.parent / 'thumbnails'
+                thumbs_dir.mkdir(exist_ok=True)
+                for idx in range(THUMBNAIL_BATCH_SIZE + 2):
+                    (thumbs_dir / f'{idx:064x}.640.jpg').write_bytes(b'\xff\xd8\xff\xe0old')
+                late_thumb = thumbs_dir / f'{late_hex}.640.jpg'
+                late_thumb.write_bytes(b'\xff\xd8\xff\xe0late')
+            else:
+                for idx in range(PREVIEW_BATCH_SIZE + 2):
+                    _write_preview(core, f'v1:10:{idx:064x}')
+                late_preview = _write_preview(core, late_fp)
+
+            added = threading.Event()
+            real_sleep = storage_cleanup_mod.time.sleep
+
+            def add_video_between_batches(seconds):
+                if not added.is_set():
+                    def do_add():
+                        core.add_file(late_path)
+                        added.set()
+
+                    thread = threading.Thread(target=do_add)
+                    thread.start()
+                    assert added.wait(5), f'{kind}: 묶음 사이에서 add_file이 잠금을 기다리지 않고 끝나야 한다'
+                    thread.join(timeout=5)
+                real_sleep(seconds)
+
+            with (
+                patch.object(storage_cleanup_mod, '_BATCH_TIME_BUDGET_SECONDS', 0),
+                patch.object(storage_cleanup_mod.time, 'sleep', add_video_between_batches),
+            ):
+                res = core.clean_storage([StorageCleanupCategory.ORPHAN])
+
+            assert added.is_set()
+            if kind == 'scene':
+                assert late_fp in core._scenes.indexed()
+                assert res.scene_index.cleaned == 2
+            elif kind == 'thumb':
+                assert late_thumb is not None and late_thumb.is_file()
+                assert res.thumbnails.cleaned == THUMBNAIL_BATCH_SIZE + 2
+            else:
+                assert late_preview is not None and late_preview.is_file()
+                assert res.previews.cleaned == PREVIEW_BATCH_SIZE + 2
+        finally:
+            core.close()
+
+    for kind in ('scene', 'thumb', 'preview'):
+        run_for_kind(kind)
+
+
+def test_case_insensitive_shared_thumbnail_protected_across_different_ids_during_batch_reclassification(tmp_path):
+    import my_video_manager.storage_cleanup as storage_cleanup_mod
+    from my_video_manager.storage_cleanup import THUMBNAIL_BATCH_SIZE
+
+    core = _make_core(tmp_path)
+    try:
+        folder = tmp_path / 'videos'
+        folder.mkdir()
+        core.add_watched_folder(folder)
+        count = THUMBNAIL_BATCH_SIZE + 4
+        for idx in range(count):
+            _make_video(folder, f'ci{idx:03d}.mp4', f'ci-batch-{idx:03d}-'.encode() * 128)
+        core.scan()
+        videos = sorted(core.videos(), key=lambda v: v.thumbnail.name.casefold())
+        kept_later = videos[-2]
+        excl_stays = videos[-1]
+
+        shared_name = 'f' * 64 + '.640.jpg'
+        thumbs_dir = core.database.parent / 'thumbnails'
+        shared_path = thumbs_dir / shared_name
+        shared_path.write_bytes(b'\xff\xd8\xff\xe0shared')
+        kept_later.thumbnail.unlink(missing_ok=True)
+        excl_stays.thumbnail.unlink(missing_ok=True)
+        with core._connect() as db:
+            db.execute('UPDATE videos SET thumbnail = ? WHERE id = ?', (f'thumbnails/{shared_name.lower()}', kept_later.id))
+            db.execute('UPDATE videos SET thumbnail = ? WHERE id = ?', (f'thumbnails/{shared_name.upper()}', excl_stays.id))
+
+        for v in videos:
+            core.exclude_video(v.id)
+
+        restored = threading.Event()
+        real_sleep = storage_cleanup_mod.time.sleep
+
+        def restore_between_batches(seconds):
+            if not restored.is_set():
+                def do_restore():
+                    core.restore_video(kept_later.id)
+                    restored.set()
+
+                thread = threading.Thread(target=do_restore)
+                thread.start()
+                assert restored.wait(5)
+                thread.join(timeout=5)
+            real_sleep(seconds)
+
+        with patch.object(storage_cleanup_mod.time, 'sleep', restore_between_batches):
+            res = core.clean_storage([StorageCleanupCategory.EXCLUDED, StorageCleanupCategory.ORPHAN])
+
+        assert restored.is_set()
+        assert shared_path.is_file()
+        assert core.video(kept_later.id).thumbnail is not None and core.video(kept_later.id).thumbnail.is_file()
+        assert core.video(excl_stays.id).thumbnail is not None
+        assert res.thumbnails.cleaned == count - 2
+    finally:
+        core.close()
+
+
+def test_restored_video_between_preview_batches_is_protected(tmp_path):
+    import my_video_manager.storage_cleanup as storage_cleanup_mod
+    from my_video_manager.storage_cleanup import PREVIEW_BATCH_SIZE
+
+    core = _make_core(tmp_path)
+    try:
+        folder = tmp_path / 'videos'
+        folder.mkdir()
+        core.add_watched_folder(folder)
+        count = PREVIEW_BATCH_SIZE + 4
+        for idx in range(count):
+            _make_video(folder, f'pr{idx:03d}.mp4', f'preview-batch-{idx:03d}-'.encode() * 128)
+        core.scan()
+        videos = sorted(core.videos(), key=lambda v: v.fingerprint.split(':')[-1].lower())
+        previews_by_id = {v.id: _write_preview(core, v.fingerprint) for v in videos}
+        for v in videos:
+            core.exclude_video(v.id)
+        victim = videos[-1]
+
+        restored = threading.Event()
+        real_sleep = storage_cleanup_mod.time.sleep
+
+        def restore_between_batches(seconds):
+            if not restored.is_set():
+                def do_restore():
+                    core.restore_video(victim.id)
+                    restored.set()
+
+                thread = threading.Thread(target=do_restore)
+                thread.start()
+                assert restored.wait(5)
+                thread.join(timeout=5)
+            real_sleep(seconds)
+
+        with core._connect() as db:
+            db.execute("UPDATE videos SET thumbnail = ''")
+
+        with patch.object(storage_cleanup_mod.time, 'sleep', restore_between_batches):
+            res = core.clean_storage([StorageCleanupCategory.EXCLUDED])
+
+        assert restored.is_set()
+        assert not core.video(victim.id).excluded
+        assert previews_by_id[victim.id].is_file()
+        assert res.previews.cleaned == count - 1
     finally:
         core.close()
