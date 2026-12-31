@@ -261,6 +261,18 @@ $env:QTWEBENGINE_CHROMIUM_FLAGS='--disable-gpu' # 아래 화면 검사 스크립
 `scripts/check_web_backup.py --offscreen`은 1100×720 화면과 키보드·진행·실패·예약 취소 흐름을 검사합니다.
 `--startup applied|rejected|deferred`로 마지막 시작 결과를 각각 별도 프로세스에서 검사합니다.
 
+## 저장 공간 정리
+
+`scripts/check_web_storage.py`는 설정의 **저장 공간** 화면과 수동 정리 흐름을 검사합니다.
+
+```powershell
+.venv/Scripts/python.exe scripts/check_web_storage.py --offscreen
+python $HOME/.agent-orchestra/bin/desktop_lock.py run --owner issue-619 -- .venv/Scripts/python.exe scripts/check_web_storage.py --verify
+```
+
+- `--offscreen`: 1100×720 화면 스크린샷·배치 검증·결과 JSON을 `.local/screens-619/`에 남깁니다. `--part`로 상태별 검사를 나누어 병렬 실행할 수 있습니다.
+- `--verify`: 공유 데스크톱 잠금 안에서 실제 Windows 창으로 `Ctrl+8` → **저장 공간** → 기본 선택 확인 → 키보드 정리 실행 → 확인 대화상자 → 완료 결과 요약과 디스크·DB 반영 여부를 검사합니다. 실창 스크린샷은 찍지 않습니다.
+
 ## 자막 다듬기
 
 `scripts/check_web_refinement.py --offscreen`은 1100×720 화면과 공개 UI 흐름을 검사합니다.

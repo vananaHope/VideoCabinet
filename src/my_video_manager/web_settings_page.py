@@ -23,6 +23,7 @@ from .web_update_data import update_status_data
 
 class SettingsBridge(QObject):
     backupChanged = SETTINGS.signal('backupChanged')
+    storageChanged = SETTINGS.signal('storageChanged')
     settingsChanged = SETTINGS.signal('settingsChanged')
     settingsFocusRequested = SETTINGS.signal('settingsFocusRequested')
     keyCaptured = SETTINGS.signal('keyCaptured')
@@ -49,6 +50,18 @@ class SettingsBridge(QObject):
     @SETTINGS.slot('backupAction')
     def backupAction(self, name, target, includeThumbnails):
         return self.page.backups.action(name, target, includeThumbnails)
+
+    @SETTINGS.slot('storageSnapshot')
+    def storageSnapshot(self):
+        return self.page.storage.snapshot()
+
+    @SETTINGS.slot('storageRefresh')
+    def storageRefresh(self):
+        return self.page.storage.refresh()
+
+    @SETTINGS.slot('storageClean')
+    def storageClean(self, categories):
+        return self.page.storage.clean(categories)
 
     @SETTINGS.slot('saveKeys')
     def saveKeys(self, draft):
@@ -204,9 +217,12 @@ class WebSettingsPage(WebPageController):
         self.bridge = SettingsBridge(self)
         from .web_backup import BackupControls
         self.backups = BackupControls(self)
+        from .web_storage import StorageControls
+        self.storage = StorageControls(self)
         self.focus_requested = self.bridge.settingsFocusRequested
         self.library.refreshed.connect(self.refresh)
         self.library.scan_state_changed.connect(lambda _: self.refresh())
+        self.library.scan_state_changed.connect(lambda _: self.storage.sync_lock_reason())
         self.window.translations.video_changed.connect(lambda _: self.refresh())
         self.window.updates.changed.connect(self.refresh)
         self.window.clis.changed.connect(lambda cli: cli == self.core.translation_cli and self.refresh())
@@ -258,6 +274,7 @@ class WebSettingsPage(WebPageController):
         if encoded != self.last_payload:
             self.last_payload = encoded
             self.bridge.settingsChanged.emit(self.stamp(payload))
+        self.storage.sync_lock_reason()
 
     def reshown(self):
         # 설정 값은 알림 없이도 바뀌므로(번역 대기열 등) 다시 보일 때 비교해 바뀐 때만 보낸다.
@@ -265,6 +282,7 @@ class WebSettingsPage(WebPageController):
 
     def activated(self):
         self.timer.start()
+        self.storage.sync_lock_reason()
         if self.core.translation_cli in SUBSCRIPTION_CLIS:
             self.window.clis.start(self.core.translation_cli, 'status')
         elif self.core.translation_cli == GEMMA_PROVIDER:

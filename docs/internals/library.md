@@ -383,3 +383,35 @@ P도 대사도 없는 빈 싱크는 모든 클래스를 닫으며, 빈 P는 해�
 원어·번역 자막, 검수·번역 대기열에는 영향을 주지 않습니다. 기존 DB 버전도 유지합니다.
 
 상세 조회는 `external_subtitle_summaries(video_id)`로 자막 본문 없이 집계만 가져옵니다.
+
+## 저장 공간 정리
+
+`storage_cleanup.py`의 `StorageCleaner`가 재생성 가능한 **장면 색인**·썸네일·**미리보기 장면**의 집계와 수동 정리를 담당하며,
+공개 코어 API는 `AppCore.storage_cleanup_summary()`(`StorageCleanupSummary`)와 `AppCore.clean_storage(categories)`(`StorageCleanupResult`)입니다.
+
+- **상호 배타적 3분류(`StorageCleanupCategory`)**: `_classify_videos()`가 한 읽기 트랜잭션에서 `videos`와 `locations`를 조회해 영상을
+  `EXCLUDED`(`excluded = 1`, 유사 중복 정리로 위치가 사라진 제외 영상 포함), `MISSING`(`excluded = 0`이고 위치 없음), `kept`(보존) 세 묶음으로 나눕니다.
+  `ORPHAN`은 이 세 묶음 어디에도 연결되지 않은 장면 색인 지문, 앱 이름 규칙(`_APP_THUMBNAIL_PATTERN`, 임시 파일 제외)에 맞는 썸네일 파일,
+  `PreviewCache.scan_entries()`의 64자리 16진수 `.preview.zip` 파일만 잡습니다. 심볼릭 링크·정션·하드 링크(`st_nlink > 1`)·임시 파일·사용자 파일은 제외하며,
+  보존 영상(`kept`와 미선택 분류)이 함께 참조하는 썸네일·지문·미리보기 해시는 삭제 대상에서 뺍니다.
+- **잠금 안 재분류와 작업 간 상호 배제**: `AppCore.clean_storage(categories)`는 `_enter_storage_cleanup()`으로 `AppCore._lock`(비차단 획득),
+  `Library.location_lock()`, `AppCore._ops_lock`(`_active_operation = "storage_cleanup"`, `_backup_active == 0` 확인), `SceneIndex.exclusive_cleanup()`을
+  차례로 확보한 뒤 잠금 안에서 `_classify_videos()`를 다시 실행합니다. 그래서 요약 조회와 정리 실행 사이에 제외 해제나 파일 복구가 일어난 영상은 건드리지 않습니다.
+  폴더 검사(`scan`), 중복 정리(`duplicate_cleanup`), 장면 색인(`SceneIndex.exclusive_cleanup()`이 진행 중·대기열을 거부하고 종료 직전 `prune()`과는 `_pruning` 카운트로 대기·배제하며 정리 중 `request()`도 거부),
+  백업(`_backup_operation()`의 `_backup_active`)과 상호 배제합니다. `AppCore.storage_cleanup_blocker()`는 디스크를 읽지 않고 메모리 상태만 확인하며,
+  `web_storage.py`의 `StorageControls`는 설정 1초 갱신에서 디스크를 다시 훑지 않고 `sync_lock_reason()`으로 잠금 이유 변경만 알립니다.
+  정리 중 완전 종료는 `TrayControls.quit_blocker()`가 막고, 종료 시 `MainWindow.wait_for_database_workers()`가 작업자 종료를 기다립니다.
+- **`SceneStore.forget_and_compact()` (`scene_index.py`)**: `scene_index.sqlite`가 없으면 파일을 새로 만들지 않고 빈 결과(`SceneCleanupOutcome()`)를 돌려줍니다(`storage_fingerprint_sizes()`도 같음).
+  `_state` 조건 변수로 `_active_reads`·`_active_writes`·`_compacting`·`_checkpointing`을 관리하며, 대상 행을 한 쓰기 트랜잭션에서 지우고 캐시를 무효화(`_invalidate`)한 뒤
+  트랜잭션 밖(`_run_autocommit`)에서 `VACUUM`을 실행합니다. `VACUUM` 중(`_compacting = True`, `_checkpointing = False`)에는 다른 쓰기만 대기시키고 동시 WAL 읽기(`_db(write=False)`)는 막지 않습니다.
+  이어 짧은 체크포인트 구간(`_checkpointing = True`, 최대 1초와 `_deadline.remaining()` 중 짧은 쪽까지 진행 중인 읽기 종료 대기)에 `PRAGMA wal_checkpoint(TRUNCATE)`를 실행해
+  `scene_index.sqlite`와 `-wal`의 실제 디스크 크기를 회수합니다. 모든 대기·문장 실행은 `_CloseDeadline`을 따라 종료 기한 안에 중단되며(`SceneStoreClosed`),
+  삭제 커밋 뒤 압축·체크포인트에서 종료가 아닌 오류가 나면 삭제 결과는 유지하고 `compaction_warning`에 경고를 담습니다. `SceneIndex.clean_fingerprints()`는 삭제 건수가 있으면 `_version`을 올리고 `_scored`에서 해당 지문을 제거합니다.
+- **썸네일 비우기 및 자동 재생성**: `_clean_thumbnails()`는 `ThumbnailBackfill.lock` 안에서 `plain_directory()`와 파일별 `lstat()`을 다시 확인한 뒤 삭제하고,
+  삭제했거나 이미 디스크에 없는 행은 `finally`에서 `UPDATE videos SET thumbnail = '' WHERE id = ? AND thumbnail = ?`로 비웁니다.
+  빈 문자열은 `library.thumbnail_path()`가 `None`으로 해석해 라이브러리·중복 정리·비슷한 영상 제안·백업·`web_library_data.thumbnail_url()`·`web_thumbnail.ThumbnailHandler`·`ThumbnailBackfill._step` 전반에서 빈 썸네일로 안전하게 처리합니다.
+  `AppCore.restore_video()`(제외 해제), 파일 다시 연결, 다시 검사 경로가 `ThumbnailBackfill.retry_unavailable()`로 `thumbnail.cursor`를 초기화해 빈 썸네일을 백그라운드에서 다시 만듭니다.
+  정리 완료 뒤 `StorageControls`는 `library.refresh(preserve_selection=True)`를 호출해 카드와 다른 탭에 즉시 반영합니다.
+- **`SeekPreviews.clean_previews()` (`seek_preview.py`)**: `PreviewCache.scan_entries()`로 64자리 16진수 `.mvmpreview` 파일과 링크 여부를 확인하며, 폴더가 링크이면 전체를 건너뜁니다.
+  파일마다 `_replace` → `_latest`와 같은 잠금 순서(`self._cache._lock(target)` → `self._lock`)를 써 교착을 막고, 잠금 안에서 `plain_directory()`·`lstat()`과 현재 재생 여부(`self._current`의 지문이 계산 중(`None`)이거나 해시가 일치하면 건너뜀)를 다시 확인합니다.
+  삭제 직전 `self._lock` 안에서 `self._generations[preview_hash]` 세대 번호를 올려, 종료 직전인 작업자가 `finally: self._save(...)`에서 `_latest()` 거짓을 보고 지운 캐시 파일을 되살리지 못하게 막습니다.

@@ -49,6 +49,8 @@ class BackupControls(QObject):
     def emit(self):
         self.state['busy'] = self.busy
         self.page.bridge.backupChanged.emit(encode(self.state))
+        if hasattr(self.page, 'storage'):
+            self.page.storage.sync_lock_reason()
 
     def action(self, name, target, thumbnails):
         if name not in {'refresh', 'create', 'choose', 'preview', 'schedule', 'discard', 'cancel', 'restart', 'openFolder'}:
