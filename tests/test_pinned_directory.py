@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 import struct
 import subprocess
+import uuid
 
 import pytest
 
@@ -305,3 +306,65 @@ def test_windows_share_delete_semantics_inplace_junction_and_handle_leak(tmp_pat
     renamed = tmp_path / 'leak-renamed'
     leak_dir.rename(renamed)
     renamed.rmdir()
+
+
+@pytest.mark.skipif(os.name != 'nt', reason='Windows 전용 파일 재파싱 지점 검증')
+def test_windows_file_reparse_point_is_refused_and_preserved(tmp_path):
+    from ctypes import wintypes
+
+    k32 = ctypes.WinDLL('kernel32', use_last_error=True)
+    k32.CreateFileW.argtypes = [
+        wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, wintypes.LPVOID,
+        wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE,
+    ]
+    k32.CreateFileW.restype = wintypes.HANDLE
+    k32.DeviceIoControl.argtypes = [
+        wintypes.HANDLE, wintypes.DWORD, wintypes.LPVOID, wintypes.DWORD,
+        wintypes.LPVOID, wintypes.DWORD, wintypes.LPVOID, wintypes.LPVOID,
+    ]
+    k32.DeviceIoControl.restype = wintypes.BOOL
+    k32.CloseHandle.argtypes = [wintypes.HANDLE]
+    k32.CloseHandle.restype = wintypes.BOOL
+
+    directory = tmp_path / 'dir'
+    directory.mkdir()
+    target = directory / 'reparse_file.jpg'
+    target.write_bytes(b'payload')
+
+    reparse_tag = 0x00000100
+    reparse_guid = uuid.UUID('12345678-1234-5678-1234-567812345678').bytes_le
+    reparse_data = b'custom-reparse'
+    bad = wintypes.HANDLE(-1).value
+    reparse_set = False
+
+    handle = k32.CreateFileW(str(target), 0x40000000, 7, None, 3, 0x00200000, None)
+    if handle == bad:
+        raise ctypes.WinError(ctypes.get_last_error())
+    try:
+        buf = struct.pack('<LHH16s', reparse_tag, len(reparse_data), 0, reparse_guid) + reparse_data
+        returned = wintypes.DWORD()
+        if not k32.DeviceIoControl(handle, 0x000900A4, buf, len(buf), None, 0, ctypes.byref(returned), None):
+            raise ctypes.WinError(ctypes.get_last_error())
+        reparse_set = True
+    finally:
+        k32.CloseHandle(handle)
+
+    try:
+        with PinnedDirectory(directory) as pinned:
+            with pinned.open_file(target.name) as item:
+                assert not item.is_plain_regular_file
+                with pytest.raises(PermissionError):
+                    item.delete()
+        assert target.name in {entry.name for entry in directory.iterdir()}
+    finally:
+        if reparse_set:
+            clear_handle = k32.CreateFileW(str(target), 0x40000000, 7, None, 3, 0x00200000, None)
+            if clear_handle != bad:
+                try:
+                    del_buf = struct.pack('<LHH16s', reparse_tag, 0, 0, reparse_guid)
+                    returned = wintypes.DWORD()
+                    k32.DeviceIoControl(
+                        clear_handle, 0x000900AC, del_buf, len(del_buf), None, 0, ctypes.byref(returned), None,
+                    )
+                finally:
+                    k32.CloseHandle(clear_handle)

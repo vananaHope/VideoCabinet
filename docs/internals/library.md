@@ -417,5 +417,5 @@ P도 대사도 없는 빈 싱크는 모든 클래스를 닫으며, 빈 P는 해�
   `AppCore.restore_video()`(제외 해제), 파일 다시 연결, 다시 검사 경로가 `ThumbnailBackfill.retry_unavailable()`로 `thumbnail.cursor`를 초기화해 빈 썸네일을 백그라운드에서 다시 만듭니다.
   정리 완료 뒤 `StorageControls`는 `library.refresh(preserve_selection=True)`를 호출해 카드와 다른 탭에 즉시 반영합니다.
 - **`SeekPreviews.clean_preview_hashes()` (`seek_preview.py`)**: `cleanup_session()`으로 `previews/`를 `PinnedDirectory`에 고정한 채 `PreviewCache.scan_entries()`로 64자리 16진수 `.preview.zip` 파일과 링크 여부를 확인하며, 폴더가 링크이면 전체를 건너뜁니다(`cleanup_session()` 밖에서 단독 호출하면 그 호출 동안만 스스로 고정합니다).
-  파일마다 `_replace` → `_latest`와 같은 잠금 순서(`self._cache._lock(target)` → `self._lock`)를 써 교착을 막고, 잠금 안에서 고정 핸들 기준 `open_file()`로 일반 파일·링크 수 1 여부를 다시 확인한 뒤 현재 재생 여부(`self._current`의 지문이 계산 중(`None`)이거나 해시가 일치하면 건너뜀)를 확인합니다.
+  파일마다 `_replace` → `_latest`와 같은 잠금 순서(`self._cache._lock(target)` → `self._lock`)를 써 교착을 막고, 저장분 잠금 안에서 파일을 열기 전에 `self._lock`으로 현재 재생 여부(`self._current`의 지문이 계산 중(`None`)이거나 해시가 일치하면 열지 않고 건너뜀)를 먼저 확인한 뒤 고정 핸들 기준 `open_file()`로 일반 파일·링크 수 1 여부를 검증하고 `self._lock` 안에서 재생 여부를 다시 확인합니다.
   삭제 직전 `self._lock` 안에서 `self._generation_by_preview_hash[preview_hash]` 세대 번호를 올려, 종료 직전인 작업자가 `finally: self._save(...)`에서 `_latest()` 거짓을 보고 지운 캐시 파일을 되살리지 못하게 막은 뒤 `PinnedFile.delete()`로 삭제합니다.

@@ -2036,3 +2036,94 @@ def test_cleanup_closes_pinned_handles_on_success_failure_and_unexpected_error_w
             assert after - before < 10, f'핸들 누수 의심: before={before}, after={after}'
         finally:
             core_loop.close()
+
+
+def test_playing_preview_open_for_reading_is_skipped_without_open_file(tmp_path):
+    from types import SimpleNamespace
+    from my_video_manager.pinned_directory import PinnedDirectory
+
+    core = _make_core(tmp_path)
+    try:
+        folder = tmp_path / 'videos'
+        folder.mkdir()
+        core.add_watched_folder(folder)
+        _make_video(folder, 'playing.mp4', b'playing-preview-' * 128)
+        core.scan()
+        video = core.videos()[0]
+        preview_path = _write_preview(core, video.fingerprint)
+        with core._connect() as db:
+            db.execute("UPDATE videos SET thumbnail = ''")
+        core.exclude_video(video.id)
+
+        real_open_file = PinnedDirectory.open_file
+        opened_names: list[str] = []
+
+        def spy_open_file(self, name: str):
+            opened_names.append(name)
+            return real_open_file(self, name)
+
+        core._seek_previews._current = SimpleNamespace(fingerprint=video.fingerprint)
+        try:
+            with patch.object(PinnedDirectory, 'open_file', spy_open_file), open(preview_path, 'rb'):
+                res = core.clean_storage([StorageCleanupCategory.EXCLUDED])
+            assert res.previews.skipped == 1
+            assert res.previews.failed == 0
+            assert res.previews.cleaned == 0
+            assert preview_path.is_file()
+            assert preview_path.name not in opened_names
+
+            opened_names.clear()
+            core._seek_previews._current = SimpleNamespace(fingerprint=None)
+            with patch.object(PinnedDirectory, 'open_file', spy_open_file), open(preview_path, 'rb'):
+                res_pending = core.clean_storage([StorageCleanupCategory.EXCLUDED])
+            assert res_pending.previews.skipped == 1
+            assert res_pending.previews.failed == 0
+            assert res_pending.previews.cleaned == 0
+            assert preview_path.is_file()
+            assert preview_path.name not in opened_names
+        finally:
+            core._seek_previews._current = None
+    finally:
+        core.close()
+
+
+def test_pin_failure_reports_failed_without_deleting_files_or_clearing_thumbnail_rows(tmp_path):
+    from my_video_manager import seek_preview as seek_preview_mod
+    from my_video_manager import storage_cleanup as storage_cleanup_mod
+
+    core = _make_core(tmp_path)
+    try:
+        folder = tmp_path / 'videos'
+        folder.mkdir()
+        core.add_watched_folder(folder)
+        _make_video(folder, 'a.mp4', b'pin-fail-a-' * 128)
+        _make_video(folder, 'b.mp4', b'pin-fail-b-' * 128)
+        core.scan()
+        videos = sorted(core.videos(), key=lambda v: v.title)
+        v_with_thumb, v_missing_thumb = videos[0], videos[1]
+        assert v_with_thumb.thumbnail is not None and v_with_thumb.thumbnail.is_file()
+        assert v_missing_thumb.thumbnail is not None and v_missing_thumb.thumbnail.is_file()
+        v_missing_thumb.thumbnail.unlink()
+        preview_a = _write_preview(core, v_with_thumb.fingerprint)
+        preview_b = _write_preview(core, v_missing_thumb.fingerprint)
+        core.exclude_video(v_with_thumb.id)
+        core.exclude_video(v_missing_thumb.id)
+
+        with (
+            patch.object(storage_cleanup_mod, 'PinnedDirectory', side_effect=PermissionError('thumb denied')),
+            patch.object(seek_preview_mod, 'PinnedDirectory', side_effect=PermissionError('preview denied')),
+        ):
+            res = core.clean_storage([StorageCleanupCategory.EXCLUDED])
+
+        assert res.thumbnails.failed == 1
+        assert res.thumbnails.cleaned == 0
+        assert v_with_thumb.thumbnail.is_file()
+        assert core.video(v_with_thumb.id).thumbnail == v_with_thumb.thumbnail
+        assert core.video(v_missing_thumb.id).thumbnail == v_missing_thumb.thumbnail
+
+        assert res.previews.failed == 1
+        assert res.previews.cleaned == 0
+        assert preview_a.is_file()
+        assert preview_b.is_file()
+    finally:
+        core.close()

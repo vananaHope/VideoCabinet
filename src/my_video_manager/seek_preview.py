@@ -403,6 +403,13 @@ class SeekPreviews:
             if pinned is not None:
                 pinned.close()
 
+    def _is_playing_preview_locked(self, preview_hash: str) -> bool:
+        if self._current is None:
+            return False
+        if self._current.fingerprint is None:
+            return True
+        return _preview_hash(self._current.fingerprint) == preview_hash
+
     def clean_preview_hashes(self, preview_hashes: Iterable[str]) -> PreviewCleanupOutcome:
         candidates = sorted({h.lower() for h in preview_hashes})
         if not candidates:
@@ -425,19 +432,19 @@ class SeekPreviews:
                 file_name = preview_hash + PREVIEW_CACHE_SUFFIX
                 target = self._cache.directory / file_name
                 with self._cache._lock(target):
+                    with self._lock:
+                        if self._is_playing_preview_locked(preview_hash):
+                            skipped += 1
+                            continue
                     try:
                         with pinned_dir.open_file(file_name) as target_file:
                             if not target_file.is_plain_regular_file:
                                 skipped += 1
                                 continue
                             with self._lock:
-                                if self._current is not None:
-                                    if self._current.fingerprint is None:
-                                        skipped += 1
-                                        continue
-                                    if _preview_hash(self._current.fingerprint) == preview_hash:
-                                        skipped += 1
-                                        continue
+                                if self._is_playing_preview_locked(preview_hash):
+                                    skipped += 1
+                                    continue
                                 self._generation_by_preview_hash[preview_hash] = (
                                     self._generation_by_preview_hash.get(preview_hash, 0) + 1
                                 )
