@@ -1,4 +1,3 @@
-"""웹 렌더러의 입력 도착과 브리지 왕복 완료를 조건으로 확인한다."""
 import json
 
 from qt_wait import wait_for
@@ -54,7 +53,6 @@ def _match(events, expected):
 
 
 def wait_web_input(window, send, *, inside, expected):
-    """입력이 inside가 열린 동안 그 안을 target으로 렌더러에 도착해 처리되고 브리지 왕복까지 끝날 때까지 기다린다."""
     types = list(dict.fromkeys(spec['type'] for spec in expected))
     _install_bridge_ping(window)
     _js(window, f"""(() => {{
