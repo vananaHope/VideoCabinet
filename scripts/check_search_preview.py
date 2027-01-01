@@ -25,9 +25,8 @@ os.environ['QT_QPA_PLATFORM'] = 'offscreen' if args.offscreen else 'windows'
 if args.offscreen:
     os.environ['QTWEBENGINE_CHROMIUM_FLAGS'] = '--disable-gpu'
 
-from PySide6.QtCore import QEvent, QEventLoop, QPoint, QRect, Qt, QTimer
+from PySide6.QtCore import QEvent, QPoint, QRect, Qt
 from PySide6.QtGui import QFontDatabase, QKeyEvent
-from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QLabel, QWidget
 from my_video_manager.web_thumbnail import register_thumbnail_scheme
 register_thumbnail_scheme()
@@ -36,6 +35,7 @@ from my_video_manager.core import AppCore, MediaInfo
 from my_video_manager.subtitles import TranscriberResult, TranscriptSegment
 from my_video_manager.translation import TranslatedLine
 from my_video_manager.ui import MainWindow
+from qt_check_wait import process_for as settle, wait_for
 from real_input import RealInput, windows_user32
 
 app = QApplication([])
@@ -96,19 +96,8 @@ class Refiner:
 
 
 def wait_until(predicate, what, timeout=20):
-    deadline = time.perf_counter() + timeout
-    while time.perf_counter() < deadline:
-        app.processEvents()
-        if predicate():
-            return
-        QTest.qWait(10)
-    raise AssertionError(f'기다리던 일이 일어나지 않음: {what} · {describe()}')
-
-
-def settle(ms):
-    loop = QEventLoop()
-    QTimer.singleShot(ms, loop.quit)
-    loop.exec()
+    if not wait_for(predicate, timeout, interval_ms=10):
+        raise AssertionError(f'기다리던 일이 일어나지 않음: {what} · {describe()}')
 
 
 def read(window, expression):

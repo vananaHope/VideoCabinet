@@ -121,7 +121,7 @@ if not shutil.which('ffprobe'):
     os.environ['PATH'] = str(ROOT / '.runtime/ffmpeg') + os.pathsep + os.environ['PATH']
 
 import numpy as np
-from PySide6.QtCore import QEvent, QEventLoop, QPoint, Qt, QTimer
+from PySide6.QtCore import QEvent, QPoint, Qt
 from PySide6.QtGui import QColor, QFocusEvent, QFontDatabase, QImage
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QFileDialog
@@ -141,6 +141,7 @@ from my_video_manager.storage_cleanup import (
     StorageKindSummary,
 )
 from my_video_manager.ui import MainWindow
+from qt_check_wait import process_for, wait_for
 
 app = QApplication([])
 if args.offscreen and os.name == 'nt':
@@ -256,20 +257,12 @@ class CleanupFixture:
 
 
 def settle(ms: int = 200) -> None:
-    loop = QEventLoop()
-    QTimer.singleShot(ms, loop.quit)
-    loop.exec()
+    process_for(ms)
 
 
 def wait_until(predicate, message: str = '조건 대기', timeout: float = 20.0) -> None:
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
-        app.processEvents()
-        if predicate():
-            return
-        # QTest.qWait는 GIL을 쥔 채 기다리므로 QEventLoop로 배경 스레드가 진행되게 한다.
-        settle(20)
-    raise AssertionError(f'{message} 시간 초과')
+    if not wait_for(predicate, timeout):
+        raise AssertionError(f'{message} 시간 초과')
 
 
 def js(window: MainWindow, expression: str):

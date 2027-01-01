@@ -40,7 +40,7 @@ if not shutil.which('ffprobe'):
     os.environ['PATH'] = str(ROOT / '.runtime/ffmpeg') + os.pathsep + os.environ['PATH']
 
 import numpy as np
-from PySide6.QtCore import QEvent, QEventLoop, QPoint, Qt, QTimer
+from PySide6.QtCore import QEvent, QPoint, Qt
 from PySide6.QtGui import QFontDatabase, QImage
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
@@ -51,6 +51,7 @@ from my_video_manager.core import AppCore, MediaInfo
 from my_video_manager.media import MediaCodecs
 from my_video_manager.trash import RecycleBin
 from my_video_manager.ui import MainWindow
+from qt_check_wait import process_for, wait_for
 from real_input import RealInput, windows_user32
 
 app = QApplication([])
@@ -189,19 +190,11 @@ class App:
         self.core.close()
 
     def settle(self, milliseconds=200):
-        loop = QEventLoop()
-        QTimer.singleShot(milliseconds, loop.quit)
-        loop.exec()
+        process_for(milliseconds)
 
     def wait(self, predicate, what, timeout=20):
-        deadline = time.monotonic() + timeout
-        while time.monotonic() < deadline:
-            app.processEvents()
-            if predicate():
-                return
-            # QTest.qWait는 GIL을 쥔 채 기다려 배경 스레드의 Python 계산이 나아가지 못한다.
-            self.settle(20)
-        raise AssertionError(f'기다리던 일이 일어나지 않음: {what} · 초점: {self.focus_name()}')
+        if not wait_for(predicate, timeout):
+            raise AssertionError(f'기다리던 일이 일어나지 않음: {what} · 초점: {self.focus_name()}')
 
     def focus_name(self):
         values = []

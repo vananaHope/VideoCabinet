@@ -77,6 +77,7 @@
 
 | 규칙 | 막는 장치 | 실패한 예나 이유 |
 | --- | --- | --- |
+| Qt 화면 검사에서 조건을 기다리는 동안 배경 스레드도 실행한다 | `scripts/qt_check_wait.py`의 `wait_for`, `tests/test_qt_check_wait.py` | #612 `250e8066`의 `QTest.qWait`가 배경 계산을 막아 #613 `0966a094`에서 이벤트 루프로 바꿈 |
 | 합칠 기록이 바뀌었는지는 `BEGIN`으로 읽어 `merge_inputs()`로 견준다. 쓰기 잠금을 쥐고 합쳐 본 뒤 되돌리지 않는다 | `tests/test_trial_write_boundary.py`(지금 있는 곳은 `BASELINE`) | `bff18460`이 미리보기와 이동 직전 대조에서 `BEGIN IMMEDIATE`로 합쳐 보고 되돌림. `ca442d27`이 걷어냄(#611) |
 | 지문을 읽은 뒤 크기·수정 시각을 그대로 둔 덮어쓰기는 막지 않고 휴지통에서 되찾는다. "경계"가 있는 ADR은 유형 11에 링크한다 | `tests/test_duplicate_cleanup.py`의 `test_an_overwrite_that_keeps_size_and_time_after_the_check_is_accepted_and_stays_in_the_trash`, `tests/test_adr_boundary_index.py` | #609에서 이 덮어쓰기까지 막으려고 확인을 거듭 덧댐. 경계를 ADR에 적은 뒤에도 이 문서에 길이 없어 #611에서 되풀이됨 |
 | 경합을 지적하거나 고치기 전에 그것이 ADR의 "경계" 안인지 정한다(유형 11) | 없음(판단) | 새 경합이 경계 안인지는 위협 모델과 복구 방법을 읽고 정해야 해서 구조·타입·검사·테스트로 가릴 수 없다. 테스트는 이미 정한 경합만 고정한다 |
