@@ -528,6 +528,36 @@ def test_thumbnail_cleanup_legacy_restored_empty_paths_and_auto_regeneration(tmp
         core.close()
 
 
+def test_shared_preview_is_kept_until_both_case_variants_are_excluded(tmp_path):
+    core = _make_core(tmp_path)
+    try:
+        core.add_file(_make_video(tmp_path, 'a.mp4', b'a' * 128))
+        core.add_file(_make_video(tmp_path, 'b.mp4', b'b' * 128))
+        excluded, kept = core.videos()
+        prefix, digest = excluded.fingerprint.rsplit(':', 1)
+        uppercase = f'{prefix}:{digest.upper()}'
+        with core._connect() as db:
+            db.execute('UPDATE videos SET fingerprint = ? WHERE id = ?', (uppercase, kept.id))
+        core.exclude_video(excluded.id)
+        preview = _write_preview(core, uppercase)
+        assert preview.name == digest + '.preview.zip'
+        size = preview.stat().st_size
+
+        category = StorageCleanupCategory.EXCLUDED
+        assert core.storage_cleanup_summary().by_category(category).previews.count == 0
+        assert core.clean_storage([category]).previews.cleaned == 0
+        assert preview.is_file()
+
+        core.exclude_video(kept.id)
+        summary = core.storage_cleanup_summary().by_category(category).previews
+        assert (summary.count, summary.bytes) == (1, size)
+        result = core.clean_storage([category]).previews
+        assert (result.cleaned, result.reclaimed_bytes) == (1, size)
+        assert not preview.exists()
+    finally:
+        core.close()
+
+
 def test_thumbnail_protected_by_kept_video_case_insensitively(tmp_path):
     core = _make_core(tmp_path)
     try:
