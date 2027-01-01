@@ -62,7 +62,7 @@ class PreviewCleanupOutcome:
     reclaimed_bytes: int = 0
 
 
-def _preview_hash(fingerprint: str) -> str:
+def preview_hash_for(fingerprint: str) -> str:
     return fingerprint.split(':')[-1].lower()
 
 
@@ -110,7 +110,7 @@ class PreviewCache:
         self._locks_lock = Lock()
 
     def path(self, fingerprint: str) -> Path:
-        return self.directory / (_preview_hash(fingerprint) + PREVIEW_CACHE_SUFFIX)
+        return self.directory / (preview_hash_for(fingerprint) + PREVIEW_CACHE_SUFFIX)
 
     def scan_entries(self) -> tuple[dict[str, int], set[str], bool]:
         """정리할 수 있는 저장분 크기(해시별), 링크된 저장분 해시, 폴더 연결 여부를 돌려준다."""
@@ -408,7 +408,7 @@ class SeekPreviews:
             return False
         if self._current.fingerprint is None:
             return True
-        return _preview_hash(self._current.fingerprint) == preview_hash
+        return preview_hash_for(self._current.fingerprint) == preview_hash
 
     def clean_preview_hashes(self, preview_hashes: Iterable[str]) -> PreviewCleanupOutcome:
         candidates = sorted({h.lower() for h in preview_hashes})
@@ -463,7 +463,7 @@ class SeekPreviews:
         with self._lock:
             if preparation.fingerprint is None:
                 return False
-            return self._generation_by_preview_hash.get(_preview_hash(preparation.fingerprint)) == preparation.generation
+            return self._generation_by_preview_hash.get(preview_hash_for(preparation.fingerprint)) == preparation.generation
 
     def _save(self, preparation: _Preparation, times: tuple[float, ...], images: dict[float, bytes]) -> bool:
         """저장 실패(디스크 부족·권한)는 캐시만 포기하고 메모리의 장면 준비는 계속한다. 저장했으면 True.
@@ -489,7 +489,7 @@ class SeekPreviews:
             if _fingerprint(path) != fingerprint:
                 logger.info('미리보기 장면을 만들지 않음: 지문이 다른 파일 (영상 %s)', preparation.video_id)
                 return
-            preview_hash = _preview_hash(fingerprint)
+            preview_hash = preview_hash_for(fingerprint)
             with self._lock:
                 # 지문을 확인하는 사이 멈추거나 바뀐 준비는 차례를 올리지 않는다. 올리면 그 사이 같은 영상으로
                 # 다시 시작한 새 준비의 저장이 모두 낡은 것으로 건너뛰어진다.

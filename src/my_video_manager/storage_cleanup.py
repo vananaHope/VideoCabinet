@@ -12,6 +12,7 @@ import time
 from .managed_paths import plain_directory
 from .pinned_directory import PinnedDirectory
 from .scene_index import SceneStoreClosed
+from .seek_preview import preview_hash_for
 
 SCENE_BATCH_SIZE = 1
 THUMBNAIL_BATCH_SIZE = 16
@@ -177,10 +178,6 @@ def _thumbnail_name(stored: str) -> str:
     return name
 
 
-def _preview_hash(fingerprint: str) -> str:
-    return fingerprint.split(':')[-1].lower()
-
-
 def _group_video_rows(rows) -> _VideoGroups:
     excluded: list[_VideoRecord] = []
     missing: list[_VideoRecord] = []
@@ -194,7 +191,7 @@ def _group_video_rows(rows) -> _VideoGroups:
             thumbnail=raw_thumb,
             thumbnail_name=name,
             thumbnail_key=name.casefold(),
-            preview_hash=_preview_hash(row['fingerprint']),
+            preview_hash=preview_hash_for(row['fingerprint']),
         )
         if row['excluded']:
             excluded.append(record)
