@@ -18,7 +18,6 @@ import sqlite3
 import sys
 import tempfile
 import threading
-from time import perf_counter
 from unittest.mock import patch
 
 parser = argparse.ArgumentParser()
@@ -29,7 +28,7 @@ os.environ['QT_QPA_PLATFORM'] = 'offscreen'
 os.environ.setdefault('QTWEBENGINE_CHROMIUM_FLAGS', '--disable-gpu')
 
 import numpy as np
-from PySide6.QtCore import QEvent, QEventLoop, QPointF, Qt, QTimer
+from PySide6.QtCore import QEvent, QPointF, Qt, QTimer
 from PySide6.QtGui import QColor, QFontDatabase, QImage, QMouseEvent
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
@@ -39,6 +38,7 @@ from my_video_manager.core import AppCore, MediaInfo
 from my_video_manager.similar_videos import SIMILAR_LIMIT
 from my_video_manager.tags import tag_name_key
 from my_video_manager.ui import MainWindow
+from qt_check_wait import process_for, wait_for
 
 FRAME = '[data-dialog-frame]'
 CARDS = f'{FRAME} [data-suggestion]'
@@ -131,13 +131,8 @@ host, dialogs = window.web_host, window.web_host.dialogs
 
 
 def wait(predicate, seconds=30):
-    deadline = perf_counter() + seconds
-    while perf_counter() < deadline:
-        app.processEvents()
-        if predicate():
-            return
-        QTest.qWait(20)
-    raise AssertionError('조건 대기 시간 초과')
+    if not wait_for(predicate, seconds):
+        raise AssertionError('조건 대기 시간 초과')
 
 
 def js(code):
@@ -148,9 +143,7 @@ def js(code):
 
 
 def settle(ms=250):
-    loop = QEventLoop()
-    QTimer.singleShot(ms, loop.quit)
-    loop.exec()
+    process_for(ms)
 
 
 def capture(name):
