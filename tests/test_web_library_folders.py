@@ -695,6 +695,37 @@ def test_alt_arrows_do_nothing_while_a_confirm_dialog_is_open(open_window, libra
     wait_folder(window, '')
 
 
+def test_alt_arrows_do_nothing_after_clicking_the_confirm_dialog_overlay(open_window, library):
+    window = open_window(folders_open=True)
+    wait_for(lambda: js(window, '!!document.getElementById("library-folder-panel")'))
+    movies = folder_id(library, '영화')
+    click_folder(window, '영화')
+    wait_folder(window, movies)
+
+    def confirm():
+        wait_for(lambda: js(window, "!!document.querySelector('[role=alertdialog]')"))
+        wait_for(lambda: js(window, "!!document.activeElement?.closest('[role=alertdialog]')"))
+        QTest.mouseClick(view(window), Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, QPoint(20, 360))
+        wait_for(lambda: js(window, "!!document.querySelector('[role=alertdialog]') && !document.activeElement?.closest('[role=alertdialog]')"))
+        wait_web_input(
+            window,
+            lambda: (alt(window, Qt.Key.Key_Left), alt(window, Qt.Key.Key_Up)),
+            inside='[role=alertdialog]',
+            expected=(
+                {'type': 'keydown', 'key': 'ArrowLeft', 'altKey': True},
+                {'type': 'keydown', 'key': 'ArrowUp', 'altKey': True},
+            ),
+            target_inside=False,
+        )
+        assert js(window, "!!document.querySelector('[role=alertdialog]')")
+        assert window.library_page.options['folder'] == movies
+    within(window.library_page.library_controls.exclude, window.web_host.dialogs, confirm)
+    wait_for(lambda: not js(window, "!!document.querySelector('[role=alertdialog]')"))
+    assert window.library_page.options['folder'] == movies
+    alt(window, Qt.Key.Key_Left)
+    wait_folder(window, '')
+
+
 def test_going_back_twice_before_the_first_reply_keeps_the_skipped_folders_place(open_window, library):
     window = open_window(folders_open=True)
     page = window.library_page

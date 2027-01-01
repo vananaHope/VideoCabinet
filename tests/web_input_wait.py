@@ -52,7 +52,7 @@ def _match(events, expected):
     return matched
 
 
-def wait_web_input(window, send, *, inside, expected):
+def wait_web_input(window, send, *, inside, expected, target_inside=True):
     types = list(dict.fromkeys(spec['type'] for spec in expected))
     _install_bridge_ping(window)
     _js(window, f"""(() => {{
@@ -94,7 +94,7 @@ def wait_web_input(window, send, *, inside, expected):
             return True
 
         wait_for(arrived)
-        assert all(event['open'] and event['inTarget'] for event in matched), (inside, matched)
+        assert all(event['open'] and event['inTarget'] is target_inside for event in matched), (inside, target_inside, matched)
         _js(window, """(() => {
           window.__mvmInputFlushed = false
           requestAnimationFrame(() => requestAnimationFrame(() => {
