@@ -20,6 +20,7 @@ from test_web_library_loading import click, js
 from test_web_library_place import box, near, place, press, view
 from test_web_library_quick_search import VIEW_REPLY
 from test_web_tab_reshow import RECORDER, held, hold, release
+from web_input_wait import wait_web_input
 from my_video_manager.core import AppCore
 from my_video_manager.library_views import FOLDER_PANEL_WIDTH, default_options
 from my_video_manager.ui import MainWindow
@@ -380,12 +381,6 @@ def test_location_folds_and_unfolds_when_window_width_changes(open_window, libra
 ON_LOCATION = "document.activeElement?.getAttribute('aria-current') ?? ''"
 
 
-def settle(window, milliseconds=300):
-    """아무 일도 일어나지 않아야 하는 조작 뒤에, 일어났다면 화면에 왔을 만큼 기다린다."""
-    QTest.qWait(milliseconds)
-    return window
-
-
 def alt(window, key):
     QTest.keyClick(view(window), key, Qt.KeyboardModifier.AltModifier)
 
@@ -437,13 +432,24 @@ def test_mouse_side_buttons_do_nothing_over_an_open_popover(open_window, library
     panel = '[aria-label="라이브러리 필터 패널"]'
     js(window, "[...document.querySelectorAll('main[aria-label=\"라이브러리\"] button')].find(b => b.innerText.trim() === '필터').click(); true")
     wait_for(lambda: js(window, f"!!document.querySelector('{panel}')"))
+    wait_for(lambda: js(window, f"!!document.activeElement?.closest({json.dumps(panel)})"))
     area = box(window, panel)
     inside = QPoint(round(area['left'] + 20), round(area['top'] + 10))
-    QTest.mouseClick(view(window), Qt.MouseButton.BackButton, Qt.KeyboardModifier.NoModifier, inside)
-    assert settle(window).library_page.options['folder'] == movies and js(window, f"!!document.querySelector('{panel}')")
+    wait_web_input(
+        window,
+        lambda: QTest.mouseClick(view(window), Qt.MouseButton.BackButton, Qt.KeyboardModifier.NoModifier, inside),
+        inside=panel,
+        expected=({'type': 'mouseup', 'button': 3},),
+    )
+    assert window.library_page.options['folder'] == movies and js(window, f"!!document.querySelector('{panel}')")
     # Alt+←도 필터 패널 안에서는 받지 않는다.
-    alt(window, Qt.Key.Key_Left)
-    assert settle(window).library_page.options['folder'] == movies
+    wait_web_input(
+        window,
+        lambda: alt(window, Qt.Key.Key_Left),
+        inside=panel,
+        expected=({'type': 'keydown', 'key': 'ArrowLeft', 'altKey': True},),
+    )
+    assert window.library_page.options['folder'] == movies
     # 패널을 닫고 격자 위에서 누르면 뒤로 간다.
     QTest.keyClick(view(window), Qt.Key.Key_Escape)
     wait_for(lambda: not js(window, f"!!document.querySelector('{panel}')"))
@@ -671,9 +677,16 @@ def test_alt_arrows_do_nothing_while_a_confirm_dialog_is_open(open_window, libra
     def confirm():
         wait_for(lambda: js(window, "!!document.querySelector('[role=alertdialog]')"))
         wait_for(lambda: js(window, "!!document.activeElement?.closest('[role=alertdialog]')"))
-        alt(window, Qt.Key.Key_Left)
-        alt(window, Qt.Key.Key_Up)
-        assert settle(window).library_page.options['folder'] == movies
+        wait_web_input(
+            window,
+            lambda: (alt(window, Qt.Key.Key_Left), alt(window, Qt.Key.Key_Up)),
+            inside='[role=alertdialog]',
+            expected=(
+                {'type': 'keydown', 'key': 'ArrowLeft', 'altKey': True},
+                {'type': 'keydown', 'key': 'ArrowUp', 'altKey': True},
+            ),
+        )
+        assert window.library_page.options['folder'] == movies
     within(window.library_page.library_controls.exclude, window.web_host.dialogs, confirm)
     wait_for(lambda: not js(window, "!!document.querySelector('[role=alertdialog]')"))
     assert window.library_page.options['folder'] == movies
