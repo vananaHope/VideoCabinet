@@ -20,7 +20,7 @@ import { folderGroups, libraryViewDefaults, type LibraryData, type LibraryEntryD
 import type { KeyGuideGroup } from "@/lib/key-guide"
 import { useLayoutChange } from "@/lib/layout-change"
 import { useGenerationGuard } from "@/lib/generation"
-import { focusPage } from "@/lib/page-focus"
+import { focusPage, modalOpen } from "@/lib/page-focus"
 import { entryData, startTabShown } from "@/lib/entry"
 import { markFirstList } from "@/lib/startup-timing"
 import { ALL_VIDEOS, cardKeys, emptyFolderHistory, folderHistoryTarget, folderTrail, freshStop, pushFolderStop, revealFolder, selectedCard, showsCard, withSelectedCard, type CardKey, type FolderStop } from "@/lib/library-folders"
@@ -562,7 +562,8 @@ export default function LibraryPage() {
       if (!["ArrowLeft", "ArrowRight", "ArrowUp"].includes(event.key)) return
       // 다른 탭이 보이는 동안에는 이 페이지가 hidden이다.
       if (!page.current || page.current.offsetParent === null) return
-      if (event.target instanceof Element && event.target.closest('[role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"], [role="combobox"]')) return
+      if (modalOpen()) return
+      if (event.target instanceof Element && event.target.closest('[role="menu"], [role="listbox"], [role="combobox"]')) return
       event.preventDefault()
       if (event.repeat) return
       if (event.key === "ArrowUp") goUp()
