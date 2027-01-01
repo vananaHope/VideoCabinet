@@ -233,6 +233,7 @@ def test_web_dialog_ignores_f1_without_opening_the_guide(window):
         assert dialogs.active and guide_text(window) == ''
 
     within(rename_dialog(window), dialogs, check)
+    wait_for(lambda: not js(window, "!!document.querySelector('[role=dialog]')") and not dialogs.blocks_shell_actions)
     press_f1(window)
     wait_guide(window)
 
