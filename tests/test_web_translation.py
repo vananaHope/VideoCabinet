@@ -16,6 +16,7 @@ from PySide6.QtTest import QTest
 from test_translation_connection import connected, save  # noqa: F401
 from test_web_library_page import window_factory as base_window_factory  # noqa: F401
 from test_web_dialogs import within, wait_for, state
+from web_input_wait import wait_web_input
 
 
 @pytest.fixture
@@ -162,8 +163,12 @@ def test_real_translation_layout_and_keyboard(window_factory, connected, provide
         assert dialogs.active and window.web_host.active_tab == 'library'
         # 합성 IME 조합 중 Esc는 닫지 않고, 조합 종료 뒤 Esc는 초안을 버린다.
         js(window, "document.activeElement.dispatchEvent(new CompositionEvent('compositionstart', {bubbles:true}))")
-        QTest.keyClick(view, Qt.Key.Key_Escape)
-        rendered(window)
+        wait_web_input(
+            window,
+            lambda: QTest.keyClick(view, Qt.Key.Key_Escape),
+            inside='[role=dialog]',
+            expected=({'type': 'keydown', 'key': 'Escape'},),
+        )
         assert dialogs.active
         js(window, "document.activeElement.dispatchEvent(new CompositionEvent('compositionend', {bubbles:true}))")
         rendered(window)

@@ -16,6 +16,7 @@ from test_emergency_hide_dialogs_ui import (active_label, js, view, focus_field,
                                             type_text)
 from test_web_dialogs import within
 from qt_wait import wait_for
+from web_input_wait import wait_web_input
 
 
 GUIDE = 'Array.from(document.querySelectorAll("[role=dialog]")).find(e => e.textContent.includes("키 안내 ·"))'
@@ -223,11 +224,16 @@ def test_web_dialog_ignores_f1_without_opening_the_guide(window):
 
     def check():
         focus_field(window, "영상 제목")
-        QTest.keyClick(view(window), Qt.Key.Key_F1)
-        settle(window)
+        wait_web_input(
+            window,
+            lambda: QTest.keyClick(view(window), Qt.Key.Key_F1),
+            inside='[role=dialog]',
+            expected=({'type': 'keydown', 'key': 'F1'},),
+        )
         assert dialogs.active and guide_text(window) == ''
 
     within(rename_dialog(window), dialogs, check)
+    wait_for(lambda: not js(window, "!!document.querySelector('[role=dialog]')") and not dialogs.blocks_shell_actions)
     press_f1(window)
     wait_guide(window)
 

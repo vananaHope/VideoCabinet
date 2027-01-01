@@ -68,7 +68,7 @@ function pageOf(element: EventTarget | null | undefined) {
 }
 
 /** 보이는 대화상자(키 안내·확인·셸 대화상자)가 열려 있는지. */
-function modalOpen() {
+export function modalOpen() {
   return Array.from(document.querySelectorAll('[role="dialog"], [role="alertdialog"]'))
     .some(element => element.getAttribute("data-state") !== "closed" && element.getClientRects().length > 0)
 }

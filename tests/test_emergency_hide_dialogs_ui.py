@@ -21,6 +21,7 @@ from PySide6.QtWidgets import QApplication, QFileDialog, QMessageBox, QSystemTra
 from qt_wait import wait_for
 from test_emergency_hide_ui import emergency_key, key, play_to_twenty_seconds
 from test_web_dialogs import state, within
+from web_input_wait import wait_web_input
 
 from my_video_manager.app_version import DISPLAY_NAME
 
@@ -200,8 +201,12 @@ def test_composition_in_web_modal_does_not_block_and_stays_in_the_field(window):
         restore(window)
         assert_focus_returned(window, window, "영상 제목")
         # 조합 중 Esc는 대화상자를 닫지 않는다(기존 동작).
-        QTest.keyClick(view(window), Qt.Key.Key_Escape)
-        settle(window)
+        wait_web_input(
+            window,
+            lambda: QTest.keyClick(view(window), Qt.Key.Key_Escape),
+            inside='[role=dialog]',
+            expected=({'type': 'keydown', 'key': 'Escape'},),
+        )
         assert dialogs.active
         js(window, "document.activeElement.dispatchEvent(new CompositionEvent('compositionend', {bubbles: true}))")
         settle(window)
