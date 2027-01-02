@@ -13,7 +13,7 @@ from datetime import datetime, timezone
 import json
 import math
 import os
-from pathlib import Path
+from pathlib import Path, PurePath
 import sqlite3
 import sys
 import tempfile
@@ -46,19 +46,19 @@ def vector(axis, score, rest):
 
 
 def watched_folder_id(folders, root):
-    target = str(root)
+    target = root if isinstance(root, PurePath) else Path(root)
+    path_type = type(target)
     return next(
         node['id']
         for node in folders
-        if node['kind'] == 'folder' and not node.get('parent') and node['path'] == target
+        if node['kind'] == 'folder' and not node.get('parent') and path_type(node['path']) == target
     )
 
 
 def prepare_watched_folder(core, directory):
     root = directory / '영상'
     root.mkdir()
-    core.add_watched_folder(root)
-    return root
+    return core.add_watched_folder(root).path
 
 
 def restore_synthetic_locations(database, root):
@@ -88,10 +88,12 @@ def cleanup_resources(*, window, app, core, temporary, wait):
 
 
 def finalize_run(*, output, metrics, window, app, core, temporary, wait):
-    (output / 'metrics.json').write_text(json.dumps(metrics, ensure_ascii=False, indent=2), encoding='utf-8')
-    sys.stdout.reconfigure(errors='backslashreplace')
-    print(json.dumps({k: v for k, v in metrics.items() if k != 'layouts'}, ensure_ascii=False, indent=2))
-    cleanup_resources(window=window, app=app, core=core, temporary=temporary, wait=wait)
+    try:
+        (output / 'metrics.json').write_text(json.dumps(metrics, ensure_ascii=False, indent=2), encoding='utf-8')
+        sys.stdout.reconfigure(errors='backslashreplace')
+        print(json.dumps({k: v for k, v in metrics.items() if k != 'layouts'}, ensure_ascii=False, indent=2))
+    finally:
+        cleanup_resources(window=window, app=app, core=core, temporary=temporary, wait=wait)
 
 
 # (태그 이름, 축, 장면 색인을 마친 예시 수, 색인하지 않은 예시 수, 후보 점수). 태그마다 축이 달라 서로의 후보가 섞이지 않는다.
@@ -133,9 +135,9 @@ def main(argv=None):
     app = QApplication([])
     for filename in ('malgun.ttf', 'malgunbd.ttf'):
         QFontDatabase.addApplicationFont(str(Path(os.environ.get('WINDIR', '')) / 'Fonts' / filename))
+    args.output.mkdir(parents=True, exist_ok=True)
     temporary = tempfile.TemporaryDirectory(prefix='mvm-535-')
     directory = Path(temporary.name)
-    args.output.mkdir(parents=True, exist_ok=True)
     metrics = {'checks': [], 'screenshots': [], 'layouts': {}}
     core = None
     window = None
