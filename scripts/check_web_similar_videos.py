@@ -54,6 +54,13 @@ def watched_folder_id(folders, root):
     )
 
 
+def prepare_watched_folder(core, directory):
+    root = directory / '영상'
+    root.mkdir()
+    core.add_watched_folder(root)
+    return root
+
+
 def restore_synthetic_locations(database, root):
     with closing(sqlite3.connect(database)) as db, db:
         rows = [(str(root / f'{video_id}.mp4'), video_id) for (video_id,) in db.execute('SELECT id FROM videos WHERE id % 7')]
@@ -78,6 +85,13 @@ def cleanup_resources(*, window, app, core, temporary, wait):
     finally:
         if temporary is not None:
             temporary.cleanup()
+
+
+def finalize_run(*, output, metrics, window, app, core, temporary, wait):
+    (output / 'metrics.json').write_text(json.dumps(metrics, ensure_ascii=False, indent=2), encoding='utf-8')
+    sys.stdout.reconfigure(errors='backslashreplace')
+    print(json.dumps({k: v for k, v in metrics.items() if k != 'layouts'}, ensure_ascii=False, indent=2))
+    cleanup_resources(window=window, app=app, core=core, temporary=temporary, wait=wait)
 
 
 # (태그 이름, 축, 장면 색인을 마친 예시 수, 색인하지 않은 예시 수, 후보 점수). 태그마다 축이 달라 서로의 후보가 섞이지 않는다.
@@ -132,9 +146,7 @@ def main(argv=None):
 
     try:
         core = AppCore(media=FakeMedia(), clock=lambda: datetime.now(timezone.utc), database=directory / 'library.sqlite3')
-        root = directory / '영상'
-        root.mkdir()
-        core.add_watched_folder(root)
+        root = prepare_watched_folder(core, directory)
         (directory / 'thumbnails').mkdir(exist_ok=True)
 
         tags, plans, number = {}, [], 0
@@ -463,10 +475,7 @@ def main(argv=None):
         metrics['failure'] = repr(error)
         raise
     finally:
-        (args.output / 'metrics.json').write_text(json.dumps(metrics, ensure_ascii=False, indent=2), encoding='utf-8')
-        sys.stdout.reconfigure(errors='backslashreplace')
-        print(json.dumps({k: v for k, v in metrics.items() if k != 'layouts'}, ensure_ascii=False, indent=2))
-        cleanup_resources(window=window, app=app, core=core, temporary=temporary, wait=wait)
+        finalize_run(output=args.output, metrics=metrics, window=window, app=app, core=core, temporary=temporary, wait=wait)
 
 
 if __name__ == '__main__':
