@@ -4,6 +4,7 @@ import hashlib
 import importlib.util
 import io
 from pathlib import Path
+import re
 import subprocess
 import sys
 import time
@@ -217,3 +218,17 @@ else:
             if process is not None and process.poll() is None:
                 process.wait(timeout=CHILD_READY_TIMEOUT)
         output.close()
+
+
+def test_pinned_libmpv_asset_is_non_v3_x86_64():
+    spec = importlib.util.spec_from_file_location("install_libmpv_pinned", SCRIPT)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    match = re.fullmatch(r"mpv-dev-x86_64-(\d{8})-git-([0-9a-f]+)\.7z", module.NAME)
+    assert match is not None
+    tag = match.group(1)
+    assert "-v3" not in module.NAME.lower()
+    assert "-v3" not in module.URL.lower()
+    assert module.URL == f"https://github.com/shinchiro/mpv-winbuild-cmake/releases/download/{tag}/{module.NAME}"
+    assert module.NAME == "mpv-dev-x86_64-20261210-git-afd386480c.7z"

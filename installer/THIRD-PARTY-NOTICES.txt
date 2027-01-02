@@ -1,24 +1,24 @@
 VideoCabinet - Third-party notices
 
-FFmpeg 9.0.2 essentials (Gyan): GNU GPL version 3 or later.
+FFmpeg 9.1 essentials (Gyan): GNU GPL version 3 or later.
 Copyright (c) the FFmpeg developers and the authors of its bundled libraries.
 License text: ffmpeg/LICENSE.txt. Build libraries and versions: ffmpeg/README.txt.
-Source: https://ffmpeg.org/releases/ffmpeg-9.0.2.tar.xz
+Source: https://ffmpeg.org/releases/ffmpeg-9.1.tar.xz
 Build information and dependency sources: https://www.gyan.dev/ffmpeg/builds/
-Build distribution: https://github.com/GyanD/codexffmpeg/releases/tag/9.0.2
+Build distribution: https://github.com/GyanD/codexffmpeg/releases/tag/9.1
 
-libmpv: shinchiro mpv-dev-x86_64-20261013-git-9d144e57b6.
+libmpv: shinchiro mpv-dev-x86_64-20261210-git-afd386480c.
 Copyright (c) the mpv, MPlayer, mplayer2 and dependency contributors.
 mpv defaults to GNU GPL version 2 or later; this distribution uses the GPL
 build, not an LGPL-only build. Linked dependencies can require GPL version 3;
 see the GPLv3 text in licenses/GPL-3.0.txt and upstream Copyright/license files.
-Includes statically linked FFmpeg N-127491-g0eeb79fcc and other libraries
+Includes statically linked FFmpeg N-129782-ga08586ab6 and other libraries
 (including rubberband, libbluray and libssh); see the build recipes below.
 The pinned binary archive contains headers and libraries, but no license file.
-Source: https://github.com/mpv-player/mpv/tree/9d144e57b6
-Licensing: https://github.com/mpv-player/mpv/blob/9d144e57b6/Copyright
+Source: https://github.com/mpv-player/mpv/tree/afd386480c
+Licensing: https://github.com/mpv-player/mpv/blob/afd386480c/Copyright
 Build recipes and dependency sources: https://github.com/shinchiro/mpv-winbuild-cmake
-Binary distribution: https://github.com/shinchiro/mpv-winbuild-cmake/releases/tag/20261013
+Binary distribution: https://github.com/shinchiro/mpv-winbuild-cmake/releases/tag/20261210
 
 Qt / PySide6 / Shiboken6 6.10.2: GNU LGPL version 3 (open-source distribution).
 Copyright (c) The Qt Company Ltd. and other contributors.

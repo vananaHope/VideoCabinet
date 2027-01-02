@@ -200,7 +200,7 @@ def bundle(packaging, tmp_path, monkeypatch):
 def test_bundle_logs_pinned_ffmpeg_version(bundle, capsys):
     checker, directory = bundle
     checker.check_bundle(directory)
-    assert 'ffmpeg version 9.0.2-essentials_build' in capsys.readouterr().out
+    assert 'ffmpeg version 9.1-essentials_build' in capsys.readouterr().out
 
 
 @pytest.mark.parametrize('code, output', [(1, 'bundle-imports-ok'), (0, '')])
@@ -927,3 +927,24 @@ def test_installer_requires_the_qt_font_files_the_app_registers(packaging):
     assert theme.QT_FONT_DIRECTORY == web / 'qt-fonts'
     assert packaging[1].QT_FONTS == tuple(f'my_video_manager/web/qt-fonts/{name}' for name in theme.QT_FONT_FILES)
     assert all((theme.QT_FONT_DIRECTORY / name).stat().st_size for name in theme.QT_FONT_FILES)
+
+
+def test_third_party_notices_match_pinned_ffmpeg_and_libmpv(packaging):
+    bundle_ffmpeg = packaging[0]
+    install_libmpv = importlib.import_module('install_libmpv')
+    root = Path(__file__).resolve().parents[1]
+    notices = (root / 'installer/THIRD-PARTY-NOTICES.txt').read_text(encoding='utf-8')
+
+    assert f'FFmpeg {bundle_ffmpeg.VERSION} essentials (Gyan):' in notices
+    assert f'Source: https://ffmpeg.org/releases/ffmpeg-{bundle_ffmpeg.VERSION}.tar.xz' in notices
+    assert f'Build distribution: https://github.com/GyanD/codexffmpeg/releases/tag/{bundle_ffmpeg.VERSION}' in notices
+
+    match = re.fullmatch(r'mpv-dev-x86_64-(\d{8})-git-([0-9a-f]+)\.7z', install_libmpv.NAME)
+    assert match is not None
+    tag, commit = match.groups()
+    stem = install_libmpv.NAME.removesuffix('.7z')
+
+    assert f'libmpv: shinchiro {stem}.' in notices
+    assert f'Source: https://github.com/mpv-player/mpv/tree/{commit}' in notices
+    assert f'Licensing: https://github.com/mpv-player/mpv/blob/{commit}/Copyright' in notices
+    assert f'Binary distribution: https://github.com/shinchiro/mpv-winbuild-cmake/releases/tag/{tag}' in notices

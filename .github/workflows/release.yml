@@ -92,7 +92,7 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           # windows-tests.yml의 캐시 key와 같아야 한다.
-          CACHE_KEY: windows-test-tools-016fbaa812d1
+          CACHE_KEY: windows-test-tools-31fbe8525cbf
         run: python3 scripts/find_tested_run.py >> "$GITHUB_OUTPUT"
 
       - uses: actions/setup-node@v4
