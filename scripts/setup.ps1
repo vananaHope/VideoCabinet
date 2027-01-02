@@ -123,7 +123,7 @@ try {
 } finally { Pop-Location }
 
 if (-not $Worktree -and -not $SkipFFmpeg -and -not (Get-Command ffmpeg -ErrorAction SilentlyContinue)) {
-    winget install --id Gyan.FFmpeg --version 9.0.2 --exact --source winget --accept-package-agreements --accept-source-agreements --silent --disable-interactivity
+    winget install --id Gyan.FFmpeg --version 9.1 --exact --source winget --accept-package-agreements --accept-source-agreements --silent --disable-interactivity
     # winget은 이미 동일 버전이 있으면 비영 종료 코드를 반환할 수 있으므로
     # 실제 실행 파일 검증을 아래 어댑터 탐색으로 수행한다.
 }

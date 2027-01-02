@@ -11,10 +11,10 @@ import urllib.request
 
 from install_libmpv import cache_lock
 
-VERSION = "9.0.2"
+VERSION = "9.1"
 NAME = f"ffmpeg-{VERSION}-essentials_build.7z"
 URL = f"https://github.com/GyanD/codexffmpeg/releases/download/{VERSION}/{NAME}"
-SHA256 = "4705843ccaaf54257c16ad90f3e952ece33c17df964ecf7bfdbb0f49c7171077"
+SHA256 = "835b9a733445ba7a56a37a26cf7bde84e2f3ce7da2a8ec984276bb2abb1b922c"
 EXECUTABLES = ("ffmpeg.exe", "ffprobe.exe")
 DOCUMENTS = {"LICENSE": "LICENSE.txt", "README.txt": "README.txt"}
 

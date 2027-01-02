@@ -200,7 +200,7 @@ def bundle(packaging, tmp_path, monkeypatch):
 def test_bundle_logs_pinned_ffmpeg_version(bundle, capsys):
     checker, directory = bundle
     checker.check_bundle(directory)
-    assert 'ffmpeg version 9.0.2-essentials_build' in capsys.readouterr().out
+    assert 'ffmpeg version 9.1-essentials_build' in capsys.readouterr().out
 
 
 @pytest.mark.parametrize('code, output', [(1, 'bundle-imports-ok'), (0, '')])
