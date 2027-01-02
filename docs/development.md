@@ -53,8 +53,8 @@ FFmpeg/ffprobe나 7-Zip이 없으면 전체 모드를 먼저 실행하라는 안
 `-Worktree` 없이 실행하면 이 검사들을 모두 포함한 전체 준비 절차를 실행합니다.
 
 libmpv는 [mpv 공식 설치 안내](https://mpv.io/installation/)에 연결된
-[shinchiro Windows 빌드](https://github.com/shinchiro/mpv-winbuild-cmake/releases/tag/20261013)의
-`mpv-dev-x86_64-20261013-git-9d144e57b6.7z`를 사용합니다.
+[shinchiro Windows 빌드](https://github.com/shinchiro/mpv-winbuild-cmake/releases/tag/20261210)의
+`mpv-dev-x86_64-20261210-git-afd386480c.7z`를 사용합니다.
 `scripts/install_libmpv.py`에 고정 URL과 SHA-256이 있으며, 해시가 다르면 설치를 중단합니다.
 검증한 압축 파일은 `%LOCALAPPDATA%\my-video-manager\cache\libmpv\`에 보관합니다.
 재사용할 때도 SHA-256을 다시 검사하며 손상된 캐시는 버리고 다시 받습니다.
@@ -77,7 +77,7 @@ npm --prefix frontend ci
 npm --prefix frontend run lint
 npm --prefix frontend run typecheck
 npm --prefix frontend run build
-winget install --id Gyan.FFmpeg --version 9.0.2 --exact --source winget --accept-package-agreements --accept-source-agreements
+winget install --id Gyan.FFmpeg --version 9.1 --exact --source winget --accept-package-agreements --accept-source-agreements
 winget install --id 7zip.7zip --version 26.04 --exact --source winget --accept-package-agreements --accept-source-agreements
 .venv/Scripts/python scripts/install_libmpv.py
 .venv/Scripts/python -m pytest -n auto

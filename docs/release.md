@@ -84,7 +84,7 @@ schema·입력·해시를 빌드 시 검증한 지문과 대조합니다. 공백
 실행 폴더 루트의 `runtime-fingerprint.json`은 실제 동봉 Python 배포판의 고정 버전 목록(앱 자체 제외), Python·PyInstaller·hooks 버전, ffmpeg·ffprobe·mpv와 커스텀 hook의 SHA-256, 필터링 후 동봉 바이너리·데이터의 대상 경로 목록(`bundle_files`)을 기록합니다. 대상 경로는 Windows 기준 소문자·`/` 구분자로 정규화하고 정렬·중복 제거하며 앱 소유 경로는 제외합니다. 최상위 `<배포판>.dist-info/REQUESTED` 표시 파일은 런타임이 아니라 설치 도구(uv) 버전에 따라 생기거나 빠지므로, 새 문서를 만들 때는 있든 없든 지문이 같습니다. 모두 뺀 뒤, v1.3.0이 기록한 모양에 맞추려고 `cryptography-50.0.2.dist-info/`가 동봉될 때만 그 `requested` 한 줄을 항상 넣습니다. `INSTALLER`·`RECORD` 등 다른 `.dist-info` 파일은 그대로 기록합니다. 이미 만들어진 문서는 기록된 목록 그대로 검증하므로, REQUESTED가 여럿 기록된 v1.2.0 문서는 원래 지문으로 읽힙니다. hook은 CRLF를 LF로 바꾼 뒤 해시합니다. schema 2는 파일 집합을 기록하지 않던 schema 1을 허용하지 않으므로 기존 번들은 다시 빌드해야 합니다. 입력 정책과 이유는 `runtime_fingerprint.py` 한 곳에 있으며 앱 코드·앱 버전·웹 자산·`.spec` 전체는 입력에서 제외합니다.
 `installed_runtime_fingerprint()`는 설치본 지문을 읽고 개발 환경·누락·손상 파일에는 `None`을 돌려줍니다. `-SkipPyInstaller`는 기존 지문과 동봉 바이너리를 검증하며 지문이 없는 예전 번들은 다시 빌드해야 합니다.
 
-설치판 FFmpeg는 PATH와 무관하게 Gyan `9.0.2 essentials` 배포본을 사용합니다.
+설치판 FFmpeg는 PATH와 무관하게 Gyan `9.1 essentials` 배포본을 사용합니다.
 고정 URL·SHA-256은 `scripts/bundle_ffmpeg.py`에 있으며 `%LOCALAPPDATA%/my-video-manager/cache/ffmpeg/`의
 공용 아카이브를 빌드마다 재검증합니다. `ffmpeg.exe`·`ffprobe.exe`만 추출하고 `source.json`에 출처와
 실행 파일 해시를 기록합니다. `check_bundle.py`는 이 해시와 두 도구의 `-version`을 검사·출력합니다.

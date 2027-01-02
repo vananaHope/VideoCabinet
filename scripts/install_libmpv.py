@@ -14,9 +14,9 @@ import urllib.request
 
 
 ROOT = Path(__file__).resolve().parents[1]
-NAME = "mpv-dev-x86_64-20261013-git-9d144e57b6.7z"
-URL = f"https://github.com/shinchiro/mpv-winbuild-cmake/releases/download/20261013/{NAME}"
-SHA256 = "10860837bc04491862c1e66a95dc1af1d7886d69757ce447a09e1e49ae993b52"
+NAME = "mpv-dev-x86_64-20261210-git-afd386480c.7z"
+URL = f"https://github.com/shinchiro/mpv-winbuild-cmake/releases/download/20261210/{NAME}"
+SHA256 = "9f7cb0c52e4e1297aa5ab2e33fe59273b81646a8d93b9361042d8d4c875d3af5"
 
 
 def cache_directory():
